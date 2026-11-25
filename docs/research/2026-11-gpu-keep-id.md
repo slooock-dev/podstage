@@ -1,18 +1,29 @@
 # NVIDIA GPU fails under rootless podman with `--userns=keep-id` (Nov 2026)
 
+## Summary
+
+The cause is **podman 6.2.0, not the kernel**. podman 6.2.0 vendors
+container-device-interface (CDI) v1.1.1, which adds `idmap`/`ridmap` to
+every CDI bind mount when the container has a user namespace (CDI PR #288).
+The kernel has never allowed idmapped mounts of host filesystems without
+root, so every rootless keep-id container with a CDI GPU fails. podman
+6.2.1 (2026-11-24) reverts CDI to v1.1.0 and fixes it. Bazzite shipped
+podman 6.2.0 in `45.20261123`, the image just before the first 7.3.5
+kernel, so the kernel update only looked like the cause.
+
 ## Plan and status
 
-- Checked (on the affected host, 2026-11-25): the failure reproduced, where
+- Checked on the affected host (2026-11-25): the failure reproduced, where
   `ridmap` comes from (the generated OCI config), which idmapped mounts the
   kernel refuses, how crun handles the errors, and three workarounds run
   end to end (W1, W2 and the CDI-spec idea in W3).
-- Not checked, needs network (not approved yet): the kernel commit between
-  7.3.4 and 7.3.5, the podman source that adds `ridmap`, and upstream issues
-  (question 2). Suggested hosts: `git.kernel.org`, `lore.kernel.org`,
-  `cdn.kernel.org` (stable changelogs), `github.com` (containers/podman,
-  containers/crun, NVIDIA/nvidia-container-toolkit, ublue-os/bazzite).
-- Next: after the decision on question 4, the runtime change (stage 1). With
-  network approval: fill in questions 1 and 2.
+- Checked online (2026-11-25): the stable kernel history v7.3.4..v7.3.5,
+  `can_idmap_mount()` at v7.3.5, the podman and CDI issues and PRs, the
+  podman releases, and the Bazzite image changelogs. Sources are linked
+  below.
+- Not checked: whether Fedora 45 or Bazzite already ship podman 6.2.1.
+  Fedora's update system (bodhi) is not on the approved hosts.
+- Next: the user decides question 4 (options R, W1, W2), then stage 1.
 
 No runtime change in this stage.
 
@@ -29,9 +40,14 @@ No runtime change in this stage.
 | CDI specs | `/etc/cdi/nvidia.yaml` (Aug 11) and `/run/cdi/nvidia.yaml` (regenerated at boot) |
 
 Both ostree deployments still on this host run 7.3.5 kernels, so 7.3.4
-cannot be re-tested here. That 7.3.4 worked and that podman, crun and nvidia
-did not change between the images comes from the overseer's report
-(unverified by me).
+cannot be re-tested here. The first report said podman did not change
+between the working and the failing image. That is wrong: Bazzite's
+release notes for `45.20261123` list
+"| 🔄 | podman | 6.1.3-1 | 6.2.0-1 |". That image still carried kernel
+7.3.4-ogc10, and the kernel moved to 7.3.5 only in the next image,
+`45.20261123.1` ([Bazzite releases](https://github.com/ublue-os/bazzite/releases)).
+So the working 7.3.4 image (`45.20261117`) ran podman 6.1.3. Prediction,
+untested: `45.20261123` fails too, despite kernel 7.3.4.
 
 ## Experiments
 
@@ -79,47 +95,88 @@ So podman, not the CDI spec or crun, adds `idmap` to `bind` and `ridmap` to
 
 ## 1. Root cause
 
-**Verified:**
-- On 7.3.5 the kernel refuses `mount_setattr(MOUNT_ATTR_IDMAP)` from rootless
-  podman for **any** host filesystem: btrfs and composefs, files and
-  directories (D1 to D4). Nothing about it is specific to NVIDIA or CDI. The
-  NVIDIA files are just the first idmapped mounts a podstage container gets.
-- With keep-id, podman adds `ridmap`/`idmap` to all CDI bind mounts (OCI
-  config above). There is no CLI switch for it (F2, and no matching option in
-  `podman-run(1)` or `containers.conf(5)`).
-- podman's own documentation (podman 6.2.0, `podman-run(1)`, `idmap` mount
-  option): "The idmap option is only supported by Podman in rootful mode. The
-  Linux kernel does not allow the use of idmapped file systems for
-  unprivileged users."
-- crun does not fall back silently. It aborts on EPERM (A, D*) and on EINVAL
-  (F1). So 7.3.4 did not "work" through a crun errno fallback.
-- This kernel has no sysctl for idmapped mounts or user namespaces
-  (`/proc/sys/{kernel,fs,user}`).
+**There is no kernel change.** podman 6.2.0 brought it in through the CDI
+library it vendors.
 
-**Assumptions (need the kernel and podman sources):**
-- The kernel checks for `CAP_SYS_ADMIN` in the user namespace that owns the
-  filesystem's superblock (`can_idmap_mount()` in `fs/namespace.c`, from
-  memory, not checked against 7.3.5). That is the initial namespace for
-  btrfs and composefs, so the EPERM is intended behaviour, matching podman's
-  documentation.
-- That 7.3.4 accepted the same mounts would then mean 7.3.4 (or the ogc
-  patch set on top of it) allowed something that 7.3.5 closed again, for
-  example as a stable fix. I could not identify the commit offline.
-- The podman code that adds `ridmap` to CDI mounts was not identified (no
-  source access). Observed behaviour: every CDI bind mount, as soon as the
-  user namespace is remapped.
+**Kernel (verified):**
+- No commit between v7.3.4 (tagged 2026-11-10T18:10:10Z) and v7.3.5
+  (2026-11-17T10:14:21Z) touches `fs/namespace.c`, `fs/mnt_idmapping.c`,
+  `kernel/user_namespace.c` or `security/`. The newest commits on those paths
+  are all dated at or before the v7.3.4 tag. Source: GitHub API on the stable
+  mirror, e.g.
+  `api.github.com/repos/gregkh/linux/commits?sha=v7.3.5&path=fs/namespace.c`,
+  and `commits/v7.3.4`, `commits/v7.3.5` for the tag dates.
+- `can_idmap_mount()` at v7.3.5
+  (`raw.githubusercontent.com/gregkh/linux/v7.3.5/fs/namespace.c`) contains:
+  ```c
+  /* We're not controlling the superblock. */
+  if (!ns_capable(fs_userns, CAP_SYS_ADMIN))
+          return -EPERM;
+  ```
+  Here `fs_userns` is `m->mnt_sb->s_user_ns`, which is the initial user
+  namespace for btrfs and composefs. Rootless podman never holds
+  `CAP_SYS_ADMIN` there.
+- So rootless idmapped mounts of host filesystems are **not meant to work**,
+  and they don't on this kernel (D1 to D4: btrfs and composefs, file and
+  directory, NVIDIA or not).
+- podman's own documentation agrees (podman 6.2.0, `podman-run(1)`, `idmap`
+  mount option): "The idmap option is only supported by Podman in rootful
+  mode. The Linux kernel does not allow the use of idmapped file systems for
+  unprivileged users."
+- The ogc patch set on top of the stable kernel was not examined. It is not
+  needed to explain the failure.
+
+**podman and CDI (verified):**
+- The options come from CDI's injection, not from podman's own code. CDI
+  [PR #288](https://github.com/cncf-tags/container-device-interface/pull/288)
+  ("cdi: inject mount UID/GID mappings if user NS is in use.", merged
+  2026-01-19, fixes CDI issue #287) adds the OCI spec's uid/gid mappings,
+  as `idmap`/`ridmap`, to injected mounts when a user namespace is set.
+- PRs [#370](https://github.com/cncf-tags/container-device-interface/pull/370)
+  and [#371](https://github.com/cncf-tags/container-device-interface/pull/371)
+  (merged 2026-11-09/10) only require both uid and gid mappings. keep-id
+  sets both, so they change nothing here.
+- podman 6.2.0 (released 2026-11-10) moved CDI from v1.1.0 to v1.1.1
+  (podman #29719, per a maintainer in podman #30233). That matches the OCI
+  config observed above: `idmap` on `bind`, `ridmap` on `rbind`, for every
+  CDI mount.
+- Turning it off: podman 6.2.0 has no switch (F2, man pages). The fix is
+  podman 6.2.1.
+- crun does not fall back silently. It aborts on EPERM (A, D*) and on EINVAL
+  (F1). crun only carries out the options podman writes into the OCI
+  config. Its changelog was not checked.
 
 ## 2. Upstream
 
-Not researched: no network. To look up once hosts are approved:
-- Kernel: 7.3.5 stable changelog, `fs/namespace.c` and `fs/mnt_idmapping.c`
-  between v7.3.4 and v7.3.5, and lore threads about idmapped mounts in user
-  namespaces.
-- podman: the change that idmaps CDI mounts under a remapped userns (the
-  man page says rootless idmap is unsupported, so this may be a podman bug).
-- crun 1.31: `ridmap` handling.
-- nvidia-container-toolkit and Bazzite/ublue: reports with "mount_setattr"
-  plus "nvidia" or "keep-id".
+- **podman [#30233](https://github.com/containers/podman/issues/30233)**:
+  "[Regression 6.2.0] Rootless container fails to start with NVIDIA CDI
+  devices: crun: mount_setattr: Operation not permitted". Opened 2026-11-11,
+  open, labels kind/bug and regression, milestone 6.3. Same error, including
+  `nvidia-cuda-mps-control`. Downgrading to 6.1.x fixes it.
+  - The maintainers (Luap99, giuseppe) agree that idmapped mounts cannot
+    work rootless and should not be automatic.
+  - A CDI maintainer (klihub) posted a proof of concept that injects idmap
+    only in the initial user namespace with `CAP_SYS_ADMIN`
+    (branch `fixes/limit-idmap-injection`). It is not merged: no open CDI
+    PR (searched `is:pr idmap`, 2026-11-25).
+  - One user reports a manual CDI spec failing on 6.2.0 and passing on 6.2.1.
+- **podman [#30293](https://github.com/podman-container-tools/podman/pull/30293)**:
+  "[v6.2] downgrade tags.cncf.io/container-device-interface to v1.1.0",
+  merged 2026-11-18 into `v6.2`. The proper fix is deferred to 6.3.
+- **podman v6.2.1** (released 2026-11-24): "Downgraded
+  tags.cncf.io/container-device-interface to v1.1.0" (#30233). v5.8.11 the
+  same day does not mention CDI.
+- **Bazzite**: no issue for `mount_setattr`. Image `45.20261123` brought
+  podman 6.1.3 → 6.2.0. Whether a newer image already ships 6.2.1 was not
+  checked (their changelog lists only changed packages; the newest images
+  show no podman row).
+- **Fedora**: no Red Hat bugzilla entry for podman with "mount_setattr".
+  Whether 6.2.1 is in Fedora 45 updates was not checked (bodhi is not on the
+  approved hosts).
+- **nvidia-container-toolkit**: no issue. The only hit,
+  [#2157](https://github.com/NVIDIA/nvidia-container-toolkit/pull/2157)
+  ("Mount the driver params file read-only"), is unrelated.
+- **Kernel**: nothing to report, see question 1.
 
 ## 3. Workarounds
 
@@ -164,33 +221,45 @@ userns as uid 1000.** Verified for the GPU only (I).
   mounts the spec lists.
 - `--uidmap`/`--gidmap` instead of keep-id: also remapped, so also idmapped
   (overseer's observation).
-- A podman or crun option to turn it off: none found in the 6.2.0 man pages
-  or `containers.conf(5)`. Needs the source to be sure.
+- A podman or crun option to turn it off: none in podman 6.2.0 (F2, man
+  pages, `containers.conf(5)`). Upstream fixed it with a version, not an
+  option.
 - Rootful podman: against podstage's rootless design.
-- Host side: pin or roll back to a 7.3.4 image
-  (`rpm-ostree rebase` to the dated tag `45.20261117`). Changes the host and
-  misses security fixes, so it is a user's stopgap, not a podstage fix.
+- Host side, the real fix: podman ≥ 6.2.1. On Bazzite that arrives with an
+  image that carries it. Until then, roll back to an image with podman 6.1.3
+  (`45.20261117`; `45.20261123` already has 6.2.0), or
+  `rpm-ostree override replace` the podman package. Both change the host,
+  so they are the user's decision, not podstage's.
 
 ## 4. Recommendation
 
-Use W1 for NVIDIA in both `runtime.container_flags` and the doctor's
-`_vulkaninfo_argv`, always rather than as a fallback. AMD/Intel already use
-plain `/dev/dri` and are unaffected.
+The failure is a podman 6.2.0 regression with a released fix, so podstage
+does not need to rebuild GPU injection for it. Options for the user:
 
-- Users on unaffected kernels: they get the same libraries and nodes as
-  today, minus the idmap (the files show up as `nobody`, still read-only),
-  minus the CUDA-only hooks. Games see no difference that I know of. One
-  code path for every kernel, so there is no detection and no second start
-  attempt.
-- Users on affected kernels: the GPU works again.
-- Expensive decisions for the overseer, before stage 1:
-  1. How to read the CDI spec: PyYAML (new dependency, `pyproject.toml` is
-     protected), a minimal parser of our own, or JSON from `nvidia-ctk`.
-     My recommendation is PyYAML: the spec format is real YAML and owned by
-     NVIDIA.
-  2. Which spec to follow: podman's precedence (`/etc/cdi`, then
-     `/var/run/cdi` wins). The doctor check should look in both.
-- Fallback if W1 turns out incomplete in a real session: keep W2 as the
-  second option. It needs a Steam session test before anyone commits to it.
-- Before stage 1: a full podstage session (sunshine and moonshine) with W1
-  on this host, as an acceptance test.
+- **R: diagnose instead of working around (recommended).** No new dependency,
+  small change:
+  - The doctor gets a check for podman 6.2.0 exactly with an NVIDIA GPU:
+    FAIL with "podman 6.2.0 breaks CDI GPUs in rootless keep-id containers
+    (podman #30233); update to 6.2.1 or newer".
+  - `runtime.start` translates crun's `mount_setattr ... Operation not
+    permitted` on a CDI path into the same hint, instead of the raw OCI
+    error.
+  - Users on podman 6.1.x or ≥ 6.2.1 see nothing new (the check is OK).
+    Users on 6.2.0 get the cause and the fix instead of an OCI error.
+- **W1: plain flags instead of CDI.** Verified above. It makes podstage
+  independent of how podman and CDI handle idmap. That matters only if
+  podman 6.3 brings the problem back; the upstream direction (#30233) is
+  the opposite.
+  - Cost: a CDI-spec reader. YAML means PyYAML (new dependency,
+    `pyproject.toml` is protected), a parser of our own, or JSON from
+    `nvidia-ctk`.
+  - It has to follow podman's spec precedence (`/var/run/cdi` wins over
+    `/etc/cdi`; on this host the two differ).
+  - It has to follow the toolkit's hook semantics.
+  - Keep it as plan B if 6.3 regresses.
+- **W2: container root plus a nested user namespace.** Not recommended:
+  high cost and risk, and no longer needed.
+
+Independent of the choice, and small: the doctor's `check_cdi` only looks at
+`/etc/cdi/nvidia.yaml`. Bazzite regenerates `/run/cdi/nvidia.yaml` at boot,
+and that one wins in podman. The check should accept either directory.
