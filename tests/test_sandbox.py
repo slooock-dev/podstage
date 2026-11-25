@@ -1,4 +1,5 @@
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -106,30 +107,36 @@ def test_du_bytes_counts_blocks_not_apparent_size(tmp_path: Path):
     assert size is not None and size < 1024 * 1024
 
 
-def test_clear_overlays_falls_back_to_podman_unshare(tmp_path: Path, monkeypatch):
+def _overlay_with_kernel_workdir(tmp_path: Path, monkeypatch) -> tuple[Path, Path]:
+    """``(home, overlay root)`` whose work/work rmtree cannot remove, like the
+    sub-UID-owned dir the kernel creates. Stubbed rather than chmod(0): root,
+    as in the project's check image, ignores the mode bits and removes it anyway."""
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
     home = tmp_path / "homes" / "deck"
     home.mkdir(parents=True)
     root = config.overlay_root(home)
-    work = root / "lib-x" / "work" / "work"
-    work.mkdir(parents=True)
-    work.chmod(0)  # like the sub-UID-owned kernel dir: rmtree can't remove it
+    (root / "lib-x" / "work" / "work").mkdir(parents=True)
 
+    def rmtree_blocked(path, ignore_errors=False, **kwargs):
+        if not ignore_errors:
+            raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(sandbox.shutil, "rmtree", rmtree_blocked)
+    return home, root
+
+
+def test_clear_overlays_falls_back_to_podman_unshare(tmp_path: Path, monkeypatch):
+    real_rmtree = shutil.rmtree
+    home, root = _overlay_with_kernel_workdir(tmp_path, monkeypatch)
     calls: list[list[str]] = []
 
     def fake_run(cmd, **kwargs):
         calls.append(cmd)
-        work.chmod(0o755)
-        import shutil as _sh
-        _sh.rmtree(root)
+        real_rmtree(root)
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(sandbox.subprocess, "run", fake_run)
-    try:
-        sandbox.clear_overlays(home)
-    finally:
-        if work.exists():
-            work.chmod(0o755)
+    sandbox.clear_overlays(home)
     assert calls and calls[0][:3] == ["podman", "unshare", "rm"]
     assert not root.exists()
 
@@ -146,23 +153,14 @@ def test_paired_device_ids_detect_same_name_repair(tmp_path: Path):
 
 
 def test_clear_overlays_reports_missing_podman(tmp_path: Path, monkeypatch):
-    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
-    home = tmp_path / "homes" / "deck"
-    home.mkdir(parents=True)
-    root = config.overlay_root(home)
-    work = root / "lib-x" / "work" / "work"
-    work.mkdir(parents=True)
-    work.chmod(0)
+    home, _root = _overlay_with_kernel_workdir(tmp_path, monkeypatch)
 
     def raise_fnf(cmd, **kwargs):
         raise FileNotFoundError("podman")
 
     monkeypatch.setattr(sandbox.subprocess, "run", raise_fnf)
-    try:
-        with pytest.raises(RuntimeError):
-            sandbox.clear_overlays(home)
-    finally:
-        work.chmod(0o755)
+    with pytest.raises(RuntimeError):
+        sandbox.clear_overlays(home)
 
 
 # -- moonshine pairing state -------------------------------------------------
