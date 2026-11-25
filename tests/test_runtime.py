@@ -1,5 +1,6 @@
 """Tests for the rootless podman-run builder."""
 
+import json
 import os
 from pathlib import Path
 
@@ -691,9 +692,18 @@ def test_start_skips_the_host_publisher_for_moonshine(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "save_state", lambda *a: None)
     monkeypatch.setattr(runtime, "_run", lambda argv, timeout=15: (0, ""))
     monkeypatch.setattr(config, "RUNTIME_SHARE_DIR", tmp_path / "share")
+    # moonshine's start derives its seccomp profile from podman's default.
+    # Neither the host's podman nor the user's data dir is part of the test.
+    default = tmp_path / "podman-seccomp.json"
+    default.write_text(json.dumps({"defaultAction": "SCMP_ACT_ERRNO", "syscalls": [
+        {"names": ["kcmp"], "action": "SCMP_ACT_ERRNO"}]}))
+    monkeypatch.setattr(runtime, "podman_seccomp_default", lambda: default)
+    monkeypatch.setattr(runtime, "SECCOMP_PROFILE", tmp_path / "data" / "seccomp-kcmp.json")
 
     runtime.start(_ms(home_dir=tmp_path / "home", provision=False))
     assert started == []
+    assert json.loads(runtime.SECCOMP_PROFILE.read_text())["syscalls"] == [
+        {"names": ["kcmp"], "action": "SCMP_ACT_ALLOW"}]
     runtime.start(_opts(home_dir=tmp_path / "home", provision=False,
                         client="deck"))
     # The name a client lists it as carries the backend, so a profile's two
