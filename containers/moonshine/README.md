@@ -91,6 +91,13 @@ which is what the gamescope helpers in `entrypoint.sh` rely on to find the
 nested gamescope's sockets. The control panel (`[ui]`) is off: `config.toml` is
 regenerated on every start, so its edits would be lost silently.
 
+**`DISABLE_FERRISCOPE_WSI=1` in `app.sh`.** moonshine exports
+`ENABLE_FERRISCOPE_WSI=1` to every app, and pressure-vessel imports host
+implicit Vulkan layers, so ferriscope's WSI layer (Xwayland bypass) lands in
+every game. The games present to the nested gamescope, not to ferriscope;
+with the layer they fail silently (black picture, or a "not enough video
+memory" dialog). Same reason podstage sets `DISABLE_GAMESCOPE_WSI=1`.
+
 **`LIBDECOR_PLUGIN_DIR` in `app.sh`.** moonshine implements no
 `zxdg_decoration_manager_v1` while gamescope is linked against libdecor, so
 gamescope decorates itself and Big Picture arrives with a titlebar whose close

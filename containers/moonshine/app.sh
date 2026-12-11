@@ -89,6 +89,15 @@ export LIBDECOR_PLUGIN_DIR="${XDG_RUNTIME_DIR:-/tmp}/no-libdecor"
 # Steam writes GAMESCOPE_COMPOSITE_FORCE=0 to the X root and gamescope
 # adopts it, so the entrypoint re-asserts the convar (see there).
 
+# moonshine exports ENABLE_FERRISCOPE_WSI=1 to every app, which loads the
+# ferriscope WSI layer (Xwayland bypass) into each Vulkan client, games
+# included: pressure-vessel imports host implicit layers. Our games present
+# to the nested gamescope's Xwayland, not to ferriscope. With the layer active
+# games fail silently: a black picture (Witcher 3, DX12) or a "not enough video
+# memory" dialog (SMT V), with no error in any log. gamescope presents through
+# its Wayland backend without a VkSwapchain, so it loses nothing.
+export DISABLE_FERRISCOPE_WSI=1
+
 exec gamescope --backend wayland -W "$W" -H "$H" -w "$W" -h "$H" -r "$R" \
     -f -b "${GS_EXTRA[@]}" -C 3000 --expose-wayland --force-windows-fullscreen \
     --force-composition -e -- "${STEAM_LAUNCH[@]}"

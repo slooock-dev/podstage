@@ -27,7 +27,8 @@ Rebuild both images (`podstage runtime build`, then `podstage runtime build
 
 - **moonshine v0.22.0.** moonshine starts every application in a bubblewrap
   sandbox of its own instead of a systemd transient unit, so the systemd1 stub
-  is gone, and its compositor is ferriscope with a Vulkan WSI layer of its own.
+  is gone, and its compositor is ferriscope, whose Vulkan WSI layer is kept
+  out of the nested gamescope session (games showed black otherwise).
   Its new control panel stays off, because `config.toml` is regenerated on
   every start and panel edits would be lost.
 - **moonshine sessions get a CDI spec without NVIDIA's
