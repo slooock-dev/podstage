@@ -16,7 +16,7 @@
 # to a host run (where Wolf's smithay-EGL fails, GOW #124).
 
 # Pinned digest: build cache + audit anchor.
-FROM docker.io/library/archlinux:latest@sha256:d4594bb2300cba11f41c2f27923eb56f63d9988909c402f9c95517d1e362c899
+FROM docker.io/library/archlinux:latest@sha256:7ce4d7b3fadf988721f261c0905557907eaa30f6edc3ada279b0515cdfe567bc
 
 # --- multilib (Steam is 32-bit) + base refresh -----------------------------
 RUN printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf && \
@@ -41,6 +41,21 @@ RUN pacman -S --noconfirm --needed \
         wlr-randr \
         bash coreutils procps-ng curl && \
     pacman -Scc --noconfirm
+
+# Arch's labwc carries the file capability cap_sys_nice=ep. The rootless
+# container has no CAP_SYS_NICE in its bounding set, and the kernel refuses
+# to exec a binary whose effective file caps it cannot grant in full: labwc
+# dies with "Operation not permitted" and no session starts. The capability
+# is unusable here anyway, so it goes. The loop fails the build on any other
+# binary that ships an effective file capability (permitted-only ones, like
+# sunshine's, exec fine and drop them).
+RUN setcap -r /usr/bin/labwc && \
+    for f in /usr/bin/* /usr/local/bin/*; do \
+        if getcap "$f" 2>/dev/null | grep -q '=.*e'; then \
+            echo "effective file capability on $f, it cannot exec rootless" >&2; \
+            exit 1; \
+        fi; \
+    done
 
 # --- Sunshine (native Arch package from the official release) --------------
 # The AppImage bundles its own libva, which can't load the image's Mesa VAAPI
