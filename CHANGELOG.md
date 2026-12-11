@@ -6,7 +6,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-No image rebuild needed, the runtime image is unchanged.
+Rebuild both images (`podstage runtime build`, then `podstage runtime build
+--backend moonshine`), and re-run `podstage setup` for the new udev rule.
 
 ### Added
 
@@ -22,8 +23,33 @@ No image rebuild needed, the runtime image is unchanged.
   derives `PS_NEEDS_UHID` from the pinned pad and the doctor checks
   `/dev/uhid` for those profiles too.
 
+### Changed
+
+- **moonshine v0.22.0.** moonshine starts every application in a bubblewrap
+  sandbox of its own instead of a systemd transient unit, so the systemd1 stub
+  is gone, and its compositor is ferriscope with a Vulkan WSI layer of its own.
+  Its new control panel stays off, because `config.toml` is regenerated on
+  every start and panel edits would be lost.
+- **moonshine sessions get a CDI spec without NVIDIA's
+  `disable-device-node-modification` hook, and `unmask=/proc/*`.** The hook
+  mounts a file over `/proc/driver/nvidia/params`, and like podman's masks it
+  stops the sandbox from mounting a fresh procfs, so moonshine refuses to
+  start. podstage generates the spec per start with `nvidia-ctk` and passes it
+  with `--cdi-spec-dir`; `podstage doctor` probes the nested sandbox under the
+  same flags.
+- **The udev owner rule grants `/dev/cuse`.** moonshine binds a per-session
+  CUSE proxy at `/dev/uinput` in its sandbox, and without it Steam Input cannot
+  create virtual controllers in the stream; `podstage doctor` warns until
+  `podstage setup` has installed the new rule.
+- **Runtime image on a current Arch base**, sunshine and wlroots unchanged.
+
 ### Fixed
 
+- **The sunshine backend starts on current Arch packages.** labwc ships with
+  the file capability `cap_sys_nice=ep`, which a rootless container cannot
+  grant, so the kernel refused to exec it and no session came up. The image
+  strips it, and the build fails on any other binary with an effective file
+  capability.
 - **The login button opens the sandbox Steam, not the desktop one.** Steam's
   launcher reads `XDG_DATA_HOME` before `HOME`, so launching with `HOME` alone
   put the bootstrap, the client and `loginusers.vdf` in the desktop profile.
@@ -34,25 +60,22 @@ No image rebuild needed, the runtime image is unchanged.
   an existing `~/.steam/steam` over the XDG data dir, so
   `sandbox.drop_foreign_steam_links` unlinks install links that resolve outside
   the sandbox and the launcher bootstraps a fresh install inside it.
-- **ufw hosts are checked and fixed instead of reported as unprotected.** Both
-  firewall checks only spoke firewalld, so a ufw machine reported mDNS as
-  "cannot query firewalld", the stream ports as a false OK, and every fix ran a
-  `firewall-cmd` that is not installed. The checks now read ufw's enabled flag
-  and its user rules, fixes run `ufw allow` per port, and uninstall deletes
-  exactly the rules podstage added.
-- **A root-only ufw rule file no longer hides podstage's own rules.**
-  `/etc/ufw/user.rules` is unreadable unprivileged, so `uninstall` emits the
-  exact `ufw delete allow` lines podstage would have added, and the checks
-  report a fix podstage applied as "not verifiable without root" instead of a
-  warning that never clears.
-- **`ufw` in `/usr/sbin` and the CLI's own recording.** Debian keeps `ufw`
-  outside a login session's PATH, so the checks saw no host firewall and
-  uninstall skipped the rules; `podstage setup --applied` is the CLI
-  counterpart of the GUI's Fix button for a root-only rule list.
-- **Uninstall only deletes the ufw rules podstage opened.** A matching rule no
-  longer proves ownership, restricted rules no longer count as open for the
-  stream ports, and firewalld reports its closed ports in its own wording
-  again.
+- **ufw hosts are checked and fixed instead of reported as unprotected.** The
+  firewall checks read ufw's enabled flag and user rules, also with `ufw` in
+  `/usr/sbin` outside a login PATH, and the fixes open each port with
+  `ufw allow` instead of running a `firewall-cmd` that is not installed. A rule
+  narrowed by source, interface or rate limit, or shadowed by an earlier
+  DROP/REJECT, does not count as open.
+- **Uninstall deletes exactly the ufw rules podstage opened.** Ownership comes
+  from podstage's own fix record, and with the root-only `/etc/ufw/user.rules`
+  uninstall emits the `ufw delete allow` lines from that record. `podstage
+  setup --applied` records a fix applied outside the GUI, so the check reports
+  it as "not verifiable without root" instead of a warning that never clears.
+- **The GUI uninstall plans its root steps before it deletes anything.** It
+  removed the data and config first, so the firewall ports derived from the
+  profiles fell out of the plan and a missing pkexec aborted with the user
+  data already gone. `teardown.uninstall()` now owns the order (guard, plan,
+  then remove) for both the CLI and the GUI.
 
 ## [0.5.8] - 2026-11-16
 
