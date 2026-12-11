@@ -252,17 +252,17 @@ class SessionPage(QWidget):
         brow.addWidget(self._backend)
         brow.addStretch(1)
 
-        # The name moonlight lists and sunshine announces. Durable here (in
+        # The name moonlight lists and the server announces. Durable here (in
         # sunshine it lives in the tmpfs config, rewritten at every start).
         self._stream_name_row = CaptionRow()
         nrow = QHBoxLayout(self._stream_name_row)
         nrow.setContentsMargins(0, 0, 0, 0)
         nrow.setSpacing(8)
-        name_caption = QLabel(tr("Moonlight name"))
+        name_caption = QLabel(tr("Server name"))
         name_caption.setProperty("muted", True)
         name_caption.setFixedWidth(max(
             48, name_caption.fontMetrics().horizontalAdvance(
-                tr("Moonlight name")) + 4))
+                tr("Server name")) + 4))
         self._stream_name_row.caption_label = name_caption
         self._stream_name = QLineEdit()
         self._stream_name.setToolTip(tr(

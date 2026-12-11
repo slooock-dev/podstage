@@ -4,14 +4,15 @@ All notable changes to podstage are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-11
 
 Rebuild both images (`podstage runtime build`, then `podstage runtime build
---backend moonshine`), and re-run `podstage setup` for the new udev rule.
+--backend moonshine`), and re-run `podstage setup` for the new udev rule and
+the `cuse` module.
 
 ### Added
 
-- **Gamepad type and moonlight name are now profile settings.** The pad select
+- **Gamepad type and server name are now profile settings.** The pad select
   (auto/x360/xone/xseries/ds4/ds5/switch/generic) joins the encoder knobs on the
   Session page and the name field sits under Backend, both persisted in the
   profile instead of the tmpfs `sunshine.conf`. The name reaches
@@ -38,10 +39,11 @@ Rebuild both images (`podstage runtime build`, then `podstage runtime build
   start. podstage generates the spec per start with `nvidia-ctk` and passes it
   with `--cdi-spec-dir`; `podstage doctor` probes the nested sandbox under the
   same flags.
-- **The udev owner rule grants `/dev/cuse`.** moonshine binds a per-session
-  CUSE proxy at `/dev/uinput` in its sandbox, and without it Steam Input cannot
-  create virtual controllers in the stream; `podstage doctor` warns until
-  `podstage setup` has installed the new rule.
+- **The udev owner rule grants `/dev/cuse`, and the install loads `cuse`.**
+  moonshine binds a per-session CUSE proxy at `/dev/uinput` in its sandbox, and
+  without it Steam Input cannot create virtual controllers in the stream. The
+  install runs `modprobe cuse` and writes `/etc/modules-load.d/podstage.conf`,
+  since the rule never applies to the unloaded module's static node.
 - **Runtime image on a current Arch base**, sunshine and wlroots unchanged.
 
 ### Fixed
@@ -77,6 +79,12 @@ Rebuild both images (`podstage runtime build`, then `podstage runtime build
   profiles fell out of the plan and a missing pkexec aborted with the user
   data already gone. `teardown.uninstall()` now owns the order (guard, plan,
   then remove) for both the CLI and the GUI.
+- **A failed action no longer closes the GUI.** PyQt6 aborts the process on an
+  exception that escapes a slot, so the GUI shows it in a dialog instead, and
+  reports a missing `tomli-w` at startup rather than crashing at the first save.
+- **The Session page scrolls instead of crushing its rows.** The sunshine
+  quality panel made the page taller than the default window, which squeezed
+  every field below its height; the name field is now labelled "Server name".
 
 ## [0.5.8] - 2026-11-16
 

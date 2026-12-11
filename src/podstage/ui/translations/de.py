@@ -105,7 +105,7 @@ TEXTS: dict[str, str] = {
         "dem nächsten Start.",
     "Saved. Live apply failed: {msg}":
         "Gespeichert. Live-Anwendung fehlgeschlagen: {msg}",
-    "Moonlight name": "Moonlight-Name",
+    "Server name": "Servername",
     "Name moonlight lists and the server announces. Leave it empty to derive "
     "one from the sandbox and backend. Applies at the next session start.":
         "Name, den moonlight auflistet und den der Server ankündigt. Leer "
