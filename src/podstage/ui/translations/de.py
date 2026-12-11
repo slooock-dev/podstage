@@ -385,6 +385,10 @@ TEXTS: dict[str, str] = {
     "Language": "Sprache",
     "Automatic (system)": "Automatisch (System)",
     "Applies after restarting the GUI.": "Wirkt nach einem Neustart der GUI.",
+    "This Python lacks {pkgs}, so podstage cannot save its settings. "
+    "Install it for this interpreter:\n\n{cmd}":
+        "Diesem Python fehlt {pkgs}, damit kann podstage keine Einstellungen "
+        "speichern. Für diesen Interpreter installieren:\n\n{cmd}",
     "Language saved. Restart the GUI to apply.":
         "Sprache gespeichert. GUI neu starten, um sie zu übernehmen.",
     "pkexec is missing: no graphical privilege "

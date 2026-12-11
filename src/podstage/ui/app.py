@@ -16,6 +16,7 @@ Run under the Qt-capable Python (brew's, with PyQt6) via ``ui.sh``.
 
 import os
 import sys
+import traceback
 
 try:
     from PyQt6.QtCore import QCoreApplication, QObject, pyqtSignal
@@ -222,6 +223,27 @@ def _app_icon() -> QIcon:
     return QIcon.fromTheme("applications-games")
 
 
+def _excepthook(exc_type, exc, tb) -> None:
+    """PyQt6 aborts the whole process on an exception that escapes a slot,
+    unless sys.excepthook is replaced. One failed action (a config save, a
+    probe) must not take down the window and the session state it shows, so
+    the traceback goes to stderr and the message into a dialog."""
+    traceback.print_exception(exc_type, exc, tb)
+    if QApplication.instance() is not None:
+        QMessageBox.critical(None, "podstage", f"{exc_type.__name__}: {exc}")
+
+
+def _missing_runtime_deps() -> list[str]:
+    """Core runtime deps absent from the interpreter ui.sh picked. ui.sh
+    selects by PyQt6 alone, so a Python upgrade that moves PyQt6 but not
+    tomli-w only surfaces at the first config save otherwise."""
+    try:
+        import tomli_w  # noqa: F401
+    except ImportError:
+        return ["tomli-w"]
+    return []
+
+
 def main(argv: list[str] | None = None) -> int:
     # Qt plugin dir from ui.sh — deliberately not QT_PLUGIN_PATH: children
     # (xdg-open → kde-open, a host Qt app) would inherit that and abort on
@@ -233,6 +255,15 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationName("podstage")
     app.setDesktopFileName("podstage")  # Wayland maps the window to the .desktop icon
     app.setWindowIcon(_app_icon())
+    sys.excepthook = _excepthook
+    missing = _missing_runtime_deps()
+    if missing:
+        QMessageBox.critical(None, "podstage", tr(
+            "This Python lacks {pkgs}, so podstage cannot save its settings. "
+            "Install it for this interpreter:\n\n{cmd}",
+            pkgs=", ".join(missing),
+            cmd=f"{sys.executable} -m pip install --user {' '.join(missing)}"))
+        return 1
     win = MainWindow()
     win.show()
     return app.exec()
