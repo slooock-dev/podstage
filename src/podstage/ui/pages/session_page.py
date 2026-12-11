@@ -15,12 +15,14 @@ from PyQt6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -172,7 +174,18 @@ class SessionPage(QWidget):
 
     # -- layout ----------------------------------------------------------
     def _build(self) -> None:
-        root = QVBoxLayout(self)
+        # The sunshine panel is taller than one window height at the minimum
+        # size: scroll instead of letting the layout crush every row.
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body = QWidget()
+        scroll.setWidget(body)
+        outer.addWidget(scroll)
+        root = QVBoxLayout(body)
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(12)
         root.addWidget(self._build_session_card())
