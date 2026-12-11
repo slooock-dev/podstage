@@ -142,7 +142,10 @@ RTX 4080 SUPER), a whole frame budget below 60 Hz.
 On v0.22.0, verified in the container with `moonshine-bench`: the app sandbox
 starts under the session flags on NVIDIA, Steam renders at 60 fps through the
 nested gamescope, and the preview, perf probe and client-mode file still work
-from outside the sandbox.
+from outside the sandbox. With the udev install (owner rule plus the `cuse`
+module) moonshine creates its CUSE uinput proxy rootless and binds it at
+`/dev/uinput` in the sandbox, and its test pads appear in the sandbox's
+`/dev/input`.
 
 Not yet confirmed on real hardware: the v0.22.0 sandbox with a real client
 (pads, Steam Input through the CUSE proxy), the `LIBDECOR_PLUGIN_DIR` fix for
