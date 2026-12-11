@@ -561,10 +561,12 @@ class SetupPage(QWidget):
                 lambda: self._start("Images", _prune_stale_images))
         elif r.status is doctor.Status.INFO:
             return None  # a path this install does not take, nothing to press
-        elif r.name == "udev rules":
+        elif r.name == "udev rules" or r.fix == doctor.UDEV_FIX:
             # The generated per-user OWNER rule must be staged first — the
             # generic fix runner can't do that, so this button wraps
-            # stage + pkexec install in one action.
+            # stage + pkexec install in one action. Other rows whose fix is
+            # the rule install (uhid, moonshine cuse) get the same button:
+            # their UDEV_FIX text is a CLI hint the GUI cannot run.
             btn = QPushButton(tr("Install (pkexec)"))
             btn.clicked.connect(lambda: self._start("udev", _install_udev_rules))
         elif r.fix:

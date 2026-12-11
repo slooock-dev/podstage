@@ -446,6 +446,17 @@ def check_udev_rules() -> CheckResult:
             f"installed owner rule does not grant user '{user}'. Regenerate it",
             fix=UDEV_FIX,
         )
+    if owner_text != udev.owner_rule_text(user):
+        # Generated text, so any difference means an older podstage wrote it
+        # (or a hand edit). It still grants the basics, which is why this
+        # stays a warning, but a device added since (/dev/cuse) is missing
+        # and only shows up as a feature that silently does not work.
+        return CheckResult(
+            "udev rules", Status.WARN,
+            f"installed {udev.OWNER_DEST.name} is outdated, reinstall it to "
+            "pick up the devices added since",
+            fix=UDEV_FIX,
+        )
     return CheckResult("udev rules", Status.OK,
                        f"{udev.STATIC_DEST.name} + {udev.OWNER_DEST.name} (seat9 + owner DAC)")
 

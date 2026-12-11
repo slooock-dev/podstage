@@ -191,6 +191,27 @@ def test_udev_check_ok_with_both_rules(tmp_path, monkeypatch):
     assert doctor.check_udev_rules().status is doctor.Status.OK
 
 
+def test_udev_check_flags_an_outdated_owner_rule(tmp_path, monkeypatch):
+    """An owner rule from an older podstage still grants the user, so the
+    OWNER check alone stays green while a device added since (/dev/cuse) is
+    missing. The Setup page offers the install only on this row."""
+    import getpass
+
+    from podstage.core import udev
+
+    static = tmp_path / "99-podstage-virtual-inputs.rules"
+    static.write_text('*passthrough* 28de')
+    owner = tmp_path / "71-podstage-input-owner.rules"
+    current = udev.owner_rule_text(getpass.getuser())
+    owner.write_text("\n".join(ln for ln in current.splitlines()
+                                if "cuse" not in ln) + "\n")
+    monkeypatch.setattr(udev, "STATIC_DEST", static)
+    monkeypatch.setattr(udev, "OWNER_DEST", owner)
+    res = doctor.check_udev_rules()
+    assert res.status is doctor.Status.WARN
+    assert "outdated" in res.detail and res.fix == doctor.UDEV_FIX
+
+
 # -- moonshine backend checks ------------------------------------------------
 #
 # Every backend is checked whether a profile uses it or not, so the answer to
