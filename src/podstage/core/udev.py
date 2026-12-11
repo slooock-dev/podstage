@@ -1,6 +1,7 @@
 """Host udev rules — the one root-gated setup step of podstage.
 
-The rootless runtime container needs two udev rules on the host:
+The rootless runtime container needs two udev rules and one modules-load
+file on the host:
 
   * ``99-podstage-virtual-inputs.rules`` (static, shipped in ``host/``) — pins
     the streaming input devices to seat9 with MODE=0600 so they never reach
@@ -9,7 +10,10 @@ The rootless runtime container needs two udev rules on the host:
     same devices plus ``/dev/uinput`` to the user. The container runs with
     ``--userns=keep-id``, so its processes carry this host uid; group access
     does not map through the rootless user namespace, owner-uid does. This is
-    the complete DAC story — no groups involved.
+    the complete DAC story — no groups involved. It also covers ``/dev/uhid``
+    and ``/dev/cuse`` (moonshine's per-session uinput proxy).
+  * ``/etc/modules-load.d/podstage.conf`` — loads ``cuse`` at boot; without
+    the module ``/dev/cuse`` stays the root-only static node.
 
 ``podstage setup`` (CLI) prints the sudo install commands; the GUI's Setup
 page runs :func:`install_shell` through pkexec. Installing them once is the
@@ -29,6 +33,16 @@ STAGING_DIR = config.DATA_DIR / "setup"
 STATIC_SRC = REPO_ROOT / "host/99-podstage-virtual-inputs.rules"
 STATIC_DEST = Path("/etc/udev/rules.d/99-podstage-virtual-inputs.rules")
 OWNER_DEST = Path("/etc/udev/rules.d/71-podstage-input-owner.rules")
+# cuse is a module most distros do not load. /dev/cuse is then only the
+# static node kmod pre-creates: root 0600, no sysfs device, so no udev event
+# ever applies the owner rule to it and the rootless container cannot open it
+# to trigger the autoload either. Loaded at install and on every boot.
+MODULES_DEST = Path("/etc/modules-load.d/podstage.conf")
+MODULES_TEXT = """\
+# podstage: moonshine's per-session uinput proxy is a CUSE device. Without
+# the module loaded, /dev/cuse stays root-only (see 71-podstage-input-owner).
+cuse
+"""
 # Re-applies the rules to the static nodes the owner rule covers. Install and
 # teardown both need it: the nodes exist before any rule change and udev only
 # re-evaluates them on a trigger.
@@ -66,20 +80,29 @@ SUBSYSTEM=="cuse", KERNEL=="moonshine-uinput-*", OWNER="{user}"
 
 
 def stage() -> dict[str, Path]:
-    """Write the generated owner rule to the staging dir; returns name → path
-    for both rules (the static one straight from the repo)."""
+    """Write the generated owner rule and the modules-load file to the
+    staging dir; returns name → path for all three (the static rule straight
+    from the repo)."""
     STAGING_DIR.mkdir(parents=True, exist_ok=True)
     owner = STAGING_DIR / OWNER_DEST.name
     owner.write_text(owner_rule_text())
-    return {"static": STATIC_SRC, "owner": owner}
+    modules = STAGING_DIR / MODULES_DEST.name
+    modules.write_text(MODULES_TEXT)
+    return {"static": STATIC_SRC, "owner": owner, "modules": modules}
 
 
 def _install_steps(staged: dict[str, Path]) -> list[str]:
     static, owner = shlex.quote(str(staged["static"])), shlex.quote(str(staged["owner"]))
+    modules = shlex.quote(str(staged["modules"]))
     return [
         f"install -m 644 {static} {shlex.quote(str(STATIC_DEST))}",
         f"install -m 644 {owner} {shlex.quote(str(OWNER_DEST))}",
+        f"install -m 644 {modules} {shlex.quote(str(MODULES_DEST))}",
         "udevadm control --reload",
+        # After the reload, so the module's add event meets the new rule. A
+        # kernel without the module must not fail the rule install: only
+        # Steam Input under moonshine needs it, and doctor says so.
+        "sh -c 'modprobe cuse || true'",
         # The streaming devices are created fresh per stream and need no
         # trigger.
         TRIGGER_STATIC,

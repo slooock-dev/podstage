@@ -29,7 +29,7 @@ CDI_SPEC = Path("/etc/cdi/nvidia.yaml")
 # Fix placeholder for the udev rules: the per-user OWNER rule must be
 # generated first, so the real install commands come from `podstage setup`
 # (CLI) or the pkexec button on the GUI's Setup page.
-UDEV_FIX = "podstage setup   # stages both udev rules and prints the install commands"
+UDEV_FIX = "podstage setup   # stages the udev rules and prints the install commands"
 
 
 class Status(str, Enum):
@@ -354,6 +354,7 @@ def check_moonshine_sandbox() -> CheckResult:
 
 
 CUSE_DEV = Path("/dev/cuse")
+CUSE_SYS = Path("/sys/class/misc/cuse")   # present once the module is loaded
 
 
 def check_moonshine_cuse() -> CheckResult:
@@ -371,6 +372,14 @@ def check_moonshine_cuse() -> CheckResult:
             fix="sudo modprobe cuse")
     if os.access(dev, os.R_OK | os.W_OK):
         return CheckResult("moonshine cuse", Status.OK, "/dev/cuse accessible")
+    if not CUSE_SYS.exists():
+        return CheckResult(
+            "moonshine cuse", _severity(name, Status.WARN),
+            "cuse module not loaded, so /dev/cuse is the root-only static "
+            "node and Steam Input in the stream cannot create virtual "
+            "controllers. The udev install loads it and adds it to "
+            f"{udev.MODULES_DEST}",
+            fix=UDEV_FIX)
     return CheckResult(
         "moonshine cuse", _severity(name, Status.WARN),
         "/dev/cuse not accessible, Steam Input in the stream cannot create "
@@ -444,6 +453,13 @@ def check_udev_rules() -> CheckResult:
         return CheckResult(
             "udev rules", Status.FAIL,
             f"installed owner rule does not grant user '{user}'. Regenerate it",
+            fix=UDEV_FIX,
+        )
+    if not udev.MODULES_DEST.exists():
+        return CheckResult(
+            "udev rules", Status.WARN,
+            f"{udev.MODULES_DEST} missing, so the cuse module is not loaded "
+            "at boot. Reinstall the udev rules",
             fix=UDEV_FIX,
         )
     if owner_text != udev.owner_rule_text(user):

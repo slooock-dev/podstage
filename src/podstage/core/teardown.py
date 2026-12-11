@@ -131,7 +131,8 @@ def inventory() -> list[Artifact]:
     integration = desktop.installed_paths()
     return [
         Artifact("udev", "udev rules",
-                 udev.STATIC_DEST.exists() or udev.OWNER_DEST.exists(),
+                 udev.STATIC_DEST.exists() or udev.OWNER_DEST.exists()
+                 or udev.MODULES_DEST.exists(),
                  f"{udev.STATIC_DEST.name}, {udev.OWNER_DEST.name}", root=True),
         Artifact("ports", "firewall stream ports", bool(ports),
                  " ".join(ports), root=True),
@@ -157,7 +158,7 @@ def root_steps(arts: list[Artifact], include_shared: bool = False) -> list[str]:
     kind = _firewall_kind()
     steps: list[str] = []
     if a["udev"].present:
-        steps += [f"rm -f {udev.STATIC_DEST} {udev.OWNER_DEST}",
+        steps += [f"rm -f {udev.STATIC_DEST} {udev.OWNER_DEST} {udev.MODULES_DEST}",
                   "udevadm control --reload",
                   # restore the distro-default ownership of the static nodes
                   udev.TRIGGER_STATIC]

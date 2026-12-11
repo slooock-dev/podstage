@@ -3,7 +3,7 @@
 import pytest
 
 from podstage import config
-from podstage.core import desktop, doctor, runtime
+from podstage.core import desktop, doctor, runtime, udev
 
 
 @pytest.fixture(autouse=True)
@@ -42,3 +42,11 @@ def _tmp_cdi_spec(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime.shutil, "which",
                         lambda name, *a, **kw: None if name == "nvidia-ctk"
                         else real_which(name, *a, **kw))
+
+
+@pytest.fixture(autouse=True)
+def _tmp_modules_load(tmp_path, monkeypatch):
+    """The udev check and the teardown inventory read the installed
+    modules-load file, which exists on a developer host after one install.
+    A test that needs it present writes it."""
+    monkeypatch.setattr(udev, "MODULES_DEST", tmp_path / "modules-load-podstage.conf")

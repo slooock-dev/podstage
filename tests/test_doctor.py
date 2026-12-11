@@ -188,6 +188,10 @@ def test_udev_check_ok_with_both_rules(tmp_path, monkeypatch):
     owner.write_text(udev.owner_rule_text(getpass.getuser()))
     monkeypatch.setattr(udev, "STATIC_DEST", static)
     monkeypatch.setattr(udev, "OWNER_DEST", owner)
+    # The modules-load file belongs to the same install; without it cuse is
+    # never loaded and the rule's /dev/cuse line has nothing to apply to.
+    assert doctor.check_udev_rules().status is doctor.Status.WARN
+    udev.MODULES_DEST.write_text(udev.MODULES_TEXT)
     assert doctor.check_udev_rules().status is doctor.Status.OK
 
 
@@ -207,6 +211,7 @@ def test_udev_check_flags_an_outdated_owner_rule(tmp_path, monkeypatch):
                                 if "cuse" not in ln) + "\n")
     monkeypatch.setattr(udev, "STATIC_DEST", static)
     monkeypatch.setattr(udev, "OWNER_DEST", owner)
+    udev.MODULES_DEST.write_text(udev.MODULES_TEXT)
     res = doctor.check_udev_rules()
     assert res.status is doctor.Status.WARN
     assert "outdated" in res.detail and res.fix == doctor.UDEV_FIX
@@ -783,12 +788,20 @@ def test_moonshine_cuse_check(tmp_path, monkeypatch):
     virtual controllers, so a gap is a warning and only for moonshine users."""
     node = tmp_path / "cuse"
     monkeypatch.setattr(doctor, "CUSE_DEV", node)
+    sysdev = tmp_path / "sys-cuse"
+    monkeypatch.setattr(doctor, "CUSE_SYS", sysdev)
     monkeypatch.setattr(doctor, "configured_backends", lambda: {"moonshine"})
     assert "modprobe cuse" in doctor.check_moonshine_cuse().fix
     node.write_text("")
     monkeypatch.setattr(doctor.os, "access", lambda p, m: False)
+    # Module not loaded: the static node stays root-only whatever the rule says.
     res = doctor.check_moonshine_cuse()
     assert res.status is doctor.Status.WARN and res.fix == doctor.UDEV_FIX
+    assert "module not loaded" in res.detail
+    sysdev.mkdir()
+    res = doctor.check_moonshine_cuse()
+    assert res.status is doctor.Status.WARN and res.fix == doctor.UDEV_FIX
+    assert "module" not in res.detail
     monkeypatch.setattr(doctor, "configured_backends", lambda: {"sunshine"})
     assert doctor.check_moonshine_cuse().status is doctor.Status.INFO
     monkeypatch.setattr(doctor.os, "access", lambda p, m: True)

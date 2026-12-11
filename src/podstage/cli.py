@@ -83,6 +83,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     print("Host udev rules (review them, then install):")
     print(f"  seat rule (static):     {staged['static']}")
     print(f"  owner rule (generated): {staged['owner']}")
+    print(f"  modules-load (cuse):    {staged['modules']}")
     print()
 
     fixes: list[str] = []

@@ -127,7 +127,7 @@ def test_setup_applied_records_the_ufw_fixes(monkeypatch, tmp_path):
     stream = doctor.CheckResult("stream firewall", doctor.Status.WARN, "closed",
                                 fix="sudo ufw allow 47989/tcp")
     monkeypatch.setattr(cli.doctor, "run_all", lambda: [mdns, stream])
-    monkeypatch.setattr(udev, "stage", lambda: {"static": "a", "owner": "b"})
+    monkeypatch.setattr(udev, "stage", lambda: {"static": "a", "owner": "b", "modules": "c"})
 
     assert cli.cmd_setup(argparse.Namespace(applied=True)) == 0
 

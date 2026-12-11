@@ -186,7 +186,7 @@ podstage runtime build
 `./ui.sh`, then work three pages top to bottom:
 
 1. **Setup**: every red or amber check has a fix button, root-gated ones open a
-   pkexec prompt. Build the image, install the two udev rules, open the
+   pkexec prompt. Build the image, install the udev rules, open the
    firewall: mDNS for auto-discovery, the profile's moonlight port block for
    the stream itself. Everything after this runs without a password.
 2. **Sandboxes**: create a profile (name, resolution, port, backend), then

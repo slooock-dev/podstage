@@ -54,6 +54,7 @@ def test_root_steps_keep_shared_by_default(monkeypatch, tmp_path):
     steps = teardown.root_steps(arts)
     joined = " && ".join(steps)
     assert "rm -f" in steps[0] and "99.rules" in steps[0]
+    assert str(udev.MODULES_DEST) in steps[0]
     assert "udevadm control --reload" in steps
     assert udev.TRIGGER_STATIC in steps
     assert "--sysname-match=cuse" in udev.TRIGGER_STATIC

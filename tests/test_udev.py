@@ -40,17 +40,25 @@ def test_static_rule_pins_seat9_without_group():
 
 def test_install_shell_single_root_line():
     staged = {"static": udev.STATIC_SRC,
-              "owner": udev.STAGING_DIR / udev.OWNER_DEST.name}
+              "owner": udev.STAGING_DIR / udev.OWNER_DEST.name,
+              "modules": udev.STAGING_DIR / udev.MODULES_DEST.name}
     shell = udev.install_shell(staged)
     assert "sudo" not in shell  # pkexec runs the whole line as root already
     assert str(udev.STATIC_DEST) in shell
     assert str(udev.OWNER_DEST) in shell
     assert "udevadm control --reload" in shell
     assert "udevadm trigger --sysname-match=uinput" in shell
+    # cuse is rarely loaded: install persists and loads it, after the reload
+    # so the add event meets the rule, and never fails the chain over it.
+    assert str(udev.MODULES_DEST) in shell
+    assert shell.index("udevadm control --reload") < shell.index("modprobe cuse")
+    assert "modprobe cuse || true" in shell
+    assert udev.MODULES_TEXT.strip().splitlines()[-1] == "cuse"
 
 
 def test_install_commands_are_sudo_prefixed():
     staged = {"static": udev.STATIC_SRC,
-              "owner": udev.STAGING_DIR / udev.OWNER_DEST.name}
+              "owner": udev.STAGING_DIR / udev.OWNER_DEST.name,
+              "modules": udev.STAGING_DIR / udev.MODULES_DEST.name}
     for cmd in udev.install_commands(staged):
         assert cmd.startswith("sudo ")
