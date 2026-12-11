@@ -254,15 +254,69 @@ def test_no_ntsync_env_is_invented(monkeypatch):
 
 
 def test_only_moonshine_swaps_the_seccomp_profile(monkeypatch):
-    """moonshine panics on its first cached DMA-BUF import without kcmp(2), and
-    --no-health-check skips its own startup probe. CAP_SYS_PTRACE would unblock
-    the syscall too but lands in the ambient set, which bubblewrap refuses and
+    """moonshine validates its DMA-BUF import cache with kcmp(2) and only
+    falls back to inode numbers without it. CAP_SYS_PTRACE would unblock the
+    syscall too but lands in the ambient set, which bubblewrap refuses and
     every Steam start goes through bubblewrap."""
     monkeypatch.setattr(runtime, "gpu_vendor", lambda: "nvidia")
     ms = " ".join(runtime.podman_run_args(_ms(), library_paths=LIBS))
     assert f"--security-opt seccomp={runtime.SECCOMP_PROFILE}" in ms
     assert "--cap-add" not in ms
     assert "seccomp=" not in " ".join(runtime.podman_run_args(_opts(), library_paths=LIBS))
+
+
+def test_only_moonshine_unmasks_proc(monkeypatch):
+    """moonshine starts every application in a bwrap sandbox with its own PID
+    namespace and a fresh procfs. The kernel refuses that mount while podman's
+    masks cover parts of /proc, and moonshine then refuses to start at all.
+    The sunshine image never mounts a procfs, so it keeps the masks."""
+    monkeypatch.setattr(runtime, "gpu_vendor", lambda: "nvidia")
+    ms = " ".join(runtime.podman_run_args(_ms(), library_paths=LIBS))
+    assert "--security-opt unmask=/proc/*" in ms
+    assert "unmask=ALL" not in ms
+    assert "unmask=" not in " ".join(runtime.podman_run_args(_opts(), library_paths=LIBS))
+
+
+def test_moonshine_on_nvidia_uses_the_hook_free_cdi_spec(tmp_path, monkeypatch):
+    """NVIDIA's system spec mounts a file over /proc/driver/nvidia/params,
+    which blocks the fresh procfs of moonshine's sandbox even with every
+    podman mask lifted. The flag is global, so it must precede `run`."""
+    spec_dir = tmp_path / "cdi"
+    spec_dir.mkdir()
+    (spec_dir / runtime.CDI_SPEC_NAME).write_text("cdiVersion: 0.7.0\n")
+    monkeypatch.setattr(runtime, "CDI_SPEC_DIR", spec_dir)
+    monkeypatch.setattr(runtime, "gpu_vendor", lambda: "nvidia")
+    ms = runtime.podman_run_args(_ms(), library_paths=LIBS)
+    assert ms[:4] == ["--cdi-spec-dir", str(spec_dir), "run", "--rm"]
+    assert runtime.podman_run_args(_opts(), library_paths=LIBS)[0] == "run"
+    monkeypatch.setattr(runtime, "gpu_vendor", lambda: "amd")
+    assert runtime.podman_run_args(_ms(), library_paths=LIBS)[0] == "run"
+    # No generated spec: the system one, and moonshine's own check says why.
+    monkeypatch.setattr(runtime, "gpu_vendor", lambda: "nvidia")
+    (spec_dir / runtime.CDI_SPEC_NAME).unlink()
+    assert runtime.podman_run_args(_ms(), library_paths=LIBS)[0] == "run"
+
+
+def test_ensure_cdi_spec_drops_the_hook_and_never_keeps_a_stale_spec(tmp_path, monkeypatch):
+    """The spec names driver-versioned library paths, so a failed regeneration
+    must not leave the previous driver's spec in use."""
+    spec_dir = tmp_path / "cdi"
+    monkeypatch.setattr(runtime, "CDI_SPEC_DIR", spec_dir)
+    monkeypatch.setattr(runtime.shutil, "which", lambda name: "/usr/bin/" + name)
+    seen = []
+
+    def generate(cmd, timeout=15):
+        seen.append(cmd)
+        Path(cmd[cmd.index("--output") + 1]).write_text("spec")
+        return 0, ""
+
+    monkeypatch.setattr(runtime, "_run", generate)
+    assert runtime.ensure_cdi_spec() == spec_dir
+    assert ["--disable-hook", runtime.CDI_DROPPED_HOOK] == \
+        seen[0][seen[0].index("--disable-hook"):][:2]
+    monkeypatch.setattr(runtime, "_run", lambda cmd, timeout=15: (1, "boom"))
+    assert runtime.ensure_cdi_spec() is None
+    assert not (spec_dir / runtime.CDI_SPEC_NAME).exists()
 
 
 def test_allow_kcmp_ungates_exactly_one_syscall():
@@ -699,6 +753,9 @@ def test_start_skips_the_host_publisher_for_moonshine(tmp_path, monkeypatch):
         {"names": ["kcmp"], "action": "SCMP_ACT_ERRNO"}]}))
     monkeypatch.setattr(runtime, "podman_seccomp_default", lambda: default)
     monkeypatch.setattr(runtime, "SECCOMP_PROFILE", tmp_path / "data" / "seccomp-kcmp.json")
+    # On an NVIDIA host the start regenerates the hook-free CDI spec, and a
+    # failed run deletes the old one: keep both away from the real data dir.
+    monkeypatch.setattr(runtime, "CDI_SPEC_DIR", tmp_path / "data" / "cdi")
 
     runtime.start(_ms(home_dir=tmp_path / "home", provision=False))
     assert started == []

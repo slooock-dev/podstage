@@ -500,7 +500,13 @@ def podman_run_args(opts: RuntimeOptions, library_paths: list[Path] | None = Non
 
     vendor = gpu_vendor()
     env = container_env(opts, library_paths, vendor=vendor)
-    args = ["run", "--rm", "--name", CONTAINER_NAME]
+    args = []
+    if opts.spec.nested_procfs and vendor not in MESA_VENDORS \
+            and (CDI_SPEC_DIR / CDI_SPEC_NAME).is_file():
+        # Global flag, before the subcommand. Replaces podman's spec search
+        # path for this one container.
+        args += ["--cdi-spec-dir", str(CDI_SPEC_DIR)]
+    args += ["run", "--rm", "--name", CONTAINER_NAME]
     args += ["-it"] if opts.attach else ["-d"]
     # sunshine needs the whole host /dev for the PlayStation pads (kernel HID
     # through uhid: the ds5 switch or a profile pinning ds4/ds5) and moonshine
@@ -513,7 +519,8 @@ def podman_run_args(opts: RuntimeOptions, library_paths: list[Path] | None = Non
                             seccomp_profile=(SECCOMP_PROFILE if opts.spec.needs_kcmp
                                              else None),
                             library_rw=opts.library_rw,
-                            input_mirror=env.get("PS_GAMEPAD_RECONNECT") == "enabled")
+                            input_mirror=env.get("PS_GAMEPAD_RECONNECT") == "enabled",
+                            nested_procfs=opts.spec.nested_procfs)
     args += ["-v", f"{opts.home_dir}:/home/player"]
     for key, val in env.items():
         args += ["-e", f"{key}={val}"]
@@ -604,13 +611,51 @@ def ensure_seccomp_profile() -> Path | None:
     return SECCOMP_PROFILE
 
 
+# NVIDIA's CDI spec (nvidia-ctk >= 1.17) carries the
+# disable-device-node-modification hook, which mounts a file over
+# /proc/driver/nvidia/params. bwrap inherits that as a locked mount, and the
+# kernel refuses a fresh procfs while a locked mount covers part of /proc, so
+# moonshine refuses to start ("Can't mount proc on /proc"). Neither unmask nor
+# root inside the container removes it: the mount comes from the parent
+# namespace. Binding the existing /proc instead breaks the nested bwrap of
+# Steam's games. So backends with nested_procfs get a spec of their own,
+# generated without that hook. The hook only stops the driver's userspace
+# from creating /dev/nvidia* nodes, which a rootless container cannot do
+# anyway.
+CDI_SPEC_DIR = config.DATA_DIR / "runtime" / "cdi"
+CDI_SPEC_NAME = "nvidia.yaml"
+CDI_DROPPED_HOOK = "disable-device-node-modification"
+
+
+def ensure_cdi_spec() -> Path | None:
+    """Generate the hook-free NVIDIA spec into :data:`CDI_SPEC_DIR`.
+
+    Regenerated on every start: it takes a third of a second, and the spec
+    names driver-versioned library paths that a driver update removes. On
+    failure the old spec is deleted, so the args builder falls back to the
+    system spec and moonshine fails loudly at its sandbox check instead of
+    running against a stale driver.
+    """
+    spec = CDI_SPEC_DIR / CDI_SPEC_NAME
+    if shutil.which("nvidia-ctk"):
+        CDI_SPEC_DIR.mkdir(parents=True, exist_ok=True)
+        rc, _ = _run(["nvidia-ctk", "cdi", "generate",
+                      "--disable-hook", CDI_DROPPED_HOOK,
+                      "--output", str(spec)], timeout=60)
+        if rc == 0 and spec.is_file():
+            return CDI_SPEC_DIR
+    spec.unlink(missing_ok=True)
+    return None
+
+
 def container_flags(library_paths: list[Path], home_dir: Path,
                     vendor: str | None = None,
                     extra_mounts: list[str] | None = None,
                     full_dev: bool = False,
                     seccomp_profile: Path | None = None,
                     library_rw: bool = False,
-                    input_mirror: bool = False) -> list[str]:
+                    input_mirror: bool = False,
+                    nested_procfs: bool = False) -> list[str]:
     """Devices, isolation and mounts of the rootless runtime container.
     Excludes: container name/detach, the client HOME volume, env, image.
 
@@ -620,7 +665,8 @@ def container_flags(library_paths: list[Path], home_dir: Path,
     plain read/write, so sandbox-side game updates persist to the host.
     ``input_mirror`` (gamepad_reconnect) mounts the real /dev/input at
     /dev/input-real plus a tmpfs at /dev/input, which the entrypoint's mirror
-    daemon fills with symlinks."""
+    daemon fills with symlinks. ``nested_procfs`` lifts podman's /proc masks,
+    see ``backends.Backend.nested_procfs``."""
     vendor = vendor or gpu_vendor()
     if vendor in MESA_VENDORS:
         # AMD/Intel: plain DRI nodes; Mesa Vulkan (RADV/ANV) + VAAPI userspace
@@ -661,6 +707,13 @@ def container_flags(library_paths: list[Path], home_dir: Path,
         args += ["--device", str(NTSYNC_DEV)]
     if seccomp_profile is not None:
         args += ["--security-opt", f"seccomp={seccomp_profile}"]
+    if nested_procfs:
+        # Without it moonshine refuses to start ("bubblewrap cannot create a
+        # sandbox ... Can't mount proc on /proc"): the kernel mounts a new
+        # procfs in a child user namespace only when no part of the existing
+        # one is covered. /proc/* is the narrowest set that passes; /sys stays
+        # masked. NVIDIA additionally needs CDI_SPEC_DIR.
+        args += ["--security-opt", "unmask=/proc/*"]
     if full_dev:
         # A kernel HID device created via /dev/uhid brings a dynamically
         # appearing /dev/hidraw* node that Steam Input needs and that cannot
@@ -1147,12 +1200,18 @@ def start(opts: RuntimeOptions) -> RuntimeStatus:
               f"podstage runtime build --backend {spec.name}")
 
     # Written on the run path, the args builder only names it. Without it
-    # moonshine aborts on its first cached DMA-BUF import.
+    # moonshine's import cache falls back to comparing inodes.
     if spec.needs_kcmp and ensure_seccomp_profile() is None:
         raise RuntimeError(
             f"the {spec.label} backend needs a seccomp profile derived from "
             "podman's default, and that default could not be read (`podman "
             "info`, host.security.seccompProfilePath)")
+
+    if spec.nested_procfs and gpu_vendor() not in MESA_VENDORS \
+            and ensure_cdi_spec() is None:
+        print("[podstage] could not generate a CDI spec without the "
+              f"{CDI_DROPPED_HOOK} hook (nvidia-ctk); the {spec.label} "
+              "sandbox will not start on the system spec")
 
     # Provision here (the one place with the side effect), then hand the
     # discovered libraries to the pure args builder.

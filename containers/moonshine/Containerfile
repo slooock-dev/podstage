@@ -1,10 +1,11 @@
 # podstage moonshine backend: the alternative to labwc + gamescope + Sunshine.
 #
 # moonshine (https://github.com/hgaiser/moonshine) is a Rust GameStream server
-# that brings its own headless Wayland compositor (smithay) and encodes with
-# Vulkan Video instead of NVENC/VAAPI. It collapses compositor, capture and
-# streaming server into one process, so this image needs no labwc, no seatd,
-# no seat-shim and no keeper. See containers/moonshine/README.md.
+# that brings its own headless Wayland compositor (ferriscope, built on
+# smithay) and encodes with Vulkan Video instead of NVENC/VAAPI. It collapses
+# compositor, capture and streaming server into one process, so this image
+# needs no labwc, no seatd, no seat-shim and no keeper. See
+# containers/moonshine/README.md.
 #
 # Derived from the runtime image on purpose: same base, same glibc, same Mesa,
 # same CDI NVIDIA injection, same rootless `player` user, and Steam, gamescope
@@ -23,19 +24,22 @@ USER root
 # Build deps (moonshine README + what the crate graph actually needs):
 #   rust/clang/cmake/make/git     the workspace, aws-lc-rs, rusqlite(bundled),
 #                                   inputtino-sys drives cmake with "Unix Makefiles"
+#   jq                            dist/install-wsi.sh reads ferriscope's
+#                                   version from Cargo.lock
 #   libc++, libevdev              inputtino (C++, built by its build script)
 #   opus, libxkbcommon, wayland   opus-sys, smithay
 #   nasm, perl                    aws-lc-rs assembly paths
 # Runtime deps the base image does not already carry:
 #   xorg-xwayland                 moonshine's compositor spawns its own XWayland
-#   python-dbus, python-gobject   the systemd1 stub (see systemd1-stub.py)
+#   bubblewrap                    every application runs in a bwrap sandbox;
+#                                   already in the base, listed so a base
+#                                   change cannot drop it silently
 RUN pacman -Syu --noconfirm && \
     pacman -S --noconfirm --needed \
-        rust clang cmake make git pkgconf \
+        rust clang cmake make git jq pkgconf \
         libc++ libevdev opus libxkbcommon wayland \
         nasm perl \
-        xorg-xwayland \
-        python-dbus python-gobject && \
+        xorg-xwayland bubblewrap && \
     pacman -Scc --noconfirm
 
 # Build moonshine from source. The crate graph pulls three git dependencies
@@ -46,13 +50,20 @@ RUN pacman -Syu --noconfirm && \
 # artifacts are worth keeping.
 #
 # Pinned to the release tag (tools/bump_pins.py tracks the latest). Needs at
-# least v0.15.0 for the two CLI flags the entrypoint uses:
-# `--no-health-check` (the full check aborts on the missing logind) and the
-# `healthcheck` subcommand (PS_MODE=healthcheck, see the entrypoint).
-# Below 749a663a the Vulkan import cache trusts the raw fd number and
-# re-encodes stale frames; from there on it validates with kcmp(2), which the
-# session has to allow (core/backends.py, needs_kcmp).
-ARG MOONSHINE_VERSION=v0.16.1
+# least v0.20.0: from there moonshine starts applications in a bwrap sandbox
+# itself instead of as systemd transient units, which is what lets this image
+# run without a systemd1 stub. The sandbox needs nested user namespaces and a
+# fresh procfs, see Backend.nested_procfs in core/backends.py. The Vulkan
+# import cache validates with kcmp(2), which the session allows
+# (core/backends.py, needs_kcmp); without it moonshine compares inodes.
+#
+# The WSI layer belongs to ferriscope and is not on crates.io:
+# dist/install-wsi.sh clones ferriscope at the Cargo.lock version and installs
+# libferriscope_wsi.so plus its implicit-layer manifest under /usr. moonshine
+# enables it per application with ENABLE_FERRISCOPE_WSI=1. The two `test -f`
+# fail the build if the script ever installs elsewhere; without the layer,
+# Vulkan games fall back to presenting through Xwayland, silently.
+ARG MOONSHINE_VERSION=v0.22.0
 # CARGO_HOME stays inside the RUN rather than an ENV: an ENV would survive into
 # the final image, and there is no way to unset one afterwards (setting it
 # empty leaves an empty value behind, which is worse than not having it).
@@ -64,21 +75,18 @@ RUN git init /tmp/moonshine && \
     CARGO_HOME=/tmp/cargo cargo build --release --locked --workspace && \
     install -Dm755 target/release/moonshine /usr/local/bin/moonshine && \
     install -Dm755 target/release/moonshine-bench /usr/local/bin/moonshine-bench && \
-    install -Dm755 target/release/libmoonshine_wsi.so \
-        /usr/lib/moonshine/vulkan-layers/libmoonshine_wsi.so && \
-    install -Dm644 dist/VkLayer_moonshine_wsi.json \
-        /usr/share/vulkan/implicit_layer.d/VkLayer_moonshine_wsi.json && \
+    CARGO_HOME=/tmp/cargo dist/install-wsi.sh --prefix /usr && \
+    test -f /usr/lib/ferriscope/libferriscope_wsi.so && \
+    test -f /usr/share/vulkan/implicit_layer.d/VkLayer_FERRISCOPE_wsi.x86_64.json && \
     install -Dm644 dist/60-moonshine.rules /opt/moonshine/60-moonshine.rules && \
     printf '%s\n' "$MOONSHINE_VERSION" > /opt/moonshine/version && \
     cd / && rm -rf /tmp/moonshine /tmp/cargo
 
-# The stub systemd1 service, plus the entrypoint that replaces the runtime
-# image's one (no labwc, no seatd, no Sunshine: moonshine is all of them).
-COPY systemd1-stub.py /usr/local/bin/podstage-systemd1-stub
+# The entrypoint that replaces the runtime image's one (no labwc, no seatd,
+# no Sunshine: moonshine is all of them).
 COPY entrypoint.sh /usr/local/bin/podstage-moonshine-entrypoint
 COPY app.sh /usr/local/bin/podstage-moonshine-app
-RUN chmod 755 /usr/local/bin/podstage-systemd1-stub \
-        /usr/local/bin/podstage-moonshine-entrypoint \
+RUN chmod 755 /usr/local/bin/podstage-moonshine-entrypoint \
         /usr/local/bin/podstage-moonshine-app
 
 USER player

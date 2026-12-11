@@ -29,6 +29,11 @@ STAGING_DIR = config.DATA_DIR / "setup"
 STATIC_SRC = REPO_ROOT / "host/99-podstage-virtual-inputs.rules"
 STATIC_DEST = Path("/etc/udev/rules.d/99-podstage-virtual-inputs.rules")
 OWNER_DEST = Path("/etc/udev/rules.d/71-podstage-input-owner.rules")
+# Re-applies the rules to the static nodes the owner rule covers. Install and
+# teardown both need it: the nodes exist before any rule change and udev only
+# re-evaluates them on a trigger.
+TRIGGER_STATIC = ("udevadm trigger --sysname-match=uinput"
+                  " --sysname-match=uhid --sysname-match=cuse")
 
 
 def owner_rule_text(user: str | None = None) -> str:
@@ -52,6 +57,11 @@ KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", OWNER="{user
 # device through /dev/uhid; some distros (Bazzite) already grant the seated
 # user via ACL, this covers the rest.
 KERNEL=="uhid", SUBSYSTEM=="misc", OPTIONS+="static_node=uhid", OWNER="{user}"
+# moonshine hides /dev/uinput from its app sandbox and binds a per-session
+# CUSE proxy there instead. Without /dev/cuse the proxy fails, and Steam Input
+# in the stream cannot create its virtual controllers (moonshine only warns).
+KERNEL=="cuse", SUBSYSTEM=="misc", OPTIONS+="static_node=cuse", OWNER="{user}"
+SUBSYSTEM=="cuse", KERNEL=="moonshine-uinput-*", OWNER="{user}"
 """
 
 
@@ -70,9 +80,9 @@ def _install_steps(staged: dict[str, Path]) -> list[str]:
         f"install -m 644 {static} {shlex.quote(str(STATIC_DEST))}",
         f"install -m 644 {owner} {shlex.quote(str(OWNER_DEST))}",
         "udevadm control --reload",
-        # Re-apply OWNER to the already-existing /dev/uinput node right away;
-        # the streaming devices are created fresh per stream and need no trigger.
-        "udevadm trigger --sysname-match=uinput",
+        # The streaming devices are created fresh per stream and need no
+        # trigger.
+        TRIGGER_STATIC,
     ]
 
 

@@ -76,6 +76,12 @@ class Backend:
     vulkan_video  requires a Vulkan video-encode queue on the GPU
     needs_kcmp    moonshine imports frames via kcmp; see SECCOMP_PROFILE in
                   core/runtime.py
+    nested_procfs runs a bwrap sandbox that mounts a fresh procfs in a nested
+                  user namespace. The kernel refuses that while any mount
+                  covers part of /proc, so the container gets
+                  ``unmask=/proc/*`` and, on NVIDIA, a CDI spec without the
+                  hook that mounts over /proc/driver/nvidia/params (see
+                  CDI_SPEC_DIR in core/runtime.py)
     """
 
     name: str
@@ -92,6 +98,7 @@ class Backend:
     full_dev: bool
     vulkan_video: bool
     needs_kcmp: bool
+    nested_procfs: bool
 
     def web_port(self, base: int) -> int | None:
         return None if self.web_port_off is None else base + self.web_port_off
@@ -123,6 +130,7 @@ SUNSHINE = Backend(
     full_dev=False,          # /dev/uinput + /dev/input suffice
     vulkan_video=False,
     needs_kcmp=False,
+    nested_procfs=False,     # labwc + sunshine mount no procfs of their own
 )
 
 MOONSHINE = Backend(
@@ -142,6 +150,7 @@ MOONSHINE = Backend(
     full_dev=True,           # inputtino: /dev/uhid + the hidraw node
     vulkan_video=True,
     needs_kcmp=True,         # kcmp(2) for the DMA-BUF import cache
+    nested_procfs=True,      # moonshine's app sandbox: bwrap --unshare-pid --proc
 )
 
 BACKENDS: dict[str, Backend] = {b.name: b for b in (SUNSHINE, MOONSHINE)}

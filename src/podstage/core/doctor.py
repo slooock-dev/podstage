@@ -247,9 +247,9 @@ def parse_video_encode(out: str) -> tuple[bool, list[str]]:
 
 
 # moonshine validates every cached Vulkan DMA-BUF import with kcmp(2), which
-# a session gets through runtime.ensure_seccomp_profile. podstage starts it
-# with --no-health-check, so moonshine's own probe never runs and a missing
-# syscall surfaces as a panic mid-session.
+# a session gets through runtime.ensure_seccomp_profile. Without it moonshine
+# falls back to comparing inode numbers, so a blocked syscall is a warning,
+# not a broken session.
 #
 # x86_64 syscall number. Another architecture needs its own, so the probe
 # reports "not checked" instead of calling something else by that number.
@@ -295,10 +295,88 @@ def check_moonshine_kcmp() -> CheckResult:
         return CheckResult("moonshine kcmp", Status.WARN,
                            f"probe could not be run (exit {rc})")
     return CheckResult(
-        "moonshine kcmp", _severity(name, Status.FAIL),
+        "moonshine kcmp", _severity(name, Status.WARN),
         f"kcmp(2) stays blocked under the generated profile ({out.strip()}), "
-        "so moonshine aborts on its first cached DMA-BUF import. A kernel "
-        "without CONFIG_CHECKPOINT_RESTORE causes this")
+        "so moonshine's DMA-BUF import cache compares inode numbers instead. "
+        "A kernel without CONFIG_CHECKPOINT_RESTORE causes this")
+
+
+# moonshine (v0.20+) starts every application in a bwrap sandbox and refuses
+# to start at all unless bwrap can nest a second sandbox inside it, which
+# Steam's games need. Same probe moonshine runs (sandbox::check), under the
+# flags a session gets: keep-id, the generated seccomp profile,
+# unmask=/proc/* and the GPU wiring. The GPU is not optional here: NVIDIA's
+# system CDI spec alone makes the probe fail (runtime.CDI_SPEC_DIR).
+_BWRAP_PROBE = ("bwrap --unshare-user --unshare-pid --bind / / --dev /dev"
+                " --proc /proc bwrap --unshare-user --dev-bind / / true"
+                " && echo nested-ok")
+
+
+def check_moonshine_sandbox() -> CheckResult:
+    """Can moonshine's app sandbox run inside the session container?"""
+    name = backends.MOONSHINE.name
+    if _run(["podman", "image", "exists", runtime.DEFAULT_IMAGE])[0] != 0:
+        return CheckResult("moonshine sandbox", Status.OK,
+                           "not checked yet, needs the runtime image")
+    argv = ["podman"]
+    nvidia = runtime.gpu_vendor() not in runtime.MESA_VENDORS
+    if nvidia:
+        spec_dir = runtime.ensure_cdi_spec()
+        if spec_dir is None:
+            return CheckResult(
+                "moonshine sandbox", _severity(name, Status.FAIL),
+                "nvidia-ctk could not generate a CDI spec without the "
+                f"{runtime.CDI_DROPPED_HOOK} hook, and with it moonshine's "
+                "sandbox cannot mount /proc (moonshine refuses to start)")
+        argv += ["--cdi-spec-dir", str(spec_dir)]
+    argv += ["run", "--rm", "--name", "podstage-bwrap-doctor",
+             "--userns=keep-id", "--security-opt", "label=disable"]
+    argv += (["--device", "nvidia.com/gpu=all"] if nvidia
+             else ["--device", "/dev/dri"])
+    profile = runtime.ensure_seccomp_profile()
+    if profile is not None:
+        argv += ["--security-opt", f"seccomp={profile}"]
+    if backends.MOONSHINE.nested_procfs:
+        argv += ["--security-opt", "unmask=/proc/*"]
+    argv += ["--entrypoint", "/bin/sh", runtime.DEFAULT_IMAGE, "-c", _BWRAP_PROBE]
+    rc, out = _run(argv, timeout=120)
+    if "nested-ok" in out:
+        return CheckResult("moonshine sandbox", Status.OK,
+                           "bwrap nests inside the session container")
+    if rc != 0 and "bwrap" not in out:
+        return CheckResult("moonshine sandbox", Status.WARN,
+                           f"probe could not be run (exit {rc})")
+    return CheckResult(
+        "moonshine sandbox", _severity(name, Status.FAIL),
+        f"bwrap cannot nest in the container ({out.strip()[:160]}), so "
+        "moonshine refuses to start. Unprivileged user namespaces must be "
+        "allowed (sysctl user.max_user_namespaces, AppArmor on Ubuntu)")
+
+
+CUSE_DEV = Path("/dev/cuse")
+
+
+def check_moonshine_cuse() -> CheckResult:
+    """moonshine binds a per-session CUSE proxy at /dev/uinput in its app
+    sandbox. Without /dev/cuse access moonshine only logs a warning and the
+    stream still starts, but Steam Input cannot create its virtual controllers,
+    a silent loss nobody traces back to a device node."""
+    name = backends.MOONSHINE.name
+    dev = CUSE_DEV
+    if not dev.exists():
+        return CheckResult(
+            "moonshine cuse", _severity(name, Status.WARN),
+            "/dev/cuse missing (cuse kernel module), Steam Input in the "
+            "stream cannot create virtual controllers",
+            fix="sudo modprobe cuse")
+    if os.access(dev, os.R_OK | os.W_OK):
+        return CheckResult("moonshine cuse", Status.OK, "/dev/cuse accessible")
+    return CheckResult(
+        "moonshine cuse", _severity(name, Status.WARN),
+        "/dev/cuse not accessible, Steam Input in the stream cannot create "
+        "virtual controllers. The generated owner rule grants it (reinstall "
+        "the udev rules)",
+        fix=UDEV_FIX)
 
 
 def check_moonshine_gpu() -> CheckResult:
@@ -922,6 +1000,8 @@ ALL_CHECKS: list[tuple[Callable[[], CheckResult], str]] = [
     (check_image, backends.SUNSHINE.name),
     (check_moonshine_gpu, backends.MOONSHINE.name),
     (check_moonshine_kcmp, backends.MOONSHINE.name),
+    (check_moonshine_sandbox, backends.MOONSHINE.name),
+    (check_moonshine_cuse, backends.MOONSHINE.name),
     (check_moonshine_image, backends.MOONSHINE.name),
 ]
 

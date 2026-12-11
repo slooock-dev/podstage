@@ -159,8 +159,8 @@ def root_steps(arts: list[Artifact], include_shared: bool = False) -> list[str]:
     if a["udev"].present:
         steps += [f"rm -f {udev.STATIC_DEST} {udev.OWNER_DEST}",
                   "udevadm control --reload",
-                  # restore the distro-default /dev/uinput ownership
-                  "udevadm trigger --sysname-match=uinput"]
+                  # restore the distro-default ownership of the static nodes
+                  udev.TRIGGER_STATIC]
     if a["ports"].present:
         if kind == "ufw":
             steps.append(" && ".join(f"ufw delete allow {p}"

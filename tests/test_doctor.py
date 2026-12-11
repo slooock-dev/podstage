@@ -714,3 +714,61 @@ def test_ufw_closed_ports_say_which_firewall(monkeypatch, tmp_path):
     res = doctor.check_stream_firewall()
 
     assert res.detail.startswith("closed in ufw: ")
+
+
+def test_moonshine_sandbox_probe_runs_with_the_session_flags(tmp_path, monkeypatch):
+    """moonshine refuses to start unless bwrap nests in the container, so the
+    probe is only worth something under the flags a session gets."""
+    monkeypatch.setattr(doctor, "configured_backends", lambda: {"moonshine"})
+    monkeypatch.setattr(runtime, "gpu_vendor", lambda: "nvidia")
+    profile = tmp_path / "seccomp.json"
+    monkeypatch.setattr(runtime, "ensure_seccomp_profile", lambda: profile)
+    spec_dir = tmp_path / "cdi"
+    monkeypatch.setattr(runtime, "ensure_cdi_spec", lambda: spec_dir)
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, timeout=10):
+        seen.append(cmd)
+        if cmd[:3] == ["podman", "image", "exists"]:
+            return 0, ""
+        return 0, "nested-ok\n"
+
+    monkeypatch.setattr(doctor, "_run", fake_run)
+    assert doctor.check_moonshine_sandbox().status is doctor.Status.OK
+    probe = " ".join(seen[-1])
+    assert "--security-opt unmask=/proc/*" in probe
+    assert f"--security-opt seccomp={profile}" in probe
+    assert "--userns=keep-id" in probe
+    # NVIDIA's system spec mounts over /proc and alone fails the probe.
+    assert probe.startswith(f"podman --cdi-spec-dir {spec_dir} run ")
+    assert "--device nvidia.com/gpu=all" in probe
+
+    monkeypatch.setattr(runtime, "ensure_cdi_spec", lambda: None)
+    res = doctor.check_moonshine_sandbox()
+    assert res.status is doctor.Status.FAIL
+    assert runtime.CDI_DROPPED_HOOK in res.detail
+    monkeypatch.setattr(runtime, "ensure_cdi_spec", lambda: spec_dir)
+
+    monkeypatch.setattr(doctor, "_run", lambda cmd, timeout=10: (
+        (0, "") if cmd[:3] == ["podman", "image", "exists"]
+        else (1, "bwrap: Can't mount proc on /proc: Operation not permitted")))
+    res = doctor.check_moonshine_sandbox()
+    assert res.status is doctor.Status.FAIL
+    assert "proc" in res.detail
+
+
+def test_moonshine_cuse_check(tmp_path, monkeypatch):
+    """Without /dev/cuse the stream still starts, only Steam Input loses its
+    virtual controllers, so a gap is a warning and only for moonshine users."""
+    node = tmp_path / "cuse"
+    monkeypatch.setattr(doctor, "CUSE_DEV", node)
+    monkeypatch.setattr(doctor, "configured_backends", lambda: {"moonshine"})
+    assert "modprobe cuse" in doctor.check_moonshine_cuse().fix
+    node.write_text("")
+    monkeypatch.setattr(doctor.os, "access", lambda p, m: False)
+    res = doctor.check_moonshine_cuse()
+    assert res.status is doctor.Status.WARN and res.fix == doctor.UDEV_FIX
+    monkeypatch.setattr(doctor, "configured_backends", lambda: {"sunshine"})
+    assert doctor.check_moonshine_cuse().status is doctor.Status.INFO
+    monkeypatch.setattr(doctor.os, "access", lambda p, m: True)
+    assert doctor.check_moonshine_cuse().status is doctor.Status.OK

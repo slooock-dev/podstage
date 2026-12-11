@@ -13,7 +13,7 @@ profile dialog). The sunshine backend stays the default.
 
 | | sunshine backend | moonshine backend |
 |---|---|---|
-| compositor | labwc (headless) + seatd + seat-shim + keeper | moonshine's own (smithay) |
+| compositor | labwc (headless) + seatd + seat-shim + keeper | moonshine's own (ferriscope, built on smithay) |
 | capture / encode | wlr-screencopy + NVENC/VAAPI | internal + Vulkan Video |
 | GPU requirement | every GPU podstage supports | Vulkan video-encode queue: NVIDIA RTX, AMD RDNA2+, Intel Arc |
 | input | sunshine virtual evdev → udev OWNER rule → seat-shim fake hotplug | client input straight into moonshine's Wayland seat; inputtino creates the gamepads |
@@ -65,11 +65,11 @@ obvious guess: `stream.control.encrypt` (the control stream config only holds
 raw fd number and validates a hit with `kcmp(2)`: fd numbers are recycled and
 two images of one swapchain match in size, format, stride and modifier.
 Without that check the encoder re-encodes a stale frame from a dead buffer,
-fixed upstream in `749a663a`, which is why the pin is v0.15.0.
+fixed upstream in `749a663a`, which is why the pin is at least v0.15.0.
 
-podman's default profile blocks the syscall, and `--no-health-check` skips
-moonshine's own startup probe, so the gap surfaces as a panic on the first
-cache hit. `CAP_SYS_PTRACE` would unblock it but lands in the ambient set for a
+podman's default profile blocks the syscall. moonshine then falls back to
+comparing inode numbers, which holds for DMA-BUFs but is the less exact check
+upstream keeps as a fallback only. `CAP_SYS_PTRACE` would unblock it but lands in the ambient set for a
 non-root user, and bubblewrap refuses to run with unexpected capabilities:
 every Steam and Proton start dies with "Steam now requires user namespaces to
 be enabled". So `core/runtime.py` writes podman's default back out with that
@@ -77,14 +77,19 @@ one syscall ungated (`ensure_seccomp_profile`) and the container keeps an empty
 capability set. `core/backends.py` carries the flag (`needs_kcmp`), `podstage
 doctor` probes the syscall under the generated profile.
 
-**`systemd1-stub.py`.** moonshine's `Application::spawn` calls
-`StartTransientUnit` on the session bus with no fork/exec fallback, so without
-a systemd user manager the compositor comes up and the session dies a second
-later. The stub claims `org.freedesktop.systemd1`, answers the four Manager
-calls moonshine makes and runs the unit as a plain child process. No cgroups,
-no unit dependencies, no restart policy. Running a real `systemd --user` in the
-sandbox (cgroup delegation, logind, PID 1 semantics) was rejected. The clean
-fix is upstream: a fork/exec fallback in `start_transient_service`.
+**`unmask=/proc/*` for moonshine's app sandbox.** From v0.20 moonshine starts
+every application in a bubblewrap sandbox of its own (own PID namespace, own
+`/dev` with only the session's pads, tmpfs `/run`), and checks at startup that
+bwrap can nest a second one, which Steam's games need. That needs a fresh
+procfs in a nested user namespace, and the kernel refuses it while any part of
+the container's `/proc` is masked, so moonshine refuses to start. `/proc/*` is
+the narrowest unmask that passes; rootless with keep-id it exposes nothing the
+host user cannot read on the host. `core/backends.py` carries it
+(`nested_procfs`). With no systemd user manager in the container (no delegated
+cgroup), the sandbox shares `/tmp` and `XDG_RUNTIME_DIR` with the container,
+which is what the gamescope helpers in `entrypoint.sh` rely on to find the
+nested gamescope's sockets. The control panel (`[ui]`) is off: `config.toml` is
+regenerated on every start, so its edits would be lost silently.
 
 **`LIBDECOR_PLUGIN_DIR` in `app.sh`.** moonshine implements no
 `zxdg_decoration_manager_v1` while gamescope is linked against libdecor, so
@@ -116,7 +121,7 @@ session.
 |---|---|
 | `pipeline` | run the moonshine server (**default**) |
 | `healthcheck` | `moonshine healthcheck`: render node, EGL, Vulkan codecs, DMA-BUF, XWayland, uinput, uhid. A manual diagnostic; `podstage doctor` uses vulkaninfo against the runtime image instead |
-| `shell` | drop into bash with the buses and the systemd1 stub already up |
+| `shell` | drop into bash with the buses already up |
 
 `desktop`, `steam` and `probe` are sunshine-only and exit with an error here.
 
@@ -134,9 +139,14 @@ Big Picture, controller input, and Big Picture fullscreen without a titlebar.
 Encode throughput at 1080p is around 1.1-1.4 ms per frame (H.264/HEVC/AV1 on an
 RTX 4080 SUPER), a whole frame budget below 60 Hz.
 
-Not yet confirmed on real hardware: the `LIBDECOR_PLUGIN_DIR` fix for the stuck
-resize cursor (confirmed in-container only), and image quality under a real
-client.
+On v0.22.0, verified in the container with `moonshine-bench`: the app sandbox
+starts under the session flags on NVIDIA, Steam renders at 60 fps through the
+nested gamescope, and the preview, perf probe and client-mode file still work
+from outside the sandbox.
+
+Not yet confirmed on real hardware: the v0.22.0 sandbox with a real client
+(pads, Steam Input through the CUSE proxy), the `LIBDECOR_PLUGIN_DIR` fix for
+the stuck resize cursor (confirmed in-container only), and image quality.
 
 ## Known limits
 

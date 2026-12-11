@@ -5,7 +5,8 @@ from podstage.core import udev
 
 def test_owner_rule_grants_exactly_the_user():
     text = udev.owner_rule_text(user="alice")
-    assert text.count('OWNER="alice"') == 5  # input x3 + uinput + uhid
+    # input x3 + uinput + uhid + cuse + moonshine's per-session cuse proxy
+    assert text.count('OWNER="alice"') == 7
     # DAC is purely owner-based — groups don't map through the rootless userns.
     assert "GROUP" not in text
 
@@ -16,6 +17,10 @@ def test_owner_rule_covers_streaming_devices_and_uinput():
                   'ATTRS{name}=="*passthrough*"', 'ATTRS{id/vendor}=="28de"'):
         assert match in text
     assert 'KERNEL=="uinput"' in text
+    # moonshine binds a CUSE proxy at /dev/uinput in its app sandbox; without
+    # /dev/cuse Steam Input there creates no virtual controllers.
+    assert 'KERNEL=="cuse"' in text
+    assert 'KERNEL=="moonshine-uinput-*"' in text
     # The bundled sunshine names all its devices "Sunshine …" / "… passthrough"
     # — the old Wolf* match was a leftover and is gone.
     assert "Wolf" not in text

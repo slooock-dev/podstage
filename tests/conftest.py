@@ -3,7 +3,7 @@
 import pytest
 
 from podstage import config
-from podstage.core import desktop, doctor
+from podstage.core import desktop, doctor, runtime
 
 
 @pytest.fixture(autouse=True)
@@ -29,3 +29,16 @@ def _tmp_web_credentials(tmp_path, monkeypatch):
     # Same for what podstage recorded as its own ufw fixes: a developer host
     # that ran the fix must not change what the checks report.
     monkeypatch.setattr(doctor, "UFW_FIX_STATE", tmp_path / "ufw-fix.json")
+
+
+@pytest.fixture(autouse=True)
+def _tmp_cdi_spec(tmp_path, monkeypatch):
+    """The moonshine start and the doctor sandbox probe regenerate a CDI spec
+    with the host's nvidia-ctk, and a failed run deletes the previous one.
+    Neither the tool nor the user's data dir is part of a test; a test that
+    needs a generated spec stubs ``_run`` and ``shutil.which`` itself."""
+    monkeypatch.setattr(runtime, "CDI_SPEC_DIR", tmp_path / "cdi")
+    real_which = runtime.shutil.which
+    monkeypatch.setattr(runtime.shutil, "which",
+                        lambda name, *a, **kw: None if name == "nvidia-ctk"
+                        else real_which(name, *a, **kw))
