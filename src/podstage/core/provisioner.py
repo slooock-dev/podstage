@@ -81,11 +81,65 @@ def _compat_tool_apps(steam_root: Path | None = None) -> list[InstalledApp]:
     return tools
 
 
+# Steam AppState bits. FullyInstalled means the app is on disk; the update bits
+# mean a download is in flight or waiting to resume.
+_STATE_FULLY_INSTALLED = 4
+_STATE_UPDATE_PENDING = 2 | 256 | 512 | 1024  # Required|Running|Paused|Started
+
+
 def _buildid(manifest: Path) -> int:
     try:
         return int(_manifest_value(manifest, "buildid") or 0)
     except (OSError, ValueError):
         return 0
+
+
+def _state_flags(manifest: Path) -> int:
+    try:
+        return int(_manifest_value(manifest, "StateFlags") or 0)
+    except (OSError, ValueError):
+        return 0
+
+
+_DEPOT_RE = re.compile(r'"(\d+)"\s*\{[^{}]*?"manifest"\s*"(\d+)"')
+
+
+def _installed_depots(manifest: Path) -> dict[str, str]:
+    """depot id -> manifest gid from a manifest's ``InstalledDepots`` block."""
+    try:
+        text = manifest.read_text(errors="replace")
+    except OSError:
+        return {}
+    start = text.find('"InstalledDepots"')
+    if start < 0:
+        return {}
+    open_at = text.find("{", start)
+    depth, i = 0, open_at
+    while i < len(text):
+        depth += {"{": 1, "}": -1}.get(text[i], 0)
+        if depth == 0:
+            break
+        i += 1
+    return dict(_DEPOT_RE.findall(text[open_at + 1:i]))
+
+
+def _host_has_newer_depots(host: Path, sandbox: Path) -> bool:
+    """Same buildid, different depot manifests, and the host is the current side.
+
+    A depot from another app (``depotfromapp``, e.g. Ubisoft Connect) updates
+    without the game's buildid moving, so the buildid comparison never refreshes
+    the sandbox copy. Depot gids carry no order: the sandbox's own pending-update
+    flag is the verdict that it is behind, a fully installed host the evidence
+    that its manifest matches the files. Without this the sandbox downloads what
+    the host already has, after every update of such a depot.
+    """
+    if _buildid(host) != _buildid(sandbox):
+        return False
+    if _state_flags(host) != _STATE_FULLY_INSTALLED:
+        return False
+    if not _state_flags(sandbox) & _STATE_UPDATE_PENDING:
+        return False
+    return _installed_depots(host) != _installed_depots(sandbox)
 
 
 def _purge_stale_upper(app: InstalledApp, stream_home: Path) -> bool:
@@ -129,7 +183,8 @@ def _share_into(app: InstalledApp, target_steamapps: Path,
     purged = False
     if not dst.exists():
         shutil.copy2(app.manifest, dst)
-    elif _buildid(app.manifest) > _buildid(dst):
+    elif (_buildid(app.manifest) > _buildid(dst)
+          or _host_has_newer_depots(app.manifest, dst)):
         # Host overtook the sandbox — its overlay upper is stale now.
         purged = _purge_stale_upper(app, stream_home)
         shutil.copy2(app.manifest, dst)
@@ -139,12 +194,6 @@ def _share_into(app: InstalledApp, target_steamapps: Path,
 def stream_steamapps(stream_home: Path) -> Path:
     """The streaming instance's default library folder (its own steamapps)."""
     return stream_home / ".local/share/Steam/steamapps"
-
-
-# Steam AppState bits. FullyInstalled means the app is on disk; the update bits
-# mean a download is in flight or waiting to resume.
-_STATE_FULLY_INSTALLED = 4
-_STATE_UPDATE_PENDING = 2 | 256 | 512 | 1024  # Required|Running|Paused|Started
 
 
 def _download_is_live(target_steamapps: Path, app_id: str) -> bool:
@@ -164,6 +213,45 @@ def _download_is_live(target_steamapps: Path, app_id: str) -> bool:
     if flags & _STATE_UPDATE_PENDING:
         return True
     return not flags & _STATE_FULLY_INSTALLED
+
+
+def retract_uninstalled(stream_home: Path,
+                        steam_root: Path | None = None) -> list[str]:
+    """Remove shared apps the host no longer has from the sandbox.
+
+    Sharing only ever adds: a game uninstalled on the host keeps its copied
+    manifest and a symlink into the host library, so the sandbox Steam counts
+    it as installed with missing files and downloads it again, through the
+    library mount into the host library. Only symlinked entries are touched;
+    Steam installs into real directories, so apps the sandbox installed itself
+    stay. ``compatdata`` (saves) stays. Only safe while no container runs
+    (callers provision before ``podman run``). Returns the install dirs removed.
+    """
+    target = stream_steamapps(stream_home)
+    on_host = {a.app_id for a in installed_apps(steam_root)}
+    on_host |= {a.app_id for a in _compat_tool_apps(steam_root)}
+    retracted: list[str] = []
+    for manifest in sorted(target.glob("appmanifest_*.acf")):
+        try:
+            app_id = int(manifest.stem.split("_")[1])
+        except (IndexError, ValueError):
+            continue
+        installdir = _manifest_value(manifest, "installdir")
+        if app_id in on_host or not installdir:
+            continue
+        link = target / "common" / installdir
+        if not link.is_symlink():
+            continue
+        dest = Path(os.readlink(link))
+        if dest.is_absolute():
+            # <library>/steamapps/common/<installdir>: drop the app's overlay
+            # upper too, or the sandbox's writes outlive the game.
+            upper, _ = config.overlay_dirs(stream_home, dest.parent.parent)
+            shutil.rmtree(upper / "common" / installdir, ignore_errors=True)
+        link.unlink()
+        manifest.unlink()
+        retracted.append(installdir)
+    return retracted
 
 
 def purge_orphan_downloads(stream_home: Path) -> int:
@@ -496,6 +584,9 @@ class ProvisionAllResult:
     dropped_compat_tools: list[str] = field(default_factory=list)
     # Entries where the streamed session's choice beat the host's.
     kept_compat_mappings: int = 0
+    # Shared apps the host uninstalled, removed so the sandbox does not
+    # download them again.
+    retracted: list[str] = field(default_factory=list)
 
 
 def ensure_all(stream_home: Path, steam_root: Path | None = None,
@@ -525,6 +616,8 @@ def ensure_all(stream_home: Path, steam_root: Path | None = None,
     tools = _compat_tool_apps(steam_root)
     for tool in tools:
         purged += _share_into(tool, target, stream_home)
+    # Before the orphan sweep: a retracted app's staging has no manifest left.
+    retracted = retract_uninstalled(stream_home, steam_root)
     orphans = purge_orphan_downloads(stream_home)
     custom = share_custom_compat_tools(stream_home, steam_root)
     # Order matters: the mappings are filtered against the symlinks above.
@@ -534,4 +627,5 @@ def ensure_all(stream_home: Path, steam_root: Path | None = None,
                               stale_uppers_purged=purged,
                               orphan_downloads_purged=orphans,
                               dropped_compat_tools=mirror.dropped,
-                              kept_compat_mappings=mirror.kept_from_session)
+                              kept_compat_mappings=mirror.kept_from_session,
+                              retracted=retracted)

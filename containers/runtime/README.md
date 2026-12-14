@@ -113,8 +113,10 @@ The container is rootless (`--userns=keep-id`): no sudo, no extra capabilities.
   under `~/.local/share/podstage/overlays/` (`:ro` broke pending updates
   with "Disk write failure", rw let the sandbox write into host game files).
   Uppers persist across streams, are purged per app once the host overtakes
-  it, and are deleted with the sandbox. Prefixes, saves and shader caches
-  still live in the sandbox HOME.
+  it (higher buildid, or newer depots while the sandbox has an update
+  pending), and are deleted with the sandbox. A game uninstalled on the host
+  is removed from the sandbox at the next start, its prefix kept. Prefixes,
+  saves and shader caches still live in the sandbox HOME.
 
 ## Status
 

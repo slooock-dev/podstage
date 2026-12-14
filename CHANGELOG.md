@@ -4,6 +4,20 @@ All notable changes to podstage are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Games uninstalled on the host leave the sandbox.** Sharing only ever
+  added, so the sandbox kept their manifests and downloaded them again into
+  the host library; provisioning now removes shared entries the host no
+  longer has, keeping the prefix and saves.
+- **Depot updates the host already has are not downloaded again.** A depot
+  from another app (Ubisoft Connect) updates without the game's buildid
+  moving, so the sandbox kept the old depot manifest; when the sandbox has
+  that update pending and the host is fully installed, the host manifest is
+  copied in.
+
 ## [0.6.0] - 2026-12-11
 
 Rebuild both images (`podstage runtime build`, then `podstage runtime build

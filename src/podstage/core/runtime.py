@@ -360,6 +360,9 @@ def shared_library_paths(home_dir: Path, provision: bool = True,
                    "staging dir(s) purged"
                    if res.orphan_downloads_purged else "")
             )
+            if res.retracted:
+                print("[podstage] removed from the sandbox, uninstalled on the "
+                      "host: " + ", ".join(res.retracted))
             if res.dropped_compat_tools:
                 # Silence here would look like a game behaving oddly.
                 print("[podstage] host compat mappings skipped, not installed: "

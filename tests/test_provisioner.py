@@ -2,7 +2,14 @@ from pathlib import Path
 
 import pytest
 
+from podstage import config
 from podstage.core import provisioner
+
+
+@pytest.fixture(autouse=True)
+def _tmp_overlay_root(tmp_path, monkeypatch):
+    """Upper purges resolve against DATA_DIR; keep them off the real one."""
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
 
 
 def _make_manifest(steamapps: Path, app_id: int, installdir: str, name: str,
@@ -400,3 +407,130 @@ def test_ensure_all_reports_purged_orphan_downloads(main_steam: Path, tmp_path: 
     res = provisioner.ensure_all(stream_home, steam_root=main_steam)
 
     assert res.orphan_downloads_purged == 1
+
+
+def _bootstrapped(main_steam: Path, tmp_path: Path) -> tuple[Path, Path]:
+    stream_home = tmp_path / "home"
+    target = provisioner.stream_steamapps(stream_home)
+    target.mkdir(parents=True)
+    provisioner.ensure_all(stream_home, steam_root=main_steam)
+    return stream_home, target
+
+
+def _uninstall_on_host(main_steam: Path, app_id: int, installdir: str,
+                       leftover: bool = False) -> None:
+    steamapps = main_steam / "steamapps"
+    (steamapps / f"appmanifest_{app_id}.acf").unlink()
+    common = steamapps / "common" / installdir
+    for f in common.iterdir():
+        f.unlink()
+    if not leftover:
+        common.rmdir()
+
+
+@pytest.mark.parametrize("leftover", [False, True])
+def test_ensure_all_retracts_games_the_host_uninstalled(main_steam: Path,
+                                                        tmp_path: Path,
+                                                        leftover: bool):
+    """A shared game the host no longer has keeps its copied manifest in the
+    sandbox, so the sandbox Steam re-downloads it into the host library. Host
+    Steam may leave the empty install dir behind, which does not count."""
+    stream_home, target = _bootstrapped(main_steam, tmp_path)
+    (target / "compatdata" / "1623730" / "pfx").mkdir(parents=True)
+    staging = _staging(target, 1623730)
+
+    _uninstall_on_host(main_steam, 1623730, "Palworld", leftover=leftover)
+    res = provisioner.ensure_all(stream_home, steam_root=main_steam)
+
+    assert not (target / "appmanifest_1623730.acf").exists()
+    assert not (target / "common" / "Palworld").is_symlink()
+    assert not staging.exists()
+    assert (target / "compatdata" / "1623730" / "pfx").is_dir()  # saves stay
+    assert res.retracted == ["Palworld"]
+
+
+def test_ensure_all_retracts_compat_tools_the_host_uninstalled(main_steam: Path,
+                                                               tmp_path: Path):
+    stream_home, target = _bootstrapped(main_steam, tmp_path)
+
+    _uninstall_on_host(main_steam, 2805730, "Proton 9.0 (Beta)")
+    provisioner.ensure_all(stream_home, steam_root=main_steam)
+
+    assert not (target / "appmanifest_2805730.acf").exists()
+    assert not (target / "common" / "Proton 9.0 (Beta)").is_symlink()
+
+
+def test_ensure_all_keeps_apps_installed_in_the_sandbox(main_steam: Path,
+                                                        tmp_path: Path):
+    """Steam installs into a real directory, never a symlink: an app the
+    sandbox installed itself is not the provisioner's to remove."""
+    stream_home, target = _bootstrapped(main_steam, tmp_path)
+    _make_manifest(target, 4628710, "Proton 11.0", "Proton 11.0")
+    (target / "common" / "Proton 11.0" / "proton").write_text("x")
+
+    res = provisioner.ensure_all(stream_home, steam_root=main_steam)
+
+    assert (target / "appmanifest_4628710.acf").exists()
+    assert (target / "common" / "Proton 11.0" / "proton").exists()
+    assert res.retracted == []
+
+
+def test_ensure_all_keeps_shared_games_outside_the_app_filter(main_steam: Path,
+                                                              tmp_path: Path):
+    """The profile's app filter limits what gets shared, not what the host
+    has: a previously shared game the host still has stays."""
+    stream_home, target = _bootstrapped(main_steam, tmp_path)
+
+    provisioner.ensure_all(stream_home, steam_root=main_steam, app_ids=[999])
+
+    assert (target / "appmanifest_1623730.acf").exists()
+    assert (target / "common" / "Palworld").is_symlink()
+
+
+def _with_depot(manifest: Path, gid: str, flags: int = 4) -> None:
+    text = manifest.read_text().rstrip().removesuffix("}")
+    text = text.replace('"StateFlags"\t\t"4"', f'"StateFlags"\t\t"{flags}"')
+    manifest.write_text(
+        text + '\t"InstalledDepots"\n\t{\n\t\t"1716751"\n\t\t{\n'
+        f'\t\t\t"manifest"\t\t"{gid}"\n\t\t\t"size"\t\t"1"\n\t\t}}\n\t}}\n}}\n')
+
+
+def test_host_depot_update_without_buildid_reaches_the_sandbox(
+        main_steam: Path, tmp_path: Path):
+    """A depot from another app (Ubisoft Connect, depotfromapp) updates
+    without the game's buildid moving. The sandbox copy keeps the old depot
+    manifest, Steam flags it UpdateRequired and downloads what the host
+    already has, on every host-side update of that depot."""
+    stream_home, target = _bootstrapped(main_steam, tmp_path)
+    host = main_steam / "steamapps" / "appmanifest_1623730.acf"
+    dst = target / "appmanifest_1623730.acf"
+    _with_depot(dst, "111", flags=6)           # sandbox: behind, update pending
+    _with_depot(host, "222")                   # host: same buildid, newer depot
+    upper, _ = config.overlay_dirs(stream_home, main_steam / "steamapps")
+    partial = upper / "common" / "Palworld" / "half.pak"
+    partial.parent.mkdir(parents=True)
+    partial.write_text("partial sandbox update")
+
+    res = provisioner.ensure_all(stream_home, steam_root=main_steam)
+
+    assert '"manifest"\t\t"222"' in dst.read_text()
+    assert '"StateFlags"\t\t"4"' in dst.read_text()
+    assert not partial.exists()
+    assert res.stale_uppers_purged == 1
+
+
+@pytest.mark.parametrize("sandbox_flags,host_flags", [
+    (4, 4),   # sandbox current: it may have updated the depot itself
+    (6, 6),   # host is behind as well: nothing better to copy
+])
+def test_depot_difference_alone_keeps_the_sandbox_manifest(
+        main_steam: Path, tmp_path: Path, sandbox_flags: int, host_flags: int):
+    stream_home, target = _bootstrapped(main_steam, tmp_path)
+    dst = target / "appmanifest_1623730.acf"
+    _with_depot(dst, "111", flags=sandbox_flags)
+    _with_depot(main_steam / "steamapps" / "appmanifest_1623730.acf", "222",
+                flags=host_flags)
+
+    provisioner.ensure_all(stream_home, steam_root=main_steam)
+
+    assert '"manifest"\t\t"111"' in dst.read_text()
