@@ -533,6 +533,75 @@ def ensure_compat_default(stream_home: Path, tool: str = "proton_experimental") 
     return True
 
 
+_TOOL_NAME = re.compile(r'"name"\s+"([^"]*)"')
+
+
+def compat_tool_usable(tool: str, usable: set[str]) -> bool:
+    """True for one of Steam's own tools or a shared custom one."""
+    return tool in usable or bool(_OFFICIAL_TOOL.match(tool))
+
+
+def default_compat_tool(stream_home: Path) -> str:
+    """The sandbox's global compat tool (mapping ``"0"``), "" for none."""
+    cfg = stream_home / ".local/share/Steam/config/config.vdf"
+    try:
+        block = _extract_compat_block(cfg.read_text(errors="replace"))
+    except OSError:
+        return ""
+    entry = _compat_entries(block or "").get("0", "")
+    m = _TOOL_NAME.search(entry)
+    return m.group(1) if m else ""
+
+
+def _compat_entry(app: str, tool: str) -> str:
+    # priority 250 is what Steam writes for a per-title choice.
+    t = "\t" * 5
+    return (f'\n{t}"{app}"\n{t}{{\n'
+            f'{t}\t"name"\t\t"{tool}"\n'
+            f'{t}\t"config"\t\t""\n'
+            f'{t}\t"priority"\t\t"250"\n'
+            f"{t}}}")
+
+
+def set_compat_mappings(stream_home: Path, wanted: dict[str, str],
+                        drop: set[str]) -> bool:
+    """Set ``wanted`` (app id → tool) in the sandbox CompatToolMapping and
+    remove the ``drop`` ids. Returns True if config.vdf changed.
+
+    Must run while the sandbox Steam is NOT running (it rewrites config.vdf
+    on exit).
+    """
+    cfg = stream_home / ".local/share/Steam/config/config.vdf"
+    if not cfg.exists() or not (wanted or drop):
+        return False
+    if wanted:
+        ensure_compat_default(stream_home)
+    text = cfg.read_text(errors="replace")
+    block = _extract_compat_block(text)
+    if block is None:
+        return False
+    entries = _compat_entries(block)
+    new_block = block
+    for app in drop:
+        if app in entries:
+            new_block = new_block.replace(entries[app], "", 1)
+    extra: list[str] = []
+    for app, tool in wanted.items():
+        entry = _compat_entry(app, tool)
+        if app not in entries:
+            extra.append(entry)
+        elif "".join(entries[app].split()) != "".join(entry.split()):
+            new_block = new_block.replace(entries[app], entry, 1)
+    if extra:
+        close = new_block.rfind("}")
+        head = new_block[:close].rstrip("\n\t ")
+        new_block = head + "".join(extra) + new_block[len(head):close] + new_block[close:]
+    if new_block == block:
+        return False
+    cfg.write_text(text.replace(block, new_block, 1))
+    return True
+
+
 @dataclass
 class ProvisionResult:
     app: InstalledApp

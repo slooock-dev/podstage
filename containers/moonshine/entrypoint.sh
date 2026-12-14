@@ -38,12 +38,12 @@
 #   PS_STEAM_FLAGS     Steam flags (default -gamepadui)
 #   PS_HDR             enabled → compositor.hdr in config.toml (unverified
 #                      that the server reads it) + gamescope --hdr-enabled
-#   PS_FOCUS_NUDGE(_DELAYS)  Big Picture focus watchdog (default on)
 #   PS_PERF_METRICS    enabled → per-app frametimes for the host GUI
 #   PS_TOUCH_CLICK_MODE      gamescope touch_click_mode pin (default 1)
 #   PS_THUMBNAIL(_INTERVAL)  preview capture loop
 #   PS_MOONSHINE_LOG         MOONSHINE_LOG filter
 #   PS_MOONSHINE_KEEP_CONFIG 1 → do not regenerate config.toml
+#   PS_SAVES_VAULT           save sync vault root → game-end watcher
 set -uo pipefail
 
 : "${PS_MODE:=pipeline}"
@@ -167,7 +167,7 @@ private_key = "\$HOME/.config/moonshine/key.pem"
 
 [stream]
 port = $PORT_RTSP
-timeout = 60
+timeout = ${PS_MOONSHINE_TIMEOUT:-60}
 
 [stream.video]
 port = $PORT_VIDEO
@@ -194,7 +194,7 @@ stdout = "file:$XDG_RUNTIME_DIR/app.log"
 stderr = "file:$XDG_RUNTIME_DIR/app.log"
 launch_timeout_secs = 5
 EOF
-    log "settings: fec=${PS_MOONSHINE_FEC:-default}" \
+    log "settings: fec=${PS_MOONSHINE_FEC:-default} timeout=${PS_MOONSHINE_TIMEOUT:-60}s" \
         "keyboard=${PS_MOONSHINE_KB_LAYOUT:-default}${PS_MOONSHINE_KB_VARIANT:+,$PS_MOONSHINE_KB_VARIANT}" \
         "guide_hold=${PS_GUIDE_HOLD_MS:-2000}ms"
     log "wrote $CONF (http=$PORT_HTTP https=$PORT_HTTPS rtsp=$PORT_RTSP" \
@@ -209,20 +209,6 @@ export PS_RESOLUTION
 # unchanged from the Sunshine backend, so the runtime image's binaries work
 # here as-is. Both wait indefinitely by default: unlike the Sunshine pipeline,
 # gamescope only exists once a client connects and moonshine launches the app.
-
-# Big Picture sometimes takes controller input while focusing nothing after a
-# game exits; the watchdog drops the X input focus and hands it straight back.
-# moonshine's own reevaluate_focus does not remove the need (Deck-confirmed).
-# Supervised: it exits with gamescope's Xwayland on every stream end, and
-# without the restart every later session silently runs without it.
-if [ "${PS_FOCUS_NUDGE:-}" != disabled ]; then
-    (
-        while :; do
-            podstage-focus-nudge
-            sleep 1
-        done
-    ) &
-fi
 
 # The name of gamescope's control socket, newest first. A gamescope that dies
 # with the client's session leaves its socket file behind, and the next one
@@ -342,7 +328,7 @@ if [ "${PS_PERF_METRICS:-}" = enabled ]; then
         export PS_PERF_FILE="${PS_PERF_FILE:-$HOME/.cache/podstage/perf.json}"
     fi
     rm -f "$PS_PERF_FILE"   # stale = from a previous container run
-    # Supervised like the focus nudge: the probe exits with gamescope on every
+    # Supervised: the probe exits with gamescope on every
     # stream end, and each new gamescope needs mangoapp_use_output_timing 0
     # re-asserted or it answers no perf query. gamescopectl is also the
     # liveness gate: gamescope leaves its socket file behind, and the probe
@@ -358,6 +344,28 @@ if [ "${PS_PERF_METRICS:-}" = enabled ]; then
             sleep 1
         done
     ) &
+fi
+
+# --- save sync watcher ------------------------------------------------------
+# Runs the save sync `post` for a game whose end the launcher hook missed
+# (Steam's "Exit game", a launcher that forks and returns). Started before
+# Steam and outside its process tree: Steam's reaper kills the game's tree,
+# a watcher inside it would die with the game it watches. Same uid as Steam
+# (keep-id, nothing here switches users). The engine is the copy the host
+# writes into the sandbox at every start; PS_SAVES_VAULT is set only when a
+# game has save pairs. A missing python3 would end every missed-game-end
+# sync silently, hence the warning.
+SAVESYNC="$HOME/.local/share/podstage/savesync.py"
+if [ -n "${PS_SAVES_VAULT:-}" ] && [ -f "$SAVESYNC" ]; then
+    if command -v python3 >/dev/null 2>&1; then
+        (while :; do
+            python3 "$SAVESYNC" watch "$PS_SAVES_VAULT"
+            log "save sync watcher exited, restarting"
+            sleep 5
+        done) >>"$XDG_RUNTIME_DIR/savesync-watch.log" 2>&1 &
+    else
+        log "(warning) no python3 in the image, save sync watcher not started"
+    fi
 fi
 
 # --- run --------------------------------------------------------------------

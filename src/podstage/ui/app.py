@@ -4,6 +4,7 @@ A single main window — no tray — with sidebar navigation:
 
   Session    start/stop, live telemetry, stream quality
   Sandboxen  client profiles + isolated Steam HOMEs (create/login/delete)
+  Games      non-Steam games per sandbox, folder scan
   Setup      doctor checks with one-click (pkexec) fixes, udev rules install
   Logs       journald tail of the runtime container
 
@@ -44,6 +45,7 @@ from ..config import AppConfig
 from ..core import monitor, runtime
 from . import theme
 from .i18n import tr
+from .pages.games_page import GamesPage
 from .pages.logs_page import LogsPage
 from .pages.sandbox_page import SandboxPage
 from .pages.session_page import SessionPage
@@ -86,6 +88,7 @@ class MainWindow(QMainWindow):
 
         self._session_page = SessionPage(self._ctx)
         self._sandbox_page = SandboxPage(self._ctx)
+        self._games_page = GamesPage(self._ctx)
         self._setup_page = SetupPage(self._ctx)
         self._logs_page = LogsPage(self._ctx)
         self._build()
@@ -110,7 +113,8 @@ class MainWindow(QMainWindow):
         side.addWidget(brand)
         self._nav = QListWidget()
         self._nav.setObjectName("nav")
-        self._nav.addItems([tr("Session"), tr("Sandboxes"), tr("Setup"), tr("Logs")])
+        self._nav.addItems([tr("Session"), tr("Sandboxes"), tr("Games"), tr("Setup"),
+                            tr("Logs")])
         self._nav.currentRowChanged.connect(self._on_nav)
         side.addWidget(self._nav, 1)
         self._global_state = QLabel(tr("○ stopped"))
@@ -123,7 +127,7 @@ class MainWindow(QMainWindow):
         h.addWidget(sidebar)
 
         self._stack = QStackedWidget()
-        for page in (self._session_page, self._sandbox_page,
+        for page in (self._session_page, self._sandbox_page, self._games_page,
                      self._setup_page, self._logs_page):
             self._stack.addWidget(page)
         h.addWidget(self._stack, 1)

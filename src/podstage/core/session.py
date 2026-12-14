@@ -13,7 +13,12 @@ import subprocess
 import time
 
 from .. import config
-from . import backends, provisioner, runtime, sandbox
+from . import backends, games, provisioner, runtime, sandbox, savesync
+
+# Upper bound for one engine run through podman exec (copies whole save
+# folders). Past it the stop goes on; the snapshot taken before every
+# mirror covers an interrupted one.
+SAVES_EXEC_TIMEOUT = 60
 
 
 def _pgrep_steam() -> str:
@@ -35,6 +40,21 @@ def _steam_shutdown(env: dict | None = None) -> None:
                        check=False, timeout=30)
     except (OSError, subprocess.SubprocessError):
         pass
+
+
+class HostLockError(RuntimeError):
+    """A non-Steam game the session would start runs on the desktop."""
+
+    def __init__(self, hits: list[games.LockHit]):
+        self.hits = hits
+        lines = [f"{h.game.name}: pid {h.pid} matches {h.game.host_lock!r}"
+                 for h in hits]
+        force = "start anyway with --force"
+        if any(h.game.saves for h in hits):
+            force += ", its saves are then not synced in that session"
+        super().__init__("running on the desktop, a shared prefix or save "
+                         "would be used twice: " + "; ".join(lines)
+                         + f" (stop it, or {force})")
 
 
 class Session:
@@ -127,9 +147,22 @@ class Session:
         return f"{w}x{h}@{r}"
 
     def _options(self, resolution: str | None = None, *, app: str = "",
-                 attach: bool = False,
-                 mode: str = "pipeline") -> runtime.RuntimeOptions:
+                 attach: bool = False, mode: str = "pipeline",
+                 locked: frozenset[str] = frozenset()) -> runtime.RuntimeOptions:
         backend = backends.get(self.cfg.backend)
+        self.cfg.validate_games()
+        auto = games.autostart_app(self.cfg)
+        if app and auto:
+            raise ValueError(
+                f"a non-Steam game of '{self.cfg.name}' starts with the "
+                "session; drop the app id or that game's autostart")
+        app = app or auto
+        mounts, missing = games.session_mounts(self.cfg)
+        for path in missing:
+            print(f"[podstage] non-Steam game folder missing, not mounted: {path}")
+        binds, pending = games.save_binds(self.cfg.name, self.cfg, locked)
+        for msg in pending:
+            print(f"[podstage] save sync: {msg}")
         if backend.name != backends.SUNSHINE.name and mode != "pipeline":
             raise RuntimeError(
                 f"the {backend.label} backend only supports mode=pipeline "
@@ -168,6 +201,8 @@ class Session:
             # backends (Backend.advertised_name), so it is not set here.
             # Only forwarded when set, so an untouched profile keeps
             # moonshine's own defaults rather than ours.
+            env["PS_MOONSHINE_TIMEOUT"] = str(
+                max(1, self.cfg.moonshine_disconnect_grace_min) * 60)
             if self.cfg.moonshine_fec_percent >= 0:
                 env["PS_MOONSHINE_FEC"] = str(self.cfg.moonshine_fec_percent)
             if self.cfg.moonshine_keyboard_layout:
@@ -190,6 +225,8 @@ class Session:
         env.update(experimental)
         if self.app_config().perf_metrics:
             env["PS_PERF_METRICS"] = "enabled"
+        if binds:
+            env["PS_SAVES_VAULT"] = str(config.SAVES_ROOT / self.cfg.name)
         return runtime.RuntimeOptions(
             home_dir=self.home,
             resolution=self._resolution_str(resolution),
@@ -201,7 +238,9 @@ class Session:
             client=self.cfg.name,
             app_ids=self.cfg.app_ids,
             env=env,
-            extra_mounts=list(self.cfg.extra_mounts),
+            extra_mounts=mounts,
+            games=list(self.cfg.games),
+            binds=[(str(host), dest) for host, dest in binds],
             library_rw=self.cfg.library_rw,
             stream_name=self.cfg.stream_name,
         )
@@ -275,20 +314,28 @@ class Session:
                 "before starting the streamed login"
             )
         self.home.mkdir(parents=True, exist_ok=True)
-        opts = self._options(resolution)
+        locked = frozenset(h.game.id for h in games.host_lock_hits(self.cfg.games))
+        opts = self._options(resolution, locked=locked)
         opts.provision = False
         (self.home / ".cache/podstage/client-mode").unlink(missing_ok=True)
         self.close_host_steam()
         return runtime.start(opts)  # raises if another session already runs
 
     def start(self, resolution: str | None = None, *, app: str = "",
-              attach: bool = False,
-              mode: str = "pipeline") -> runtime.RuntimeStatus:
+              attach: bool = False, mode: str = "pipeline",
+              force: bool = False) -> runtime.RuntimeStatus:
         """Start the runtime container for this profile.
 
         ``resolution`` (WxH@R) is required for an "ask" profile and overrides
-        a fixed one.
+        a fixed one. Raises :class:`HostLockError` while a game's
+        ``host_lock`` matches a desktop process, unless ``force``; forced,
+        the matching games start without save sync for this session
+        (:func:`games.save_binds`).
         """
+        hits = games.host_lock_hits(self.cfg.games)
+        if hits and not force:
+            raise HostLockError(hits)
+        locked = frozenset(h.game.id for h in hits)
         if not self.is_bootstrapped():
             raise RuntimeError(
                 f"Session '{self.cfg.name}' not set up — run 'podstage sandbox setup {self.cfg.name}' first"
@@ -313,20 +360,112 @@ class Session:
         if self.cfg.backend != backends.MOONSHINE.name:
             for name, uuid in sandbox.prune_duplicate_client_certs(self.home):
                 print(f"  dropped a duplicate pairing record: {name} ({uuid})")
-        opts = self._options(resolution, app=app, attach=attach, mode=mode)
+        opts = self._options(resolution, app=app, attach=attach, mode=mode,
+                             locked=locked)
         # Stale from the previous session until the entrypoint rewrites it.
         (self.home / ".cache/podstage/client-mode").unlink(missing_ok=True)
         self.close_host_steam()
         return runtime.start(opts)  # raises if another session already runs
 
     def stop(self) -> bool:
+        """Stop the container; first end games still open and push their
+        saves, and those of games that ended without their game-end hook
+        (:meth:`reconcile_saves` with ``final``). Games whose ``host_lock``
+        matches are left alone.
+
+        A sync failure is printed and never blocks the stop.
+        """
         st = runtime.status()
         if st.running and st.client and st.client != self.cfg.name:
             raise RuntimeError(
                 f"the running session belongs to '{st.client}' — "
                 f"stop it with: podstage session stop {st.client}"
             )
+        if st.running and any(g.saves for g in self.cfg.games):
+            try:
+                out = self.reconcile_saves(final=True)
+                if out:
+                    print(out)
+            except Exception as e:  # noqa: BLE001 - the stop must go on
+                print(f"[podstage] save sync before stop failed, stopping anyway: {e}")
         return runtime.stop()
+
+    # -- save sync (core.savesync, run in the container) -------------------
+
+    def _engine(self, *args: str) -> str:
+        rc, out = runtime.exec_in(["python3", games.ENGINE_PATH, *args],
+                                  timeout=SAVES_EXEC_TIMEOUT)
+        if rc != 0:
+            raise RuntimeError(f"save sync: {out or f'exit {rc}'}")
+        return out
+
+    def reconcile_saves(self, only: str = "", final: bool = False) -> str:
+        """Run the engine's reconcile in the running session: apply pending
+        resolutions, push the saves of games whose game-end hook did not run.
+
+        Through ``podman exec``: the host save folders are mounted only in
+        the container. Games whose ``host_lock`` matches on the host are
+        skipped (podstage never writes a host save folder while the host
+        game runs); ``only`` limits the run to one game id. ``final`` (stop):
+        the engine terminates games still open, then posts their saves.
+        """
+        root = config.SAVES_ROOT / self.cfg.name
+        skip = {h.game.id for h in games.host_lock_hits(self.cfg.games)}
+        if only:
+            try:
+                skip |= {d.name for d in root.iterdir() if d.is_dir()} - {only}
+            except OSError:
+                pass
+        args = ["reconcile", str(root)]
+        if final:
+            args.append("--final")
+        if skip:
+            args += ["--skip", ",".join(sorted(skip))]
+        return self._engine(*args)
+
+    def save_command(self, game_id: str, action: str, arg: str = "") -> str:
+        """``resolve`` (arg host or sandbox), ``restore`` (arg a snapshot
+        name) or ``sync`` for one game's saves; returns the engine output.
+
+        Raises RuntimeError when refused: a ``host_lock`` matches on the
+        host, the game runs in the session, or the session is stopped
+        (``resolve`` is then recorded and applies at the next session
+        start). A running session first reconciles the game, so a stale
+        running marker of a game that ended is cleared before the check.
+        """
+        g = self.cfg.game(game_id)
+        if g is None:
+            raise RuntimeError(f"no game '{game_id}' in '{self.cfg.name}'")
+        vault = config.saves_vault(self.cfg.name, g.id)
+        if action == "resolve":
+            if arg not in ("host", "sandbox"):
+                raise ValueError(f"keep must be 'host' or 'sandbox', not {arg!r}")
+            if savesync.status(vault)["status"] != "conflict":
+                raise RuntimeError(f"{g.name}: no open save conflict")
+        elif action == "restore":
+            if not arg or not (vault / "snapshots" / arg).is_dir():
+                raise RuntimeError(f"{g.name}: no snapshot {arg!r}")
+        elif action != "sync":
+            raise ValueError(f"unknown save sync action {action!r}")
+        for hit in games.host_lock_hits([g]):
+            raise RuntimeError(f"{g.name} runs on the desktop (pid {hit.pid}); "
+                               "quit it first")
+        if self.status() != "running":
+            if action == "resolve":
+                savesync.request(vault, arg)
+                return (f"{g.name}: keeping {arg}, applies at the next "
+                        "session start.")
+            raise RuntimeError("the session is not running; start the session first")
+        out = self.reconcile_saves(only=g.id)
+        running = savesync.status(vault)["running"]
+        if running and running.get("failed_at"):
+            raise RuntimeError(f"{g.name}: the sync after the game ended failed "
+                               f"({running.get('error')}); see {vault / 'log.txt'}")
+        if running:
+            raise RuntimeError(f"{g.name} runs in the session; quit it first")
+        if action == "sync":
+            return out
+        return "\n".join(x for x in (out, self._engine(action, str(vault), arg)) if x)
 
     def status(self) -> str:
         st = runtime.status()

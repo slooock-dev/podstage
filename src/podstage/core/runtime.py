@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import config, resources
-from . import backends, provisioner, steam
+from . import backends, games, provisioner, steam
 
 CONTAINER_NAME = "podstage-runtime"
 DEFAULT_IMAGE = backends.SUNSHINE.image
@@ -94,9 +94,6 @@ def _glxserver() -> Path | None:
 # itself or about the NESTED gamescope, which survives the compositor swap.
 _COMMON_ENV: dict[str, str | None] = {
     "PS_STEAM_FLAGS": "-gamepadui",
-    # Big Picture focus watchdog: on by default, forwarded only to opt out.
-    "PS_FOCUS_NUDGE": None,
-    "PS_FOCUS_NUDGE_DELAYS": None,
     # gamescope touch_click_mode pin (entrypoint default 1, see there).
     "PS_TOUCH_CLICK_MODE": None,
     "PS_PERF_METRICS": None,
@@ -116,6 +113,9 @@ _COMMON_ENV: dict[str, str | None] = {
     "PS_GUIDE_HOLD_MS": None,
     # Experimental feature (config.EXPERIMENTAL_FEATURES), "enabled".
     "PS_HDR": None,
+    # Save sync vault root of the sandbox; set, the entrypoint starts the
+    # game-end watcher (core.savesync watch). session._options sets it.
+    "PS_SAVES_VAULT": None,
 }
 
 # sunshine-backend only: labwc, the seat-shim and sunshine itself. PS_MOUSE_INPUT
@@ -162,6 +162,7 @@ _MOONSHINE_ENV: dict[str, str | None] = {
     # Per-profile settings; unset leaves moonshine's own default in place
     # (see config.SessionConfig).
     "PS_MOONSHINE_FEC": None,        # stream.video.fec_percentage
+    "PS_MOONSHINE_TIMEOUT": None,    # stream.timeout, seconds without client
     "PS_MOONSHINE_KB_LAYOUT": None,  # compositor.keyboard.layout
     "PS_MOONSHINE_KB_VARIANT": None,
 }
@@ -210,6 +211,13 @@ class RuntimeOptions:
     # Name moonlight lists and the backend announces; empty derives
     # ``{client}-{backend}`` (see advertised_name).
     stream_name: str = ""
+    # Non-Steam games written into the sandbox Steam before it starts
+    # (games.sync); their folders are already in extra_mounts.
+    games: list[config.GameEntry] = field(default_factory=list)
+    # Extra plain binds ``(host path, container path)``: the save sync
+    # staging folders and vault root (games.save_binds). Paths contain no
+    # ':' (games.save_problems), so ``-v`` needs no escaping.
+    binds: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def spec(self) -> backends.Backend:
@@ -524,6 +532,8 @@ def podman_run_args(opts: RuntimeOptions, library_paths: list[Path] | None = Non
                             library_rw=opts.library_rw,
                             input_mirror=env.get("PS_GAMEPAD_RECONNECT") == "enabled",
                             nested_procfs=opts.spec.nested_procfs)
+    for host, dest in opts.binds:
+        args += ["-v", f"{host}:{dest}"]
     args += ["-v", f"{opts.home_dir}:/home/player"]
     for key, val in env.items():
         args += ["-e", f"{key}={val}"]
@@ -868,15 +878,17 @@ def prune_stale_images() -> tuple[int, int]:
     return removed, freed
 
 
+def image_label(image: str, label: str) -> str:
+    """A label of a local image, "" when it or the image is missing."""
+    rc, out = _run(["podman", "image", "inspect", "--format",
+                    f'{{{{index .Config.Labels "{label}"}}}}', image])
+    out = out.strip()
+    return out if rc == 0 and out != "<no value>" else ""
+
+
 def image_src_hash(image: str = "", backend: str = backends.DEFAULT) -> str | None:
     """The image's source-hash label (None: no image or unlabeled build)."""
-    image = image or backends.get(backend).image
-    rc, out = _run(["podman", "image", "inspect", "--format",
-                    f'{{{{index .Config.Labels "{SRC_HASH_LABEL}"}}}}', image])
-    if rc != 0:
-        return None
-    out = out.strip()
-    return out if out and out != "<no value>" else None
+    return image_label(image or backends.get(backend).image, SRC_HASH_LABEL) or None
 
 
 def image_is_stale(image: str = "", backend: str = backends.DEFAULT) -> bool | None:
@@ -1166,6 +1178,16 @@ def _container_running() -> bool:
     return rc == 0 and out.strip() == "running"
 
 
+def container_pid() -> int:
+    """Host pid of the session container's init, 0 when none runs."""
+    rc, out = _run(["podman", "container", "inspect", "-f", "{{.State.Pid}}",
+                    CONTAINER_NAME])
+    try:
+        return int(out.strip()) if rc == 0 else 0
+    except ValueError:
+        return 0
+
+
 def status() -> RuntimeStatus:
     state = load_state() or {}
     if _container_running():
@@ -1220,6 +1242,8 @@ def start(opts: RuntimeOptions) -> RuntimeStatus:
     # discovered libraries to the pure args builder.
     library_paths = shared_library_paths(opts.home_dir, provision=opts.provision,
                                          app_ids=opts.app_ids)
+    if opts.provision:
+        _sync_games(opts)
     # Extra mounts fail fast on a bad or vanished source: a missing bind
     # source would make podman create it, and a typo would surface only as a
     # broken non-Steam shortcut inside Big Picture.
@@ -1252,6 +1276,32 @@ def start(opts: RuntimeOptions) -> RuntimeStatus:
     except BaseException:
         clear_state()
         raise
+
+
+def _sync_games(opts: RuntimeOptions) -> None:
+    """Write the profile's non-Steam games into the sandbox Steam, which is
+    not running yet (games.sync), and the save sync plans of its vaults."""
+    res = games.sync(opts.home_dir, opts.games, sandbox=opts.client)
+    games.write_save_plans(opts.home_dir, opts.client, opts.games)
+    if res.skipped and opts.games:
+        print(f"[podstage] non-Steam games not written: {res.skipped}")
+    for verb, names in (("added", res.added), ("updated", res.updated),
+                        ("removed", res.removed),
+                        ("prefix moved", res.moved)):
+        if names:
+            print(f"[podstage] non-Steam games {verb}: {', '.join(names)}")
+    for problem in res.problems:
+        print(f"[podstage] non-Steam game: {problem}")
+
+
+def exec_in(cmd: list[str], timeout: int = 15) -> tuple[int, str]:
+    """Run ``cmd`` in the session container as the host user.
+
+    Under keep-id that is the uid Steam and its games run as: files the
+    command writes in the sandbox and the vaults keep their owner.
+    """
+    return _run(["podman", "exec", "-u", f"{os.getuid()}:{os.getgid()}",
+                 CONTAINER_NAME, *cmd], timeout=timeout)
 
 
 def gamepad_reconnect(hold_ms: int = 3000) -> None:

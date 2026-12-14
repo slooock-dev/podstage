@@ -28,7 +28,15 @@ from PyQt6.QtWidgets import (
 )
 
 from ... import config
-from ...core import backends, monitor, moonshine_api, runtime, sandbox, sunshine_api
+from ...core import (
+    backends,
+    games,
+    monitor,
+    moonshine_api,
+    runtime,
+    sandbox,
+    sunshine_api,
+)
 from ...core.session import Session
 from .. import theme
 from ..i18n import tr
@@ -43,6 +51,7 @@ from ..widgets import (
     card,
 )
 from ..workers import start_action
+from .games_page import HostLockDialog
 
 try:  # fallback reference for the RAM meter when /proc/meminfo is unreadable
     _RAM_TOTAL_MB = (os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")) >> 20
@@ -423,6 +432,16 @@ class SessionPage(QWidget):
         self._fec.editingFinished.connect(self._persist_moonshine)
         row.addWidget(QLabel(tr("Error correction")))
         row.addWidget(self._fec)
+        self._grace = SpinBox()
+        self._grace.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self._grace.setRange(1, 240)
+        self._grace.setSuffix(tr(" min"))
+        self._grace.setToolTip(tr(
+            "How long the session survives without a client (sleep, WiFi "
+            "drop). After that moonshine ends it, the running game with it."))
+        self._grace.editingFinished.connect(self._persist_moonshine)
+        row.addWidget(QLabel(tr("Keep without client")))
+        row.addWidget(self._grace)
         row.addStretch(1)
         return panel
 
@@ -431,6 +450,7 @@ class SessionPage(QWidget):
         if sc is None:
             return
         sc.moonshine_fec_percent = self._fec.value()
+        sc.moonshine_disconnect_grace_min = self._grace.value()
         self._ctx.save()
         self._quality_hint.setText(tr("Saved. Applies at the next session start."))
 
@@ -559,6 +579,9 @@ class SessionPage(QWidget):
             self._fec.blockSignals(True)
             self._fec.setValue(sc.moonshine_fec_percent)
             self._fec.blockSignals(False)
+            self._grace.blockSignals(True)
+            self._grace.setValue(sc.moonshine_disconnect_grace_min)
+            self._grace.blockSignals(False)
             self._quality_hint.setText(tr(
                 "Bitrate & codec come from the moonlight client. {backend} applies "
                 "this at the next session start.", backend=spec.label))
@@ -877,12 +900,21 @@ class SessionPage(QWidget):
             resolution = self._ask_resolution(sc.name)
             if resolution is None:
                 return
+        # Checked here, not in the worker: the answer needs a dialog. /proc
+        # holds a few hundred entries, the scan is milliseconds.
+        hits = games.host_lock_hits(sc.games)
+        if hits:
+            dlg = HostLockDialog(self, hits, lambda: games.host_lock_hits(sc.games))
+            if not dlg.exec():
+                return
 
         def _launch() -> runtime.RuntimeStatus:
             if close_sandbox_steam and not session.close_sandbox_steam():
                 raise RuntimeError(tr(
                     "Could not close the sandbox Steam. Close it manually."))
-            return session.start(resolution=resolution)
+            # The lock was answered above; a game started since is the
+            # documented gap (core.games.host_lock_hits).
+            return session.start(resolution=resolution, force=True)
 
         self._last_error = ""
         self._pending = "start"

@@ -21,7 +21,7 @@ from enum import Enum
 from pathlib import Path
 
 from .. import config
-from . import backends, runtime, steam, udev
+from . import backends, games, provisioner, runtime, savesync, steam, udev
 
 CDI_SPEC = Path("/etc/cdi/nvidia.yaml")
 
@@ -135,6 +135,95 @@ def check_image() -> CheckResult:
             fix="podstage runtime build",
         )
     return CheckResult("image", Status.OK, f"present: {img_id[:12]}{role}")
+
+
+def game_problems(sc: "config.SessionConfig") -> list[str]:
+    """What keeps one sandbox's non-Steam games from starting."""
+    out: list[str] = []
+    try:
+        sc.validate_games()
+    except ValueError as e:
+        return [str(e)]
+    home = sc.home_dir()
+    usable = provisioner.usable_compat_tools(home)
+    image = backends.get_or_default(sc.backend).image
+    has_umu = None
+    for g in sc.games:
+        if games.target_missing(g):
+            out.append(f"{g.id}: target missing ({games.target(g)})")
+        try:
+            rows = games.game_mount_rows(g)
+        except ValueError as e:
+            out.append(str(e))
+            rows = []
+        out += [f"{g.id}: folder missing ({r.path})" for r in rows
+                if not r.path.is_dir() and r.origin != "target"]
+        tool = g.compat_tool.strip()
+        if g.kind == "proton" and tool and not provisioner.compat_tool_usable(tool, usable):
+            out.append(f"{g.id}: compat tool {tool} is not in the sandbox")
+        if g.kind == "umu":
+            if has_umu is None:
+                has_umu = bool(runtime.image_label(image, "podstage.umu-version"))
+            if not has_umu:
+                out.append(f"{g.id}: {image} has no umu-run (podstage runtime build)")
+        out += _save_findings(sc, g)[0]
+    for hit in games.host_lock_hits(sc.games):
+        out.append(f"{hit.game.id}: running on the desktop (pid {hit.pid})")
+    return out
+
+
+def _save_findings(sc: "config.SessionConfig",
+                   g: "config.GameEntry") -> tuple[list[str], list[str]]:
+    """``(problems, notes)`` of one game's save sync. Read-only: a missing
+    host folder is classified (games.missing_host_folder), never created."""
+    problems: list[str] = []
+    notes: list[str] = []
+    if not g.saves:
+        return problems, notes
+    if savesync.status(config.saves_vault(sc.name, g.id))["status"] == "conflict":
+        problems.append(f"{g.id}: save conflict open (podstage game saves "
+                        f"{sc.name} {g.id} resolve --keep host|sandbox)")
+    for i, pair in enumerate(g.saves):
+        host = games.host_save_path(pair)
+        if host.is_dir():
+            continue
+        verdict, reason = games.missing_host_folder(
+            host, games.pair_synced(sc.name, g, i))
+        if verdict == "pending":
+            notes.append(f"{g.id}: save folder {host} {reason}, pending")
+        elif verdict == "create":
+            notes.append(f"{g.id}: save folder {host} is missing, created "
+                         "at the next session start")
+        else:
+            problems.append(f"{g.id}: save folder {host} {reason}")
+    return problems, notes
+
+
+def game_notes(sc: "config.SessionConfig") -> list[str]:
+    """Facts about one sandbox's games that need no action: host save
+    folders that the next start creates or that wait for their prefix."""
+    try:
+        sc.validate_games()
+    except ValueError:
+        return []
+    return [n for g in sc.games for n in _save_findings(sc, g)[1]]
+
+
+def check_games() -> CheckResult:
+    cfg = config.AppConfig.load(config.CONFIG_FILE)
+    with_games = [sc for sc in cfg.sessions if sc.games]
+    if not with_games:
+        return CheckResult("non-Steam games", Status.OK, "none configured")
+    problems = [f"{sc.name}/{p}" for sc in with_games for p in game_problems(sc)]
+    notes = [f"{sc.name}/{n}" for sc in with_games for n in game_notes(sc)]
+    total = sum(len(sc.games) for sc in with_games)
+    if problems:
+        return CheckResult("non-Steam games", Status.WARN,
+                           "; ".join(problems + notes))
+    if notes:
+        return CheckResult("non-Steam games", Status.INFO,
+                           f"{total} ready; " + "; ".join(notes))
+    return CheckResult("non-Steam games", Status.OK, f"{total} ready")
 
 
 STALE_IMAGE_FIX = "podstage runtime prune-images"
@@ -1016,6 +1105,7 @@ ALL_CHECKS: list[tuple[Callable[[], CheckResult], str]] = [
     (check_ntsync, GROUP_HOST),
     (check_steam, GROUP_HOST),
     (check_stale_images, GROUP_HOST),
+    (check_games, GROUP_HOST),
     (check_mdns, GROUP_STREAMING),
     (check_stream_firewall, GROUP_STREAMING),
     (check_avahi, GROUP_STREAMING),

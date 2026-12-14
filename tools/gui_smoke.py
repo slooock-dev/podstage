@@ -14,6 +14,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -414,6 +415,282 @@ def check_extra_mount_picker() -> bool:
     return True
 
 
+def games_fixture(root: Path) -> tuple[config.GameEntry, config.SessionConfig,
+                                         config.AppConfig]:
+    """A sandbox "deck" with one umu game (one save pair, open conflict in
+    its vault) and one game whose start file is gone, below ``root``.
+
+    The caller points ``config.SAVES_ROOT`` at a folder below ``root``
+    first: the vault is written there, never into the real data dir.
+    """
+    import json
+
+    (root / "Games/Free Game").mkdir(parents=True)
+    (root / "Games/Free Game/free.exe").write_bytes(b"x" * 64)
+    (root / "Games/Other/bin").mkdir(parents=True)
+    (root / "Games/Other/bin/other.exe").write_bytes(b"x")
+    g = config.GameEntry(
+        id="free-game", name="Free Game", kind="umu",
+        target=str(root / "Games/Free Game/free.exe"), args="-windowed",
+        prefix=str(root / "pfx"), env={"GAMEID": "umu-0"},
+        mounts=[str(root / "saves") + ":rw"], host_lock="[f]ree[.]exe",
+        art={"icon": str(root / "icon.png")},
+        saves=[config.SavePair(host=str(root / "host-saves"),
+                               sandbox="${SANDBOX_HOME}/.local/share/FreeGame")])
+    sc = config.SessionConfig(name="deck", home=str(root / "home"), games=[
+        g, config.GameEntry(id="gone", name="Gone", target="/nowhere/x.exe")])
+    cfg = config.AppConfig(sessions=[sc, config.SessionConfig(name="other")],
+                           game_dirs=[str(root / "Games")])
+
+    vault = config.saves_vault("deck", "free-game")
+    now = time.time()
+    names = ("20261213T214100Z-host-sync", "20261214T170200Z-host-conflict",
+             "20261214T171000Z-sandbox-conflict")
+    for name in names:
+        (vault / "snapshots" / name / "0").mkdir(parents=True)
+        (vault / "snapshots" / name / "0/slot1.sav").write_bytes(b"save")
+    (vault / "pairs.json").write_text(json.dumps([{
+        "host": "/run/podstage-saves/free-game/0",
+        "sandbox": "/home/player/.local/share/FreeGame",
+        "host_real": str(root / "host-saves")}]))
+    (vault / "state.json").write_text(json.dumps({"last_sync": now, "pairs": {"0": {
+        "status": "conflict", "identity": [str(root / "host-saves"),
+                                           "/home/player/.local/share/FreeGame"],
+        "conflict": {"host_snapshot": names[1], "sandbox_snapshot": names[2],
+                     "host_mtime": now - 480, "sandbox_mtime": now}}}}))
+    return g, sc, cfg
+
+
+def check_games_page() -> bool:
+    """Games page: the editor hands back what it was given (save pair
+    included), an open save conflict shows in the editor and on the cover,
+    a broken pair blocks Save, the save folder scan fills a pair, a refused
+    save action surfaces its message, the scan dialog lists a fake game
+    folder, and the lock dialog builds.
+
+    PS_SMOKE_SHOTS=<dir> also saves the rendered page and dialogs there.
+    """
+    root = Path(tempfile.mkdtemp(prefix="podstage-gui-games-"))
+    atexit.register(shutil.rmtree, root, True)
+    saved_root = config.SAVES_ROOT
+    config.SAVES_ROOT = root / "vaults"
+    try:
+        return _check_games_page(root)
+    finally:
+        config.SAVES_ROOT = saved_root
+
+
+def _check_games_page(root: Path) -> bool:
+    from podstage.core import games
+    from podstage.ui import theme
+    from podstage.ui.pages import games_page
+
+    g, sc, cfg = games_fixture(root)
+    page = games_page.GamesPage(_StubCtx(cfg))
+    page.setStyleSheet(theme.qss())
+    page.resize(1200, 760)
+    page.show()
+    QApplication.processEvents()
+    if page._grid.count() != 2:
+        print(f"gui smoke: FAILED (games grid has {page._grid.count()} tiles)")
+        return False
+    page._grid.setCurrentRow(0)
+    QApplication.processEvents()
+    editor = page._editor
+    back = editor.entry()
+    if back.to_dict() != g.to_dict():
+        print(f"gui smoke: FAILED (editor round trip {back.to_dict()} != {g.to_dict()})")
+        return False
+    if editor.is_dirty():
+        print("gui smoke: FAILED (freshly loaded entry with a save pair is dirty)")
+        return False
+
+    # Open conflict: banner in the editor, marker on the cover (only there).
+    marks = [page._grid.item(i).data(games_page.CONFLICT_ROLE)
+             for i in range(page._grid.count())]
+    if marks != [True, False]:
+        print(f"gui smoke: FAILED (conflict markers on the covers: {marks})")
+        return False
+    badge = page._grid.item(0).icon().pixmap(games_page.COVER).toImage()
+    if badge.pixelColor(9, 14).name() != theme.WARN:
+        print(f"gui smoke: FAILED (cover marker not painted: "
+              f"{badge.pixelColor(9, 14).name()})")
+        return False
+    if editor._conflict.isHidden() or "Saves differ" not in editor._conflict_title.text():
+        print("gui smoke: FAILED (no conflict banner in the editor)")
+        return False
+    if editor._keep_sandbox.text() != "Keep deck" or editor._keep_host.text() != "Keep host":
+        print(f"gui smoke: FAILED (keep buttons {editor._keep_host.text()!r}, "
+              f"{editor._keep_sandbox.text()!r})")
+        return False
+    if len(editor._snapshot_names) != 3 or editor._snap_card.isHidden():
+        print(f"gui smoke: FAILED (snapshot list shows {editor._snapshot_names})")
+        return False
+
+    shots = os.environ.get("PS_SMOKE_SHOTS")
+    if shots:
+        page.grab().save(f"{shots}/games-page.png")
+        editor.grab().save(f"{shots}/games-editor.png")
+
+    # A broken pair is named inline and blocks Save; fixing it unblocks.
+    pair = editor._pair_rows[0]
+    good = pair.host.text()
+    pair.host.setText("relative/saves")
+    QApplication.processEvents()
+    if editor._save.isEnabled() or editor._save_problems.isHidden():
+        print("gui smoke: FAILED (an invalid save pair leaves Save enabled)")
+        return False
+    if shots:
+        editor.grab().save(f"{shots}/games-editor-invalid.png")
+    pair.host.setText(good)
+    QApplication.processEvents()
+    if not editor._save.isEnabled() or not editor._save_problems.isHidden():
+        print("gui smoke: FAILED (Save stays blocked after the pair was fixed)")
+        return False
+
+    if not _check_save_scan(root, page, games_page, shots):
+        return False
+    if not _check_save_refusal(page, games_page):
+        return False
+
+    dlg = games_page.ScanDialog(page, page._ctx, sc)
+    for worker in list(dlg._pool):
+        worker.wait(10000)
+    QApplication.processEvents()
+    names = [dlg._table.item(r, dlg.COL_NAME).text() for r in range(dlg._table.rowCount())]
+    if names != ["Free Game", "Other"]:
+        print(f"gui smoke: FAILED (scan dialog rows {names})")
+        return False
+    present = dlg._table.item(0, dlg.COL_CHECK).checkState() == Qt.CheckState.Unchecked
+    if not present or dlg._add.text() != "Add 1 game(s)":
+        print("gui smoke: FAILED (scan dialog did not grey out the present game)")
+        return False
+    dlg._set_all(Qt.CheckState.Unchecked)
+    if dlg._checked() or dlg._add.isEnabled():
+        print("gui smoke: FAILED (scan dialog select none leaves rows checked)")
+        return False
+    dlg._set_all(Qt.CheckState.Checked)
+    if dlg._checked() != [1] or not dlg._add.isEnabled():
+        print("gui smoke: FAILED (scan dialog select all misses the usable row)")
+        return False
+    if shots:
+        dlg.resize(900, 420)
+        dlg.grab().save(f"{shots}/games-scan.png")
+    lock = games_page.HostLockDialog(page, [games.LockHit(g, 4242, "free.exe")],
+                                     list)
+    if shots:
+        lock.grab().save(f"{shots}/games-lock.png")
+        sc.games = []
+        page._fill()
+        QApplication.processEvents()
+        page.grab().save(f"{shots}/games-empty.png")
+    return True
+
+
+def make_host_prefix(root: Path) -> Path:
+    """A host Wine prefix with two save-like folders and Windows noise."""
+    pfx = root / "hostpfx"
+    user = pfx / "drive_c/users/me"
+    for rel, age in (("AppData/Roaming/SomeGame", 60),
+                     ("Documents/My Games/SomeGame", 3600),
+                     ("AppData/Local/Microsoft/Windows", 10)):
+        (user / rel).mkdir(parents=True)
+        f = user / rel / "slot1.sav"
+        f.write_bytes(b"save" * 8)
+        t = time.time() - age
+        os.utime(f, (t, t))
+    (user / "AppData/Local/Empty").mkdir(parents=True)
+    return pfx
+
+
+def _check_save_scan(root: Path, page, games_page, shots) -> bool:
+    """"Find save folder" on a host prefix: newest candidate first, defaults
+    hidden, the choice fills host (real path) and sandbox (${PREFIX}) of a
+    new pair."""
+    from podstage.core import gamescan
+
+    editor = page._editor
+    home = Path(page._current().home_dir())
+    fresh = config.GameEntry(id="some-game", name="SomeGame", kind="proton",
+                             target=str(root / "Games/Free Game/free.exe"))
+    empty = games_page.SaveScanDialog(editor, fresh, home, "deck", "")
+    if empty._prefix.count() or empty._note.isHidden() or empty._use.isEnabled():
+        print("gui smoke: FAILED (save folder scan without a prefix does not explain itself)")
+        return False
+    if shots:
+        empty.resize(860, 420)
+        empty.grab().save(f"{shots}/games-savescan-empty.png")
+    pfx = make_host_prefix(root)
+    dlg = games_page.SaveScanDialog(editor, editor.entry(), home, "deck", "")
+    dlg.add_prefix(pfx)
+    for worker in list(dlg._pool):
+        worker.wait(10000)
+    QApplication.processEvents()
+    rows = [dlg._table.item(r, 0).text() for r in range(dlg._table.rowCount())]
+    if rows != ["AppData/Roaming/SomeGame", "Documents/My Games/SomeGame"]:
+        print(f"gui smoke: FAILED (save folder scan rows {rows})")
+        return False
+    dlg._table.selectRow(0)
+    QApplication.processEvents()
+    if shots:
+        dlg.resize(860, 520)
+        dlg.grab().save(f"{shots}/games-savescan.png")
+    dlg._on_use()
+    want_host = gamescan.home_relative(
+        (pfx / "drive_c/users/me/AppData/Roaming/SomeGame").resolve())
+    want_sandbox = "${PREFIX}/drive_c/users/steamuser/AppData/Roaming/SomeGame"
+    if (dlg.host, dlg.sandbox) != (want_host, want_sandbox):
+        print(f"gui smoke: FAILED (save folder scan chose {dlg.host!r}, {dlg.sandbox!r})")
+        return False
+    before = len(editor._pair_rows)
+    editor._current_pair = None
+    editor.apply_found(dlg.host, dlg.sandbox)
+    QApplication.processEvents()
+    new = editor._pair_rows[-1]
+    if (len(editor._pair_rows) != before + 1
+            or (new.host.text(), new.sandbox.text()) != (want_host, want_sandbox)):
+        print("gui smoke: FAILED (the chosen save folder did not fill a new pair)")
+        return False
+    editor.remove_pair(new)
+    QApplication.processEvents()
+    return True
+
+
+def _check_save_refusal(page, games_page) -> bool:
+    """A refused save action shows the refusal text, nothing crashes.
+
+    Session is stubbed: the smoke must never exec into a real container.
+    """
+    shown: list[str] = []
+
+    class _RefusingSession:
+        def __init__(self, sc):
+            pass
+
+        def save_command(self, game_id, action, arg=""):
+            raise RuntimeError("the session is not running; start the session first")
+
+    real_session, real_warning = games_page.Session, games_page.QMessageBox.warning
+    games_page.Session = _RefusingSession
+    games_page.QMessageBox.warning = staticmethod(
+        lambda _parent, _title, text, *a, **k: shown.append(text))
+    try:
+        page._editor._sync_now.click()
+        for worker in list(page._pool):
+            worker.wait(10000)
+        QApplication.processEvents()
+    finally:
+        games_page.Session = real_session
+        games_page.QMessageBox.warning = real_warning
+    if not any("session is not running" in t for t in shown):
+        print(f"gui smoke: FAILED (refused sync showed {shown})")
+        return False
+    if not page._editor._sync_now.isEnabled():
+        print("gui smoke: FAILED (Sync now stays disabled after a refusal)")
+        return False
+    return True
+
+
 def main() -> int:
     app = QApplication(sys.argv)
     if not check_sandbox_columns():
@@ -443,6 +720,7 @@ def main() -> int:
     ok = check_backend_switch(win) and ok
     ok = check_load_card_is_host_wide(win) and ok
     ok = check_pair_dialog_names_the_announced_host(win) and ok
+    ok = check_games_page() and ok
     if win._poll is not None:
         win._poll.stop()
         win._poll.wait(5000)

@@ -32,19 +32,17 @@
 #   PS_HDR            enabled → gamescope HDR output + DXVK_HDR (experimental)
 #   PS_PERF_METRICS   enabled → perf probe: per-app frametimes from gamescope
 #       into /run/podstage/perf.json for the host GUI
-#   PS_FOCUS_NUDGE    disabled → no focus watchdog (default on: re-focuses
-#       Steam when gamescope hands it the focus, heals Big Picture navigation)
 #   PS_TOUCH_CLICK_MODE  gamescope touch_click_mode to pin (default 1 =
 #       pointer warp+click; "steam" leaves Steam's choice — it flips to
 #       touch passthrough for touch clients, which eats the streamed mouse)
-#   PS_FOCUS_NUDGE_DELAYS  ms offsets of the nudges per trigger
-#       (default "500,2500,10000")
 #   PS_FAKE_UDEV      1 → seat-shim fakes the udev hotplug monitor for labwc
 #       (required rootless: the kernel delivers no uevents into a user
 #        namespace; the host runtime always sets it)
 #   SDL_JOYSTICK_DISABLE_UDEV  1 → SDL/Steam find gamepads via its inotify
 #       fallback instead of udev netlink (same rootless reason; set by the
 #       host runtime, inherited by Steam from the container env)
+#   PS_SAVES_VAULT    save sync vault root of the sandbox → game-end watcher
+#       (core.savesync watch); set by the host runtime when a game has saves
 #
 # HOME (/home/player) is expected to be a mounted volume holding the isolated,
 # logged-in Steam. GPU is injected via CDI (--device nvidia.com/gpu=all).
@@ -340,17 +338,6 @@ else
     log "(warning) /dev/uinput not passed — keeper skipped"
 fi
 
-# --- focus nudge: heal Big Picture's gamepad navigation --------------------
-# After a game exits, Steam's UI sometimes takes controller input but focuses
-# nothing (the Play button never highlights). Nothing outside Steam is wrong or
-# even observable in that state — dropping the X input focus and handing it
-# straight back fixes it, which is what this watchdog does whenever gamescope
-# hands the focus back to Steam. desktop mode has no gamescope and no Big
-# Picture, so nothing to watch. Details in focus-nudge.c.
-if [ "${PS_FOCUS_NUDGE:-}" != disabled ] && [ "$PS_MODE" != desktop ]; then
-    podstage-focus-nudge &
-fi
-
 # Wait for gamescope's control socket (appears a few seconds into the
 # session) and export GAMESCOPE_WAYLAND_DISPLAY. Returns 1 on timeout.
 wait_gamescope_socket() {
@@ -413,6 +400,28 @@ if [ "${PS_PERF_METRICS:-}" = enabled ] && [ "$PS_MODE" != desktop ]; then
             log "(warning) perf probe: gamescopectl failed — FPS may stay empty"
         exec podstage-perf-probe
     ) &
+fi
+
+# --- save sync watcher ------------------------------------------------------
+# Runs the save sync `post` for a game whose end the launcher hook missed
+# (Steam's "Exit game", a launcher that forks and returns). Started before
+# Steam and outside its process tree: Steam's reaper kills the game's tree,
+# a watcher inside it would die with the game it watches. Same uid as Steam
+# (keep-id, nothing here switches users). The engine is the copy the host
+# writes into the sandbox at every start; PS_SAVES_VAULT is set only when a
+# game has save pairs. A missing python3 would end every missed-game-end
+# sync silently, hence the warning.
+SAVESYNC="$HOME/.local/share/podstage/savesync.py"
+if [ -n "${PS_SAVES_VAULT:-}" ] && [ -f "$SAVESYNC" ]; then
+    if command -v python3 >/dev/null 2>&1; then
+        (while :; do
+            python3 "$SAVESYNC" watch "$PS_SAVES_VAULT"
+            log "save sync watcher exited, restarting"
+            sleep 5
+        done) >>"$XDG_RUNTIME_DIR/savesync-watch.log" 2>&1 &
+    else
+        log "(warning) no python3 in the image, save sync watcher not started"
+    fi
 fi
 
 # labwc runs on the streaming seat (default seat9) via the libseat_seat_name

@@ -57,3 +57,10 @@ def _tmp_config_file(tmp_path, monkeypatch):
     """The CLI and GUI entry points pin the sandbox location into config.toml;
     a test that runs them must not write the developer's real config."""
     monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "config-default.toml")
+
+
+@pytest.fixture(autouse=True)
+def _tmp_saves_root(tmp_path, monkeypatch):
+    """Save vaults go to a tmp dir: a session built in a test creates its
+    vault root, which must not land in the user's data dir."""
+    monkeypatch.setattr(config, "SAVES_ROOT", tmp_path / "saves")

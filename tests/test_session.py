@@ -257,6 +257,14 @@ def test_moonshine_settings_reach_the_container():
     assert env["PS_MOONSHINE_KB_VARIANT"] == "nodeadkeys"
 
 
+def test_moonshine_disconnect_grace_reaches_the_container():
+    """The timeout is always written: moonshine ends the session, Steam and
+    the running game with it, once it runs out."""
+    assert Session(_moonshine())._options().env["PS_MOONSHINE_TIMEOUT"] == "600"
+    env = Session(_moonshine(moonshine_disconnect_grace_min=0))._options().env
+    assert env["PS_MOONSHINE_TIMEOUT"] == "60"
+
+
 def test_fec_zero_is_a_real_setting_not_an_unset_marker():
     """0 means "no FEC", which is a legitimate choice on a wired LAN; -1 is
     the sentinel for "leave moonshine's default alone"."""
@@ -345,3 +353,121 @@ def test_other_pads_do_not_request_uhid():
         sc = SessionConfig(name="deck", sunshine_extra={"gamepad": pad})
         assert "PS_NEEDS_UHID" not in Session(sc)._options().env, pad
     assert "PS_NEEDS_UHID" not in Session(SessionConfig(name="deck"))._options().env
+
+
+def test_session_options_bind_saves(tmp_path, monkeypatch, capsys):
+    from pathlib import Path
+
+    from podstage import config
+    from podstage.config import GameEntry, SavePair
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    (tmp_path / "SomeGame/saves").mkdir(parents=True)
+    g = GameEntry(id="somegame", name="SomeGame", kind="native", target="/g/run",
+                  saves=[SavePair("~/SomeGame/saves"),
+                         SavePair("~/pfx/drive_c/users/someone/Saved Games/SomeGame")])
+    opts = Session(SessionConfig(name="deck", games=[g]),
+                   app_config=AppConfig())._options()
+    root = str(config.SAVES_ROOT / "deck")
+    assert opts.binds == [(f"{tmp_path}/SomeGame/saves", "/run/podstage-saves/somegame/0"),
+                          (root, root)]
+    assert opts.env["PS_SAVES_VAULT"] == root
+    out = capsys.readouterr().out
+    assert "somegame" in out and "Saved Games/SomeGame" in out
+    plain = Session(SessionConfig(name="deck"), app_config=AppConfig())._options()
+    assert plain.binds == [] and "PS_SAVES_VAULT" not in plain.env
+
+
+def test_forced_start_leaves_out_saves_of_locked_games(tmp_path, monkeypatch, capsys):
+    from pathlib import Path
+
+    from podstage import config
+    from podstage.config import GameEntry, SavePair
+    from podstage.core import games, runtime
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    gs = [GameEntry(id=gid, name=gid, kind="native", target="/g/run",
+                    host_lock=lock, saves=[SavePair(f"~/{gid}/saves")])
+          for gid, lock in (("locked", "SomeGame"), ("free", ""))]
+    for gid in ("locked", "free"):
+        (tmp_path / gid / "saves").mkdir(parents=True)
+    monkeypatch.setattr(games, "host_lock_hits", lambda gs, proc=None: [
+        games.LockHit(g, 42, "SomeGame.exe") for g in gs if g.host_lock])
+    s = Session(SessionConfig(name="deck", games=gs), app_config=AppConfig())
+    monkeypatch.setattr(s, "is_bootstrapped", lambda: True)
+    monkeypatch.setattr(s, "sandbox_steam_running", lambda: False)
+    monkeypatch.setattr(s, "close_host_steam", lambda: None)
+    monkeypatch.setattr("podstage.core.sandbox.steam_logged_in", lambda home: True)
+    monkeypatch.setattr("podstage.core.sandbox.prune_duplicate_client_certs",
+                        lambda home: [])
+    seen = {}
+    monkeypatch.setattr(runtime, "start", lambda opts: seen.setdefault("opts", opts))
+    s.start(force=True)
+    root = str(config.SAVES_ROOT / "deck")
+    assert seen["opts"].binds == [(f"{tmp_path}/free/saves",
+                                   "/run/podstage-saves/free/0"), (root, root)]
+    out = capsys.readouterr().out
+    assert "locked" in out and "desktop" in out
+
+
+def _saves_session(tmp_path, monkeypatch, run_result=(0, "")):
+    """A running 'deck' session with two save-synced games; records the
+    podman calls and the stop."""
+    import os
+
+    from podstage.config import GameEntry, SavePair
+    from podstage.core import runtime
+    gs = [GameEntry(id=gid, name=gid, kind="native", target="/g/run",
+                    host_lock=lock, saves=[SavePair(str(tmp_path / gid), "/s")])
+          for gid, lock in (("locked", "SomeGame"), ("free", ""))]
+    calls: list = []
+    monkeypatch.setattr(runtime, "status",
+                        lambda: runtime.RuntimeStatus(True, client="deck"))
+
+    def fake_run(cmd, timeout=15):
+        calls.append(("run", cmd, timeout))
+        if isinstance(run_result, Exception):
+            raise run_result
+        return run_result
+
+    monkeypatch.setattr(runtime, "_run", fake_run)
+    monkeypatch.setattr(runtime, "stop", lambda: calls.append(("stop",)) or True)
+    user = f"{os.getuid()}:{os.getgid()}"
+    return Session(SessionConfig(name="deck", games=gs)), calls, user
+
+
+def test_stop_reconciles_and_skips_locked_games(tmp_path, monkeypatch):
+    from podstage import config
+    from podstage.core import games
+    s, calls, user = _saves_session(tmp_path, monkeypatch)
+    monkeypatch.setattr(games, "host_lock_hits", lambda gs, proc=None: [
+        games.LockHit(g, 42, "SomeGame.exe") for g in gs if g.host_lock])
+    assert s.stop() is True
+    assert calls == [
+        ("run", ["podman", "exec", "-u", user, "podstage-runtime", "python3",
+                 games.ENGINE_PATH, "reconcile", str(config.SAVES_ROOT / "deck"),
+                 "--final", "--skip", "locked"], 60),
+        ("stop",),
+    ]
+
+
+def test_stop_continues_when_reconcile_fails(tmp_path, monkeypatch, capsys):
+    from podstage.core import games
+    monkeypatch.setattr(games, "host_lock_hits", lambda gs, proc=None: [])
+    s, calls, _ = _saves_session(tmp_path, monkeypatch, run_result=(1, "boom"))
+    assert s.stop() is True
+    assert calls[-1] == ("stop",)
+    assert "boom" in capsys.readouterr().out
+    s, calls, _ = _saves_session(tmp_path, monkeypatch, run_result=OSError("gone"))
+    assert s.stop() is True
+    assert calls[-1] == ("stop",)
+    assert "gone" in capsys.readouterr().out
+
+
+def test_stop_without_saves_runs_no_reconcile(monkeypatch):
+    from podstage.core import runtime
+    calls = []
+    monkeypatch.setattr(runtime, "status",
+                        lambda: runtime.RuntimeStatus(True, client="deck"))
+    monkeypatch.setattr(runtime, "_run", lambda cmd, timeout=15: calls.append(cmd))
+    monkeypatch.setattr(runtime, "stop", lambda: True)
+    assert Session(SessionConfig(name="deck")).stop() is True
+    assert calls == []

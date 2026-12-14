@@ -105,7 +105,8 @@ podstage bundles and drives upstream projects:
 | | [sunshine](https://github.com/LizardByte/Sunshine) | default backend: capture, hardware encode (NVENC/VAAPI), GameStream server |
 | | [labwc](https://labwc.github.io) · [PipeWire](https://pipewire.org) | the Wayland output sunshine captures, and a private audio graph, host audio untouched |
 | | [moonshine](https://github.com/hgaiser/moonshine) | alternative backend: compositor, capture, Vulkan Video encode, mDNS and server in one Rust process, with its own PulseAudio |
-| | `seat-shim.c` · `keeper.c` · `focus-nudge.c` · `perf-probe.c` | podstage's own helpers: the small pieces of glue that keep the stack above working together inside the rootless namespace |
+| | [umu-launcher](https://github.com/Open-Wine-Components/umu-launcher) | runs non-Steam games of kind `umu` with Proton outside Steam |
+| | `seat-shim.c` · `keeper.c` · `perf-probe.c` | podstage's own helpers: the small pieces of glue that keep the stack above working together inside the rootless namespace |
 
 ## Streaming backends
 
@@ -258,6 +259,7 @@ settings Big Picture does not expose.
 |------|--------------|
 | **Session** | Start and stop the stream, the running game, the Performance card (game FPS, plus GPU/VRAM/encoder and the whole machine's CPU and RAM), a live preview, pairing, and the backend's quality settings: NVENC or VAAPI presets on sunshine, error correction on moonshine. |
 | **Sandboxes** | Profiles including the streaming backend, per-sandbox status (login, paired clients, disk and overlay usage with cleanup), and both Steam-login paths (over the stream or on the desktop). |
+| **Games** | [Non-Steam games](#non-steam-games) per sandbox: a cover grid with an editor (kind, start file, folders, art, autostart, host lock, save sync with conflicts and snapshots), the folder scan, and copy to another sandbox. |
 | **Setup** | Doctor checks grouped by host, streaming and backend, each with a one-click fix; the one-time udev rules install, the sandbox location, desktop integration, streaming toggles (close the desktop Steam, mouse and keyboard, preview, performance metrics), experimental features, an update check, UI language, and the uninstaller. |
 | **Logs** | Live journald tail of the runtime container. |
 
@@ -286,8 +288,15 @@ podstage sandbox add <name> [--resolution R] [--port N] [--backend B] [--apps ID
 podstage sandbox login <name>      # streamed first login (Big Picture sign-in)
 podstage sandbox setup <name>      # visible desktop login on the host
 podstage sandbox remove <name> [--data] | clear-overlay <name>
-podstage session start|stop|status <name>   # start: --resolution, --app
+podstage session start|stop|status <name>   # start: --resolution, --app, --force
 podstage session pair <name> <PIN>
+podstage game list <sandbox>
+podstage game add <sandbox> --name N --target PATH [--kind proton|native|umu] [--mount PATH[:rw]]… [--save HOST[=SANDBOX]]… [--art SLOT=PATH]… [--host-lock REGEX] [--autostart]
+podstage game edit|remove <sandbox> <game>  # edit takes the add options, plus --unsave HOST
+podstage game copy <sandbox> <game> <to>
+podstage game scan [DIR…] [--sandbox S] [--add NR…]
+podstage game dirs list|add|remove [DIR]
+podstage game saves <sandbox> <game> [resolve --keep host|sandbox | restore <snapshot> | sync]
 podstage experimental [enable|disable <feature>]
 podstage config mouse-keyboard|perf-metrics [on|off]
 podstage desktop [menu|autostart [on|off]]
@@ -297,6 +306,84 @@ podstage provision <app_id> <session>
 `podstage runtime start --home homes/deck --resolution 1280x800@60` is what
 `containers/runtime/run.sh` wraps. Live container logs:
 `journalctl -f CONTAINER_NAME=podstage-runtime`.
+
+## Non-Steam games
+
+Each sandbox keeps its own list of games outside Steam. podstage writes them
+into the sandbox Steam as shortcuts at every session start, so Big Picture
+lists them like any other game.
+
+| Kind | Start file | Runs through |
+|---|---|---|
+| `proton` | Windows exe | Steam with the sandbox's default compat tool, or one set per game |
+| `native` | Linux program or script | a generated launcher |
+| `umu` | Windows exe | `umu-run` from the image, with the entry's `WINEPREFIX` |
+
+Add games on the **Games** page or from the CLI:
+
+```bash
+podstage game add deck --name "Some Game" --target ~/Games/SomeGame/game.exe
+podstage game dirs add ~/Games                # folders the scan looks through
+podstage game scan --sandbox deck             # numbered suggestions
+podstage game scan --sandbox deck --add 1 3   # add the confirmed ones
+podstage game copy deck some-game tv          # same entry in another sandbox
+```
+
+- **Scan** proposes one entry per game folder, with the most likely start
+  file; nothing is added until you confirm it. `game_dirs` in
+  `~/.config/podstage/config.toml` is global, shared by all sandboxes.
+- **Copy** takes the entry, not its prefix or saves, and never its
+  autostart.
+- **Folders.** The folders of the start file, the working folder and a umu
+  prefix are mounted on their own; more with `--mount PATH[:rw]`. Read-only
+  folders are per-sandbox overlays, writes stay in the sandbox. `:rw` folders
+  and a umu prefix go through to the host. Proton and umu see all of them.
+- **Host lock** (`--host-lock REGEX`) is matched against the desktop's
+  process command lines at session start: the game or its prefix is in use
+  there. The GUI warns and offers to start anyway, `podstage session start`
+  aborts unless `--force`.
+- **Autostart** starts one game per sandbox with the session.
+- **Art**: `--art SLOT=PATH` for `grid`, `wide`, `hero`, `logo` and `icon`; the
+  editor also takes a dropped picture.
+- **Renames keep the prefix.** Steam derives a shortcut's id from name and
+  start file, so a rename gives the game a new id; podstage moves its Proton
+  prefix along. If the new id already has one, both stay and the start says
+  so.
+
+### Saves
+
+Steam Cloud covers Steam games. For a non-Steam game played on the desktop
+and in the stream in turn, an entry can sync save folders: pairs of a host
+folder and the folder the game uses in the session (`${PREFIX}` stands for
+its Wine prefix). Set them in the game's editor, with `--save
+HOST[=SANDBOX]` and `--unsave HOST` on `podstage game add|edit`, or as
+`[[sessions.games.saves]]` in the config.
+
+- **The host is the truth.** At game start the sandbox gets the host's
+  saves if they changed; at game end the sandbox's saves go to the host. A
+  game end the launcher misses (Steam's *Exit game*, a launcher that forks
+  and returns) is caught by a watcher in the container, and stopping the
+  session ends an open game and syncs it.
+- **A snapshot precedes every overwrite**, under
+  `~/.local/share/podstage/saves/<sandbox>/<game>/`. The newest 10 per game
+  are kept, plus both sides of an open conflict.
+- **Parallel play becomes a conflict.** When both sides changed, nothing is
+  overwritten and the game plays on the sandbox copy. Pick the side to keep
+  on the Games page or with `podstage game saves deck some-game resolve
+  --keep host|sandbox`; the other one stays as a snapshot. `restore
+  <snapshot>` puts one back.
+- **Host lock and saves.** While the lock matches, podstage does not write
+  the game's host save folders: a forced start runs the game without save
+  sync for that session, and stop, `sync`, `resolve` and `restore` leave it
+  alone. A host game started after the session start is not detected, only
+  its effect: changes on both sides become a conflict.
+- **Find save folder** in the editor lists the user folders of a Wine
+  prefix, newest first. A folder from a host prefix fills both sides of a
+  pair, one from the sandbox's own prefix only the session side.
+
+Sync runs at game start and end, there is no live sharing. Do not use `:rw`
+mounts to share saves: a pair inside one is rejected, and two sides writing
+one folder at once get no snapshot and no conflict check.
 
 ## Optimization
 
@@ -334,21 +421,20 @@ podstage can tighten.
 
 Everything runs as your user. After the one-time setup, nothing needs root. The
 container is a compatibility sandbox, not a security boundary: it shares your
-network and the real `/dev/uinput`. Your Steam libraries are read-only overlay
-lowerdirs by default, so a hostile game cannot modify host game files and its
-writes stay in per-sandbox storage. The per-sandbox "write game updates to the
-host library" option trades that protection for persistent updates. Otherwise
+network and the real `/dev/uinput`. Your Steam libraries and the read-only
+folders of non-Steam games are overlay lowerdirs by default, so a hostile game
+cannot modify host game files and its writes stay in per-sandbox storage. The
+per-sandbox "write game updates to the host library" option trades that
+protection for persistent updates; `:rw` folders and a umu prefix on the host
+are written directly. Otherwise
 treat games with the same trust you would on the desktop.
 
 The images are built locally, from a digest-pinned base, a sha256-verified
-sunshine package and a pinned moonshine commit.
+sunshine package, a sha256-verified umu-launcher zipapp and a pinned
+moonshine commit.
 
 ## Troubleshooting
 
-- **Big Picture takes controller input but focuses nothing.** Steam's UI lost
-  its navigation focus, usually right after a game exits. A watchdog in the
-  container re-focuses Steam's window and normally heals it. Otherwise press B
-  until the side menu opens. `PS_FOCUS_NUDGE=disabled` turns it off.
 - **Client input controls the desktop, or the stream has no input.** Both udev
   rules must be installed: the seat rule pins the streaming devices to a
   dedicated seat, the generated owner rule makes them and `/dev/uinput`
@@ -380,7 +466,9 @@ sunshine package and a pinned moonshine commit.
 
 `podstage uninstall` (or Setup → *Remove podstage*) detects and removes
 everything setup created: udev rules, firewall ports, the runtime images,
-sandboxes, data, configuration, and the desktop integration. Shared pieces (the
+sandboxes, data, configuration, and the desktop integration.
+`--keep-sandboxes` keeps the sandbox homes; the save sync snapshots live in the
+runtime data and are removed with it. Shared pieces (the
 mDNS firewall service, the NVIDIA CDI spec) are kept unless `--all`, since
 other software uses them too. The program itself goes last: delete the
 AppImage, `pipx uninstall podstage`, or the checkout.

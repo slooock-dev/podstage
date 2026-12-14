@@ -4,6 +4,46 @@ All notable changes to podstage are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-14
+
+Rebuild both images (`podstage runtime build`, then `podstage runtime build
+--backend moonshine`): umu games need `umu-run` from the image, save sync
+needs the new game-end watcher in the entrypoints.
+
+### Added
+
+- **Non-Steam games per sandbox.** A Games page and `podstage game` keep
+  each sandbox's own `proton`, `native` and `umu` entries in the config and
+  write them into the sandbox Steam as shortcuts at session start, with
+  launchers, art, compat tool, extra folders (listed for pressure-vessel in
+  `PRESSURE_VESSEL_FILESYSTEMS_RW/RO`) and an optional autostart. Entries
+  copy to other sandboxes, a rename moves the Proton prefix to the new
+  shortcut id, and `podstage doctor` checks start files, folders, compat
+  tools and `umu-run`.
+- **Folder scan.** `game_dirs` (global) lists the folders to scan; every
+  game folder becomes a suggestion with its likely start file (Mod Organizer 2
+  first in a modlist folder), and only the confirmed ones are added.
+- **Host lock.** A per-game regex is matched against desktop process
+  command lines before the session starts; the GUI warns and offers to start
+  anyway, `podstage session start` aborts unless `--force`; a forced start
+  runs the matching games without save sync.
+- **Save sync for non-Steam games.** Folder pairs sync at game start and end
+  with the host as the truth, a watcher in the container catches game ends
+  the launcher misses, and every overwrite is preceded by a snapshot (newest
+  10 kept, plus both sides of an open conflict). Changes on both sides
+  become a conflict, resolved on the Games page or with `podstage game saves
+  … resolve`; *Find save folder* lists a Wine prefix's user folders.
+- **moonshine "Keep without client".** A per-profile disconnect grace on the
+  Session page (default 10 min, 60 s before) sets moonshine's
+  `stream.timeout`; when it runs out, moonshine ends the session and the
+  running game with it.
+
+### Removed
+
+- **Focus nudge.** The watchdog (`podstage-focus-nudge`,
+  `PS_FOCUS_NUDGE`) no longer attached on the moonshine backend, and Big
+  Picture keeps its navigation focus without it.
+
 ## [0.7.0] - 2026-12-14
 
 Switching an existing checkout to the AppImage: start the checkout once first

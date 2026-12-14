@@ -106,6 +106,16 @@ def overlay_dirs(home_dir: Path, library_path: Path) -> tuple[Path, Path]:
     root = overlay_root(home_dir) / f"{library_path.parent.name}-{slug}"
     return root / "upper", root / "work"
 
+# Save sync vaults (core.savesync): one folder per sandbox and game, mounted
+# read-write into the session at its own path.
+SAVES_ROOT = DATA_DIR / "saves"
+
+
+def saves_vault(sandbox: str, game_id: str) -> Path:
+    """The vault of one game's save sync. Reads ``SAVES_ROOT`` at call time."""
+    return SAVES_ROOT / sandbox / game_id
+
+
 # Generated per install; a fixed default would be a known LAN-reachable credential.
 WEB_CREDENTIALS_FILE = DATA_DIR / "runtime" / "web_credentials.json"
 
@@ -183,6 +193,122 @@ def validate_client_name(name: str) -> str:
     return name
 
 
+GAME_KINDS = ("proton", "native", "umu")
+ART_SLOTS = ("grid", "wide", "hero", "logo", "icon")
+_GAME_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+
+
+@dataclass
+class SavePair:
+    """One save folder synced between the host and the session.
+
+    ``host`` is a host folder (``~``, ``${HOST_HOME}``). ``sandbox`` is the
+    path inside the session (``${SANDBOX_HOME}``, ``${PREFIX}`` for the
+    game's Wine prefix root); empty derives it from ``host``
+    (core.games.default_sandbox_path).
+    """
+
+    host: str = ""
+    sandbox: str = ""
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "SavePair":
+        """Unknown keys dropped, missing ones empty: a broken pair loads and
+        validation names it (core.games.save_problems)."""
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: str(v) for k, v in data.items() if k in known})
+
+    def to_dict(self) -> dict:
+        return {"host": self.host, **({"sandbox": self.sandbox} if self.sandbox else {})}
+
+
+@dataclass
+class GameEntry:
+    """One non-Steam game of a sandbox, written into its Steam as a shortcut.
+
+    kind:
+      * "proton": ``target`` is a Windows exe, run by Steam through a compat
+        tool (``compat_tool``, empty = the sandbox's global default);
+      * "native": ``target`` is a Linux program or script;
+      * "umu": ``target`` is a Windows exe started by ``umu-run`` with
+        ``WINEPREFIX=prefix``.
+    Paths and values may use ``~`` and ``${HOST_HOME}`` (the host home) and
+    ``${SANDBOX_HOME}`` (the sandbox home as the session sees it). Host paths
+    keep their location inside the session. ``mounts`` uses the
+    ``extra_mounts`` syntax; the folders of ``target``, ``workdir`` and
+    ``prefix`` are added read-only on their own (core.games.game_mounts).
+    """
+
+    id: str
+    name: str
+    kind: str = "proton"
+    target: str = ""
+    args: str = ""
+    workdir: str = ""
+    env: dict[str, str] = field(default_factory=dict)
+    compat_tool: str = ""
+    prefix: str = ""
+    mounts: list[str] = field(default_factory=list)
+    # Paths per ART_SLOTS key; missing keys mean "no picture".
+    art: dict[str, str] = field(default_factory=dict)
+    # Regex searched in host command lines before a session starts; a match
+    # means the game (or its prefix) is in use on the desktop.
+    host_lock: str = ""
+    autostart: bool = False
+    # Save folders synced at game start and end (core.savesync);
+    # [[sessions.games.saves]] in TOML.
+    saves: list[SavePair] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        # Entries that are not tables are dropped instead of failing the load.
+        saves = self.saves if isinstance(self.saves, list) else []
+        self.saves = [p if isinstance(p, SavePair) else SavePair.from_dict(p)
+                      for p in saves if isinstance(p, (SavePair, dict))]
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "GameEntry":
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in data.items() if k in known})
+
+    def to_dict(self) -> dict:
+        """TOML form: empty optional fields left out."""
+        out = asdict(self)
+        out["saves"] = [p.to_dict() for p in self.saves]
+        return {k: v for k, v in out.items()
+                if k in ("id", "name", "kind") or v not in ("", [], {}, False)}
+
+    def validate(self) -> None:
+        """Raise ``ValueError`` for an entry podstage cannot write."""
+        if not _GAME_ID.match(self.id):
+            raise ValueError(f"invalid game id {self.id!r}: lower-case letters, "
+                             "digits and '-' only")
+        if not self.name.strip():
+            raise ValueError(f"game {self.id!r} has no name")
+        if self.kind not in GAME_KINDS:
+            raise ValueError(f"game {self.id!r}: unknown kind {self.kind!r}")
+        if not self.target.strip():
+            raise ValueError(f"game {self.id!r} has no target")
+        unknown = set(self.art) - set(ART_SLOTS)
+        if unknown:
+            raise ValueError(f"game {self.id!r}: unknown art slot(s) "
+                             + ", ".join(sorted(unknown)))
+        if self.host_lock:
+            try:
+                re.compile(self.host_lock)
+            except re.error as e:
+                raise ValueError(f"game {self.id!r}: host_lock is not a "
+                                 f"valid pattern ({e})") from None
+
+
+def game_slug(name: str, taken: set[str] = frozenset()) -> str:
+    """A free ``GameEntry.id`` derived from ``name``."""
+    base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:56] or "game"
+    slug, n = base, 2
+    while slug in taken:
+        slug, n = f"{base}-{n}", n + 1
+    return slug
+
+
 @dataclass
 class SessionConfig:
     """One sandboxed Steam instance and how it streams (Big Picture).
@@ -235,6 +361,11 @@ class SessionConfig:
     # equivalent setting.
     moonshine_keyboard_layout: str = ""
     moonshine_keyboard_variant: str = ""
+    # Minutes moonshine keeps a session without a client (stream.timeout).
+    # When it runs out, moonshine ends the session and with it Steam and the
+    # running game, unsaved progress included: a client that sleeps or drops
+    # its WiFi must be able to come back within this window.
+    moonshine_disconnect_grace_min: int = 10
     # Seconds between in-container preview-thumbnail captures; 0 disables the
     # preview. Applied at container start via PS_THUMBNAIL(_INTERVAL).
     preview_interval_s: int = 10
@@ -257,8 +388,13 @@ class SessionConfig:
     # backend in the name: the two servers keep separate pairings, so two
     # identically named entries silently connect to the wrong one.
     stream_name: str = ""
+    # Non-Steam games written into this sandbox's Steam at session start
+    # (core.games.sync); [[sessions.games]] in TOML.
+    games: list[GameEntry] = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        self.games = [g if isinstance(g, GameEntry) else GameEntry.from_dict(g)
+                      for g in self.games]
         # "ask" is an explicit resolution choice at start; the dynamic
         # override would make that choice meaningless.
         if self.resolution == "ask":
@@ -268,6 +404,34 @@ class SessionConfig:
         # CLI and GUI validate their own input up front via backends.get().
         if self.backend not in backends.BACKENDS:
             self.backend = backends.DEFAULT
+
+    def validate_games(self) -> None:
+        """Raise ``ValueError`` unless the game list can be written as is."""
+        ids: set[str] = set()
+        for g in self.games:
+            g.validate()
+            if g.id in ids:
+                raise ValueError(f"game id {g.id!r} used twice in {self.name!r}")
+            ids.add(g.id)
+        auto = [g.id for g in self.games if g.autostart]
+        if len(auto) > 1:
+            raise ValueError(f"{self.name!r}: only one game may start with the "
+                             f"session (set on {', '.join(auto)})")
+        # Imported here: core.games imports this module.
+        from .core import games
+        for g in self.games:
+            problems = games.save_problems(g, self.extra_mounts)
+            if problems:
+                raise ValueError(problems[0])
+            # A proton game's save wrapper shares the launcher folder; a
+            # launcher of the same name would overwrite it.
+            other = self.game(f"{g.id}-saves")
+            if g.saves and g.kind == "proton" and other and other.kind != "proton":
+                raise ValueError(f"game id {other.id!r} clashes with the save "
+                                 f"sync wrapper of {g.id!r}")
+
+    def game(self, game_id: str) -> GameEntry | None:
+        return next((g for g in self.games if g.id == game_id), None)
 
     def is_ask(self) -> bool:
         """True for an "ask" profile (resolution chosen at start, not fixed)."""
@@ -325,6 +489,8 @@ class AppConfig:
     # moonshine home_button.hold_ms). Needed by clients that cannot send
     # Guide themselves: on a Steam Deck the local Steam consumes the button.
     guide_hold_ms: int = 2000
+    # Folders the non-Steam game scan looks through (core.gamescan).
+    game_dirs: list[str] = field(default_factory=list)
     # Enabled experimental features (keys from EXPERIMENTAL_FEATURES),
     # toggled on the Setup page, applied at the next session start.
     experimental: dict[str, bool] = field(default_factory=dict)
@@ -362,6 +528,7 @@ class AppConfig:
                        "perf_metrics",
                        data.get("experimental", {}).get("perf_metrics", True))),
                    guide_hold_ms=int(data.get("guide_hold_ms", 2000)),
+                   game_dirs=[str(d) for d in data.get("game_dirs", [])],
                    experimental=experimental)
 
     @classmethod
@@ -409,7 +576,15 @@ class AppConfig:
         enabled = {k: True for k, v in self.experimental.items() if v}
         if enabled:
             data["experimental"] = enabled
-        data["sessions"] = [asdict(s) for s in self.sessions]
+        if self.game_dirs:
+            data["game_dirs"] = list(self.game_dirs)
+        data["sessions"] = []
+        for s in self.sessions:
+            entry = asdict(s)
+            entry["games"] = [g.to_dict() for g in s.games]
+            if not entry["games"]:
+                del entry["games"]
+            data["sessions"].append(entry)
         path.write_text(tomli_w.dumps(data))
 
     def get(self, name: str) -> SessionConfig | None:

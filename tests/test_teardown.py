@@ -47,6 +47,15 @@ def test_inventory_detects_and_classifies(monkeypatch, tmp_path):
     assert not arts["data"].present and not arts["config"].present
 
 
+def test_inventory_names_save_snapshots_in_runtime_data(monkeypatch, tmp_path):
+    _fake_system(monkeypatch, tmp_path)
+    (tmp_path / "data").mkdir()
+    monkeypatch.setattr(config, "SAVES_ROOT", tmp_path / "data/saves")
+    assert "save sync" not in {a.key: a for a in teardown.inventory()}["data"].detail
+    (tmp_path / "data/saves").mkdir()
+    assert "save sync snapshots" in {a.key: a for a in teardown.inventory()}["data"].detail
+
+
 def test_root_steps_keep_shared_by_default(monkeypatch, tmp_path):
     _fake_system(monkeypatch, tmp_path, udev_present=True,
                  ports=["47989/tcp", "48000/udp"], mdns=True, cdi=True)

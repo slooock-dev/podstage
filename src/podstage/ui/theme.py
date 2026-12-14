@@ -147,6 +147,7 @@ QPushButton:disabled {{ background: #1c1f24; color: {FAINT}; border-color: #2226
 QPushButton[primary="true"] {{ background: {ACCENT}; border-color: {ACCENT}; color: white; font-weight: 600; }}
 QPushButton[primary="true"]:hover {{ background: #5a91ff; }}
 QPushButton[primary="true"]:disabled {{ background: #26354f; border-color: #26354f; color: {FAINT}; }}
+QPushButton[segment="true"]:checked {{ background: rgba(61,126,255,0.18); border-color: {ACCENT}; }}
 QPushButton[danger="true"] {{ background: transparent; border-color: #53333a; color: {ERR}; }}
 QPushButton[danger="true"]:hover {{ background: rgba(224,82,99,0.12); }}
 QPushButton[danger="true"]:disabled {{ background: transparent; border-color: #2c2529; color: {FAINT}; }}
@@ -201,6 +202,17 @@ QHeaderView::section {{
     padding: 6px 8px; color: {MUTED}; font-size: 11px; font-weight: 600;
 }}
 QTableCornerButton::section {{ background: {SURFACE}; border: none; }}
+
+/* -- cover grid (Games page) ------------------------------------------- */
+QListWidget#covers {{ background: transparent; border: none; outline: none; }}
+QListWidget#covers::item {{
+    border: 2px solid transparent; border-radius: 8px; padding: 4px;
+    color: {SECONDARY};
+}}
+QListWidget#covers::item:hover {{ background: rgba(255,255,255,0.04); }}
+QListWidget#covers::item:selected {{
+    border-color: {ACCENT}; background: rgba(61,126,255,0.10); color: {FG};
+}}
 
 /* -- log wells ---------------------------------------------------------- */
 QPlainTextEdit {{

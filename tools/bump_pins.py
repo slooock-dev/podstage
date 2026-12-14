@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Show, and with --apply write, updates for the version pins in the
-Containerfiles: the Arch base-image digest and the sunshine release
-(tag + asset sha256) in containers/runtime/, the moonshine release tag in
+Containerfiles: the Arch base-image digest, the sunshine release and the
+umu-launcher zipapp (tag + asset sha256) in containers/runtime/, the
+moonshine release tag in
 containers/moonshine/. WLROOTS_VERSION stays manual: the frame-pacing
 patch must be rebased onto a new wlroots first.
 
@@ -59,6 +60,19 @@ def sunshine_latest() -> tuple[str, str]:
     raise SystemExit(f"sunshine {tag}: asset {name} not found")
 
 
+def umu_latest() -> tuple[str, str]:
+    rel = gh_latest("Open-Wine-Components/umu-launcher")
+    tag = rel["tag_name"]
+    name = f"umu-launcher-{tag}-zipapp.tar"
+    for asset in rel["assets"]:
+        if asset["name"] == name:
+            digest = asset.get("digest") or ""
+            if digest.startswith("sha256:"):
+                return tag, digest.removeprefix("sha256:")
+            return tag, hashlib.sha256(fetch(asset["browser_download_url"])).hexdigest()
+    raise SystemExit(f"umu-launcher {tag}: asset {name} not found")
+
+
 def moonshine_latest() -> str:
     return gh_latest("hgaiser/moonshine")["tag_name"]
 
@@ -72,15 +86,19 @@ def main() -> int:
         "sunshine": re.search(r"SUNSHINE_VERSION=(\S+)", text).group(1),
         "sunshine_sha": re.search(r"SUNSHINE_SHA256=([0-9a-f]+)", text).group(1),
         "moonshine": re.search(r"MOONSHINE_VERSION=(\S+)", ms_text).group(1),
+        "umu": re.search(r"UMU_VERSION=(\S+)", text).group(1),
+        "umu_sha": re.search(r"UMU_SHA256=([0-9a-f]+)", text).group(1),
     }
     new_base = arch_digest()
     sun_tag, sun_sha = sunshine_latest()
     ms_tag = moonshine_latest()
+    umu_tag, umu_sha = umu_latest()
 
     rows = [
         ("base image", pins["base"][:19], new_base[:19], pins["base"] != new_base),
         ("sunshine", pins["sunshine"], sun_tag, pins["sunshine"] != sun_tag),
         ("moonshine", pins["moonshine"], ms_tag, pins["moonshine"] != ms_tag),
+        ("umu", pins["umu"], umu_tag, pins["umu"] != umu_tag),
     ]
     for name, cur, new, changed in rows:
         print(f"{name:12} {cur:22} -> {new:22} {'UPDATE' if changed else 'current'}")
@@ -93,6 +111,8 @@ def main() -> int:
                         f"SUNSHINE_VERSION={sun_tag}")
     text = text.replace(f"SUNSHINE_SHA256={pins['sunshine_sha']}",
                         f"SUNSHINE_SHA256={sun_sha}")
+    text = text.replace(f"UMU_VERSION={pins['umu']}", f"UMU_VERSION={umu_tag}")
+    text = text.replace(f"UMU_SHA256={pins['umu_sha']}", f"UMU_SHA256={umu_sha}")
     CONTAINERFILE.write_text(text)
     ms_text = ms_text.replace(f"MOONSHINE_VERSION={pins['moonshine']}",
                               f"MOONSHINE_VERSION={ms_tag}")

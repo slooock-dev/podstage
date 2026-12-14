@@ -123,18 +123,13 @@ RUN pacman -S --noconfirm --needed gcc && \
     rm /tmp/seat-shim.c /tmp/keeper.c && \
     pacman -Rns --noconfirm gcc && pacman -Scc --noconfirm
 
-# Two small helpers that talk to the running gamescope, built in one layer:
-#
-#  * perf probe — a wayland client that asks gamescope for the presented
-#    frametime of the focused app (gamescope_control v6 / PERF_QUERY) and drops
-#    the fps where the host GUI reads it. Compositor-side, so the numbers are
-#    identical on NVIDIA/AMD/Intel, unlike encoder counters. The protocol XML is
-#    vendored from gamescope (MIT); wayland-scanner ships with the already
-#    installed wayland package.
-#  * focus nudge — an X client that re-focuses Steam's window whenever gamescope
-#    hands the focus back to it, which heals Big Picture's gamepad navigation
-#    after a game exits (see focus-nudge.c for the diagnosis).
-COPY perf-probe.c gamescope-control.xml focus-nudge.c /tmp/build/
+# Perf probe: a wayland client that asks gamescope for the presented
+# frametime of the focused app (gamescope_control v6 / PERF_QUERY) and drops
+# the fps where the host GUI reads it. Compositor-side, so the numbers are
+# identical on NVIDIA/AMD/Intel, unlike encoder counters. The protocol XML is
+# vendored from gamescope (MIT); wayland-scanner ships with the already
+# installed wayland package.
+COPY perf-probe.c gamescope-control.xml /tmp/build/
 RUN pacman -S --noconfirm --needed gcc && \
     cd /tmp/build && \
     wayland-scanner client-header gamescope-control.xml \
@@ -143,8 +138,6 @@ RUN pacman -S --noconfirm --needed gcc && \
         gamescope-control-protocol.c && \
     gcc -O2 -Wall -Wextra -Werror -o /usr/local/bin/podstage-perf-probe \
         perf-probe.c gamescope-control-protocol.c -I. -lwayland-client && \
-    gcc -O2 -Wall -Wextra -Werror -o /usr/local/bin/podstage-focus-nudge \
-        focus-nudge.c -lX11 && \
     cd / && rm -rf /tmp/build && \
     pacman -Rns --noconfirm gcc && pacman -Scc --noconfirm
 
@@ -199,6 +192,21 @@ RUN pacman -S --noconfirm --needed gcc && \
     gcc -O2 -Wall -Wextra -Werror -o /usr/local/bin/podstage-pad-bounce /tmp/pad-bounce.c && \
     rm /tmp/input-mirror.c /tmp/pad-bounce.c && \
     pacman -Rns --noconfirm gcc && pacman -Scc --noconfirm
+
+# umu-launcher for non-Steam games of kind "umu" (core/games.py launchers).
+# The release zipapp runs on the image's Python; version- and content-pinned
+# like sunshine (sha256 = the release asset digest). The label is what
+# doctor reads. umu keeps its Steam Linux Runtime in the sandbox home
+# (~/.local/share/umu), downloaded on its first start.
+ARG UMU_VERSION=1.4.4
+ARG UMU_SHA256=eb590691841f7fad3fc3ad8fd5db4ccb87849fe7948e62b28ece7a4ee48cc851
+ARG UMU_URL=https://github.com/Open-Wine-Components/umu-launcher/releases/download/${UMU_VERSION}/umu-launcher-${UMU_VERSION}-zipapp.tar
+RUN curl -fL "$UMU_URL" -o /tmp/umu.tar && \
+    echo "${UMU_SHA256}  /tmp/umu.tar" | sha256sum -c - && \
+    tar -xf /tmp/umu.tar -C /tmp umu/umu-run && \
+    install -m 0755 /tmp/umu/umu-run /usr/local/bin/umu-run && \
+    rm -rf /tmp/umu.tar /tmp/umu
+LABEL podstage.umu-version=${UMU_VERSION}
 
 # --- unprivileged runtime user ---------------------------------------------
 RUN useradd -u 1000 -m -s /bin/bash player

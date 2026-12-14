@@ -139,7 +139,7 @@ MOONSHINE = Backend(
     image="podstage-moonshine:latest",
     src_subdir="containers/moonshine",
     # Built FROM the runtime image: same base, same CDI GPU injection, same
-    # rootless user, and Steam/gamescope/the focus-nudge binary come along.
+    # rootless user, and Steam and gamescope come along.
     derives_from=SUNSHINE.image,
     port_env="PS_MOONSHINE_PORT",
     name_env="PS_MOONSHINE_NAME",

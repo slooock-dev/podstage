@@ -9,7 +9,7 @@
 #
 # Derived from the runtime image on purpose: same base, same glibc, same Mesa,
 # same CDI NVIDIA injection, same rootless `player` user, and Steam, gamescope
-# and podstage-focus-nudge/podstage-perf-probe come along unchanged.
+# and podstage-perf-probe come along unchanged.
 #
 # Build:  podstage runtime build --backend moonshine
 #         (podman build -t podstage-moonshine:latest containers/moonshine/)

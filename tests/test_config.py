@@ -308,9 +308,11 @@ def test_moonshine_settings_round_trip(tmp_path):
     AppConfig(sessions=[SessionConfig(
         name="tv", backend="moonshine", moonshine_fec_percent=30,
         moonshine_keyboard_layout="de",
-        moonshine_keyboard_variant="nodeadkeys")]).save(path)
+        moonshine_keyboard_variant="nodeadkeys",
+        moonshine_disconnect_grace_min=30)]).save(path)
     tv = AppConfig.load(path).get("tv")
     assert tv.moonshine_fec_percent == 30
+    assert tv.moonshine_disconnect_grace_min == 30
     assert (tv.moonshine_keyboard_layout, tv.moonshine_keyboard_variant) == \
         ("de", "nodeadkeys")
 
@@ -390,3 +392,51 @@ def test_appimage_never_pins(tmp_path: Path, monkeypatch):
     AppConfig(sessions=[SessionConfig(name="deck")]).save(cfg_file)
     assert not config.pin_sessions_home_root()
     assert AppConfig.load(cfg_file).sessions_home_root == ""
+
+
+# -- save sync pairs ----------------------------------------------------------
+
+def test_save_pair_round_trip(tmp_path: Path):
+    from podstage.config import GameEntry, SavePair
+    path = tmp_path / "c.toml"
+    g = GameEntry(id="somegame", name="SomeGame", kind="native",
+                  target="~/Games/SomeGame/run.sh", saves=[
+                      SavePair(host="~/.local/share/SomeGame/saves",
+                               sandbox="${SANDBOX_HOME}/.local/share/SomeGame/saves"),
+                      SavePair(host="~/.config/SomeGame")])
+    AppConfig(sessions=[SessionConfig(name="deck", games=[g])]).save(path)
+    text = path.read_text()
+    assert "[[sessions.games.saves]]" in text
+    assert text.count("sandbox =") == 1  # an empty sandbox path is left out
+    loaded = AppConfig.load(path).sessions[0].games[0]
+    assert loaded == g
+    assert all(isinstance(p, SavePair) for p in loaded.saves)
+    assert SavePair.from_dict({"host": "/a", "future": 1}) == SavePair("/a")
+    assert SavePair("/a").to_dict() == {"host": "/a"}
+
+
+def test_old_config_without_saves(tmp_path: Path):
+    path = tmp_path / "c.toml"
+    path.write_text('[[sessions]]\nname = "deck"\n[[sessions.games]]\n'
+                    'id = "g"\nname = "G"\ntarget = "/g"\n')
+    g = AppConfig.load(path).sessions[0].games[0]
+    assert g.saves == []
+    assert "saves" not in g.to_dict()
+
+
+def test_saves_vault_path():
+    assert config.saves_vault("deck", "somegame") == config.SAVES_ROOT / "deck/somegame"
+
+
+def test_malformed_save_entries_do_not_crash_the_load(tmp_path: Path):
+    from podstage.config import SavePair
+    path = tmp_path / "c.toml"
+    path.write_text('[[sessions]]\nname = "deck"\n[[sessions.games]]\n'
+                    'id = "g"\nname = "G"\ntarget = "/g"\n'
+                    'saves = ["junk", {sandbox = "/x"}]\n')
+    sc = AppConfig.load(path).sessions[0]
+    assert sc.games[0].saves == [SavePair("", "/x")]
+    with pytest.raises(ValueError, match="absolute"):
+        sc.validate_games()
+    from podstage.config import GameEntry
+    assert GameEntry.from_dict({"id": "g", "name": "G", "saves": 5}).saves == []

@@ -143,8 +143,11 @@ def inventory() -> list[Artifact]:
         Artifact("image", "runtime image", _image_present(), runtime.DEFAULT_IMAGE),
         Artifact("sandboxes", "sandboxes", bool(boxes),
                  ", ".join(b.name for b in boxes)),
+        # Also under --keep-sandboxes: the save sync vaults live here, not
+        # in the sandbox homes.
         Artifact("data", "runtime data", config.DATA_DIR.exists(),
-                 str(config.DATA_DIR)),
+                 str(config.DATA_DIR) + (", incl. save sync snapshots"
+                                         if config.SAVES_ROOT.is_dir() else "")),
         Artifact("config", "configuration", config.CONFIG_DIR.exists(),
                  str(config.CONFIG_DIR)),
         Artifact("desktop", "desktop integration", bool(integration),

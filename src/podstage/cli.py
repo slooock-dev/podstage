@@ -13,7 +13,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, config
+from . import __version__, cli_games, config
 from .config import AppConfig, SessionConfig
 from .core import backends, doctor, moonshine_api, provisioner, runtime, sunshine_api
 from .core.session import Session
@@ -287,7 +287,7 @@ def cmd_session_start(args: argparse.Namespace) -> int:
         return 1
     try:
         s.start(resolution=args.resolution, app=args.app or "",
-                attach=args.attach, mode=args.mode)
+                attach=args.attach, mode=args.mode, force=args.force)
     except (RuntimeError, ValueError) as e:
         print(f"start failed: {e}", file=sys.stderr)
         return 1
@@ -617,7 +617,8 @@ def build_parser() -> argparse.ArgumentParser:
     un = sub.add_parser("uninstall", help="remove everything podstage set up (rules, image, data)")
     un.add_argument("--dry-run", action="store_true", help="only show what would be removed")
     un.add_argument("--keep-sandboxes", action="store_true",
-                    help="keep the sandbox HOMEs (Steam logins, saves)")
+                    help="keep the sandbox HOMEs (Steam logins, saves); save "
+                         "sync snapshots go with the runtime data")
     un.add_argument("--all", action="store_true",
                     help="also remove shared artifacts (mDNS firewall service, NVIDIA CDI spec)")
     un.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
@@ -742,6 +743,10 @@ def build_parser() -> argparse.ArgumentParser:
                             help="Steam AppID — boot straight into the game")
             sp.add_argument("--attach", action="store_true",
                             help="stay attached in the foreground instead of detaching")
+            sp.add_argument("--force", action="store_true",
+                            help="start although a non-Steam game's host_lock "
+                                 "matches a desktop process (that game runs "
+                                 "without save sync)")
             sp.add_argument("--mode", default="pipeline",
                             choices=["pipeline", "desktop", "steam", "probe", "shell"],
                             help="container mode (default: pipeline)")
@@ -759,6 +764,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="how long the pads stay disconnected (default: 3000)")
     gr.set_defaults(func=cmd_session_gamepad_reconnect)
 
+    cli_games.add_parser(sub)
     return p
 
 

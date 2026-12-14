@@ -54,6 +54,12 @@ TEXTS: dict[str, str] = {
         "Bitrate & Codec kommen vom moonlight-Client. {backend} übernimmt "
         "dies ab dem nächsten Session-Start.",
     "Error correction": "Fehlerkorrektur",
+    "Keep without client": "Ohne Client halten",
+    " min": " min",
+    "How long the session survives without a client (sleep, WiFi drop). "
+    "After that moonshine ends it, the running game with it.":
+        "Wie lange die Session ohne Client weiterläuft (Standby, WLAN-Abbruch). "
+        "Danach beendet moonshine sie, das laufende Spiel mit.",
     "moonshine default ({pct} %)": "moonshine-Standard ({pct} %)",
     "Redundancy against packet loss. Higher survives a lossy WiFi and "
     "costs bandwidth. 0 turns it off.":
@@ -559,4 +565,259 @@ TEXTS: dict[str, str] = {
         "{w}x{h}@{r} | fixiert bis zum Session-Neustart",
     "waiting for the first client …":
         "warte auf den ersten Client …",
+
+    # -- games page ---------------------------------------------------------
+    "Games": "Spiele",
+    "Non-Steam games": "Nicht-Steam-Spiele",
+    "Scan folders …": "Ordner durchsuchen …",
+    "Scan folders": "Ordner durchsuchen",
+    "Add game …": "Spiel hinzufügen …",
+    "Add a game by hand …": "Spiel von Hand hinzufügen …",
+    "Copy from {name} …": "Aus {name} kopieren …",
+    "Copy from:": "Kopieren aus:",
+    "Copy games": "Spiele kopieren",
+    "Copy to sandbox": "In Sandbox kopieren",
+    "Copy to sandbox …": "In Sandbox kopieren …",
+    "Copy '{name}' to:": "»{name}« kopieren nach:",
+    "There is no other sandbox.": "Es gibt keine andere Sandbox.",
+    "No non-Steam games in this sandbox yet":
+        "Noch keine Nicht-Steam-Spiele in dieser Sandbox",
+    "podstage writes them into the sandbox's Steam: shortcut, pictures, compat "
+    "tool and folders. Nothing to set up in Big Picture.":
+        "podstage trägt sie im Steam der Sandbox ein: Verknüpfung, Bilder, "
+        "Compat-Tool und Ordner. In Big Picture ist nichts einzurichten.",
+    "This sandbox has no Steam login yet. Games stay saved and show up in Big "
+    "Picture after the first login.":
+        "Diese Sandbox hat noch keinen Steam-Login. Die Spiele bleiben "
+        "gespeichert und erscheinen nach dem ersten Login in Big Picture.",
+    "Filter": "Filtern",
+    "{n} games": "{n} Spiele",
+    "{n} games | {k} need attention": "{n} Spiele | {k} brauchen Aufmerksamkeit",
+    "Ready": "Bereit",
+    "Path missing": "Pfad fehlt",
+    "Needs login": "Login fehlt",
+    "Windows | Proton": "Windows | Proton",
+    "Windows | umu-run": "Windows | umu-run",
+    "Name in Big Picture": "Name in Big Picture",
+    "Start file": "Startdatei",
+    "Windows exe": "Windows-Exe",
+    "Program or script": "Programm oder Skript",
+    "Browse …": "Durchsuchen …",
+    "Arguments": "Argumente",
+    "optional": "optional",
+    "Working folder": "Arbeitsordner",
+    "folder of the start file": "Ordner der Startdatei",
+    "Compat tool": "Compat-Tool",
+    "Sandbox default ({tool})": "Standard der Sandbox ({tool})",
+    "Wine prefix": "Wine-Präfix",
+    "WINEPREFIX, e.g. ~/Games/SomeGame/pfx": "WINEPREFIX, z. B. ~/Games/SomeGame/pfx",
+    "Folders in the session": "Ordner in der Sitzung",
+    "Folder": "Ordner",
+    "Origin": "Herkunft",
+    "Access": "Zugriff",
+    "read": "lesen",
+    "write": "schreiben",
+    "from start file": "aus der Startdatei",
+    "from working folder": "aus dem Arbeitsordner",
+    "from prefix": "aus dem Präfix",
+    "added": "hinzugefügt",
+    "Remove folder": "Ordner entfernen",
+    "This folder comes from the start file, working folder or prefix and is "
+    "always mounted.":
+        "Dieser Ordner kommt aus Startdatei, Arbeitsordner oder Präfix und "
+        "wird immer eingehängt.",
+    "Folders the game reads stay read-only: its writes land in the sandbox. "
+    "Write access writes through to the host, needed for a prefix shared with "
+    "the desktop. For saves, use Saves below.":
+        "Ordner, die das Spiel liest, bleiben schreibgeschützt: Schreibzugriffe "
+        "landen in der Sandbox. Mit Schreibzugriff geht es durch auf den Host, "
+        "nötig für ein Präfix, das der Desktop mitbenutzt. Für Spielstände "
+        "gibt es unten »Spielstände«.",
+    "Environment": "Umgebung",
+    "Variable": "Variable",
+    "Value": "Wert",
+    "Add variable": "Variable hinzufügen",
+    "Remove variable": "Variable entfernen",
+    "${HOST_HOME} is your home on the desktop, ${SANDBOX_HOME} the sandbox's "
+    "home in the session ($HOME there).":
+        "${HOST_HOME} ist dein Home auf dem Desktop, ${SANDBOX_HOME} das Home "
+        "der Sandbox in der Sitzung (dort $HOME).",
+    "Desktop and session": "Desktop und Sitzung",
+    "Warn if this runs on the desktop": "Warnen, wenn das auf dem Desktop läuft",
+    "process pattern (regex), e.g. [g]ame[.]exe":
+        "Prozessmuster (Regex), z. B. [g]ame[.]exe",
+    "Start with the session": "Mit der Sitzung starten",
+    "Artwork": "Bilder",
+    "Cover 2:3": "Cover 2:3",
+    "Wide 92:43": "Breit 92:43",
+    "Hero 96:31": "Hero 96:31",
+    "Click to pick, drop a picture, right-click to remove.":
+        "Klicken zum Auswählen, Bild hineinziehen, Rechtsklick zum Entfernen.",
+    "Pictures (*.png *.jpg *.jpeg)": "Bilder (*.png *.jpg *.jpeg)",
+    "Remove picture": "Bild entfernen",
+    "Save": "Speichern",
+    "Remove": "Entfernen",
+    "Remove game": "Spiel entfernen",
+    "Remove '{name}' from this sandbox? Its shortcut and pictures disappear "
+    "from Big Picture at the next session start; the game's files stay.":
+        "»{name}« aus dieser Sandbox entfernen? Verknüpfung und Bilder "
+        "verschwinden beim nächsten Sitzungsstart aus Big Picture, die "
+        "Spieldateien bleiben.",
+    "Unsaved changes": "Ungespeicherte Änderungen",
+    "Discard the changes to this game?": "Änderungen an diesem Spiel verwerfen?",
+    "Not saved": "Nicht gespeichert",
+    "A game needs a name and a start file.":
+        "Ein Spiel braucht einen Namen und eine Startdatei.",
+    "New shortcut id": "Neue Verknüpfungs-ID",
+    "With this change Steam sees a new game: play time and the Steam Input "
+    "layout start over, the Proton prefix with the saves moves along. "
+    "Save anyway?":
+        "Mit dieser Änderung sieht Steam ein neues Spiel: Spielzeit und "
+        "Steam-Input-Belegung beginnen von vorn, das Proton-Präfix mit den "
+        "Spielständen zieht mit um. Trotzdem speichern?",
+    "'{other}' starts with the session now. Start '{name}' instead?":
+        "»{other}« startet bisher mit der Sitzung. Stattdessen »{name}« starten?",
+    "Folders:": "Ordner:",
+    "+ Folder": "+ Ordner",
+    "Remove this folder from the scan": "Diesen Ordner nicht mehr durchsuchen",
+    "Remove folder {path}": "Ordner {path} entfernen",
+    "Folder with games": "Ordner mit Spielen",
+    "Add a folder that holds your games.": "Füge einen Ordner mit deinen Spielen hinzu.",
+    "Scanning …": "Durchsuche …",
+    "Scan failed: {msg}": "Durchsuchen fehlgeschlagen: {msg}",
+    "Starts with": "Startet mit",
+    "Kind": "Art",
+    "Note": "Hinweis",
+    "Already in this sandbox": "Schon in dieser Sandbox",
+    "Nothing to start found": "Nichts Startbares gefunden",
+    "Cover in folder": "Cover im Ordner",
+    "{n} more exe": "{n} weitere Exe",
+    "Also a Linux build here": "Auch ein Linux-Build vorhanden",
+    "Looks like an installer": "Sieht nach Installer aus",
+    "{n} folder(s) found.": "{n} Ordner gefunden.",
+    "Show ignored": "Ignorierte zeigen",
+    "Select all": "Alle auswählen",
+    "Select none": "Keine auswählen",
+    "Add games": "Spiele hinzufügen",
+    "Add {n} game(s)": "{n} Spiel(e) hinzufügen",
+    "Cancel": "Abbrechen",
+    "Game running on the desktop": "Spiel läuft auf dem Desktop",
+    "<b>{name}</b> runs on the desktop. Its prefix or saves are shared with "
+    "the sandbox; running it twice can damage them.":
+        "<b>{name}</b> läuft auf dem Desktop. Präfix oder Spielstände teilt es "
+        "mit der Sandbox, ein zweiter Start kann sie beschädigen.",
+    "Process {pid}, pattern <code>{pattern}</code>":
+        "Prozess {pid}, Muster <code>{pattern}</code>",
+    "If started anyway, its saves are not synced during that session.":
+        "Startest du trotzdem, werden seine Spielstände in dieser Sitzung "
+        "nicht abgeglichen.",
+    "Start anyway": "Trotzdem starten",
+    "Check again": "Erneut prüfen",
+
+    # -- games page: save sync -------------------------------------------
+    "Saves": "Spielstände",
+    "Saves differ": "Konflikt",
+    "Saves differ: host {host} | {sandbox} {time}":
+        "Spielstände weichen ab: Host {host} | {sandbox} {time}",
+    "Both sides changed since the last sync. Nothing was overwritten; the "
+    "sandbox plays its own copy until you choose.":
+        "Beide Seiten haben sich seit dem letzten Abgleich geändert. Nichts "
+        "wurde überschrieben, die Sandbox spielt bis zu deiner Wahl mit ihrer "
+        "eigenen Kopie.",
+    "Keep host": "Host behalten",
+    "Keep {sandbox}": "{sandbox} behalten",
+    "The other state stays as a snapshot.": "Der andere Stand bleibt als Snapshot erhalten.",
+    "Keeping {side} at the next session start.":
+        "{side} wird beim nächsten Sitzungsstart behalten.",
+    "A marked cover: its saves differ between the host and the sandbox. "
+    "Open the game to choose.":
+        "Markiertes Cover: Die Spielstände auf Host und Sandbox weichen ab. "
+        "Zum Entscheiden das Spiel öffnen.",
+    "host": "Host",
+    "never": "nie",
+    "● Conflict": "● Konflikt",
+    "Synced {time}": "Abgeglichen {time}",
+    "Not synced yet": "Noch nicht abgeglichen",
+    "Save folder on the host": "Spielstandordner auf dem Host",
+    "folder on the host, e.g. ~/.local/share/SomeGame":
+        "Ordner auf dem Host, z. B. ~/.local/share/SomeGame",
+    "Save folder in the session": "Spielstandordner in der Sitzung",
+    "path in the session, derived from the host folder":
+        "Pfad in der Sitzung, abgeleitet vom Host-Ordner",
+    "Remove folder pair": "Ordnerpaar entfernen",
+    "Find save folder …": "Speicherordner suchen …",
+    "Add folder pair": "Paar hinzufügen",
+    "Sync now": "Jetzt abgleichen",
+    "Push the saves of games that ended and apply a pending choice "
+    "(running session)":
+        "Spielstände beendeter Spiele übertragen und eine vorgemerkte Wahl "
+        "anwenden (laufende Sitzung)",
+    "Linux games: choose the folder with Browse …":
+        "Linux-Spiele: Ordner mit »Durchsuchen …« wählen",
+    "Lists the user folders of a Wine prefix, newest first":
+        "Listet die Benutzerordner eines Wine-Präfix, neueste zuerst",
+    "Fix the save folders first": "Erst die Spielstandordner korrigieren",
+    "Synced at every game start and end; the host holds the truth. Before "
+    "anything is overwritten, the old state goes into a snapshot. Changed "
+    "folders apply at the next session start.":
+        "Abgleich bei jedem Spielstart und -ende, der Host ist maßgeblich. "
+        "Bevor etwas überschrieben wird, kommt der alte Stand in einen "
+        "Snapshot. Geänderte Ordner gelten ab dem nächsten Sitzungsstart.",
+    "Running in the session since {time}": "Läuft in der Sitzung seit {time}",
+    "The sync after the game ended failed: {error}":
+        "Der Abgleich nach Spielende ist fehlgeschlagen: {error}",
+    "Pending: keep {side} at the next session start":
+        "Vorgemerkt: {side} behalten beim nächsten Sitzungsstart",
+    "Save folder {n}: {path} is created at the next session start":
+        "Spielstandordner {n}: {path} wird beim nächsten Sitzungsstart angelegt",
+    "Pending: save folder {n} waits for its Wine prefix on the host "
+    "(no drive_c yet)":
+        "Wartet: Spielstandordner {n} braucht sein Wine-Präfix auf dem Host "
+        "(noch kein drive_c)",
+    "Save folder {n}: {path} {reason}": "Spielstandordner {n}: {path} {reason}",
+    "Working …": "Läuft …",
+    "Save sync": "Spielstand-Abgleich",
+    "The last {n} are kept, and both sides of an open conflict.":
+        "Die letzten {n} bleiben erhalten, dazu beide Seiten eines offenen "
+        "Konflikts.",
+    "{side}, kept for the open conflict": "{side}, aufbewahrt für den offenen Konflikt",
+    "{side}, at a conflict": "{side}, bei einem Konflikt",
+    "{side}, before it was overwritten": "{side}, vor dem Überschreiben",
+    "{side}, before a restore": "{side}, vor einer Wiederherstellung",
+    "Restore": "Wiederherstellen",
+    "Restore snapshot": "Snapshot wiederherstellen",
+    "Restore the snapshot of {when} into {side}? The current state there "
+    "goes into a snapshot first.":
+        "Snapshot von {when} in {side} wiederherstellen? Der aktuelle Stand "
+        "dort kommt vorher in einen Snapshot.",
+    "Find save folder: {name}": "Speicherordner suchen: {name}",
+    "A Wine prefix usually belongs to one game, so its user folders show "
+    "where it saves. Newest changes first.":
+        "Ein Wine-Präfix gehört meist zu einem Spiel, seine Benutzerordner "
+        "zeigen also, wo es speichert. Neueste Änderungen zuerst.",
+    "Prefix to scan": "Zu durchsuchendes Präfix",
+    "Other prefix …": "Anderes Präfix …",
+    "Host | {path} (the entry's prefix)": "Host | {path} (Präfix des Eintrags)",
+    "Folder in the prefix": "Ordner im Präfix",
+    "Files": "Dateien",
+    "Changed": "Geändert",
+    "Hidden: Windows and Wine defaults (Microsoft, Temp, wine…), caches "
+    "(dxvk, NVIDIA, D3DSCache, shader caches) and empty folders.":
+        "Ausgeblendet: Windows- und Wine-Standardordner (Microsoft, Temp, "
+        "wine…), Caches (dxvk, NVIDIA, D3DSCache, Shader-Caches) und leere "
+        "Ordner.",
+    "This game has no Wine prefix yet: the sandbox creates it at the first "
+    "start. Pick a prefix on the host with Other prefix …, or set the "
+    "folders by hand with Browse … in the editor.":
+        "Dieses Spiel hat noch kein Wine-Präfix, die Sandbox legt es beim "
+        "ersten Start an. Ein Präfix auf dem Host mit »Anderes Präfix …« "
+        "wählen oder die Ordner im Editor mit »Durchsuchen …« von Hand setzen.",
+    "{path} is no Wine prefix: it has no drive_c/users.":
+        "{path} ist kein Wine-Präfix: drive_c/users fehlt.",
+    "No folder with files in this prefix's user folders.":
+        "Kein Ordner mit Dateien in den Benutzerordnern dieses Präfix.",
+    "{path} (kept)": "{path} (bleibt)",
+    "not set: choose it with Browse … in the editor":
+        "nicht gesetzt: im Editor mit »Durchsuchen …« wählen",
+    "Use this folder": "Diesen Ordner verwenden",
 }
