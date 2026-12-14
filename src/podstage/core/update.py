@@ -5,15 +5,31 @@ On demand only (Setup-page button): one anonymous GET, no telemetry.
 
 import json
 import re
+import ssl
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 
 from .. import __version__
 
 REPO = "slooock-dev/podstage"
 RELEASES_API = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_URL = f"https://github.com/{REPO}/releases"
+
+# The host's CA bundle, by distro family. The AppImage's OpenSSL looks only
+# in /etc/pki/tls (its build host's layout), so on Debian or Arch (SteamOS)
+# every request would fail certificate verification.
+CA_BUNDLES = (
+    Path("/etc/pki/tls/certs/ca-bundle.crt"),       # Fedora, RHEL
+    Path("/etc/ssl/certs/ca-certificates.crt"),     # Debian, Ubuntu, Arch
+    Path("/etc/ssl/ca-bundle.pem"),                 # openSUSE
+    Path("/etc/ssl/cert.pem"),                      # Alpine, Arch link
+)
+
+
+def _ca_bundle() -> Path | None:
+    return next((p for p in CA_BUNDLES if p.is_file()), None)
 
 
 @dataclass
@@ -43,8 +59,10 @@ def check_latest(timeout: float = 8.0) -> UpdateInfo:
         "Accept": "application/vnd.github+json",
         "User-Agent": f"podstage/{__version__}",
     })
+    bundle = _ca_bundle()
+    ctx = ssl.create_default_context(cafile=str(bundle) if bundle else None)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
             data = json.loads(resp.read().decode())
     except (urllib.error.URLError, OSError, TimeoutError, ValueError) as e:
         raise RuntimeError(f"update check failed: {e}") from e

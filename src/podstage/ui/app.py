@@ -11,7 +11,8 @@ Backend logic lives in ``core.*``; the UI only wires it to widgets and keeps
 every blocking call on worker threads (see ``ui.workers``). Root-gated steps
 go through pkexec — the GUI never needs a terminal.
 
-Run under the Qt-capable Python (brew's, with PyQt6) via ``ui.sh``.
+Started by ``ui.sh`` in a checkout (it picks a Python with PyQt6), by the
+``podstage-ui`` script of a pip install, or by the AppImage.
 """
 
 import os
@@ -34,8 +35,8 @@ try:
         QWidget,
     )
 except ImportError:
-    print("PyQt6 is not installed. Run via ./ui.sh (brew's python3), or: "
-          "pip install -e '.[ui]'", file=sys.stderr)
+    print("PyQt6 is not installed. Run via ./ui.sh in a checkout, or: "
+          "pip install 'podstage[ui]'", file=sys.stderr)
     raise SystemExit(1)
 
 from .. import __version__
@@ -264,6 +265,13 @@ def main(argv: list[str] | None = None) -> int:
             pkgs=", ".join(missing),
             cmd=f"{sys.executable} -m pip install --user {' '.join(missing)}"))
         return 1
+    from .. import config
+    from ..core import desktop
+    try:
+        config.pin_sessions_home_root()
+        desktop.refresh_entries()
+    except (OSError, RuntimeError) as exc:
+        print(f"[podstage] startup housekeeping failed: {exc}", file=sys.stderr)
     win = MainWindow()
     win.show()
     return app.exec()

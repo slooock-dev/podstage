@@ -62,3 +62,12 @@ def test_install_commands_are_sudo_prefixed():
               "modules": udev.STAGING_DIR / udev.MODULES_DEST.name}
     for cmd in udev.install_commands(staged):
         assert cmd.startswith("sudo ")
+
+
+def test_stage_copies_the_static_rule_out_of_the_package(tmp_path, monkeypatch):
+    """Inside the AppImage the rule sits on a FUSE mount root cannot read, so
+    the pkexec install must read a staged copy."""
+    monkeypatch.setattr(udev, "STAGING_DIR", tmp_path / "setup")
+    staged = udev.stage()
+    assert staged["static"] == tmp_path / "setup" / udev.STATIC_DEST.name
+    assert staged["static"].read_text() == udev.STATIC_SRC.read_text()

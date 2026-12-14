@@ -764,6 +764,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    try:
+        config.pin_sessions_home_root()
+    except (OSError, RuntimeError) as exc:
+        print(f"[podstage] sandbox location not pinned: {exc}", file=sys.stderr)
     return args.func(args)
 
 

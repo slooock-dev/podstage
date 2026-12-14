@@ -1,7 +1,7 @@
 """XDG desktop integration for the server GUI.
 
 Two independent, user-level (no root) integrations, both plain ``.desktop``
-files pointing at ``ui.sh``:
+files pointing at the launcher of this install (:func:`launcher_exec`):
 
   * autostart — ~/.config/autostart/podstage.desktop → GUI launches at login
     ("PC on → server GUI is up").
@@ -12,13 +12,15 @@ Toggled from the GUI's setup page or with ``podstage desktop``; removed again
 by ``podstage uninstall`` (see :mod:`podstage.core.teardown`).
 """
 
+import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-LAUNCHER = REPO_ROOT / "ui.sh"
-ICON_SRC = REPO_ROOT / "assets/podstage.svg"
+from .. import resources
+
+ICON_SRC = resources.ROOT / "assets/podstage.svg"
 
 AUTOSTART_FILE = Path.home() / ".config/autostart/podstage.desktop"
 MENU_DIR = Path.home() / ".local/share/applications"
@@ -27,15 +29,40 @@ MENU_FILE = MENU_DIR / "podstage.desktop"
 ICON_DEST = Path.home() / ".local/share/icons/hicolor/scalable/apps/podstage.svg"
 
 
+def _launcher() -> Path | None:
+    """The file that starts the GUI of this install, None if there is none.
+
+    The AppImage runtime exports ``APPIMAGE`` (the image file, not its mount);
+    a checkout starts through ``ui.sh``; a pip/pipx install through its
+    ``podstage-ui`` script.
+    """
+    image = os.environ.get("APPIMAGE")
+    if image:
+        return Path(image)
+    if resources.IS_CHECKOUT:
+        return resources.ROOT / "ui.sh"
+    script = shutil.which("podstage-ui")
+    if script:
+        return Path(script)
+    found = Path(sys.executable).with_name("podstage-ui")
+    return found if found.exists() else None
+
+
+def launcher_exec() -> str:
+    """The Exec value for the entries, quoted for paths with spaces."""
+    launcher = _launcher()
+    return f'"{launcher}"' if launcher else ""
+
+
 def desktop_entry(*, autostart: bool) -> str:
-    """A .desktop entry launching ui.sh. ``autostart`` adds the KDE
+    """A .desktop entry launching the GUI. ``autostart`` adds the KDE
     autostart-ordering hint; the menu variant adds launcher categories."""
     lines = [
         "[Desktop Entry]",
         "Type=Application",
         "Name=podstage",
         "Comment=podstage Streaming-Server GUI",
-        f"Exec={LAUNCHER}",
+        f"Exec={launcher_exec()}",
         "Icon=podstage",
         "Terminal=false",
     ]
@@ -57,8 +84,9 @@ def _ensure_icon() -> None:
 
 
 def _write(path: Path, *, autostart: bool) -> None:
-    if not LAUNCHER.exists():
-        raise RuntimeError(f"launcher missing: {LAUNCHER}")
+    launcher = _launcher()
+    if launcher is None or not launcher.exists():
+        raise RuntimeError(f"launcher missing: {launcher or 'podstage-ui'}")
     _ensure_icon()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(desktop_entry(autostart=autostart))
@@ -100,6 +128,26 @@ def _refresh_menu() -> None:
     if shutil.which("update-desktop-database"):
         subprocess.run(["update-desktop-database", str(MENU_DIR)],
                        capture_output=True, timeout=30, check=False)
+
+
+def refresh_entries() -> list[Path]:
+    """Rewrite installed entries whose Exec no longer names this install's
+    launcher. A moved AppImage, or a switch between AppImage and checkout,
+    leaves an entry that starts nothing, silently. Entries that are absent
+    stay absent. Returns the files rewritten."""
+    expected = f"Exec={launcher_exec()}\n"
+    rewritten = []
+    for path, autostart in ((AUTOSTART_FILE, True), (MENU_FILE, False)):
+        if not path.exists() or expected in path.read_text():
+            continue
+        try:
+            _write(path, autostart=autostart)
+        except RuntimeError:
+            continue
+        rewritten.append(path)
+    if MENU_FILE in rewritten:
+        _refresh_menu()
+    return rewritten
 
 
 # -- teardown ---------------------------------------------------------------

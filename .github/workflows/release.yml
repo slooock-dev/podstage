@@ -1,0 +1,31 @@
+name: Release assets
+
+# Attaches the AppImage to a published GitHub release. The release itself is
+# created by hand (gh release create vX.Y.Z), after the tag is pushed.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  appimage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - name: Build
+        run: tools/build_appimage.sh
+      # A tag whose __version__ was not bumped would ship an AppImage named
+      # after the previous release.
+      - name: Version matches the tag
+        run: test -f "dist/podstage-${TAG#v}-x86_64.AppImage"
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+      - name: Upload
+        run: gh release upload "$TAG" dist/podstage-*-x86_64.AppImage --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}

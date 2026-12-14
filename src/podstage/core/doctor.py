@@ -23,7 +23,6 @@ from pathlib import Path
 from .. import config
 from . import backends, runtime, steam, udev
 
-REPO_ROOT = udev.REPO_ROOT
 CDI_SPEC = Path("/etc/cdi/nvidia.yaml")
 
 # Fix placeholder for the udev rules: the per-user OWNER rule must be

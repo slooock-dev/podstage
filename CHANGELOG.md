@@ -4,6 +4,29 @@ All notable changes to podstage are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **AppImage.** Each release carries `podstage-<version>-x86_64.AppImage`
+  with its own Python, PyQt6 and the image sources; without arguments it
+  starts the GUI, with any argument the CLI. podman and the udev install still
+  come from the host.
+- **Installs without a checkout.** The wheel carries `containers/`, `host/`
+  and `assets/` (`podstage.resources`), so `pipx install` builds the same
+  images with the same source hash as a checkout; sandboxes then default to
+  `~/.local/share/podstage/homes/`. A checkout keeps `homes/` in the repo and
+  writes that location into the config, so a later switch keeps them.
+
+### Changed
+
+- **Desktop entries point at the running install's launcher** (AppImage,
+  `podstage-ui` or `ui.sh`), and the GUI rewrites entries whose launcher moved
+  at startup.
+- **The update check uses the host's CA bundle**, so it works from the
+  AppImage on Debian, Arch and SteamOS too.
+- **The build backend is hatchling.** `pip install -e .` is unchanged.
+
 ## [0.6.1] - 2026-12-14
 
 ### Fixed

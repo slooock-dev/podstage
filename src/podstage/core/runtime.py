@@ -26,8 +26,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .. import config
-from . import backends, provisioner, steam, udev
+from .. import config, resources
+from . import backends, provisioner, steam
 
 CONTAINER_NAME = "podstage-runtime"
 DEFAULT_IMAGE = backends.SUNSHINE.image
@@ -778,7 +778,7 @@ SRC_HASH_LABEL = "io.podstage.src-hash"
 
 
 def runtime_src_dir(backend: str = backends.DEFAULT) -> Path:
-    return udev.REPO_ROOT / backends.get(backend).src_subdir
+    return resources.ROOT / backends.get(backend).src_subdir
 
 
 # Docs are not image inputs: a README edit must not flag the image
@@ -788,7 +788,7 @@ _SRC_HASH_SKIP_SUFFIXES = (".md",)
 
 def runtime_src_hash(backend: str = backends.DEFAULT) -> str | None:
     """sha256 over the backend's image sources (relative names + contents),
-    the identity of those sources. None without a source checkout.
+    the identity of those sources. None when this install carries none.
     Documentation is excluded, see ``_SRC_HASH_SKIP_SUFFIXES``.
 
     A derived image is only as current as the image it is built FROM, so the
@@ -1021,7 +1021,7 @@ def build_image(image: str = "", backend: str = backends.DEFAULT, *,
     image = image or spec.image
     src = runtime_src_dir(backend)
     if not src.is_dir():
-        raise RuntimeError(f"{src} not found — building needs a source checkout")
+        raise RuntimeError(f"{src} not found: this install carries no image sources")
     base = backends.base_of(spec)
     if base is not None and (not image_exists(base.image)
                              or image_is_stale(backend=base.name)):

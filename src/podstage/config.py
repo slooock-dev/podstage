@@ -17,7 +17,9 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 # Safe at module level: core.backends is a pure registry and imports nothing
-# from podstage (core.runtime imports THIS module, not the other way round).
+# from podstage (core.runtime imports THIS module, not the other way round),
+# and resources only resolves paths.
+from . import resources
 from .core import backends
 
 
@@ -39,13 +41,13 @@ RUNTIME_SHARE_DIR = _xdg("XDG_RUNTIME_DIR", DATA_DIR / "runtime") / "podstage"
 # concurrently with the desktop one (Steam is single-instance per HOME).
 # These sandboxes hold a logged-in Steam and grow to gigabytes, so by
 # default they live in a `homes/` next to the podstage source (matching
-# .gitignore's /homes/), not directly in $HOME. Override per install via
-# config.toml's `sessions_home_root`.
+# .gitignore's /homes/), not directly in $HOME. Without a checkout (wheel,
+# AppImage) there is no source dir to sit beside, so they go to the data dir.
+# Override per install via config.toml's `sessions_home_root`.
 def _default_sessions_home_root() -> Path:
-    repo_root = Path(__file__).resolve().parents[2]
-    if (repo_root / "pyproject.toml").exists():
-        return repo_root / "homes"          # source checkout → next to the code
-    return Path.cwd() / "homes"             # wheel install: no repo → working dir
+    if resources.IS_CHECKOUT:
+        return resources.ROOT / "homes"
+    return DATA_DIR / "homes"
 
 
 def _persisted_sessions_home_root() -> Path | None:
@@ -302,7 +304,8 @@ class AppConfig:
     # Only the management GUI reads this; the CLI/core stay English.
     language: str = "auto"
     # Absolute path where sandbox HOMEs live. "" = the built-in default
-    # (`homes/` next to the source). Change via set_sessions_home_root().
+    # (`homes/` next to the source in a checkout, else the data dir).
+    # Change via set_sessions_home_root().
     sessions_home_root: str = ""
     # Shut the desktop Steam down when a session starts. Off lets a second
     # (different) Steam account run the stream while the desktop Steam keeps
@@ -426,6 +429,25 @@ class AppConfig:
         before = len(self.sessions)
         self.sessions = [s for s in self.sessions if s.name != name]
         return len(self.sessions) < before
+
+
+def pin_sessions_home_root() -> bool:
+    """Write a checkout's default sandbox location into config.toml.
+
+    The default differs per install kind: ``homes/`` beside the source in a
+    checkout, the data dir for a wheel or the AppImage. Unpinned, switching
+    from a checkout to the AppImage shows no sandboxes at all, while their
+    logins and saves still sit in the checkout. Writes only for a checkout
+    with sandbox profiles and no explicit value; returns whether it wrote.
+    """
+    if not resources.IS_CHECKOUT or not CONFIG_FILE.exists():
+        return False
+    cfg = AppConfig.load(CONFIG_FILE)
+    if cfg.sessions_home_root or not cfg.sessions:
+        return False
+    cfg.sessions_home_root = str(SESSIONS_HOME_ROOT)
+    cfg.save(CONFIG_FILE)
+    return True
 
 
 def set_sessions_home_root(new_root: Path | str, *, move: bool = True) -> Path:

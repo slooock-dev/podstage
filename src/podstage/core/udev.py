@@ -23,14 +23,14 @@ rootless ``podman run``.
 
 import getpass
 import shlex
+import shutil
 from pathlib import Path
 
-from .. import config
+from .. import config, resources
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
 STAGING_DIR = config.DATA_DIR / "setup"
 
-STATIC_SRC = REPO_ROOT / "host/99-podstage-virtual-inputs.rules"
+STATIC_SRC = resources.ROOT / "host/99-podstage-virtual-inputs.rules"
 STATIC_DEST = Path("/etc/udev/rules.d/99-podstage-virtual-inputs.rules")
 OWNER_DEST = Path("/etc/udev/rules.d/71-podstage-input-owner.rules")
 # cuse is a module most distros do not load. /dev/cuse is then only the
@@ -80,15 +80,17 @@ SUBSYSTEM=="cuse", KERNEL=="moonshine-uinput-*", OWNER="{user}"
 
 
 def stage() -> dict[str, Path]:
-    """Write the generated owner rule and the modules-load file to the
-    staging dir; returns name → path for all three (the static rule straight
-    from the repo)."""
+    """Write all three files to the staging dir; returns name → path. The
+    static rule is copied too: inside the AppImage its source is on a FUSE
+    mount that root cannot read, so the pkexec install would fail on it."""
     STAGING_DIR.mkdir(parents=True, exist_ok=True)
+    static = STAGING_DIR / STATIC_DEST.name
+    shutil.copyfile(STATIC_SRC, static)
     owner = STAGING_DIR / OWNER_DEST.name
     owner.write_text(owner_rule_text())
     modules = STAGING_DIR / MODULES_DEST.name
     modules.write_text(MODULES_TEXT)
-    return {"static": STATIC_SRC, "owner": owner, "modules": modules}
+    return {"static": static, "owner": owner, "modules": modules}
 
 
 def _install_steps(staged: dict[str, Path]) -> list[str]:

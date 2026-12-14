@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from podstage import config
-from podstage.core import backends, provisioner, runtime, udev
+from podstage import config, resources
+from podstage.core import backends, provisioner, runtime
 
 LIBS = [Path("/tmp/lib-a/steamapps"), Path("/tmp/lib-b/steamapps")]
 
@@ -377,7 +377,7 @@ def _fake_src(tmp_path, monkeypatch, content="FROM x\n"):
     src = tmp_path / "containers" / "runtime"
     src.mkdir(parents=True, exist_ok=True)
     (src / "Containerfile").write_text(content)
-    monkeypatch.setattr(udev, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(resources, "ROOT", tmp_path)
     return src
 
 
@@ -407,7 +407,7 @@ def test_runtime_src_hash_ignores_documentation(tmp_path, monkeypatch):
 
 
 def test_runtime_src_hash_none_without_checkout(tmp_path, monkeypatch):
-    monkeypatch.setattr(udev, "REPO_ROOT", tmp_path / "not-a-checkout")
+    monkeypatch.setattr(resources, "ROOT", tmp_path / "not-a-checkout")
     assert runtime.runtime_src_hash() is None
     assert runtime.image_is_stale() is None  # nothing to compare against
 
@@ -865,7 +865,7 @@ def test_src_hash_is_per_backend(tmp_path, monkeypatch):
         d = tmp_path / "containers" / sub
         d.mkdir(parents=True)
         (d / "Containerfile").write_text(f"FROM {sub}\n")
-    monkeypatch.setattr(udev, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(resources, "ROOT", tmp_path)
     sun = runtime.runtime_src_hash("sunshine")
     moon = runtime.runtime_src_hash("moonshine")
     assert sun and moon and sun != moon
@@ -881,7 +881,7 @@ def test_derived_src_hash_covers_the_base_sources(tmp_path, monkeypatch):
         d = tmp_path / "containers" / sub
         d.mkdir(parents=True)
         (d / "Containerfile").write_text(f"FROM {sub}\n")
-    monkeypatch.setattr(udev, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(resources, "ROOT", tmp_path)
     before = runtime.runtime_src_hash("moonshine")
     (tmp_path / "containers/runtime/entrypoint.sh").write_text("#!/bin/sh\n")
     assert runtime.runtime_src_hash("moonshine") != before
@@ -897,7 +897,7 @@ def test_build_brings_up_a_stale_base_first(tmp_path, monkeypatch):
         d = tmp_path / "containers" / sub
         d.mkdir(parents=True)
         (d / "Containerfile").write_text(f"FROM {sub}\n")
-    monkeypatch.setattr(udev, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(resources, "ROOT", tmp_path)
     monkeypatch.setattr(runtime, "image_exists", lambda image: True)
     monkeypatch.setattr(runtime, "image_is_stale",
                         lambda image="", backend=None: backend == "sunshine")

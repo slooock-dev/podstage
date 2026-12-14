@@ -35,7 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: shellcheck container scripts
-        run: shellcheck containers/runtime/*.sh containers/moonshine/*.sh ui.sh
+        run: shellcheck containers/runtime/*.sh containers/moonshine/*.sh ui.sh tools/*.sh
 
   # Types: the only automated reader of src/podstage/ui besides the smoke test
   # below, since pytest imports none of it. Needs PyQt6 for those imports to
@@ -76,3 +76,20 @@ jobs:
         run: python -m compileall -q src/podstage/ui
       - name: Offscreen smoke test
         run: QT_QPA_PLATFORM=offscreen python tools/gui_smoke.py
+
+  # The AppImage is built on every change so a packaging break (a moved
+  # asset, a pin that disappeared upstream) fails here, not at release time.
+  # It must carry the image sources: without them a user's first
+  # `runtime build` fails.
+  appimage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        run: tools/build_appimage.sh
+      - name: Assets inside, CLI runs
+        run: |
+          img=$(ls dist/podstage-*-x86_64.AppImage)
+          "$img" --appimage-extract >/dev/null
+          test -f squashfs-root/opt/python3.13/lib/python3.13/site-packages/podstage/_assets/containers/runtime/Containerfile
+          "$img" --appimage-extract-and-run --version

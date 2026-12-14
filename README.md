@@ -162,8 +162,9 @@ group on the Setup page.
   wants more, see [Streaming backends](#streaming-backends). The GUI adapts its
   encoder controls and telemetry to the detected vendor.
 - Steam on the host. Its libraries are shared into the sandboxes.
-- Python ≥ 3.11 for the CLI and core. PyQt6 ≥ 6.6 only for the GUI, which is
-  optional.
+- For an install from source: Python ≥ 3.11 for the CLI and core, PyQt6 ≥ 6.6
+  only for the GUI, which is optional. The AppImage brings its own Python and
+  Qt.
 - A moonlight client with a gamepad (Steam Deck, laptop, phone with
   controller). Mouse and keyboard are a toggle. A PlayStation controller needs
   the `gamepad_ds5` experimental switch on the sunshine backend.
@@ -173,6 +174,32 @@ group on the Setup page.
 
 ## Getting started
 
+Pick one way to install. All three run the same code and build the same
+images.
+
+**AppImage**: download `podstage-<version>-x86_64.AppImage` from the
+[latest release](https://github.com/slooock-dev/podstage/releases/latest).
+
+```bash
+chmod +x podstage-*-x86_64.AppImage
+./podstage-*-x86_64.AppImage                   # the GUI
+./podstage-*-x86_64.AppImage runtime build     # any argument runs the CLI
+```
+
+It bundles Python, PyQt6 and the image sources; podman and the root step for
+the udev rules still come from the host. Sandboxes go to
+`~/.local/share/podstage/homes/`.
+
+**pipx**, from a release tag, CLI and GUI (`podstage`, `podstage-ui`):
+
+```bash
+pipx install "podstage[ui] @ git+https://github.com/slooock-dev/podstage@v<version>"
+podstage runtime build
+```
+
+**From source**, the development setup. Sandboxes go to `homes/` in the
+checkout:
+
 ```bash
 git clone https://github.com/slooock-dev/podstage && cd podstage
 python3 -m venv .venv && . .venv/bin/activate
@@ -181,9 +208,15 @@ pip install -e '.[ui]'       # core + CLI + GUI; drop [ui] for CLI only
 podstage runtime build
 ```
 
+The sandbox location is a setting (Setup page, or `sessions_home_root` in
+`~/.config/podstage/config.toml`). A checkout with sandboxes writes its
+location there at the first start, so switching to the AppImage later keeps
+them.
+
 ### With the GUI
 
-`./ui.sh`, then work three pages top to bottom:
+Start the AppImage, `podstage-ui` (pipx) or `./ui.sh` (checkout), then work
+three pages top to bottom:
 
 1. **Setup**: every red or amber check has a fix button, root-gated ones open a
    pkexec prompt. Build the image, install the udev rules, open the
@@ -234,9 +267,11 @@ settings Big Picture does not expose.
 </p>
 
 English and German, following the system locale (override in Setup or via
-`PS_LANG`). `./ui.sh` picks the interpreter that can `import PyQt6`
-(`$PS_QT_PYTHON` overrides) and hands Qt's plugin path to the app in-process,
-so child processes keep a clean environment.
+`PS_LANG`). In a checkout, `./ui.sh` picks the interpreter that can `import
+PyQt6` (`$PS_QT_PYTHON` overrides) and hands Qt's plugin path to the app
+in-process, so child processes keep a clean environment. The menu entry and
+autostart from the Setup page point at whichever launcher started the GUI, and
+follow a moved AppImage at the next start.
 
 ### The CLI
 
@@ -347,7 +382,8 @@ sunshine package and a pinned moonshine commit.
 everything setup created: udev rules, firewall ports, the runtime images,
 sandboxes, data, configuration, and the desktop integration. Shared pieces (the
 mDNS firewall service, the NVIDIA CDI spec) are kept unless `--all`, since
-other software uses them too.
+other software uses them too. The program itself goes last: delete the
+AppImage, `pipx uninstall podstage`, or the checkout.
 
 ## Related projects
 
@@ -370,8 +406,8 @@ for the GUI, and the test workflow.
 
 podstage is written with AI coding assistants, with the design, the
 architecture and the concepts behind them coming from a person. Everything is
-reviewed and verified on real hardware before it lands, and CI runs `ruff` plus
-the test suite on Python 3.11-3.13.
+reviewed and verified on real hardware before it lands, and CI runs `ruff`,
+the test suite on Python 3.11-3.15, and an AppImage build.
 
 ## License
 

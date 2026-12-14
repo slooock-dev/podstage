@@ -53,6 +53,15 @@ podstage runtime build --backend moonshine
 invocation. Both the CLI and the GUI build the container command from it, so
 they cannot drift. Change container flags there.
 
+**Non-Python files are resolved through `podstage.resources.ROOT`**: the repo
+root in a checkout, `podstage/_assets` in a wheel or the AppImage
+(`force-include` in `pyproject.toml`). Both carry `containers/`, `host/` and
+`assets/` with the same relative layout, so a new file under one of those dirs
+ships without further changes, and the image source hash is identical. A file
+outside them is not packaged. Root cannot read the AppImage's FUSE mount:
+copy anything a pkexec step reads into the staging dir first, as
+`udev.stage()` does.
+
 ### Key design decisions
 
 - **Isolated `$HOME` per streaming Steam.** Required to run a second Steam
@@ -150,4 +159,11 @@ Language selection: `config.language` (`auto`/`en`/`de`, set in the Setup panel)
 - **Updating the pinned versions**: `tools/bump_pins.py` compares the
   Containerfile pins (Arch base digest, sunshine release) against upstream.
   `--apply` writes them. Then `podstage runtime build`, `podstage doctor`,
-  and one real stream before committing.
+  and one real stream before committing. The AppImage's pins (Python
+  AppImage, appimagetool, PyQt6) sit at the top of `tools/build_appimage.sh`
+  with their sha256.
+- **AppImage**: `tools/build_appimage.sh` builds
+  `dist/podstage-<version>-x86_64.AppImage` (needs curl and network, no FUSE).
+  CI builds it on every change; publishing a GitHub release attaches it
+  (`.github/workflows/release.yml`). Without arguments it starts the GUI,
+  with any argument the CLI.

@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Build dist/podstage-<version>-x86_64.AppImage from this checkout.
+#
+# The AppImage is a relocatable CPython (niess/python-appimage) with the
+# podstage wheel and PyQt6 installed into it. The wheel carries the image
+# sources, the udev rule and the icon (pyproject force-include), so the
+# AppImage builds the same images with the same source hash as a checkout.
+# podman, pkexec and the udev install still come from the host.
+#
+# Downloads are pinned by sha256; a mismatch stops the build. Needs curl,
+# sha256sum and network access. Runs without FUSE (both AppImages it uses are
+# extracted, not mounted), so it works in CI containers.
+set -euo pipefail
+
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$ROOT"
+
+PY_TAG=python3.13
+PY_FILE=python3.13.17-cp313-cp313-manylinux_2_28_x86_64.AppImage
+PY_SHA256=b2225dd089c12f82a95ed12357a281e0b2420627733861f05c70cebeb6116e56
+TOOL_VERSION=1.9.1
+TOOL_SHA256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+# Same pin as CI's types job: PyQt6's API moves between minors.
+PYQT6=PyQt6==6.11.0
+
+VERSION=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' src/podstage/__init__.py)
+BUILD=build/appimage
+CACHE=build/appimage-cache
+OUT=dist/podstage-$VERSION-x86_64.AppImage
+
+fetch() {  # url file sha256
+    if [ -f "$CACHE/$2" ] && echo "$3  $CACHE/$2" | sha256sum -c --status -; then
+        return
+    fi
+    curl -fL --retry 3 -o "$CACHE/$2" "$1"
+    echo "$3  $CACHE/$2" | sha256sum -c -
+    chmod +x "$CACHE/$2"
+}
+
+mkdir -p "$CACHE" dist
+rm -rf "$BUILD"
+mkdir -p "$BUILD"
+
+fetch "https://github.com/niess/python-appimage/releases/download/$PY_TAG/$PY_FILE" \
+    python.AppImage "$PY_SHA256"
+fetch "https://github.com/AppImage/appimagetool/releases/download/$TOOL_VERSION/appimagetool-x86_64.AppImage" \
+    appimagetool.AppImage "$TOOL_SHA256"
+
+(cd "$BUILD" && "$ROOT/$CACHE/python.AppImage" --appimage-extract >/dev/null)
+APPDIR=$BUILD/squashfs-root
+PY="$APPDIR/opt/$PY_TAG/bin/$PY_TAG"
+
+"$PY" -I -m pip wheel --quiet --no-deps -w "$BUILD/wheel" .
+"$PY" -I -m pip install --quiet --no-cache-dir --no-warn-script-location \
+    "$BUILD"/wheel/podstage-*.whl "$PYQT6"
+
+# Replace python-appimage's entry and metadata with podstage's.
+rm -f "$APPDIR"/AppRun "$APPDIR"/*.desktop "$APPDIR"/*.png "$APPDIR"/.DirIcon
+cat > "$APPDIR/AppRun" <<EOF
+#!/bin/sh
+# No argument starts the GUI, any argument the CLI ("<AppImage> doctor").
+# Nothing is exported: podman, pkexec and xdg-open are host programs and must
+# see the host environment. -I keeps the user's site-packages and PYTHON*
+# variables out, which would otherwise shadow the bundled PyQt6 or podstage.
+here=\$(dirname "\$(readlink -f "\$0")")
+py="\$here/opt/$PY_TAG/bin/$PY_TAG"
+[ \$# -eq 0 ] && exec "\$py" -I -m podstage.ui.app
+exec "\$py" -I -m podstage.cli "\$@"
+EOF
+chmod +x "$APPDIR/AppRun"
+cp assets/podstage.svg "$APPDIR/podstage.svg"
+ln -s podstage.svg "$APPDIR/.DirIcon"
+cat > "$APPDIR/podstage.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=podstage
+Comment=Headless Steam streaming sandbox manager
+Exec=podstage
+Icon=podstage
+Terminal=false
+Categories=Game;Utility;
+EOF
+
+rm -f "$OUT"
+ARCH=x86_64 "$CACHE/appimagetool.AppImage" --appimage-extract-and-run \
+    --no-appstream "$APPDIR" "$OUT" >/dev/null
+echo "$OUT"

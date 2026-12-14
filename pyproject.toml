@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
 
 [project]
 name = "podstage"
@@ -46,11 +46,35 @@ podstage = "podstage.cli:main"
 [project.gui-scripts]
 podstage-ui = "podstage.ui.app:main"
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.hatch.version]
+path = "src/podstage/__init__.py"
 
-[tool.setuptools.dynamic]
-version = { attr = "podstage.__version__" }
+[tool.hatch.build.targets.wheel]
+packages = ["src/podstage"]
+
+# The image sources, the static udev rule and the icon live at the repo root
+# and are read from there in a checkout (podstage.resources). A wheel carries
+# the same tree under podstage/_assets. Docs under containers/ are excluded
+# from the image hash but ship anyway: they are small and explain the files.
+[tool.hatch.build.targets.wheel.force-include]
+"containers" = "podstage/_assets/containers"
+"host" = "podstage/_assets/host"
+"assets" = "podstage/_assets/assets"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "src/podstage",
+    "containers",
+    "host",
+    "assets",
+    "tests",
+    "tools",
+    "ui.sh",
+    "README.md",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "LICENSE",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

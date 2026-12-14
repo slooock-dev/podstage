@@ -356,3 +356,37 @@ def test_stream_name_defaults_to_empty(tmp_path):
     cfg.save(path)
 
     assert config.AppConfig.load(path).get("a").stream_name == ""
+
+
+def test_default_home_root_without_checkout_is_the_data_dir(monkeypatch):
+    """Wheel and AppImage installs have no repo to sit beside; the working
+    directory differs per launch, so sandboxes would scatter across it."""
+    from podstage import resources
+    monkeypatch.setattr(resources, "IS_CHECKOUT", False)
+    assert config._default_sessions_home_root() == config.DATA_DIR / "homes"
+
+
+def test_checkout_pins_its_sandbox_location(tmp_path: Path, monkeypatch):
+    from podstage import resources
+    cfg_file = tmp_path / "config.toml"
+    monkeypatch.setattr(config, "CONFIG_FILE", cfg_file)
+    monkeypatch.setattr(config, "SESSIONS_HOME_ROOT", tmp_path / "homes")
+    monkeypatch.setattr(resources, "IS_CHECKOUT", True)
+
+    assert not config.pin_sessions_home_root()            # no config yet
+    AppConfig().save(cfg_file)
+    assert not config.pin_sessions_home_root()            # no sandboxes
+    AppConfig(sessions=[SessionConfig(name="deck")]).save(cfg_file)
+    assert config.pin_sessions_home_root()
+    assert AppConfig.load(cfg_file).sessions_home_root == str(tmp_path / "homes")
+    assert not config.pin_sessions_home_root()            # already pinned
+
+
+def test_appimage_never_pins(tmp_path: Path, monkeypatch):
+    from podstage import resources
+    cfg_file = tmp_path / "config.toml"
+    monkeypatch.setattr(config, "CONFIG_FILE", cfg_file)
+    monkeypatch.setattr(resources, "IS_CHECKOUT", False)
+    AppConfig(sessions=[SessionConfig(name="deck")]).save(cfg_file)
+    assert not config.pin_sessions_home_root()
+    assert AppConfig.load(cfg_file).sessions_home_root == ""

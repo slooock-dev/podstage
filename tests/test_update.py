@@ -23,7 +23,7 @@ def test_rebuild_heuristic():
 
 
 def _fake_urlopen(payload: dict):
-    def opener(req, timeout=0):
+    def opener(req, timeout=0, context=None):
         return io.BytesIO(json.dumps(payload).encode())
     return opener
 
@@ -52,7 +52,7 @@ def test_check_latest_current_version_is_not_newer(monkeypatch):
 
 
 def test_check_latest_offline_raises(monkeypatch):
-    def boom(req, timeout=0):
+    def boom(req, timeout=0, context=None):
         raise OSError("no network")
     monkeypatch.setattr(update.urllib.request, "urlopen", boom)
     with pytest.raises(RuntimeError, match="update check failed"):
@@ -63,3 +63,17 @@ def test_check_latest_without_release_raises(monkeypatch):
     monkeypatch.setattr(update.urllib.request, "urlopen", _fake_urlopen({}))
     with pytest.raises(RuntimeError, match="no release"):
         update.check_latest()
+
+
+def test_ca_bundle_prefers_the_host_bundle(tmp_path, monkeypatch):
+    """The AppImage's OpenSSL was built for /etc/pki/tls; on Debian or Arch
+    (SteamOS) that path does not exist and every HTTPS request fails."""
+    debian = tmp_path / "ca-certificates.crt"
+    debian.write_text("x")
+    monkeypatch.setattr(update, "CA_BUNDLES", (tmp_path / "missing.pem", debian))
+    assert update._ca_bundle() == debian
+
+
+def test_ca_bundle_without_any_falls_back_to_openssl(tmp_path, monkeypatch):
+    monkeypatch.setattr(update, "CA_BUNDLES", (tmp_path / "missing.pem",))
+    assert update._ca_bundle() is None

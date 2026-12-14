@@ -50,3 +50,10 @@ def _tmp_modules_load(tmp_path, monkeypatch):
     modules-load file, which exists on a developer host after one install.
     A test that needs it present writes it."""
     monkeypatch.setattr(udev, "MODULES_DEST", tmp_path / "modules-load-podstage.conf")
+
+
+@pytest.fixture(autouse=True)
+def _tmp_config_file(tmp_path, monkeypatch):
+    """The CLI and GUI entry points pin the sandbox location into config.toml;
+    a test that runs them must not write the developer's real config."""
+    monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "config-default.toml")
