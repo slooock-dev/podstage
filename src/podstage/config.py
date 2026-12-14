@@ -13,6 +13,7 @@ import re
 import secrets
 import shutil
 import tomllib
+from collections.abc import Set as AbstractSet
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
@@ -300,7 +301,7 @@ class GameEntry:
                                  f"valid pattern ({e})") from None
 
 
-def game_slug(name: str, taken: set[str] = frozenset()) -> str:
+def game_slug(name: str, taken: AbstractSet[str] = frozenset()) -> str:
     """A free ``GameEntry.id`` derived from ``name``."""
     base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:56] or "game"
     slug, n = base, 2

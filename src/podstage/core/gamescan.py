@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -204,7 +205,7 @@ def scan_folder(folder: Path, max_depth: int = MAX_DEPTH) -> Suggestion:
     return sug
 
 
-def scan(dirs: list[Path], existing: list[config.GameEntry] = (),
+def scan(dirs: list[Path], existing: Sequence[config.GameEntry] = (),
          max_depth: int = MAX_DEPTH) -> list[Suggestion]:
     """Suggestions for every game folder in ``dirs``, by name.
 

@@ -32,6 +32,7 @@ import shutil
 import signal
 import sys
 import time
+from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -308,8 +309,9 @@ class _Run:
 
     def _new_name(self, side: str, reason: str) -> str:
         stamp = datetime.now(UTC).replace(microsecond=0)
-        last = max((_snapshot_stamp(n) for n in _snapshot_names(self.vault)),
-                   default=None)
+        stamps = [s for n in _snapshot_names(self.vault)
+                  if (s := _snapshot_stamp(n)) is not None]
+        last = max(stamps, default=None)
         if last is not None and last >= stamp:
             stamp = last + timedelta(seconds=1)
         return f"{stamp.strftime(_TS_FORMAT)}-{side}-{reason}"
@@ -982,7 +984,7 @@ def _terminate(vault: Path, proc: Path, kill, grace: float, out: list[str]) -> b
 
 def reconcile(
     root: Path,
-    skip: set[str] = frozenset(),
+    skip: AbstractSet[str] = frozenset(),
     proc: Path = Path("/proc"),
     retry_failed: bool = True,
     final: bool = False,

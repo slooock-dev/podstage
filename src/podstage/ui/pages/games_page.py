@@ -175,6 +175,13 @@ def _caption(text: str) -> QLabel:
 # -- artwork slot -------------------------------------------------------------
 
 
+def _combo(table: QTableWidget, row: int, col: int) -> ComboBox:
+    """The combo box a table cell holds (set with setCellWidget)."""
+    w = table.cellWidget(row, col)
+    assert isinstance(w, ComboBox)
+    return w
+
+
 class ArtSlot(QLabel):
     """One picture of an entry: click to pick, drop a file, right-click to
     clear. Pictures from the game's folder come first in the picker."""
@@ -713,7 +720,7 @@ class GameEditor(QWidget):
         # Keep the user's access choices and added rows across a rebuild.
         current = {self._folders.item(r, 0).text(): (
                        self._folders.item(r, 0).data(Qt.ItemDataRole.UserRole),
-                       self._folders.cellWidget(r, 2).currentData())
+                       _combo(self._folders, r, 2).currentData())
                    for r in range(self._folders.rowCount())}
         g = self.entry() if self._folders.rowCount() else self._entry
         probe = GameEntry.from_dict(g.to_dict())
@@ -757,7 +764,7 @@ class GameEditor(QWidget):
         for r in range(self._folders.rowCount()):
             path = self._folders.item(r, 0).text()
             origin = self._folders.item(r, 0).data(Qt.ItemDataRole.UserRole)
-            writable = bool(self._folders.cellWidget(r, 2).currentData())
+            writable = bool(_combo(self._folders, r, 2).currentData())
             # Derived read-only rows come back on their own; only what the
             # user added or opened for writing is stored.
             if origin == "added" or writable:
@@ -1221,9 +1228,9 @@ class ScanDialog(QDialog):
         taken = {g.id for g in self._sc.games}
         for r in self._checked():
             s = self._rows[r]
-            cand = self._table.cellWidget(r, self.COL_START).currentData()
+            cand = _combo(self._table, r, self.COL_START).currentData()
             g = s.to_entry(taken, cand, self._table.item(r, self.COL_NAME).text())
-            g.kind = self._table.cellWidget(r, self.COL_KIND).currentData()
+            g.kind = _combo(self._table, r, self.COL_KIND).currentData()
             taken.add(g.id)
             self.added.append(g)
         self.accept()
@@ -1762,7 +1769,7 @@ class GamesPage(QWidget):
     def _refresh_editor_saves(self) -> None:
         sc = self._current()
         g = sc.game(self._editing_id) if sc and self._editing_id else None
-        if g is not None and not self._editor_scroll.isHidden():
+        if sc is not None and g is not None and not self._editor_scroll.isHidden():
             self._editor.set_saves_status(self._saves_status(sc, g))
 
     def _apply_filter(self) -> None:
@@ -1857,7 +1864,7 @@ class GamesPage(QWidget):
         thread (podman exec); a refusal is shown as its message."""
         sc = self._current()
         g = sc.game(self._editing_id) if sc and self._editing_id else None
-        if g is None:
+        if sc is None or g is None:
             return
         self._editor.set_saves_busy(True)
         session = Session(sc)
