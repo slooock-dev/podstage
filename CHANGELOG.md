@@ -4,7 +4,12 @@ All notable changes to podstage are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.7.0] - 2026-12-14
+
+Switching an existing checkout to the AppImage: start the checkout once first
+(it writes its `homes/` location into the config), or set the old location on
+the Setup page afterwards. Otherwise the AppImage looks in
+`~/.local/share/podstage/homes/` and shows none of the existing sandboxes.
 
 ### Added
 
