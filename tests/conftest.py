@@ -25,6 +25,14 @@ def _outside_a_unit(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_session_container(monkeypatch):
+    """No session container runs unless a test says so. The real probe asks
+    podman, which takes seconds on a cold CI runner (a client request then
+    times out) and sees the developer's own running session."""
+    monkeypatch.setattr(runtime, "_container_running", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def _tmp_desktop_files(tmp_path, monkeypatch):
     """Point the XDG integration files at tmp paths. Uninstall removes them,
     so without this a test run would delete the developer's own menu entry
