@@ -146,7 +146,7 @@ class MainWindow(QWidget):
                  find: Callable[[], list[str] | None] = moonlight.find,
                  ops: object | None = None) -> None:
         super().__init__()
-        self.st, self.api, self.screen, self.find = st, api, screen, find
+        self.st, self.api, self._screen_mode, self._find_moonlight = st, api, screen, find
         self.ops = ops if ops is not None else real_ops(find)
         self.assistant: Assistant | None = None
         self.missing: MissingScreen | None = None
@@ -311,7 +311,7 @@ class MainWindow(QWidget):
         assistant = Assistant(self.ops, self.background, self.bridge.call.emit, full=True,
                               host=host or (bare_host(st.host) if st.host else ""), code=code,
                               device=st.device or setup.default_device_name(), signed_in=keep,
-                              on_signed_in=self._signed_in, on_close=self.close)
+                              on_signed_in=self._signed_in, on_close=self.quit)
         self._show_assistant(assistant)
 
     def _show_assistant(self, assistant: Assistant) -> None:
@@ -333,6 +333,10 @@ class MainWindow(QWidget):
         if self.assistant is not None and not self.assistant.full:
             self._show_host()
 
+    def quit(self) -> None:
+        """close() as a ``() -> None`` callback: the stubs type close() as bool."""
+        self.close()
+
     def _sign_in_closed(self) -> None:
         """Cancel on the sign-in step: back to the host when there is one."""
         if self.api is None:
@@ -344,7 +348,7 @@ class MainWindow(QWidget):
         if self.missing is not None:
             self.stack.removeWidget(self.missing)
             self.missing.deleteLater()
-        self.missing = MissingScreen(missing, lambda: self.open_wizard("code"), self.close)
+        self.missing = MissingScreen(missing, lambda: self.open_wizard("code"), self.quit)
         self.stack.addWidget(self.missing)
         self.show_screen(self.missing)
 
@@ -356,7 +360,7 @@ class MainWindow(QWidget):
         lines = [tr("Host: {host}", host=f"{host} ({base})" if host else base),
                  tr("Device: {device}", device=self.st.device or "–"),
                  tr("Version: {version}", version=__version__)]
-        menu = Menu(lines, lambda: self.open_wizard("host"), self.sign_out, self.close)
+        menu = Menu(lines, lambda: self.open_wizard("host"), self.sign_out, self.quit)
         self.open_overlay(menu)
 
     def sign_out(self) -> None:
@@ -661,10 +665,12 @@ class MainWindow(QWidget):
         self._confirmed = confirmed
         loc = self.local.setdefault(name, {})
         loc["busy"] = True
-        worker = FlowWorker(self.api, name, self._flow_ui(name), self.screen, login, self.find,
+        worker = FlowWorker(self.api, name, self._flow_ui(name), self._screen_mode, login,
+                            self._find_moonlight,
                             answers, self.st.pointer_mode(self._sandbox(name)))
         # Queued: finished fires on the worker thread, _flow_done touches widgets.
-        worker.finished.connect(lambda: self._flow_done(worker), Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(lambda: self._flow_done(worker),
+                                Qt.ConnectionType.QueuedConnection)  # pyright: ignore[reportCallIssue]
         self._flow = worker
         self._redraw()
         worker.start()
@@ -910,7 +916,9 @@ class MainWindow(QWidget):
             return
         if self.pad.fileno() < 0 and not self.pad.open():
             return
-        notifier = QSocketNotifier(self.pad.fileno(), QSocketNotifier.Type.Read, self)
+        # The stubs type the descriptor as sip.voidptr; the runtime takes an int.
+        notifier = QSocketNotifier(self.pad.fileno(),  # pyright: ignore[reportArgumentType]
+                                   QSocketNotifier.Type.Read, self)
         notifier.activated.connect(self._pad_ready)
         self._notifier = notifier
 

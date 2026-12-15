@@ -208,7 +208,9 @@ class Bridge(QObject):
 
     def __init__(self) -> None:
         super().__init__()
-        self.call.connect(self._run, Qt.ConnectionType.QueuedConnection)
+        # PyQt6 6.11's stubs omit connect()'s type argument; the runtime takes it.
+        self.call.connect(self._run,
+                          Qt.ConnectionType.QueuedConnection)  # pyright: ignore[reportCallIssue]
 
     @staticmethod
     def _run(fn: Callable[[], None]) -> None:
