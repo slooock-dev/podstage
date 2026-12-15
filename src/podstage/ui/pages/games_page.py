@@ -760,7 +760,7 @@ class GameEditor(QWidget):
         # Saved in the order the variables were loaded or added, not the
         # view's sort.
         for r in sorted(range(self._env.rowCount()),
-                        key=lambda r: tables.index_at(self._env, r)):
+                        key=lambda r: tables.order_at(self._env, r)):
             k = (self._env.item(r, 0).text() if self._env.item(r, 0) else "").strip()
             if k:
                 g.env[k] = self._env.item(r, 1).text() if self._env.item(r, 1) else ""
@@ -931,7 +931,7 @@ class GameEditor(QWidget):
         self._env.setItem(r, 0, tables.SortItem(key))
         self._env.setItem(r, 1, tables.SortItem(value))
         tables.tag(self._env, r, 1 + max(
-            (tables.index_at(self._env, i) for i in range(r)), default=-1))
+            (tables.order_at(self._env, i) for i in range(r)), default=-1))
         if edit:
             self._env.selectRow(r)
             self._env.scrollToItem(self._env.item(r, 0))
@@ -1016,7 +1016,7 @@ class GameEditor(QWidget):
         """View rows of the folder table in the order they were built or
         added, not the view's sort: the saved mounts keep that order."""
         return sorted(range(self._folders.rowCount()),
-                      key=lambda r: tables.index_at(self._folders, r))
+                      key=lambda r: tables.order_at(self._folders, r))
 
     def _append_folder(self, path: str, origin: str, writable: bool,
                        forced: bool) -> QTableWidgetItem:
@@ -1029,7 +1029,7 @@ class GameEditor(QWidget):
         item.setToolTip(path)
         self._folders.setItem(r, 0, item)
         tables.tag(self._folders, r, 1 + max(
-            (tables.index_at(self._folders, i) for i in range(r)), default=-1))
+            (tables.order_at(self._folders, i) for i in range(r)), default=-1))
         self._folders.setItem(r, 1, tables.SortItem(origin_label(origin)))
         access = tables.SortItem()
         combo = self._access_combo(writable, forced)
@@ -1635,9 +1635,13 @@ class ScanDialog(QDialog):
     def _checked(self) -> list[int]:
         """Scan rows ticked, in scan order whatever the table's sort (the
         order the games are added in)."""
-        return sorted(
-            tables.index_at(self._table, r) for r in range(self._table.rowCount())
-            if self._table.item(r, self.COL_CHECK).checkState() == Qt.CheckState.Checked)
+        out: list[int] = []
+        for r in range(self._table.rowCount()):
+            idx = tables.index_at(self._table, r)
+            if idx is not None and self._table.item(r, self.COL_CHECK).checkState() \
+                    == Qt.CheckState.Checked:
+                out.append(idx)
+        return sorted(out)
 
     def _set_all(self, state: Qt.CheckState) -> None:
         """Check or uncheck every shown row that can be added."""

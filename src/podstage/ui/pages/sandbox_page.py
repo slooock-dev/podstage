@@ -661,7 +661,8 @@ class SandboxPage(QWidget):
                     text = _fmt_size(values.get(name))
                     item.setText(text)
                     item.setToolTip(text)
-                    item.set_key(values.get(name) or -1)
+                    if isinstance(item, tables.SortItem):
+                        item.set_key(values.get(name) or -1)
 
     # -- profile CRUD ----------------------------------------------------
     def _on_new(self) -> None:

@@ -83,6 +83,12 @@ def index_at(table: QTableWidget, row: int) -> int | None:
     return idx if isinstance(idx, int) else None
 
 
+def order_at(table: QTableWidget, row: int) -> int:
+    """Sort key for the build order: the list index, -1 for an untagged row."""
+    idx = index_at(table, row)
+    return -1 if idx is None else idx
+
+
 def row_of(table: QTableWidget, idx: int) -> int:
     """View row of list index ``idx``, -1 when not shown."""
     for r in range(table.rowCount()):
