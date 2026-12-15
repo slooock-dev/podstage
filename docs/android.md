@@ -14,18 +14,19 @@ browser, only without that button.
 
 ## Build
 
-Needs a JDK 17 or newer and the Android SDK command-line tools in
-`~/Android/Sdk` with `platform-tools`, `platforms;android-37.0` and
-`build-tools;37.0.0` (licenses accepted with `sdkmanager --licenses`).
+Needs a JDK 17 or newer and the Android SDK command-line tools with
+`platform-tools`, `platforms;android-37.0` and `build-tools;37.0.0`
+(licenses accepted with `sdkmanager --licenses`). The SDK is looked up in
+`$ANDROID_HOME`, default `~/Android/Sdk`. Gradle comes through the wrapper
+in `clients/android/`.
 
 ```bash
 tools/build_apk.sh
 ```
 
-From the host the script enters the distrobox `fedora` (`PS_DISTROBOX`
-names another); inside a container, without distrobox or with
-`PS_DISTROBOX=` it builds in place. Gradle comes through
-the wrapper in `clients/android/`. Output: `dist/podstage-android.apk`.
+Output: `dist/podstage-android.apk`. On an immutable host, keep the JDK in
+a container such as a toolbox or distrobox and run the script there;
+`PS_DISTROBOX=<name> tools/build_apk.sh` enters that distrobox by itself.
 
 The first run creates the signing key `~/.config/podstage/android-keystore.jks`
 and its password file `android-keystore.pass` next to it, both 0600 and

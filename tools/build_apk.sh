@@ -2,11 +2,10 @@
 # Build the experimental Android client (clients/android) as a signed
 # release APK in dist/. Not part of CI or the release.
 #
-# From the host it re-enters itself in the distrobox "fedora" (PS_DISTROBOX
-# names another, PS_DISTROBOX= builds on the host); inside any container,
-# or without distrobox installed, it builds in place. Needs a JDK 17 or newer and the Android SDK at $ANDROID_HOME
-# (default ~/Android/Sdk) with the platform and build-tools the project
-# names, see docs/android.md.
+# Builds in place. Needs a JDK 17 or newer and the Android SDK at
+# $ANDROID_HOME (default ~/Android/Sdk) with the platform and build-tools the
+# project names, see docs/android.md. PS_DISTROBOX=<name> re-enters the script
+# in that distrobox first, for a toolchain kept off the host.
 #
 # The first run creates the signing key outside the repo, next to its
 # password file (both 0600). Android installs an update only with the same
@@ -14,14 +13,15 @@
 # sign-in.
 set -euo pipefail
 
-BOX=${PS_DISTROBOX-fedora}
+BOX=${PS_DISTROBOX-}
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 
 if [ -n "$BOX" ] && [ ! -e /run/.containerenv ] && [ ! -e /.dockerenv ]; then
-    if command -v distrobox >/dev/null; then
-        exec distrobox enter "$BOX" -- "$ROOT/tools/build_apk.sh" "$@"
+    if ! command -v distrobox >/dev/null; then
+        echo "build_apk: PS_DISTROBOX=$BOX set, but distrobox is not installed" >&2
+        exit 1
     fi
-    echo "build_apk: no distrobox, building on this host (PS_DISTROBOX= skips this note)"
+    exec distrobox enter "$BOX" -- "$ROOT/tools/build_apk.sh" "$@"
 fi
 
 export ANDROID_HOME=${ANDROID_HOME:-$HOME/Android/Sdk}
