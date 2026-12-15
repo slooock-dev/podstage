@@ -23,6 +23,13 @@ Setup page): most problems show up there with a fix.
   (`firewall-cmd --add-service=mdns`, offered as a Setup fix). Pairing by IP
   always works, as long as the sandbox's Moonlight port block is open too,
   which Setup checks separately.
+- **moonshine pairing ends with *pairing not completed*.** moonshine takes
+  the PIN only together with the id of the Moonlight that asks, and Moonlight
+  6.2 keeps a random id per install. The podstage client reads its
+  Moonlight's id and sends it along. The desktop app, the web UI and
+  `podstage session pair` cannot know it and submit the legacy id
+  `0123456789ABCDEF`, so they pair only a Moonlight that still sends that id;
+  pair any other Moonlight from the podstage client.
 - **Steam's UI or a 32-bit game falls back to Mesa on NVIDIA.** The runtime
   binds the host's 32-bit NVIDIA GL libraries into `/usr/lib32`. Install them
   (`lib32-nvidia-utils` on Arch, the i386 multiarch packages on
@@ -54,7 +61,7 @@ Setup page): most problems show up there with a fix.
 - **The code is refused.** A code is single use, valid 15 minutes, and void
   after five wrong tries; a new invite replaces the previous one. Create a
   new one.
-- **The invite page offers no Deck install.** The host has no client
+- **The invite page offers no client install.** The host has no client
   package: `podstage web fetch-client`, or `tools/build_appimage.sh` in a
   checkout.
 - **Steam login on the host is refused from the web.** The unit has no X11
@@ -64,12 +71,13 @@ Setup page): most problems show up there with a fix.
 - **A change in `config.toml` does not show.** The unit reads `[web]` at
   start: `systemctl --user restart podstage-web`.
 
-## Deck client
+## Client
 
 - **The client finds no host.** mDNS is blocked on the host's firewall or the
   service is off; type the host's address instead.
-- **"Moonlight is not installed"** in Gaming Mode. Start podstage once in
-  Desktop Mode; the assistant installs the flatpak from Flathub.
+- **"Moonlight is not installed"** at a start through the shortcut or menu
+  entry. Start the downloaded client by hand (on the Deck in Desktop Mode);
+  the assistant installs the flatpak from Flathub.
 - **"Steam did not close within a minute."** The shortcut cannot be written
   while Steam runs. Close Steam and try again; with
   `steamos-add-to-steam` present the client adds the shortcut through the
@@ -83,9 +91,12 @@ Setup page): most problems show up there with a fix.
   the token was lost; create an invite and sign in again.
 - **An update did not come up.** The next start through the Steam shortcut
   rolls back to the previous client.
+- **A 0.9.0 client never offers 0.9.1.** *Later* in 0.9.0 blocked the
+  version for good. Reinstall the client with the console line of a new
+  invite or the Manage → Devices download.
 
 ## See also
 
 - [install.md](install.md)
 - [web.md](web.md)
-- [deck-client.md](deck-client.md)
+- [client.md](client.md)

@@ -215,6 +215,59 @@ def test_pair_process_runs_pair_with_the_pin_as_a_child():
     assert run.argvs == [["m", "pair", "192.0.2.10:47989", "--pin", "0420"]]
 
 
+# -- unique_id -----------------------------------------------------------------
+
+_FLATPAK_CMD = ["flatpak", "run", moonlight.FLATPAK_ID]
+
+
+def _conf(home: Path, flatpak: bool, text: str) -> None:
+    base = home / ".var/app" / moonlight.FLATPAK_ID / "config" if flatpak else home / ".config"
+    path = base / "Moonlight Game Streaming Project" / "Moonlight.conf"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def test_unique_id_reads_the_flatpak_config(tmp_path):
+    _conf(tmp_path, True, "[General]\nlanguage=0\nuniqueid=9f8e7d6c5b4a392c\n\n[hosts]\n")
+    assert moonlight.unique_id(_FLATPAK_CMD, tmp_path) == "9f8e7d6c5b4a392c"
+
+
+def test_unique_id_reads_the_native_config(tmp_path):
+    _conf(tmp_path, False, "[General]\nuniqueid=1A2B3C4D5E6F7A84\n")
+    assert moonlight.unique_id(["/usr/bin/moonlight"], tmp_path) == "1A2B3C4D5E6F7A84"
+
+
+def test_unique_id_prefers_the_config_of_the_command(tmp_path):
+    _conf(tmp_path, True, "[General]\nuniqueid=1111111111111111\n")
+    _conf(tmp_path, False, "[General]\nuniqueid=2222222222222222\n")
+    assert moonlight.unique_id(_FLATPAK_CMD, tmp_path) == "1111111111111111"
+    assert moonlight.unique_id(["moonlight"], tmp_path) == "2222222222222222"
+
+
+def test_unique_id_falls_back_to_the_other_install(tmp_path):
+    _conf(tmp_path, False, "[General]\nuniqueid=2222222222222222\n")
+    assert moonlight.unique_id(_FLATPAK_CMD, tmp_path) == "2222222222222222"
+
+
+def test_unique_id_is_empty_without_a_config(tmp_path):
+    assert moonlight.unique_id(_FLATPAK_CMD, tmp_path) == ""
+    _conf(tmp_path, True, "[General]\nlanguage=0\n")          # first run: no id yet
+    assert moonlight.unique_id(_FLATPAK_CMD, tmp_path) == ""
+
+
+@pytest.mark.parametrize("text", [
+    "[General]\nuniqueid=9f8e7d6c5b4a392\n",                   # 15 digits
+    "[General]\nuniqueid=9f8e7d6c5b4a392cd\n",                 # 17 digits
+    "[General]\nuniqueid=9f8e7d6c5b4a392g\n",                  # not hex
+    "[General]\nuniqueid=\"9f8e7d6c5b4a392c\"\n",
+    "[General]\nuniqueid=\n",
+    "[hosts]\nuniqueid=9f8e7d6c5b4a392c\n",                    # wrong section
+])
+def test_unique_id_rejects_a_malformed_value(tmp_path, text):
+    _conf(tmp_path, True, text)
+    assert moonlight.unique_id(_FLATPAK_CMD, tmp_path) == ""
+
+
 def test_new_pin_is_four_digits(monkeypatch):
     assert all(len(p) == 4 and p.isdigit() for p in (moonlight.new_pin() for _ in range(50)))
     monkeypatch.setattr(moonlight.secrets, "randbelow", lambda n: 7)
@@ -229,6 +282,17 @@ def _probe(proc):
     assert run.argvs == [["m", "list", "192.0.2.10:47989"]]
     assert run.kws[0]["errors"] == "replace"        # a stray byte stays a probe answer
     return result
+
+
+def test_is_paired_runs_list_in_english(monkeypatch):
+    # A translated "not paired" sentence would read as unreachable.
+    monkeypatch.setenv("LANG", "de_DE.UTF-8")
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    run = FakeRun(procs=[FakeProc(out="Steam Big Picture\n")])
+    moonlight.is_paired(["m"], "192.0.2.10", 47989, run=run)
+    env = run.kws[0]["env"]
+    assert env["LC_ALL"] == "C.UTF-8" and env["LANGUAGE"] == "en"
+    assert env["LANG"] == "de_DE.UTF-8"                # the rest of the environment stays
 
 
 def test_is_paired_maps_exit_and_output():

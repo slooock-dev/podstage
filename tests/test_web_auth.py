@@ -270,7 +270,8 @@ def test_unauthenticated_surface_is_exactly_the_listed_routes(srv):
     open_routes = {(r.method, r.pattern) for r in srv.app.routes if not r.auth}
     assert open_routes == {("GET", "/api/v1/hello"), ("POST", "/api/v1/auth/pair"), ("GET", "/i/{code}"),
                            ("GET", "/i/{code}/install.sh"), ("GET", "/login"), ("GET", "/static/{name}"), ("GET", "/static/{dir}/{name}"),
-                           ("GET", "/static/{dir}/{sub}/{name}"), ("GET", "/client/podstage.AppImage")}
+                           ("GET", "/static/{dir}/{sub}/{name}"), ("GET", "/client/podstage.AppImage"),
+                           ("GET", "/client/podstage-client.AppImage")}
 
 
 def test_auth_routes_are_group_core(srv):
@@ -370,9 +371,117 @@ def test_invite_page_offers_the_client_download_before_the_console_line(srv):
     st, _, page = srv.call("GET", f"/i/{code}")
     text = page.decode()
     assert st == 200
-    download = text.index('href="/client/podstage.AppImage"')
+    download = text.index('href="/client/podstage-client.AppImage" download="podstage-client.AppImage"')
     console = text.index(f"curl -fsSL http://127.0.0.1:{srv.port}/i/{code}/install.sh | sh")
     assert download < console
+
+
+# -- link invites ----------------------------------------------------------------
+
+def _id(name: str) -> str:
+    return next(d["id"] for d in auth.devices() if d["name"] == name)
+
+
+def test_link_invite_adds_a_token_to_the_device():
+    browser = _token("notebook")
+    code = auth.create_invite(link=_id("notebook"))["code"]
+    client = auth.redeem(code, "steamdeck")
+    assert auth.check(browser) == auth.check(client)
+    assert [d["name"] for d in auth.devices()] == ["notebook"]
+    assert not (auth.WEB_DIR / "invite.json").exists()
+
+
+def test_a_normal_invite_still_creates_a_device():
+    _token("notebook")
+    auth.redeem(auth.create_invite(link=_id("notebook"))["code"], "client")
+    _token("phone")
+    assert [d["name"] for d in auth.devices()] == ["notebook", "phone"]
+
+
+def test_revoke_ends_every_token_of_the_device():
+    browser = _token("notebook")
+    client = auth.redeem(auth.create_invite(link=_id("notebook"))["code"], "client")
+    assert auth.revoke("notebook")
+    assert auth.check(browser) is None and auth.check(client) is None
+
+
+def test_sign_out_ends_one_token_and_the_device_with_its_last():
+    browser = _token("notebook")
+    client = auth.redeem(auth.create_invite(link=_id("notebook"))["code"], "client")
+    assert auth.sign_out(browser)
+    assert auth.check(browser) is None and auth.check(client)["name"] == "notebook"
+    assert auth.sign_out(client) and auth.devices() == []
+    assert not auth.sign_out(client) and not auth.sign_out("")
+
+
+def test_a_one_token_store_loads_and_takes_a_link():
+    """devices.json as 0.9.0 writes it: one ``hash`` per device. A linked
+    token lands in ``linked``; ``hash`` keeps the first token, so a 0.9.0
+    reading the file still admits it."""
+    tok = "t" * 43
+    auth._dir()
+    (auth.WEB_DIR / "devices.json").write_text(json.dumps({"devices": [
+        {"id": "0a1b2c3d", "name": "notebook", "created": 1000,
+         "hash": hashlib.sha256(tok.encode()).hexdigest()}]}))
+    assert auth.check(tok)["id"] == "0a1b2c3d"
+    client = auth.redeem(auth.create_invite(link="0a1b2c3d")["code"], "client")
+    stored = json.loads((auth.WEB_DIR / "devices.json").read_text())["devices"][0]
+    assert stored["hash"] == hashlib.sha256(tok.encode()).hexdigest()
+    assert stored["linked"] == [hashlib.sha256(client.encode()).hexdigest()]
+    assert auth.check(tok) == auth.check(client)
+
+
+def test_link_invite_of_a_revoked_device_is_spent():
+    _token("notebook")
+    code = auth.create_invite(link=_id("notebook"))["code"]
+    auth.revoke("notebook")
+    with pytest.raises(auth.AuthError) as exc:
+        auth.redeem(code, "client")
+    assert exc.value.code == "no_invite" and auth.devices() == []
+    assert not (auth.WEB_DIR / "invite.json").exists()
+
+
+def test_link_invite_needs_a_device():
+    with pytest.raises(auth.AuthError) as exc:
+        auth.create_invite(link="ffffffff")
+    assert exc.value.code == "bad_device" and not (auth.WEB_DIR / "invite.json").exists()
+
+
+def test_link_invite_refuses_a_bad_name_like_any_invite():
+    """The answer must not tell a link invite from a normal one."""
+    _token("notebook")
+    code = auth.create_invite(link=_id("notebook"))["code"]
+    with pytest.raises(auth.AuthError) as exc:
+        auth.redeem(code, "")
+    assert exc.value.code == "bad_device"
+    assert auth.check(auth.redeem(code, "client"))["name"] == "notebook"
+
+
+def test_link_invite_route_links_the_caller_only(srv):
+    """The device comes from the caller's token; an id or name in the body
+    cannot attach the code to another device."""
+    phone = _token("phone")
+    _token("laptop")
+    other = _id("laptop")
+    st, _, body = srv.call("POST", "/api/v1/auth/invite", headers=_bearer(phone),
+                           body={"link": True, "id": other, "device": other})
+    assert st == 200 and body["device"] == "phone"
+    st, _, paired = srv.call("POST", "/api/v1/auth/pair", body={"code": body["code"], "device": "laptop"})
+    assert st == 200 and auth.check(paired["token"])["name"] == "phone"
+    st, _, body = srv.call("POST", "/api/v1/auth/invite", headers=_bearer(phone), body={"link": other})
+    assert st == 200 and "device" not in body
+    tok = auth.redeem(body["code"], "client")
+    assert auth.check(tok)["name"] == "client"
+
+
+def test_logout_keeps_the_linked_client(srv):
+    browser = _token("notebook")
+    st, _, body = srv.call("POST", "/api/v1/auth/invite", headers=_bearer(browser), body={"link": True})
+    client = auth.redeem(body["code"], "client")
+    st, h, _ = srv.call("POST", "/api/v1/auth/logout", body={},
+                        headers={"Cookie": f"podstage_token={browser}"})
+    assert st == 200 and "Max-Age=0" in h["Set-Cookie"]
+    assert auth.check(browser) is None and auth.check(client)["name"] == "notebook"
 
 
 # -- CLI -------------------------------------------------------------------------

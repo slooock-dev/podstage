@@ -8,6 +8,11 @@ reader sees the old file or the new one. Reads take no lock: the service
 reads ``devices.json`` per request, so a revoke from the CLI applies to the
 next request.
 
+A device record holds the hash of the token it signed in with in
+``hash`` and those of tokens added by link invites in ``linked``. A
+record without ``linked`` is a device with one token; a release that
+knows only ``hash`` still admits the first token.
+
 Codes and tokens are secrets: nothing here logs them, and the server
 never puts one into a ``Location`` header.
 """
@@ -109,17 +114,33 @@ def _public(d: dict) -> dict:
     return {"id": d["id"], "name": d["name"], "created": d["created"]}
 
 
+def _hashes(d: dict) -> list[str]:
+    """Every token hash of device record ``d``: ``hash`` first, then
+    ``linked``. Entries that are no text are dropped."""
+    linked = d.get("linked")
+    found = [d.get("hash"), *(linked if isinstance(linked, list) else [])]
+    return [h for h in found if isinstance(h, str) and h]
+
+
 # -- invites -------------------------------------------------------------------
 
-def create_invite(now: float | None = None) -> dict:
+def create_invite(now: float | None = None, link: str = "") -> dict:
     """A new code valid for :data:`INVITE_TTL` seconds. Replaces a live
     invite: wrong tries count against the one live invite, since a wrong
-    code names none."""
+    code names none. ``link``, a device id, makes it a link invite: its
+    redeem adds a token to that device instead of creating one. Callers
+    pass the id of the authenticated device only; any id taken from a
+    request would hand that device's access to the code's holder."""
     now = time.time() if now is None else now
     code = "".join(secrets.choice(ALPHABET) for _ in range(CODE_LEN))
     expires = now + INVITE_TTL
+    invite: dict = {"hash": _hash(code), "expires": expires, "tries": 0}
     with _lock():
-        _write("invite.json", {"hash": _hash(code), "expires": expires, "tries": 0})
+        if link:
+            if not any(d.get("id") == link for d in _load_devices()):
+                raise AuthError("bad_device", "no device with this id")
+            invite["link"] = link
+        _write("invite.json", invite)
     return {"code": code, "expires": expires}
 
 
@@ -128,16 +149,27 @@ def _normalise(code: str) -> str:
 
 
 def redeem(code: str, device: str, now: float | None = None) -> str:
-    """Exchange the live invite's code for a new device token. A bad device
-    name is refused first and spends no try. A wrong code spends one; the
-    :data:`MAX_TRIES`-th deletes the invite. Success deletes it too."""
+    """Exchange the live invite's code for a new token: of a new device
+    named ``device``, or for a link invite of the linked device, which
+    keeps its name. A bad device name is refused first and spends no try,
+    also for a link invite: the answer must not tell which kind is live. A
+    wrong code spends a try; the :data:`MAX_TRIES`-th deletes the invite.
+    Success deletes it too, as does a link invite whose device is gone."""
     now = time.time() if now is None else now
     with _lock():
         name = clean_device_name(device)
         devices = _load_devices()
-        _match_invite(code, now)
+        invite = _match_invite(code, now)
         (WEB_DIR / "invite.json").unlink()
         token = secrets.token_urlsafe(32)
+        link = invite.get("link")
+        if link is not None:
+            target = next((d for d in devices if d.get("id") == link), None)
+            if target is None:
+                raise AuthError("no_invite", "the device of this invite was revoked")
+            target["linked"] = _hashes(target)[1:] + [_hash(token)]
+            _save_devices(devices)
+            return token
         ids = {d.get("id") for d in devices}
         dev_id = secrets.token_hex(4)
         while dev_id in ids:
@@ -147,8 +179,8 @@ def redeem(code: str, device: str, now: float | None = None) -> str:
     return token
 
 
-def _match_invite(code: str, now: float) -> None:
-    """Under the lock: return when ``code`` is the live invite's, else
+def _match_invite(code: str, now: float) -> dict:
+    """Under the lock: the live invite when ``code`` is its code, else
     raise. A wrong code spends a try, the :data:`MAX_TRIES`-th deletes the
     invite; an expired or unreadable one is deleted."""
     invite_path = WEB_DIR / "invite.json"
@@ -168,6 +200,7 @@ def _match_invite(code: str, now: float) -> None:
         else:
             _write("invite.json", {**invite, "tries": tries})
         raise AuthError("bad_code", "wrong code")
+    return invite
 
 
 def invite_live(code: str, now: float | None = None) -> bool:
@@ -213,8 +246,8 @@ def devices() -> list[dict]:
 
 
 def revoke(id_or_name: str) -> bool:
-    """Remove the device with this id, else the one with this name. False
-    when neither exists."""
+    """Remove the device with this id, else the one with this name, and
+    with it every token it holds. False when neither exists."""
     with _lock():
         stored = _load_devices()
         hit = next((d for d in stored if d.get("id") == id_or_name), None)
@@ -224,6 +257,27 @@ def revoke(id_or_name: str) -> bool:
             return False
         _save_devices([d for d in stored if d is not hit])
     return True
+
+
+def sign_out(token: str) -> bool:
+    """Drop ``token`` from its device; the device goes with its last token.
+    The device's other tokens (a linked client) stay valid. False when no
+    device holds it."""
+    want = _hash(token) if token else ""
+    with _lock():
+        stored = _load_devices()
+        for d in stored:
+            hashes = _hashes(d)
+            if want not in hashes:
+                continue
+            rest = [h for h in hashes if h != want]
+            if not rest:
+                stored.remove(d)
+            else:
+                d["hash"], d["linked"] = rest[0], rest[1:]
+            _save_devices(stored)
+            return True
+    return False
 
 
 def check(token: str) -> dict | None:
@@ -238,8 +292,9 @@ def check(token: str) -> dict | None:
     want = _hash(token)
     found = None
     for d in stored:
-        if hmac.compare_digest(want, str(d.get("hash", ""))) and found is None:
-            found = d
+        for h in _hashes(d):
+            if hmac.compare_digest(want, h) and found is None:
+                found = d
     return None if found is None else _public(found)
 
 

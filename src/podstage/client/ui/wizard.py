@@ -1,9 +1,10 @@
 """The first-run assistant and the screen naming what a Gaming Mode start
 misses.
 
-The assistant runs in Desktop Mode with mouse and touch (the pad works as
-everywhere): place the client, find or install Moonlight, sign in at a
-host, create the Steam shortcut, done. Address, code and device name are
+The assistant runs on the desktop (on the Deck in Desktop Mode) with mouse
+and touch (the pad works as everywhere): place the client (off SteamOS with
+a menu entry), find or install Moonlight, sign in at a host, create the
+Steam shortcut, done. Address, code and device name are
 typed in character pickers, and all of them before Steam closes: Steam's
 on-screen keyboard is gone while it is closed. "Create" under the sentence
 "Steam is closed briefly for this." is the consent to close it; no
@@ -58,8 +59,10 @@ Background = Callable[[Callable[[], object], Callable[[object, BaseException | N
 
 
 def real_ops(find: Callable[[], list[str] | None]) -> SimpleNamespace:
-    """The steps the assistant runs; the offscreen smoke passes stand-ins."""
-    return SimpleNamespace(place_self=setup.place_self, find_moonlight=find,
+    """The steps the assistant runs; the offscreen smoke passes stand-ins.
+    ``menu_entry()``: whether ``place_self`` writes the menu entry."""
+    return SimpleNamespace(place_self=setup.place_self, menu_entry=lambda: not setup.steamos(),
+                           find_moonlight=find,
                            ensure_moonlight=setup.ensure_moonlight,
                            find_hosts=discover.find_hosts, sign_in=setup.sign_in,
                            create_shortcut=setup.create_shortcut, start_steam=setup.start_steam)
@@ -375,7 +378,9 @@ class Assistant(Layer):
             self._work("place", text, tr("Try again"), self.run_place)
             self._failed("place")
             return
-        self._done("place", tr("Client placed in {dir}", dir=short_path(state.DATA_DIR)))
+        self._done("place", tr("Client placed in {dir}, with a menu entry", dir=short_path(state.DATA_DIR))
+                   if self.ops.menu_entry() else
+                   tr("Client placed in {dir}", dir=short_path(state.DATA_DIR)))
         self.run_moonlight()
 
     # 2: Moonlight
@@ -539,6 +544,10 @@ class Assistant(Layer):
 
     def _created(self, result, error) -> None:
         self.quit_button.setEnabled(True)
+        if isinstance(error, setup.SetupError) and error.code == "steam_flatpak":
+            self._done("shortcut", tr("Steam shortcut skipped: Steam runs as a flatpak"))
+            self.enter_finish("", flatpak=True)
+            return
         if error is not None:
             closed = not (isinstance(error, setup.SetupError) and error.code == "steam_running")
             text = (tr("Steam did not close within a minute. Close it and try again.")
@@ -588,12 +597,21 @@ class Assistant(Layer):
 
     # 5: done
 
-    def enter_finish(self, note: str, fallback: bool = False) -> None:
-        """``fallback``: Steam added the shortcut under its own name."""
-        self.finish_text.setText(
-            tr("Switch to Gaming Mode. The shortcut is in the library under Non-Steam.")
-            if fallback else
-            tr("Switch to Gaming Mode. podstage is in the library under Non-Steam."))
+    def enter_finish(self, note: str, fallback: bool = False, flatpak: bool = False) -> None:
+        """``fallback``: Steam added the shortcut under its own name.
+        ``flatpak``: no shortcut, the Steam flatpak cannot start the client."""
+        if flatpak:
+            text = tr("The Steam flatpak cannot start the client. Start podstage client from "
+                      "the application menu.")
+        else:
+            text = (tr("The shortcut is in the Steam library under Non-Steam; on the Deck, start "
+                       "it in Gaming Mode.")
+                    if fallback else
+                    tr("podstage is in the Steam library under Non-Steam; on the Deck, start it "
+                       "in Gaming Mode."))
+            if self.ops.menu_entry():
+                text += " " + tr("The application menu lists podstage client too.")
+        self.finish_text.setText(text)
         self.finish_note.setText(note)
         self.finish_note.setVisible(bool(note))
         self._activate("done", self.finish, self.close_button)
@@ -647,7 +665,8 @@ class MissingScreen(Layer):
         for key in missing:
             lay.addWidget(label(texts.get(key, key), "warn", wrap=True))
         if "launcher" in missing or "moonlight" in missing:
-            lay.addWidget(label(tr("Start podstage in Desktop Mode to set it up."), "", wrap=True))
+            lay.addWidget(label(tr("To set it up, start the downloaded client by hand (on the Deck "
+                                   "in Desktop Mode)."), "", wrap=True))
         row = QHBoxLayout()
         row.setSpacing(16)
         self.sign_in_button: QPushButton | None = None

@@ -1,7 +1,7 @@
 # Web service
 
 `podstage serve` puts podstage on the LAN: a browser on a phone, laptop or TV
-plays and manages sessions, and the [Deck client](deck-client.md) talks to
+plays and manages sessions, and the [podstage client](client.md) talks to
 the same API. This page covers running the service, signing in devices and
 what the web UI can and cannot do.
 
@@ -30,7 +30,7 @@ podstage serve --bind 127.0.0.1 --port 47900
   that it is free and open in the firewall (firewalld or ufw, fix offered);
   a loopback bind needs no rule.
 - **Discovery**: the service announces `_podstage._tcp` over mDNS (through
-  `avahi-publish-service`, TXT `version` and `api`). The Deck client lists
+  `avahi-publish-service`, TXT `version` and `api`). The podstage client lists
   the hosts it finds; an address typed by hand always works.
 - **Linger**: without `loginctl enable-linger` the user manager, and with it
   the unit, runs only while you are logged in. `podstage doctor` reports
@@ -55,12 +55,15 @@ podstage web revoke phone # by id or name; applies to the next request
 
 `web invite` prints a URL per host address, `http://<host>:47800/i/<code>`.
 Opening it shows *Add this device*: a device name, *Sign in*, and on a host
-with a client package the Deck install (see
-[deck-client.md](deck-client.md#install)). The AppImage is its own client
+with a client package the client install (see
+[client.md](client.md#install)). The AppImage is its own client
 package; a pipx or source install gets one with `podstage web fetch-client`
 (the release AppImage, checked against its `.sha256`). `/login` takes the code by hand.
 The desktop app's Setup page (*Add device*) and Manage → Devices create a
-code the same way and revoke devices.
+code the same way and revoke devices. *Download client* on Manage → Devices
+downloads the client and shows a link invite: a client signing in with its
+code becomes another token of the browser's device, and a revoke of that
+device ends both.
 
 <p align="center">
   <img src="images/web-invite.png" width="49%" alt="Invite page: add this device">
@@ -70,7 +73,7 @@ code the same way and revoke devices.
 - A code is 6 characters, letters and digits without look-alikes. One invite
   is live at a time; five wrong tries void it.
 - The token is a cookie (`podstage_token`, HttpOnly, SameSite=Strict, one
-  year) for browsers, a bearer token for the Deck client. The host stores
+  year) for browsers, a bearer token for the podstage client. The host stores
   only sha256 hashes of codes and tokens, under
   `~/.local/share/podstage/web/` (mode 0600).
 - A signed-in device can do everything the desktop app can, as your user.
@@ -113,7 +116,7 @@ Manage is the desktop app in the browser, page for page:
 | Games | cover grid and editor, folder scan, copy, takeover, saves, own copies, art upload |
 | Setup | doctor checks with fixes, settings, experimental features, image builds, uninstall |
 | Logs | the runtime container's journal |
-| Devices | invite a device, revoke one |
+| Devices | invite a device, revoke one, download the client |
 
 <p align="center">
   <img src="images/web-manage-session.png" width="49%" alt="Manage: Session">
@@ -163,6 +166,6 @@ Manage is the desktop app in the browser, page for page:
 
 ## See also
 
-- [deck-client.md](deck-client.md)
+- [client.md](client.md)
 - [security.md](security.md)
 - [troubleshooting.md](troubleshooting.md#web-service)

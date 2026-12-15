@@ -139,7 +139,7 @@ podstage game takeover deck "ExampleList"
   relaunching it. For a sandbox with taken-over games, a failed close by
   *Close the desktop Steam when a session starts* refuses the start; with
   that setting off, desktop Steam under the same account refuses it. The web
-  Play view and the Deck client then offer *Start without the taken-over
+  Play view and the podstage client then offer *Start without the taken-over
   games*, the desktop app and web Manage *Start anyway*, both leaving those
   games out; the streamed login has no override. Desktop
   Steam started during a session is only reported (Session page, `podstage
@@ -195,7 +195,7 @@ podstage game own deck examplelist reset 1        # copy the desktop file again
 ## Touch and trackpad on a Deck
 
 A game that wants the pointer (the MO2 window, a launcher) needs an absolute
-mouse and a trackpad that clicks. The [Deck client](deck-client.md) sets both:
+mouse and a trackpad that clicks. The [podstage client](client.md) sets both:
 its pointer mode *Desktop* per sandbox and its own Steam Input layout. With
 plain Moonlight: *Optimize mouse for remote desktop instead of games* on, and
 in the Moonlight shortcut's Steam Input the right trackpad *As mouse*.

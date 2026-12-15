@@ -114,12 +114,15 @@ def install_script(req: Request) -> Response:
 
 def client_package(_req: Request) -> Response:
     """The located client package, streamed by the server. Open like
-    hello: a Deck installs before it is paired. The route captures nothing,
-    so no request can name another file."""
+    hello: a Deck installs before it is paired. The routes capture nothing,
+    so no request can name another file. The download is named
+    ``podstage-client.AppImage``: AppRun starts the client for a file name
+    that contains ``client``, the desktop app otherwise."""
     pkg = clientpkg.locate()
     if pkg is None:
         return error(404, "no_client_package")
-    return Response(ctype="application/octet-stream", file=pkg.path)
+    return Response(ctype="application/octet-stream", file=pkg.path,
+                    headers=[("Content-Disposition", f'attachment; filename="{clientpkg.DOWNLOAD_NAME}"')])
 
 
 def static_file(req: Request) -> Response:
@@ -136,5 +139,7 @@ ROUTES = [
     Route("GET", "/static/{name}", static_file, auth=False, group="core"),
     Route("GET", "/static/{dir}/{name}", static_file, auth=False, group="core"),
     Route("GET", "/static/{dir}/{sub}/{name}", static_file, auth=False, group="core"),
+    # The first is the clients' update and install.sh path.
     Route("GET", "/client/podstage.AppImage", client_package, auth=False, group="core"),
+    Route("GET", f"/client/{clientpkg.DOWNLOAD_NAME}", client_package, auth=False, group="core"),
 ]

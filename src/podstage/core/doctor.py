@@ -1387,7 +1387,7 @@ def check_web_linger() -> CheckResult:
 
 
 def check_client_package() -> CheckResult:
-    """The Deck client package the web service hands out."""
+    """The client package the web service hands out."""
     if off := _web_off("client package"):
         return off
     from .. import resources
@@ -1396,7 +1396,7 @@ def check_client_package() -> CheckResult:
     if pkg is None:
         return CheckResult(
             "client package", Status.WARN,
-            "no client package: Deck clients cannot install or update from this host",
+            "no client package: clients cannot install or update from this host",
             fix="tools/build_appimage.sh" if resources.IS_CHECKOUT
             else "podstage web fetch-client")
     return CheckResult("client package", Status.OK, f"{pkg.version} ({clientpkg.source(pkg)})")

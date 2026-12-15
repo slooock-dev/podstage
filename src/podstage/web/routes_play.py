@@ -53,10 +53,16 @@ def pair(req: Request) -> Response:
 
 
 def invite(req: Request) -> Response:
-    inv = auth.create_invite()
-    return json_response({"code": inv["code"],
-                          "url": f"http://{host_port(req)}/i/{inv['code']}",
-                          "expires": inv["expires"]})
+    """A new invite; ``{"link": true}`` makes it a link invite for the
+    calling device, whose id comes from its token, never from the body."""
+    link = req.json().get("link") is True
+    me = _device(req)
+    inv = auth.create_invite(link=me["id"] if link else "")
+    body = {"code": inv["code"], "url": f"http://{host_port(req)}/i/{inv['code']}",
+            "expires": inv["expires"]}
+    if link:
+        body["device"] = me["name"]
+    return json_response(body)
 
 
 def devices(req: Request) -> Response:
@@ -75,7 +81,10 @@ def delete_device(req: Request) -> Response:
 
 
 def logout(req: Request) -> Response:
-    auth.revoke(_device(req)["id"])
+    """Signs out the caller's token only: a client linked to the same
+    device stays signed in."""
+    _device(req)
+    auth.sign_out(auth.token_from(req.headers))
     resp = json_response({})
     resp.headers.append(("Set-Cookie", auth.clear_cookie_header()))
     return resp
@@ -226,7 +235,8 @@ def session_pairings(req: Request) -> Response:
 def session_pair(req: Request) -> Response:
     data = req.json()
     paired = play.pair(_body_sandbox(data), data.get("pin", ""), name=data.get("name", ""),
-                       pairing_id=data.get("pairing_id", ""), timeout=play.PAIR_CONFIRM_S)
+                       pairing_id=data.get("pairing_id", ""),
+                       client_id=data.get("client_id", ""), timeout=play.PAIR_CONFIRM_S)
     return json_response({"paired": paired})
 
 

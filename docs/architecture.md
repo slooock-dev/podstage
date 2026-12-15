@@ -11,7 +11,7 @@ image internals are in [containers/runtime/README.md](../containers/runtime/READ
 | Desktop app | `src/podstage/ui/` | PyQt6 window: Session, Sandboxes, Games, Setup, Logs |
 | CLI | `src/podstage/cli.py` | every operation as a command |
 | Web service | `src/podstage/web/`, `assets/web/` | `podstage serve`: HTTP API under `/api/v1`, the Play and Manage views |
-| Deck client | `src/podstage/client/`, `assets/client/` | the Steam Deck front end over the web API |
+| Client | `src/podstage/client/`, `assets/client/` | the Linux client made for the Steam Deck, over the web API |
 | Actions | `src/podstage/core/actions/` | the operations all surfaces call, with their rules and refusals |
 | Core | `src/podstage/core/` | runtime, provisioner, udev, monitor, games, save sync, doctor |
 | Images | `containers/runtime/`, `containers/moonshine/` | the streaming sandbox per backend |
@@ -79,11 +79,11 @@ host, and the host manifest lags until the host Steam's next update pass.
 ## Web service and clients
 
 `podstage serve` is a stdlib HTTP server on port 47800, run as the user unit
-`podstage-web.service`. Browsers and the Deck client sign in with an invite
-code and get a device token. The Deck client is a separate entry point of the
+`podstage-web.service`. Browsers and the podstage client sign in with an
+invite code and get a device token. The client is a separate entry point of the
 same AppImage; it uses the host's API and Moonlight, and imports nothing of
 the host's core except the binary VDF codec. See [web.md](web.md) and
-[deck-client.md](deck-client.md).
+[client.md](client.md).
 
 ## Rejected designs
 

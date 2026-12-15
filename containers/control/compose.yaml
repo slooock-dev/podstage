@@ -1,0 +1,28 @@
+# podstage serve as a container: `podman compose -f containers/control/compose.yaml up -d`.
+# Same flags as the `podman run` line in docs/container.md; read its notes first.
+# HOME and XDG_RUNTIME_DIR come from the shell that runs compose, so mounts keep
+# the host paths the host's podman resolves for the session containers.
+name: podstage
+services:
+  podstage:
+    build:
+      context: ../..
+      dockerfile: containers/control/Containerfile
+    image: podstage-control
+    network_mode: host
+    pid: host
+    restart: unless-stopped
+    security_opt:
+      - label=disable
+    environment:
+      HOME: ${HOME}
+      XDG_RUNTIME_DIR: ${XDG_RUNTIME_DIR}
+      CONTAINER_HOST: unix:///run/podman.sock
+    volumes:
+      - ${XDG_RUNTIME_DIR}/podman/podman.sock:/run/podman.sock
+      - ${HOME}/.config/podstage:${HOME}/.config/podstage
+      - ${HOME}/.local/share/podstage:${HOME}/.local/share/podstage
+      - ${XDG_RUNTIME_DIR}/podstage:${XDG_RUNTIME_DIR}/podstage
+      - ${HOME}/.local/share/Steam:${HOME}/.local/share/Steam
+      # A custom sessions_home_root or another Steam library: one more line,
+      # same path on both sides.

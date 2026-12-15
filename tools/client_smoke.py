@@ -32,7 +32,7 @@ from PyQt6.QtGui import QFont, QFontMetrics, QKeyEvent
 from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QWidget
 
 from podstage import __version__
-from podstage.client import flow, setup, steaminput
+from podstage.client import flow, setup, state, steaminput
 from podstage.client.api import API_LEVEL, ApiError, HostUnreachable, Unauthorized
 from podstage.client.state import ClientState
 from podstage.client.ui import TEXT_PX, at_once
@@ -46,7 +46,7 @@ from podstage.client.ui.overlays import (
     UpdatePrompt,
 )
 from podstage.client.ui.tiles import NAME_W, TextEntry, wrap_name
-from podstage.client.ui.wizard import Assistant, MissingScreen
+from podstage.client.ui.wizard import Assistant, MissingScreen, short_path
 from podstage.ui.i18n import set_language, tr
 
 SINCE = time.time() - 2520
@@ -82,12 +82,14 @@ class FakeApi:
         self.down = False
         self.backends: list[tuple[str, str]] = []
         self.refuse = ""
+        self.version = __version__         # another one offers its client package
 
     def hello(self) -> dict:
         if self.down:
             raise HostUnreachable(f"{self.base}: timed out")
-        return {"product": "podstage", "version": __version__, "api": API_LEVEL,
-                "auth": "invite", "host": "living-room-pc", "client": None}
+        client = None if self.version == __version__ else {"size": 1, "sha256": "0" * 64}
+        return {"product": "podstage", "version": self.version, "api": API_LEVEL,
+                "auth": "invite", "host": "living-room-pc", "client": client}
 
     def state(self) -> dict:
         if self.down:
@@ -124,6 +126,9 @@ class FakeOps:
         self.signed: tuple[str, str, str] | None = None
         self.delay = 0.0
 
+    def menu_entry(self):
+        return "menu" in self.fail
+
     def place_self(self):
         self.calls.append("place")
         if "place" in self.fail:
@@ -155,6 +160,8 @@ class FakeOps:
 
     def create_shortcut(self, ask):
         self.calls.append("shortcut")
+        if "flatpak" in self.fail:
+            raise setup.SetupError("steam_flatpak")
         if not ask():
             return {}
         if "shortcut" in self.fail:
@@ -906,6 +913,120 @@ def wait_for(cond, seconds: float = 5.0) -> bool:
     return bool(cond())
 
 
+def check_update_later() -> bool:
+    """"Later" postpones the host's version for the running client only:
+    nothing is stored, a restart offers it again, and the menu's "Update
+    to …" runs the update in the prompt. A version whose update failed
+    (``declined_versions``) gets neither the prompt nor the menu entry, and
+    the menu entry says so on the tiles when the fresh hello offers nothing."""
+    ok = True
+    api = FakeApi()
+    api.version = "9.9.9"
+    st = ClientState(host=api.base, token="smoke-token", device="steamdeck")
+    applied: list[str] = []
+
+    def fake_apply(api_, hello, st_, on_progress=None, **kw):
+        applied.append(str(hello.get("version")))
+        raise RuntimeError("smoke stops before the install")
+    real_apply, app_module.selfupdate.apply = app_module.selfupdate.apply, fake_apply
+    try:
+        win = new_window(st, api)
+        win.start()
+        QApplication.processEvents()
+        prompt = win._top()
+        if not isinstance(prompt, UpdatePrompt) or prompt.later is None:
+            return fail("the offered update shows no prompt with Later")
+        prompt.later.setFocus()
+        pad(win, "Return")
+        if win._top() is prompt:
+            ok = fail("Later did not close the prompt")
+        if st.declined_versions or ClientState.load().declined_versions:
+            ok = fail(f"Later stored the version: {ClientState.load().declined_versions!r}")
+        win.check_version(api.hello())
+        if isinstance(win._top(), UpdatePrompt):
+            ok = fail("a postponed version was offered again in the same run")
+
+        pad(win, "Menu")
+        menu = win._top()
+        if not isinstance(menu, Menu) or menu.update_button is None:
+            ok = fail("the menu offers no update after Later")
+        else:
+            if menu.update_button.text() != tr("Update to {version}", version="9.9.9"):
+                ok = fail(f"menu update entry {menu.update_button.text()!r}")
+            ok = check_layout(menu, "menu with update") and grab(win, "menu-update") and ok
+            pad(win, "Down")
+            if win.focusWidget() is not menu.update_button:
+                ok = fail(f"Down from Close reached {win.focusWidget()!r}, not the update")
+            pad(win, "Return")
+            prompt = win._top()
+            if not isinstance(prompt, UpdatePrompt) or applied != ["9.9.9"]:
+                ok = fail(f"the menu entry did not run the update (applied {applied})")
+            elif not prompt.note.isVisible() or "smoke stops" not in prompt.note.text():
+                ok = fail(f"the failed update shows {prompt.note.text()!r}")
+            else:
+                win.close_overlay(prompt)
+        win.close()
+
+        restarted = new_window(st, api)
+        restarted.start()
+        QApplication.processEvents()
+        if not isinstance(restarted._top(), UpdatePrompt):
+            ok = fail("a restart did not offer the postponed version again")
+        restarted.close()
+
+        # The host went back to this version between menu and press.
+        gone = new_window(st, api)
+        gone.start()
+        QApplication.processEvents()
+        gone.close_overlay(gone._top())
+        gone.open_menu()
+        menu = gone._top()
+        if not isinstance(menu, Menu) or menu.update_button is None:
+            ok = fail("the menu offers no update before the host goes back")
+        else:
+            api.version = __version__
+            menu.update_button.click()
+            QApplication.processEvents()
+            note = tr("The host has no update for this client now.")
+            if gone.tiles.note.text() != note or not gone.tiles.note.isVisible():
+                ok = fail(f"nothing to update shows {gone.tiles.note.text()!r}")
+            api.version = "9.9.9"
+        gone.close()
+
+        st.declined_versions = ["9.9.9"]
+        blocked = new_window(st, api)
+        blocked.start()
+        QApplication.processEvents()
+        if isinstance(blocked._top(), UpdatePrompt):
+            ok = fail("a failed version was offered again")
+        blocked.open_menu()
+        menu = blocked._top()
+        if not isinstance(menu, Menu) or menu.update_button is not None:
+            ok = fail("the menu offers a failed version")
+        blocked.close()
+
+        set_language("de")
+        try:
+            st.declined_versions = []
+            de = new_window(st, api)
+            de.start()
+            de.close_overlay(de._top())
+            de.open_menu()
+            menu = de._top()
+            if not isinstance(menu, Menu) or menu.update_button is None:
+                ok = fail("de menu offers no update")
+            else:
+                if menu.update_button.text() != "Auf 9.9.9 aktualisieren":
+                    ok = fail(f"de menu update entry {menu.update_button.text()!r}")
+                ok = check_layout(menu, "de menu with update") and grab(de, "de-menu-update") and ok
+            de.close()
+        finally:
+            set_language("en")
+    finally:
+        app_module.selfupdate.apply = real_apply
+    return ok
+
+
 def german_layout() -> bool:
     """Every screen and overlay in German: the longer texts still fit."""
     set_language("de")
@@ -1037,8 +1158,8 @@ def check_assistant(lang: str = "en") -> bool:
         ok = fail("Close is not the focus on the last step")
     if any(r.mark.text() != "✓" for r in a.rows.values()):
         ok = fail(f"marks {[r.mark.text() for r in a.rows.values()]}")
-    if a.finish_text.text() != tr("Switch to Gaming Mode. podstage is in the library under "
-                                  "Non-Steam."):
+    if a.finish_text.text() != tr("podstage is in the Steam library under Non-Steam; on the "
+                                  "Deck, start it in Gaming Mode."):
         ok = fail(f"finish line {a.finish_text.text()!r}")
     ok = check_layout(win, f"{lang} assistant done") and grab(win, f"{lang}-assistant-done") and ok
     a.steam_button.click()
@@ -1097,12 +1218,41 @@ def check_assistant_errors() -> bool:
         if a.step != "done" or a.finish_note.text() != want or not a.finish_note.isVisible():
             ok = fail(f"{fail_}: step {a.step!r}, note {a.finish_note.text()!r}")
         # Only the fallback's entry is not named podstage.
-        line = (tr("Switch to Gaming Mode. The shortcut is in the library under Non-Steam.")
+        line = (tr("The shortcut is in the Steam library under Non-Steam; on the Deck, start "
+                   "it in Gaming Mode.")
                 if fail_ == "fallback" else
-                tr("Switch to Gaming Mode. podstage is in the library under Non-Steam."))
+                tr("podstage is in the Steam library under Non-Steam; on the Deck, start it in "
+                   "Gaming Mode."))
         if a.finish_text.text() != line:
             ok = fail(f"{fail_}: finish line {a.finish_text.text()!r}")
         ok = check_layout(win, f"assistant {fail_} note") and grab(win, f"assistant-{fail_}") and ok
+    # Off SteamOS: the menu entry, and the Steam flatpak skips the shortcut.
+    ops.fail = ("menu", "flatpak")
+    a.enter_shortcut()
+    a.create_button.click()
+    want = tr("The Steam flatpak cannot start the client. Start podstage client from the "
+              "application menu.")
+    if a.step != "done" or a.finish_text.text() != want or a.finish_note.isVisible():
+        ok = fail(f"flatpak: step {a.step!r}, finish {a.finish_text.text()!r}")
+    if a.rows["shortcut"].text.text() != tr("Steam shortcut skipped: Steam runs as a flatpak"):
+        ok = fail(f"flatpak: shortcut row {a.rows['shortcut'].text.text()!r}")
+    ok = check_layout(win, "assistant flatpak") and grab(win, "assistant-flatpak") and ok
+    ops.fail = ("menu",)
+    a.enter_shortcut()
+    a.create_button.click()
+    want = (tr("podstage is in the Steam library under Non-Steam; on the Deck, start it in "
+               "Gaming Mode.") + " " + tr("The application menu lists podstage client too."))
+    if a.step != "done" or a.finish_text.text() != want:
+        ok = fail(f"menu entry: finish {a.finish_text.text()!r}")
+    ok = check_layout(win, "assistant menu entry") and grab(win, "assistant-menu-entry") and ok
+    win.close()
+
+    win = new_window(ClientState(), ops=FakeOps(fail=("menu",)))
+    win.start("assistant")
+    a = win._top()
+    want = tr("Client placed in {dir}, with a menu entry", dir=short_path(state.DATA_DIR))
+    if not isinstance(a, Assistant) or a.rows["place"].text.text() != want:
+        ok = fail("off SteamOS the place step does not name the menu entry")
     win.close()
     return ok
 
@@ -1227,6 +1377,7 @@ def main() -> int:
     ok = check_deliberate_answers(win, api) and ok
     ok = check_status_texts() and ok
     win.close()
+    ok = check_update_later() and ok
     ok = check_question_released() and ok
     ok = check_stream_end() and ok
     ok = german_layout() and ok

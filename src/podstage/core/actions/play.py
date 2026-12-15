@@ -317,6 +317,7 @@ def web_credentials(sandbox: str, host: str = "",
 
 
 _PIN = re.compile(r"[0-9]{4}")
+_CLIENT_ID = re.compile(r"[0-9a-fA-F]{16}")
 DEVICE_NAME_MAX = 64
 # How long a remote pairing waits for the device to reach the pairing state.
 # Moonlight finishes the handshake only once its success dialog is
@@ -327,12 +328,16 @@ PAIR_CONFIRM_S = 60.0
 
 @public("play.pair")
 def pair(sandbox: str, pin: str, name: str = "", pairing_id: str = "",
-         cfg: config.AppConfig | None = None, timeout: float = 10.0) -> bool:
+         client_id: str = "", cfg: config.AppConfig | None = None,
+         timeout: float = 10.0) -> bool:
     """Submit the PIN Moonlight shows. True once the device is in the
     sandbox's pairing state, False when the handshake never completed.
 
     ``name`` labels the device in sunshine (default: the sandbox name);
     ``pairing_id`` picks one of :func:`pairings`. moonshine records neither.
+    ``client_id`` is the Moonlight's own id (16 hex digits), which moonshine
+    needs with the PIN; empty submits :data:`moonshine_api.MOONLIGHT_CLIENT_ID`,
+    which a Moonlight with a random per-install id never matches.
     No pending request, an unknown ``pairing_id`` or an unreachable server
     raise ``pair_failed`` with the server's sentence; a front end that waits
     for the client's request treats it as "not yet". ``timeout`` bounds the
@@ -345,13 +350,17 @@ def pair(sandbox: str, pin: str, name: str = "", pairing_id: str = "",
         errors["name"] = err
     if not isinstance(pairing_id, str):
         errors["pairing_id"] = "must be a string"
+    if not isinstance(client_id, str) or (client_id and not _CLIENT_ID.fullmatch(client_id)):
+        errors["client_id"] = "must be 16 hex digits"
     if errors:
         raise FieldErrors(errors)
     sc = _sandbox(sandbox, app_config(cfg))
     home, base = sc.home_dir(), sc.sunshine_port_base
     try:
         if backends.get_or_default(sc.backend).name == backends.MOONSHINE.name:
-            return moonshine_api.pair_verified(pin, home, port=base, timeout=timeout)
+            return moonshine_api.pair_verified(
+                pin, home, port=base,
+                unique_id=client_id or moonshine_api.MOONLIGHT_CLIENT_ID, timeout=timeout)
         return sunshine_api.pair_verified(pin, name or sc.name, home,
                                           web_port=base + 1,
                                           pairing_id=pairing_id, timeout=timeout)

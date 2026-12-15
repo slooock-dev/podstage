@@ -11,6 +11,7 @@ running. :func:`stop` ends the whole process tree.
 """
 
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -28,11 +29,18 @@ FLATHUB_REPO = "https://dl.flathub.org/repo/flathub.flatpakrepo"
 # Read at call time; tests point it at a fake tree.
 PROC = Path("/proc")
 
+_CONF = Path("Moonlight Game Streaming Project", "Moonlight.conf")
+_UNIQUE_ID = re.compile(r"[0-9a-fA-F]{16}")
+
 # Bound of the whole Flathub install (runtime plus app, a few hundred MB).
 INSTALL_TIMEOUT = 3600.0
 _INSTALL_GRACE_S = 5.0
 
 _NOT_PAIRED = "not been paired"
+# Moonlight translates its command-line messages: under a German locale the
+# sentence above never appears and an unpaired host reads as unreachable, so
+# the pairing offer is silently skipped. ``list`` therefore runs in English.
+_ENGLISH = {"LC_ALL": "C.UTF-8", "LANGUAGE": "en"}
 _DRAIN_S = 2.0
 
 
@@ -110,7 +118,8 @@ def is_paired(cmd: list[str], address: str, port: int, timeout: float = 15,
     """
     try:
         proc = run.Popen(cmd + ["list", f"{address}:{port}"], stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE, text=True, errors="replace")
+                         stderr=subprocess.PIPE, text=True, errors="replace",
+                         env={**os.environ, **_ENGLISH})
     except OSError:
         return None
     try:
@@ -134,6 +143,42 @@ def pair_process(cmd: list[str], address: str, port: int, pin: str, run: Any = s
     module note). It saves the pairing and exits only once the user
     confirms Moonlight's success dialog."""
     return run.Popen(cmd + ["pair", f"{address}:{port}", "--pin", pin])
+
+
+def unique_id(cmd: list[str], home: Path | None = None) -> str:
+    """The id this Moonlight sends the host (``uniqueid`` under
+    ``[General]`` in Moonlight.conf), random per install. moonshine takes a
+    PIN only for the id of the waiting request. The config of the install
+    ``cmd`` starts is read first, the other one after it. Moonlight writes
+    the id on its first run: empty before that, and when the value is not
+    16 hex digits."""
+    base = Path.home() if home is None else home
+    flatpak = base / ".var" / "app" / FLATPAK_ID / "config" / _CONF
+    native = base / ".config" / _CONF
+    for path in (flatpak, native) if FLATPAK_ID in cmd else (native, flatpak):
+        value = _general_value(path, "uniqueid")
+        if value is not None:
+            return value if _UNIQUE_ID.fullmatch(value) else ""
+    return ""
+
+
+def _general_value(path: Path, key: str) -> str | None:
+    """``key`` in the ``[General]`` section of a QSettings INI file; None
+    when the file or the key is missing."""
+    try:
+        text = path.read_text(errors="replace")
+    except OSError:
+        return None
+    section = ""
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1]
+        elif section == "General" and "=" in line:
+            name, _, value = line.partition("=")
+            if name.strip() == key:
+                return value.strip()
+    return None
 
 
 def stream_argv(cmd: list[str], address: str, port: int, width: int, height: int,

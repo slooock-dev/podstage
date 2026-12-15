@@ -1,6 +1,6 @@
-"""The first-run steps of the Deck client, without Qt: place the AppImage,
-find or install Moonlight, sign in at a host, create the Steam shortcut,
-and check that a Gaming Mode start has all of it.
+"""The first-run steps of the client, without Qt: place the AppImage (off
+SteamOS with a menu entry), find or install Moonlight, sign in at a host,
+create the Steam shortcut, and check that a Gaming Mode start has all of it.
 
 Steam rewrites ``shortcuts.vdf`` from memory on exit, so the shortcut is
 written only after Steam closed (:func:`create_shortcut`). Gaming Mode
@@ -30,12 +30,14 @@ from .state import ClientState
 OS_RELEASE = Path("/etc/os-release")
 STEAM_WAIT = 60
 ADD_TOOL = "steamos-add-to-steam"
+MENU_ENTRY = "podstage-client.desktop"
 _ADD_TIMEOUT = 60
 
 
 class SetupError(Exception):
     """A step did not complete. ``code``: ``not_appimage``, ``no_moonlight``,
-    ``not_podstage`` or ``steam_running``; the UI words it."""
+    ``not_podstage``, ``steam_running`` or ``steam_flatpak``; the UI words
+    it."""
 
     def __init__(self, code: str, detail: str = "") -> None:
         super().__init__(f"{code}: {detail}" if detail else code)
@@ -48,7 +50,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     both). Needs no Qt: ``client --help`` runs without its libraries."""
     parser = argparse.ArgumentParser(
         prog="podstage client",
-        description="The podstage client for the Steam Deck: start a host's sandboxes and "
+        description="The podstage client for Linux, made for the Steam Deck: start a host's sandboxes and "
                     "stream them with Moonlight. Steam starts it through launch.sh.")
     parser.add_argument("--host", default="", help="host address to sign in at")
     parser.add_argument("--code", default="", help="invite code from podstage web invite")
@@ -64,18 +66,18 @@ def _same(a: Path, b: Path) -> bool:
         return False
 
 
-def _install_file(src: Path, dst: Path) -> bool:
-    """``dst`` holds ``src``'s bytes, mode 0755. Through a temp file and a
+def _install_file(src: Path, dst: Path, mode: int = 0o755) -> bool:
+    """``dst`` holds ``src``'s bytes with ``mode``. Through a temp file and a
     rename: ``dst`` may be the running client, which cannot be written
     (ETXTBSY) but can be replaced. False when it already did."""
     if _same(src, dst):
-        dst.chmod(0o755)
+        dst.chmod(mode)
         return False
     fd, tmp = tempfile.mkstemp(dir=dst.parent, prefix=f".{dst.name}.")
     os.close(fd)
     try:
         shutil.copyfile(src, tmp)
-        os.chmod(tmp, 0o755)
+        os.chmod(tmp, mode)
         os.replace(tmp, dst)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
@@ -86,10 +88,11 @@ def _install_file(src: Path, dst: Path) -> bool:
 def place_self(appimage: Path | None = None) -> Path:
     """Copy the running AppImage (``$APPIMAGE``, or ``appimage``) to
     ``DATA_DIR/podstage.AppImage`` and ``launch.sh`` next to it; the
-    ``launch.sh`` path. Nothing is copied that is already in place. A new
-    client drops ``update-pending``: ``launch.sh`` would otherwise roll it
-    back to ``.prev``. Raises :class:`SetupError` ``not_appimage`` when
-    neither names a file."""
+    ``launch.sh`` path. Off SteamOS also the menu entry
+    (:func:`write_menu_entry`). Nothing is copied that is already in place.
+    A new client drops ``update-pending``: ``launch.sh`` would otherwise
+    roll it back to ``.prev``. Raises :class:`SetupError` ``not_appimage``
+    when neither names a file."""
     src = appimage if appimage is not None else os.environ.get("APPIMAGE", "")
     if not src or not Path(src).is_file():
         raise SetupError("not_appimage", "podstage was not started from an AppImage")
@@ -99,7 +102,67 @@ def place_self(appimage: Path | None = None) -> Path:
         (d / selfupdate.MARKER).unlink(missing_ok=True)
     launcher = d / selfupdate.LAUNCHER
     _install_file(resources.ROOT / "assets" / "client" / "launch.sh", launcher)
+    if not steamos():
+        write_menu_entry(launcher)
     return launcher
+
+
+def placed() -> bool:
+    """Whether :func:`place_self` ran before: client and ``launch.sh`` exist."""
+    d = state.DATA_DIR
+    return (d / selfupdate.CURRENT).is_file() and (d / selfupdate.LAUNCHER).is_file()
+
+
+def refresh_placed() -> None:
+    """A manual start of a set-up client: :func:`place_self` again, so a newer
+    download replaces the placed client the menu entry starts. Quiet: a
+    start from a checkout has nothing to place, and a failed copy keeps the
+    placed client."""
+    with contextlib.suppress(SetupError, OSError):
+        place_self()
+
+
+# -- menu entry ----------------------------------------------------------------
+
+def menu_entry_path() -> Path:
+    """``$XDG_DATA_HOME/applications/podstage-client.desktop``, next to
+    :data:`state.DATA_DIR`."""
+    return state.DATA_DIR.parent / "applications" / MENU_ENTRY
+
+
+def _exec_arg(path: Path) -> str:
+    """``path`` as a quoted Exec argument of the desktop entry spec: the
+    quoting escapes, then the string escape of the key's value, then
+    ``%%`` for field codes."""
+    quoted = "".join("\\" + c if c in '"`$\\' else c for c in str(path))
+    return '"' + quoted.replace("\\", "\\\\").replace("%", "%%") + '"'
+
+
+def write_menu_entry(launcher: Path) -> Path:
+    """The application menu entry that starts ``launcher`` (``launch.sh``:
+    updates and rollback apply), its icon copied next to it: the
+    AppImage's own files are gone once it exits. Returns the entry's path."""
+    icon = state.DATA_DIR / "icon.png"
+    _install_file(resources.ROOT / "assets" / "client" / "icon.png", icon, 0o644)
+    text = "\n".join((
+        "[Desktop Entry]",
+        "Type=Application",
+        "Name=podstage client",
+        "Comment=Start podstage sandboxes and stream them with Moonlight",
+        f"Exec={_exec_arg(launcher)}",
+        f"Icon={icon}",
+        "Terminal=false",
+        "Categories=Game;",
+    )) + "\n"
+    path = menu_entry_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if path.read_text() == text:
+            return path
+    except (OSError, UnicodeDecodeError):
+        pass
+    shortcut.atomic_write(path, text.encode(), 0o644)
+    return path
 
 
 # -- Moonlight -----------------------------------------------------------------
@@ -141,9 +204,8 @@ def sign_in(host: str, code: str, device: str) -> ClientState:
     return st
 
 
-def default_device_name() -> str:
-    """``steamdeck`` on SteamOS, else ``client``. Never the machine's host
-    name: the device list at the host is visible to every signed-in device."""
+def steamos() -> bool:
+    """Whether :data:`OS_RELEASE` names SteamOS."""
     try:
         lines = OS_RELEASE.read_text().splitlines()
     except (OSError, UnicodeDecodeError):
@@ -151,8 +213,14 @@ def default_device_name() -> str:
     for line in lines:
         key, _, value = line.partition("=")
         if key.strip() == "ID" and value.strip().strip("\"'") == "steamos":
-            return "steamdeck"
-    return "client"
+            return True
+    return False
+
+
+def default_device_name() -> str:
+    """``steamdeck`` on SteamOS, else ``client``. Never the machine's host
+    name: the device list at the host is visible to every signed-in device."""
+    return "steamdeck" if steamos() else "client"
 
 
 # -- shortcut ------------------------------------------------------------------
@@ -168,8 +236,13 @@ def create_shortcut(ask_close_steam: Callable[[], bool], run: Any = subprocess,
     through the running Steam (no artwork, no Steam Input layout: the
     layout file is Steam's while it runs) and the result is
     ``{"fallback": <its output>}``; without the tool :class:`SetupError`
-    ``steam_running``. ``{}`` also means no account was found."""
+    ``steam_running``. ``{}`` also means no account was found. Only the
+    Steam flatpak installed: :class:`SetupError` ``steam_flatpak`` before
+    Steam is asked to close; its sandbox cannot run ``launch.sh``, and it
+    has no ``steam -shutdown`` on the host."""
     launcher = state.DATA_DIR / selfupdate.LAUNCHER
+    if not shortcut.steam_roots() and shortcut.flatpak_steam():
+        raise SetupError("steam_flatpak", "only the Steam flatpak is installed")
     if shortcut.steam_running(run=run):
         if not ask_close_steam():
             return {}
@@ -228,10 +301,12 @@ def start_mode(st: ClientState, host: str = "", code: str = "",
     Prefilled host or code (``install.sh``): the assistant. Nothing missing:
     the tiles. Started through ``launch.sh`` or in Gaming Mode: what
     :func:`verify` misses, never the assistant: the shortcut exists, and
-    its step 4 would close the Steam that started this process. Otherwise
-    (a downloaded AppImage opened by hand in Desktop Mode) the assistant.
-    Deciding by the launcher first keeps a wrong :func:`gaming_mode` answer
-    harmless."""
+    its step 4 would close the Steam that started this process. A manual
+    start off SteamOS that misses only the launcher, with the client
+    :func:`placed`: the tiles (the caller runs :func:`refresh_placed`).
+    Otherwise (a downloaded AppImage opened by hand, on the Deck in Desktop
+    Mode) the assistant. Deciding by the launcher first keeps a wrong
+    :func:`gaming_mode` answer harmless."""
     env = os.environ if env is None else env
     if host or code:
         return "assistant", []
@@ -240,4 +315,6 @@ def start_mode(st: ClientState, host: str = "", code: str = "",
         return "tiles", []
     if env.get("PODSTAGE_LAUNCHER") or gaming_mode(env):
         return "missing", missing
+    if missing == ["launcher"] and not steamos() and placed():
+        return "tiles", []
     return "assistant", []

@@ -5,6 +5,12 @@ body. A failed attempt honestly returns ``400 Failed to register PIN.``, but
 ``pair_verified`` still confirms against state.toml in the sandbox HOME rather
 than trusting the response, so both backends report the same kind of truth.
 
+The PIN counts only for the ``uniqueid`` of the Moonlight that asks; any
+other id gets the same 400 as no request at all. Moonlight 6.2 keeps a random
+id per install (``uniqueid`` in Moonlight.conf), which only the podstage
+client can read and pass on. Callers without it submit
+``MOONLIGHT_CLIENT_ID``, which matches only a Moonlight that still sends it.
+
 There is no config endpoint: settings live in config.toml and need a restart,
 which is why ``Backend.live_config`` is False. The PIN endpoint sits on the
 port moonlight talks to and takes anyone's PIN, which is moonshine's model and
@@ -19,8 +25,7 @@ from pathlib import Path
 
 from . import sandbox
 
-# moonlight identifies itself with this fixed id, so nothing has to be
-# scraped out of a running session to complete a pairing.
+# The legacy fixed Moonlight id; the default when the caller knows no other.
 MOONLIGHT_CLIENT_ID = "0123456789ABCDEF"
 
 
@@ -50,8 +55,8 @@ def _post(path: str, port: int, form: dict[str, str],
 
 def pair(pin: str, port: int, unique_id: str = MOONLIGHT_CLIENT_ID) -> bool:
     """Submit the 4-digit PIN moonlight is showing. False when moonshine has
-    no pairing attempt pending (it answers an honest 400 for that, unlike
-    sunshine); raises MoonshineApiError if it cannot be reached at all."""
+    no pairing attempt pending for ``unique_id`` (it answers an honest 400
+    for that, unlike sunshine); raises MoonshineApiError if it cannot be reached at all."""
     status, body = _post("/submit-pin", port, {"uniqueid": unique_id, "pin": pin})
     if status == 400:
         return False

@@ -488,7 +488,7 @@ def test_pair_needs_four_digits(pin):
 
 def test_pair_dispatches_by_backend(monkeypatch):
     seen = []
-    monkeypatch.setattr(moonshine_api, "pair_verified", lambda pin, home, port, timeout: (
+    monkeypatch.setattr(moonshine_api, "pair_verified", lambda pin, home, port, unique_id, timeout: (
         seen.append(("moonshine", pin, port)) or True))
     monkeypatch.setattr(sunshine_api, "pair_verified",
                         lambda pin, name, home, web_port, pairing_id="", timeout=0: (
@@ -505,7 +505,7 @@ def test_pair_dispatches_by_backend(monkeypatch):
 def test_pair_passes_a_given_timeout_to_either_backend(monkeypatch):
     seen = []
     monkeypatch.setattr(moonshine_api, "pair_verified",
-                        lambda pin, home, port, timeout: seen.append(timeout) or True)
+                        lambda pin, home, port, unique_id, timeout: seen.append(timeout) or True)
     monkeypatch.setattr(sunshine_api, "pair_verified",
                         lambda pin, name, home, web_port, pairing_id="", timeout=0:
                         seen.append(timeout) or True)
@@ -513,6 +513,23 @@ def test_pair_passes_a_given_timeout_to_either_backend(monkeypatch):
     play.pair("deck", "1234", cfg=_two_backends(), timeout=60)
     play.pair("deck", "1234", cfg=_two_backends())
     assert seen == [60, 60, 10.0]
+
+
+def test_pair_passes_the_moonlight_id_to_moonshine(monkeypatch):
+    seen = []
+    monkeypatch.setattr(moonshine_api, "pair_verified",
+                        lambda pin, home, port, unique_id, timeout: seen.append(unique_id) or True)
+    play.pair("tv", "1234", client_id="1a2b3c4d5e6f7a84", cfg=_two_backends())
+    play.pair("tv", "1234", cfg=_two_backends())              # a 0.9.0 client sends none
+    assert seen == ["1a2b3c4d5e6f7a84", moonshine_api.MOONLIGHT_CLIENT_ID]
+
+
+@pytest.mark.parametrize("client_id", ["1a2b3c4d5e6f7a8", "1a2b3c4d5e6f7a84a",
+                                       "1a2b3c4d5e6f7a8g", "../../etc/passwd", 7])
+def test_pair_rejects_a_malformed_moonlight_id(client_id):
+    with pytest.raises(FieldErrors) as e:
+        play.pair("tv", "1234", client_id=client_id, cfg=_two_backends())
+    assert set(e.value.fields) == {"client_id"}
 
 
 def test_pair_api_error_is_pair_failed(monkeypatch):

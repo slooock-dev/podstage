@@ -1,7 +1,8 @@
 # Install
 
 How to install podstage on the host, run the first setup and remove it
-again. The Deck side is in [deck-client.md](deck-client.md).
+again. The client side (Steam Deck, other Linux PCs) is in
+[client.md](client.md).
 
 ## Requirements
 
@@ -38,7 +39,7 @@ chmod +x $f
 
 It bundles Python, PyQt6 and the image sources; podman and the root step for
 the udev rules come from the host. Without arguments on SteamOS it starts the
-[Deck client](deck-client.md) instead of the desktop app. Sandboxes go to
+[podstage client](client.md) instead of the desktop app. Sandboxes go to
 `~/.local/share/podstage/homes/`.
 
 **pipx**, from a release tag, CLI and desktop app (`podstage`, `podstage-ui`):
@@ -123,8 +124,8 @@ sandboxes, data, configuration and the desktop integration.
 | `--yes` | no confirmation prompt |
 
 The program itself goes last: delete the AppImage, `pipx uninstall podstage`,
-or the checkout. Removing the Deck client is described in
-[deck-client.md](deck-client.md#removal).
+or the checkout. Removing the client is described in
+[client.md](client.md#removal).
 
 ## See also
 

@@ -293,6 +293,8 @@ def build(home: Path) -> None:
     package = clientpkg.FETCH_DIR / clientpkg.asset_name(__version__)
     package.parent.mkdir(parents=True, exist_ok=True)
     package.write_bytes(b"\x7fELF demo client package")
+    # Sparse, so Manage -> Devices shows a release's size without the disk use.
+    os.truncate(package, 101 * 2**20)
 
 
 # -- clock and randomness ------------------------------------------------------

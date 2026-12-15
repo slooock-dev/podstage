@@ -226,23 +226,36 @@ class Choice(Overlay):
 
 
 class Menu(Overlay):
-    """Start: host, device name, version; other host, sign out, quit."""
+    """Start: host, device name, version; update (when ``update_version``
+    names one), other host, sign out, quit."""
 
     def __init__(self, lines: list[str], on_other_host: Callable[[], None],
-                 on_sign_out: Callable[[], None], on_quit: Callable[[], None]) -> None:
+                 on_sign_out: Callable[[], None], on_quit: Callable[[], None],
+                 update_version: str = "", on_update: Callable[[], None] | None = None) -> None:
         super().__init__(tr("Menu"))
+        self._on_update = on_update
         for line in lines:
             self.extra.addWidget(label(line, "muted", wrap=True))
         self.extra.addSpacing(8)
         # One column: four buttons in a row do not fit the box in German.
         self.close_button = button(tr("Close"), self.dismiss_now, main=True)
         self.extra.addWidget(self.close_button)
+        self.update_button = None
+        if update_version and on_update is not None:
+            self.update_button = button(tr("Update to {version}", version=update_version),
+                                        self._update)
+            self.extra.addWidget(self.update_button)
         for text, fn in ((tr("Other host"), on_other_host), (tr("Sign out"), on_sign_out),
                          (tr("Quit"), on_quit)):
             self.extra.addWidget(button(text, fn))
 
     def dismiss_now(self) -> None:
         self.dismiss()
+
+    def _update(self) -> None:
+        self.dismiss()
+        if self._on_update is not None:
+            self._on_update()
 
     def back(self) -> None:
         self.dismiss()

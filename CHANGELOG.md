@@ -4,6 +4,54 @@ All notable changes to podstage are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.1] - 2026-12-15
+
+### Added
+
+- **Compose file and Quadlet unit for the control container.**
+  `containers/control/compose.yaml` and `podstage.container` run `podstage
+  serve` with the flags of the `podman run` line in `docs/container.md`.
+
+### Changed
+
+- **Client framing.** The podstage client is documented and labelled as a
+  Linux app with Steam integration made for the Steam Deck; `docs/client.md`
+  replaces `docs/deck-client.md` and says what applies on other Linux PCs.
+- **Client download in the web UI.** Manage → Devices offers the client
+  AppImage with a link invite for the signed-in browser, whose redeem adds a
+  token to that device instead of creating one; a revoke ends all of a
+  device's tokens, a logout only the caller's.
+
+### Fixed
+
+- **moonshine pairing from the client.** The client reads its Moonlight's
+  per-install `uniqueid` from Moonlight.conf and sends it with the PIN, which
+  moonshine accepts only for that id; the host submits the legacy fixed id
+  when none is sent, see `docs/troubleshooting.md`.
+- **Pairing offer under a translated Moonlight.** The client runs `moonlight list`
+  in English, so a German locale no longer turns an unpaired host into
+  *Host not reachable* without offering the PIN.
+- **Client download on a Linux PC.** Browsers download the client as
+  `podstage-client.AppImage`; without arguments AppRun starts the client for
+  a file name that contains `client`, on any OS.
+- **Client on a Linux desktop.** Off SteamOS the assistant's first step
+  writes the menu entry `podstage-client.desktop` (starts `launch.sh`), and a
+  later manual start of a set-up client shows the tiles and refreshes the
+  placed copy instead of the assistant.
+- **Steam flatpak.** The shortcut step is skipped with a note when only the
+  Steam flatpak is installed, instead of waiting a minute for a `steam
+  -shutdown` that does not exist there.
+- **Client update after *Later*.** *Later* postpones the update only until
+  the client restarts, and the menu offers *Update to <version>* meanwhile;
+  only a failed check or a rollback still blocks a version for good.
+- **Blocked client versions.** The client keeps every version whose check
+  failed or that was rolled back blocked, not only the last one; 0.9.0's
+  single `declined_version` is taken over. A 0.9.0 client that pressed
+  *Later* on 0.9.1 stays blocked; see `docs/troubleshooting.md`.
+- **Menu update without an update.** *Update to <version>* says so on the
+  tiles when the fresh hello offers nothing (host back on this version, no
+  package, blocked version).
+
 ## [0.9.0] - 2026-12-15
 
 ### Added

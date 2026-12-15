@@ -362,7 +362,7 @@ def _host_pair(link: _Link, pin: str, proc) -> str:
             picked = _pick_request(pending, local)
             if picked and _try_pair(link, pin, picked):
                 return "verified"
-        elif _try_pair(link, pin, ""):
+        elif _try_pair(link, pin, "", moonlight.unique_id(link.cmd)):
             return "verified"
         if link.clock() + interval >= deadline:
             if sunshine and len(pending) > 1 and not _pick_request(pending, local):
@@ -372,10 +372,12 @@ def _host_pair(link: _Link, pin: str, proc) -> str:
     return ""
 
 
-def _try_pair(link: _Link, pin: str, pairing_id: str) -> bool:
-    """``pair_failed`` (no request pending yet, unknown id) counts as not yet."""
+def _try_pair(link: _Link, pin: str, pairing_id: str, client_id: str = "") -> bool:
+    """``pair_failed`` (no request pending yet, unknown id) counts as not yet.
+    ``client_id``: this Moonlight's id for moonshine, read on every try
+    because Moonlight writes it only once its first run has started."""
     try:
-        return link.api.pair(link.sandbox, pin, pairing_id=pairing_id)
+        return link.api.pair(link.sandbox, pin, pairing_id=pairing_id, client_id=client_id)
     except ApiError as exc:
         if exc.code != "pair_failed":
             raise

@@ -20,7 +20,7 @@ from .. import config
 from . import backends, elevate, provisioner
 
 SUNSHINE_STATE = ".config/podstage-sunshine/state.json"
-# moonshine persists `unique_id`, `clients` (moonlight's fixed 16-char ids)
+# moonshine persists `unique_id`, `clients` (moonlight's 16-char ids)
 # and `paired_certs`. It stores no client NAMES, so the paired list reads as
 # ids on that backend.
 MOONSHINE_STATE = ".local/share/moonshine/state.toml"

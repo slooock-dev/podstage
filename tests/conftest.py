@@ -141,10 +141,12 @@ def _tmp_web_auth(tmp_path, monkeypatch):
 def _tmp_client_state(tmp_path, monkeypatch):
     """The Deck client's config and data dirs in a tmp dir: a test saving
     the client state must not overwrite a paired client's token."""
-    from podstage.client import state
+    from podstage.client import setup, state
     monkeypatch.setattr(state, "CONFIG_DIR", tmp_path / "client-config")
     monkeypatch.setattr(state, "DATA_DIR", tmp_path / "client-data")
     monkeypatch.setattr(state, "FILE", tmp_path / "client-config" / "client.json")
+    # Off SteamOS whatever the machine runs; tests that need SteamOS write one.
+    monkeypatch.setattr(setup, "OS_RELEASE", tmp_path / "no-os-release")
 
 
 @pytest.fixture(autouse=True)
@@ -168,6 +170,7 @@ def _no_real_steam(tmp_path, monkeypatch):
     from podstage.client import shortcut
     monkeypatch.setattr(shortcut, "steam_running", lambda run=None: False)
     monkeypatch.setattr(shortcut, "steam_roots", lambda: [tmp_path])
+    monkeypatch.setattr(shortcut, "FLATPAK_ROOTS", (str(tmp_path / "flatpak-steam"),))
 
 
 class CommandRecorder:

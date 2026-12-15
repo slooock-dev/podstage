@@ -157,6 +157,8 @@ def test_connect_pairings_and_pair_reach_their_actions(client, monkeypatch):
     assert host.pairings("deck")[0]["name"] == "deck"
     assert host.pair("deck", "1234", pairing_id="7") is True
     assert seen[0][0][:2] == ("deck", "1234") and seen[0][1]["pairing_id"] == "7"
+    assert host.pair("tv", "1234", client_id="1a2b3c4d5e6f7a84") is True
+    assert seen[1][1]["client_id"] == "1a2b3c4d5e6f7a84"
 
 
 def test_pair_waits_longer_than_the_host_confirms():
@@ -365,6 +367,27 @@ def test_state_ignores_unknown_keys_and_keeps_known_ones():
                                       "paired": {"deck": True, "tv": 3}}))
     st = state.ClientState.load()
     assert st.host == "http://192.0.2.10:47800" and st.paired == {"deck": True}
+
+
+def test_state_takes_over_the_single_declined_version_of_0_9_0():
+    state.FILE.parent.mkdir(parents=True)
+    state.FILE.write_text(json.dumps({"host": "http://192.0.2.10:47800", "token": "t",
+                                      "declined_version": "0.9.1"}))
+    st = state.ClientState.load()
+    assert st.declined_versions == ["0.9.1"] and st.token == "t"
+    st.decline("0.9.2")
+    st.save()
+    saved = json.loads(state.FILE.read_text())
+    assert saved["declined_versions"] == ["0.9.1", "0.9.2"] and "declined_version" not in saved
+    assert state.ClientState.load().declined_versions == ["0.9.1", "0.9.2"]
+
+
+def test_state_declined_versions_of_the_wrong_type():
+    state.FILE.parent.mkdir(parents=True)
+    state.FILE.write_text(json.dumps({"host": "h", "declined_versions": "0.9.1"}))
+    assert state.ClientState.load() == state.ClientState()
+    state.FILE.write_text(json.dumps({"host": "h", "declined_versions": ["0.9.1", 5, ""]}))
+    assert state.ClientState.load().declined_versions == ["0.9.1"]
 
 
 def test_state_round_trip_keeps_the_pointer_modes():

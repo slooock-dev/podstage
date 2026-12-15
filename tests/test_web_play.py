@@ -195,6 +195,21 @@ def test_pair_answers_paired(client, monkeypatch):
     assert seen[0][0] == ("deck", "1234") and seen[0][1]["pairing_id"] == "7"
     # The wait covers a user confirming Moonlight's success dialog.
     assert seen[0][1]["timeout"] == play.PAIR_CONFIRM_S == 60
+    assert seen[0][1]["client_id"] == ""                  # a 0.9.0 client sends none
+
+
+def test_pair_passes_the_moonlight_id(client, monkeypatch):
+    seen = []
+    monkeypatch.setattr(play, "pair", lambda *a, **kw: seen.append(kw) or True)
+    st, _, _ = client.post("/api/v1/session/pair", {"sandbox": "tv", "pin": "1234",
+                                                    "client_id": "1a2b3c4d5e6f7a84"})
+    assert st == 200 and seen[0]["client_id"] == "1a2b3c4d5e6f7a84"
+
+
+def test_pair_malformed_moonlight_id_is_422(client):
+    st, _, body = client.post("/api/v1/session/pair", {"sandbox": "deck", "pin": "1234",
+                                                       "client_id": "not-hex"})
+    assert st == 422 and "client_id" in body["error"]["fields"]
 
 
 # -- sunshine web UI login -----------------------------------------------------

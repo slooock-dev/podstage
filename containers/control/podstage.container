@@ -1,0 +1,31 @@
+# podstage serve as a Quadlet unit, instead of `podstage web enable`.
+# Copy to ~/.config/containers/systemd/, then:
+#   systemctl --user daemon-reload && systemctl --user start podstage
+# Same flags as the `podman run` line in docs/container.md; read its notes first.
+# %h is your home, %t your XDG_RUNTIME_DIR: mounts keep the host paths.
+[Unit]
+Description=podstage web service (control container)
+Requires=podman.socket
+After=podman.socket network-online.target
+
+[Container]
+Image=localhost/podstage-control
+ContainerName=podstage-control
+Network=host
+PodmanArgs=--pid=host
+SecurityLabelDisable=true
+Environment=HOME=%h XDG_RUNTIME_DIR=%t CONTAINER_HOST=unix:///run/podman.sock
+Volume=%t/podman/podman.sock:/run/podman.sock
+Volume=%h/.config/podstage:%h/.config/podstage
+Volume=%h/.local/share/podstage:%h/.local/share/podstage
+Volume=%t/podstage:%t/podstage
+Volume=%h/.local/share/Steam:%h/.local/share/Steam
+# A custom sessions_home_root or another Steam library: one more Volume line,
+# same path on both sides.
+
+[Service]
+ExecStartPre=/usr/bin/mkdir -p %t/podstage
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

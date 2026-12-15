@@ -25,7 +25,8 @@ A signed-in device has the same rights as you at the desktop app:
   it. Treat a device token like a shell login.
 - Revoke a lost or retired device: Manage → Devices, the desktop app's
   *Add device* dialog, or `podstage web revoke <device>`. A revoke applies to
-  the next request.
+  the next request and ends every token of the device, a client linked to it
+  with *Download client* included.
 - `[web] bind = "127.0.0.1"` keeps the service off the LAN; `podstage web
   disable` removes it.
 
@@ -37,7 +38,7 @@ must come from the same origin. Cookies are not bound to a port: a browser
 sends the device token to any other web service on the same host name, so
 trust every service on the host as you trust podstage. Root steps are never run from the web: the
 web UI shows the command instead. The folder picker lists only your home,
-`game_dirs` and the Steam libraries, and no sandbox HOMEs. The Deck client
+`game_dirs` and the Steam libraries, and no sandbox HOMEs. The podstage client
 follows no redirect and uses no proxy, either would carry the token to
 another host.
 
@@ -60,11 +61,11 @@ your network and the real `/dev/uinput`.
 The images are built locally, from a digest-pinned base, a sha256-verified
 sunshine package, a sha256-verified umu-launcher zipapp and a pinned
 moonshine commit. Releases ship the AppImage with a `.sha256`;
-`podstage web fetch-client` and the Deck client's update refuse a package
+`podstage web fetch-client` and the podstage client's update refuse a package
 whose checksum does not match.
 
 ## See also
 
 - [web.md](web.md)
 - [architecture.md](architecture.md)
-- [deck-client.md](deck-client.md)
+- [client.md](client.md)

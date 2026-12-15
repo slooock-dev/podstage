@@ -1016,9 +1016,10 @@ TEXTS: dict[str, str] = {
     "Menu": "Menü",
     "Moonlight gets no answer from the host's stream.":
         "Moonlight bekommt keine Antwort vom Stream des Hosts.",
-    "Moonlight is not installed. Start podstage in Desktop Mode to set it up.":
-        "Moonlight ist nicht installiert. podstage im Desktop-Modus starten, um "
-        "es einzurichten.",
+    "Moonlight is not installed. To set it up, start the downloaded client by hand (on the Deck "
+    "in Desktop Mode).":
+        "Moonlight ist nicht installiert. Zum Einrichten den heruntergeladenen Client von Hand "
+        "starten (auf dem Deck im Desktop-Modus).",
     "Other host": "Anderer Host",
     "PIN {pin}": "PIN {pin}",
     "Pairing did not complete. Try again.":
@@ -1045,10 +1046,21 @@ TEXTS: dict[str, str] = {
         "Dieser Client ist bei keinem Host angemeldet.",
     "Update": "Update",
     "Update now": "Jetzt aktualisieren",
+    "Update to {version}": "Auf {version} aktualisieren",
+    "The host has no update for this client now.":
+        "Der Host hat gerade kein Update für diesen Client.",
     "Version: {version}": "Version: {version}",
     # Deck client: first-run assistant
     "Address": "Adresse",
     "Client placed in {dir}": "Client liegt in {dir}",
+    "Client placed in {dir}, with a menu entry": "Client liegt in {dir}, mit Menüeintrag",
+    "Steam shortcut skipped: Steam runs as a flatpak":
+        "Steam-Verknüpfung übersprungen: Steam läuft als Flatpak",
+    "The Steam flatpak cannot start the client. Start podstage client from the application menu.":
+        "Das Steam-Flatpak kann den Client nicht starten. podstage client über das "
+        "Anwendungsmenü starten.",
+    "The application menu lists podstage client too.":
+        "podstage client steht auch im Anwendungsmenü.",
     "Closing Steam and writing the shortcut …": "Beende Steam und schreibe die Verknüpfung …",
     "Create the Steam shortcut": "Steam-Verknüpfung anlegen",
     "Done": "Fertig",
@@ -1083,8 +1095,9 @@ TEXTS: dict[str, str] = {
     "Signed in to {host}": "Angemeldet bei {host}",
     "Signing in …": "Melde an …",
     "Start Steam again": "Steam wieder starten",
-    "Start podstage in Desktop Mode to set it up.":
-        "podstage im Desktop-Modus starten, um es einzurichten.",
+    "To set it up, start the downloaded client by hand (on the Deck in Desktop Mode).":
+        "Zum Einrichten den heruntergeladenen Client von Hand starten (auf dem Deck im "
+        "Desktop-Modus).",
     "Steam did not close within a minute. Close it and try again.":
         "Steam hat sich nicht innerhalb einer Minute beendet. Steam beenden und "
         "erneut versuchen.",
@@ -1093,12 +1106,13 @@ TEXTS: dict[str, str] = {
     "Steam shortcut added through Steam, without artwork":
         "Steam-Verknüpfung über Steam angelegt, ohne Bilder",
     "Steam shortcut created": "Steam-Verknüpfung angelegt",
-    "Switch to Gaming Mode. The shortcut is in the library under Non-Steam.":
-        "In den Gaming-Modus wechseln. Die Verknüpfung steht in der Bibliothek unter "
-        "Nicht-Steam.",
-    "Switch to Gaming Mode. podstage is in the library under Non-Steam.":
-        "In den Gaming-Modus wechseln. podstage steht in der Bibliothek unter "
-        "Nicht-Steam.",
+    "The shortcut is in the Steam library under Non-Steam; on the Deck, start it in Gaming "
+    "Mode.":
+        "Die Verknüpfung steht in der Steam-Bibliothek unter Nicht-Steam; am Deck im "
+        "Gaming-Modus starten.",
+    "podstage is in the Steam library under Non-Steam; on the Deck, start it in Gaming Mode.":
+        "podstage steht in der Steam-Bibliothek unter Nicht-Steam; am Deck im Gaming-Modus "
+        "starten.",
     "The client could not be placed: {error}":
         "Der Client ließ sich nicht ablegen: {error}",
     "The code has 6 characters.": "Der Code hat 6 Zeichen.",
@@ -1129,9 +1143,9 @@ TEXTS: dict[str, str] = {
     # Web invite page: Deck install
     "Install client": "Client installieren",
     "Or in a console:": "Oder in einer Konsole:",
-    "Steam Deck (Desktop Mode)": "Steam Deck (Desktop-Modus)",
-    "This host serves no client for the Steam Deck.":
-        "Dieser Host bietet keinen Client für das Steam Deck an.",
+    "Linux / Steam Deck (Desktop Mode)": "Linux / Steam Deck (Desktop-Modus)",
+    "This host serves no client for Linux / Steam Deck.":
+        "Dieser Host bietet keinen Client für Linux / Steam Deck an.",
     # Web Setup page
     "Applies to the desktop app after its restart and to this page after a reload.":
         "Gilt für die Desktop-App nach ihrem Neustart und für diese Seite nach dem "
@@ -1363,6 +1377,13 @@ TEXTS: dict[str, str] = {
     "This is the device you are using: this page signs out.":
         "Das ist dieses Gerät: diese Seite meldet sich ab.",
     "'{name}' revoked.": "»{name}« abgemeldet.",
+    "Download client (Linux / Steam Deck)": "Client herunterladen (Linux / Steam Deck)",
+    "Make it executable, start it and sign in with an invite code.":
+        "Ausführbar machen, starten und mit einem Einladungscode anmelden.",
+    "Version {version}, {size}.": "Version {version}, {size}.",
+    "Download podstage-client.AppImage": "podstage-client.AppImage herunterladen",
+    "Code for this device, valid until {time}: the client signs in as '{name}'.":
+        "Code für dieses Gerät, gültig bis {time}: der Client meldet sich als »{name}« an.",
     # Web Sandboxes page: Steam login on the host
     "Steam login (opens on the host's screen)":
         "Steam-Login (öffnet sich am Bildschirm des Hosts)",

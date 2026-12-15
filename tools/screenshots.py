@@ -549,6 +549,9 @@ class _Ops:
     def place_self(self):
         return "/home/deck/.local/share/podstage-client/launch.sh"
 
+    def menu_entry(self):
+        return False
+
     def find_moonlight(self):
         return self.moonlight
 

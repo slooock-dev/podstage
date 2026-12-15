@@ -49,8 +49,10 @@ def decide(own_version: str, own_api: int, hello: dict, st: ClientState) -> str:
     """``"none"``, ``"offer"`` (another version, same API level: the user may
     postpone) or ``"required"`` (another API level: this client cannot talk
     to the host). Any other version counts, a downgrade too: the client
-    runs the host's release. A version the user declined, or whose update
-    failed, is not offered again; a required one is."""
+    runs the host's release. A version whose update failed (``apply``'s
+    check, or a rollback seen by :func:`note_start`) is not offered again;
+    a required one is. "Later" is not stored here: the window keeps it for
+    the running client only."""
     if not isinstance(hello.get("client"), dict):
         return "none"
     version = hello.get("version")
@@ -58,19 +60,27 @@ def decide(own_version: str, own_api: int, hello: dict, st: ClientState) -> str:
         return "none"
     if hello.get("api") != own_api:
         return "required"
-    if version == st.declined_version:
+    if version in st.declined_versions:
         return "none"
     return "offer"
 
 
+def menu_version(own_version: str, own_api: int, hello: dict, st: ClientState) -> str:
+    """The host's version for the menu's update entry, "" for none: the
+    versions :func:`decide` offers or requires, a postponed one included."""
+    if decide(own_version, own_api, hello, st) == "none":
+        return ""
+    return str(hello.get("version") or "")
+
+
 def note_start(own_version: str, st: ClientState) -> None:
     """At start: a pending update that is not the running version did not
-    come up (``launch.sh`` rolled back), so it counts as declined. On the
+    come up (``launch.sh`` rolled back), so it is declined for good. On the
     pending version itself ``pending_version`` stays set until
     :func:`confirm_started`: a new client that crashes before that is rolled
     back, and the old one then declines it here."""
     if st.pending_version and st.pending_version != own_version:
-        st.declined_version = st.pending_version
+        st.decline(st.pending_version)
         st.pending_version = ""
         st.save()
 
@@ -179,7 +189,7 @@ def apply(api: HostApi, hello: dict, st: ClientState,
         _check(new, pkg, version, run)
     except UpdateError:
         new.unlink(missing_ok=True)
-        st.declined_version = version
+        st.decline(version)
         st.save()
         raise
     except BaseException:

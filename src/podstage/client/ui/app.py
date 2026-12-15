@@ -158,6 +158,9 @@ class MainWindow(QWidget):
         self._overlays: list[Overlay] = []
         self._unreachable: Unreachable | None = None
         self._update_prompt: UpdatePrompt | None = None
+        # "Later" holds for this process only: a stored answer would hide the
+        # version for good, and the next start offers it again.
+        self._postponed = ""
         self._deferred_hello: dict | None = None
         self._flow: FlowWorker | None = None
         self._waits: list[threading.Event] = []
@@ -360,8 +363,38 @@ class MainWindow(QWidget):
         lines = [tr("Host: {host}", host=f"{host} ({base})" if host else base),
                  tr("Device: {device}", device=self.st.device or "–"),
                  tr("Version: {version}", version=__version__)]
-        menu = Menu(lines, lambda: self.open_wizard("host"), self.sign_out, self.quit)
+        # Not while a flow runs: Moonlight may be streaming.
+        version = ("" if self.hello is None or self._flow is not None else
+                   selfupdate.menu_version(__version__, API_LEVEL, self.hello, self.st))
+        menu = Menu(lines, lambda: self.open_wizard("host"), self.sign_out, self.quit,
+                    version, lambda: self.update_from_menu(version))
         self.open_overlay(menu)
+
+    def update_from_menu(self, version: str) -> None:
+        """The menu's "Update to …": a fresh hello, then the prompt with
+        "Update now" already running. A host that moved to another version
+        meanwhile gets the plain offer: the user asked for ``version``. A
+        hello with nothing to update (the host back on this version, no
+        package, a blocked version) says so on the tiles."""
+        api = self.api
+        if api is None:
+            return
+
+        def checked(hello, error) -> None:
+            if error is not None:
+                self.failed(error)
+                return
+            self._hello_ok(hello)
+            if self._flow is not None or self._update_prompt is not None:
+                return
+            decision = selfupdate.decide(__version__, API_LEVEL, hello, self.st)
+            if decision == "none":
+                self.tiles.set_note(tr("The host has no update for this client now."))
+                return
+            self._offer(hello, decision)
+            if str(hello.get("version") or "") == version:
+                self.run_update(hello)
+        self.background(api.hello, checked)
 
     def sign_out(self) -> None:
         """Forget the token here; the host keeps the device until revoked."""
@@ -507,6 +540,8 @@ class MainWindow(QWidget):
         """Offer the host's client package when the versions differ. Never
         while a flow runs: Moonlight may be streaming; the offer waits."""
         decision = selfupdate.decide(__version__, API_LEVEL, hello, self.st)
+        if decision == "offer" and str(hello.get("version") or "") == self._postponed:
+            decision = "none"
         if decision == "none":
             if then is not None:
                 then()
@@ -516,17 +551,23 @@ class MainWindow(QWidget):
             return
         if self._update_prompt is not None:
             return
+        self._offer(hello, decision, then)
+
+    def _offer(self, hello: dict, decision: str, then: Callable[[], None] | None = None) -> None:
+        """The update prompt for ``hello``; "Later" postpones its version
+        until the client restarts, then runs ``then``."""
+        version = str(hello.get("version") or "")
+        self.tiles.set_note("")
 
         def later() -> None:
-            self.st.declined_version = str(hello.get("version") or "")
-            self.st.save()
+            self._postponed = version
             if prompt is self._update_prompt:
                 self.close_overlay(prompt)
             if then is not None:
                 then()
 
-        prompt = UpdatePrompt(str(hello.get("version") or ""), __version__,
-                              decision == "required", lambda: self.run_update(hello), later)
+        prompt = UpdatePrompt(version, __version__, decision == "required",
+                              lambda: self.run_update(hello), later)
         self._update_prompt = prompt
         self.open_overlay(prompt)
 
@@ -691,8 +732,8 @@ class MainWindow(QWidget):
             loc["returned"] = True
             loc["message"] = None
         elif worker.result == "no_moonlight":
-            loc["error"] = tr("Moonlight is not installed. Start podstage in Desktop Mode to "
-                              "set it up.")
+            loc["error"] = tr("Moonlight is not installed. To set it up, start the downloaded "
+                              "client by hand (on the Deck in Desktop Mode).")
         elif worker.result in (flow.PAIR_FAILED, flow.STREAM_FAILED):
             loc["error"] = message[0] if message else tr("The stream did not start.")
         elif worker.result == flow.CANCELLED:
@@ -1033,6 +1074,8 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError:
             api = None                       # a damaged host entry: set up again
     mode, missing = setup.start_mode(st, args.host, args.code)
+    if mode == "tiles" and not os.environ.get("PODSTAGE_LAUNCHER"):
+        setup.refresh_placed()
     win = MainWindow(st, api, screen=screen_mode(), pad=JsPadSource())
     win.show()
     win.start(mode, missing, args.host, args.code)

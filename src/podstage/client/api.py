@@ -268,11 +268,13 @@ class HostApi:
             raise ApiError(200, "bad_response", "the answer is not a list")
         return data
 
-    def pair(self, sandbox: str, pin: str, pairing_id: str = "") -> bool:
-        """Enter ``pin`` for a waiting Moonlight pairing. Waits up to
-        :data:`PAIR_TIMEOUT` for the host's answer."""
+    def pair(self, sandbox: str, pin: str, pairing_id: str = "", client_id: str = "") -> bool:
+        """Enter ``pin`` for a waiting Moonlight pairing. ``client_id``:
+        Moonlight's id, which moonshine needs (empty: the host's default).
+        Waits up to :data:`PAIR_TIMEOUT` for the host's answer."""
         data = self._json("POST", _path("session", "pair"),
-                          {"sandbox": sandbox, "pin": pin, "pairing_id": pairing_id},
+                          {"sandbox": sandbox, "pin": pin, "pairing_id": pairing_id,
+                           "client_id": client_id},
                           timeout=max(self.timeout, PAIR_TIMEOUT))
         return data.get("paired") is True
 

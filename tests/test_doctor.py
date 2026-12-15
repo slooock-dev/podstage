@@ -976,7 +976,7 @@ def test_client_package(tmp_path, monkeypatch):
         monkeypatch.setattr(resources, "IS_CHECKOUT", checkout)
         res = doctor.check_client_package()
         assert res.status is doctor.Status.WARN and res.fix == fix
-        assert res.detail == "no client package: Deck clients cannot install or update from this host"
+        assert res.detail == "no client package: clients cannot install or update from this host"
     clientpkg.FETCH_DIR.mkdir(parents=True)
     (clientpkg.FETCH_DIR / clientpkg.asset_name(__version__)).write_bytes(b"pkg")
     res = doctor.check_client_package()

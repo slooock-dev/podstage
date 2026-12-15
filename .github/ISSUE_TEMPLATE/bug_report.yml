@@ -22,7 +22,7 @@ body:
       options:
         - Desktop app
         - Web UI
-        - Deck client
+        - podstage client (Deck / Linux)
         - CLI
     validations:
       required: true

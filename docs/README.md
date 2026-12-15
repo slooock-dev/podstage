@@ -7,7 +7,7 @@ here. Start with install, then the page for the surface you use.
 |---|---|---|
 | [install.md](install.md) | AppImage, pipx, source; first setup; headless; uninstall | everyone |
 | [web.md](web.md) | `podstage serve`, devices, the Play and Manage views | everyone |
-| [deck-client.md](deck-client.md) | the Steam Deck client: install, changes on the Deck, update, removal | Deck users |
+| [client.md](client.md) | the podstage client (Steam Deck, Linux): install, changes on the device, update, removal | client users |
 | [games.md](games.md) | Steam library, non-Steam games, saves, takeover, own copies | everyone |
 | [troubleshooting.md](troubleshooting.md) | symptom, cause, fix | everyone |
 | [backends.md](backends.md) | sunshine and moonshine compared, image quality | advanced |

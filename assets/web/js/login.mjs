@@ -21,10 +21,10 @@ function localise() {
   setText("sign-in", t("Sign in"));
   setText("get-code", t("Get a code:"));
   setText("add-device", t("Add this device"));
-  setText("deck-title", t("Steam Deck (Desktop Mode)"));
+  setText("deck-title", t("Linux / Steam Deck (Desktop Mode)"));
   setText("install-client", t("Install client"));
   setText("console", t("Or in a console:"));
-  setText("no-package", t("This host serves no client for the Steam Deck."));
+  setText("no-package", t("This host serves no client for Linux / Steam Deck."));
   const hostLine = document.querySelector('[data-text="host-line"]');
   if (hostLine) hostLine.textContent = t("podstage at {host}", { host: hostLine.dataset.host });
 }

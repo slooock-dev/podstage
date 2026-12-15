@@ -1,9 +1,9 @@
 {
   "surfaces": {
-    "app": "05c94f802a8332c601567f04f5de491d86b2cea998dbca7e596d21270c155be2",
-    "composite": "03836a85d4db1912ddb2c8b31b3e7f6ecf7d5a6f2dd907ab18037eaa69d2061a",
-    "deck": "be583094b95fa80cb30e74ff82ba7dfc343932ec6857ab5e257101c3333eb9ac",
-    "web": "80a7898c175b241b297990a4e1b4e67032507296693a755b404276cb79a5b0d1"
+    "app": "0c7cd295cf4d05e3d4672348677a29a2d2798d44287662189a8f748d5525bf5d",
+    "composite": "2bca6bdec38bf67a2f4fac944e6a5cb75aa668f0dd66696993c25de9b8dcfe35",
+    "deck": "3f1f661f8036b3ed9e19b77f25f4837343c04865d8af2e0f35fe46a9d9175f65",
+    "web": "6baf769911528f1e1d8b5eb6df0acdd6c83df2a7a50ce49d831e8f077f821490"
   },
   "images": {
     "app-game-editor.png": {

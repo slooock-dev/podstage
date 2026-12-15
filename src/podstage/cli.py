@@ -822,7 +822,7 @@ def build_parser() -> argparse.ArgumentParser:
     wr.add_argument("device", help="id or name from 'podstage web devices'")
     wr.set_defaults(func=cmd_web_revoke)
     wb_sub.add_parser("fetch-client",
-                      help="download this version's AppImage for Deck clients (needs internet)") \
+                      help="download this version's AppImage for clients (Linux, Steam Deck; needs internet)") \
         .set_defaults(func=cmd_web_fetch_client)
 
     prov = sub.add_parser("provision", help="make a Steam app available in a streaming session")

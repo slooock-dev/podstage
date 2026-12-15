@@ -198,13 +198,37 @@ def test_hello_names_the_package(srv):
                       "size": len(data)}
 
 
-def test_download_route_streams_the_package_without_a_token(srv):
+@pytest.mark.parametrize("path", ["/client/podstage.AppImage", "/client/podstage-client.AppImage"])
+def test_download_route_streams_the_package_without_a_token(srv, path):
+    """Both paths; the download is named so that AppRun starts the client."""
     data = os.urandom(200 * 1024 + 3)
     _write(clientpkg.DIST_DIR / ASSET, data)
-    st, h, body = srv.call("GET", "/client/podstage.AppImage")
+    st, h, body = srv.call("GET", path)
     assert st == 200 and body == data
     assert h["Content-Length"] == str(len(data))
     assert h["Content-Type"] == "application/octet-stream"
+    assert h["Content-Disposition"] == 'attachment; filename="podstage-client.AppImage"'
+
+
+def test_download_route_serves_a_signed_in_browser(srv):
+    """Manage → Devices links the route; the browser sends its cookie and
+    the Host check still applies."""
+    from podstage.web import auth
+    tok = auth.redeem(auth.create_invite()["code"], "notebook")
+    _write(clientpkg.DIST_DIR / ASSET, b"pkg")
+    cookie = {"Cookie": f"{auth.COOKIE}={tok}"}
+    assert srv.call("GET", "/client/podstage.AppImage", headers=cookie)[:3:2] == (200, b"pkg")
+    st, _, body = srv.call("GET", "/client/podstage.AppImage", headers={**cookie, "Host": "192.0.2.77"})
+    assert st == 421 and body["error"]["code"] == "wrong_host"
+
+
+def test_download_route_and_hello_without_a_package(srv):
+    from podstage.web import auth
+    tok = auth.redeem(auth.create_invite()["code"], "notebook")
+    cookie = {"Cookie": f"{auth.COOKIE}={tok}"}
+    st, _, body = srv.call("GET", "/client/podstage.AppImage", headers=cookie)
+    assert st == 404 and body["error"]["code"] == "no_client_package"
+    assert srv.call("GET", "/api/v1/hello", headers=cookie)[2]["client"] is None
 
 
 def test_download_route_404_without_a_package(srv):
@@ -223,7 +247,8 @@ def test_download_route_hands_the_file_to_the_server_unread():
 
 def test_download_route_takes_no_path_from_the_request(srv):
     routes = [r for r in srv.app.routes if r.pattern.startswith("/client/")]
-    assert [(r.method, r.pattern) for r in routes] == [("GET", "/client/podstage.AppImage")]
+    assert [(r.method, r.pattern) for r in routes] == [("GET", "/client/podstage.AppImage"),
+                                                           ("GET", "/client/podstage-client.AppImage")]
     _write(clientpkg.DIST_DIR / ASSET, b"pkg")
     assert srv.call("GET", "/client/podstage-0.0.1-x86_64.AppImage")[0] == 404
     assert srv.call("GET", "/client/../static/index.html")[0] == 404

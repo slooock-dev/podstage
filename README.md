@@ -19,9 +19,9 @@
 Each stream is an invisible Steam session with its own display, audio, login
 and settings. Your monitors, your sound and your desktop Steam stay as they
 are while someone plays. Start it from the desktop app, a browser on the LAN
-or the podstage client on a Steam Deck.
+or the podstage client on a Steam Deck or another Linux PC.
 
-![The desktop app with a running session, and the Deck client showing it](docs/images/hero.png)
+![The desktop app with a running session, and the podstage client on a Deck showing it](docs/images/hero.png)
 
 ## What it does
 
@@ -33,8 +33,8 @@ or the podstage client on a Steam Deck.
 - **Non-Steam games**: Windows and Linux games outside Steam, games taken over
   from desktop shortcuts, save sync between desktop and stream.
 - **Web UI**: play and manage from any browser on the LAN, phones included.
-- **Deck client**: a tile per sandbox in Gaming Mode; one press starts the
-  session and Moonlight.
+- **podstage client**: a Linux app made for the Steam Deck, a tile per sandbox
+  in Gaming Mode; one press starts the session and Moonlight.
 - **One session at a time**, by design. The container is disposable, the
   sandbox stays.
 
@@ -65,7 +65,7 @@ flowchart LR
         libs -.->|read-only overlay| pipeline
         home -.->|mounted| pipeline
     end
-    browser["Browser · Deck client"] -->|LAN, http| serve
+    browser["Browser · podstage client"] -->|LAN, http| serve
     backend -->|stream| moonlight["Moonlight"]
 ```
 
@@ -78,7 +78,7 @@ others do. Details: [docs/architecture.md](docs/architecture.md).
 | | Component | Role |
 |---|---|---|
 | Host | [podman](https://podman.io) (rootless) | one container per session, as your user |
-| | Python ≥ 3.11 · [PyQt6](https://www.riverbankcomputing.com/software/pyqt/) | CLI, core, desktop app, Deck client |
+| | Python ≥ 3.11 · [PyQt6](https://www.riverbankcomputing.com/software/pyqt/) | CLI, core, desktop app, podstage client |
 | | udev rules · avahi · OverlayFS | client input on its own seat, mDNS, read-only game libraries |
 | Container | [gamescope](https://github.com/ValveSoftware/gamescope) · Steam · [Proton](https://github.com/ValveSoftware/Proton) | the session itself, on both backends |
 | | [sunshine](https://github.com/LizardByte/Sunshine) · [labwc](https://labwc.github.io) · [PipeWire](https://pipewire.org) | default backend: capture, NVENC/VAAPI encode |
@@ -128,14 +128,16 @@ pipx, a source checkout and the headless CLI path:
 
 ## Play from
 
-**Steam Deck**: run `podstage web invite` on the host (or *Add device* in the
-app) and open the link in the Deck's Desktop Mode. The invite page installs
-the podstage client, which sets up Moonlight and a Steam shortcut; in Gaming
-Mode it shows a tile per sandbox. See [docs/deck-client.md](docs/deck-client.md).
+**podstage client**: a Linux app with Steam integration (Gaming Mode tiles,
+Steam shortcut with art, trackpad layout), made for the Steam Deck. Run
+`podstage web invite` on the host (or *Add device* in the app) and open the
+link on the device, on the Deck in Desktop Mode. The invite page installs the
+client; it sets up Moonlight and the Steam shortcut. See
+[docs/client.md](docs/client.md).
 
 <p align="center">
-  <img src="docs/images/deck-tiles.png" width="49%" alt="Deck client: a tile per sandbox">
-  <img src="docs/images/deck-session.png" width="49%" alt="Deck client: a running session">
+  <img src="docs/images/deck-tiles.png" width="49%" alt="podstage client on the Deck: a tile per sandbox">
+  <img src="docs/images/deck-session.png" width="49%" alt="podstage client on the Deck: a running session">
 </p>
 
 **Browser**: open an invite link on a phone or laptop. The Play view starts
@@ -203,7 +205,7 @@ Trust model and supply chain: [docs/security.md](docs/security.md).
 ## Troubleshooting
 
 Symptom, cause and fix for input, discovery, the preview, the web service and
-the Deck client: [docs/troubleshooting.md](docs/troubleshooting.md).
+the podstage client: [docs/troubleshooting.md](docs/troubleshooting.md).
 
 ## Uninstall
 
@@ -220,7 +222,7 @@ configuration. Options: [docs/install.md](docs/install.md#uninstall).
 | [backends.md](docs/backends.md) | sunshine and moonshine compared, image quality |
 | [games.md](docs/games.md) | Steam library, non-Steam games, saves, takeover, own copies |
 | [web.md](docs/web.md) | `podstage serve`, devices, the Play and Manage views |
-| [deck-client.md](docs/deck-client.md) | the Steam Deck client: install, update, removal |
+| [client.md](docs/client.md) | the podstage client (Steam Deck, Linux): install, update, removal |
 | [security.md](docs/security.md) | trust model, web devices, supply chain |
 | [cli.md](docs/cli.md) | command overview |
 | [configuration.md](docs/configuration.md) | `config.toml`, data paths, environment variables |

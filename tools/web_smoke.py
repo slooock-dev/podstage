@@ -39,7 +39,8 @@ from podstage.web import auth, server
 NEEDS_QUERY = {"/api/v1/session/connect", "/api/v1/session/pairings",
                "/api/v1/session/preview.png"}
 # GET routes that answer a file, not JSON; 404 when the host has none.
-FILES = {"/client/podstage.AppImage": "application/octet-stream"}
+FILES = {"/client/podstage.AppImage": "application/octet-stream",
+         "/client/podstage-client.AppImage": "application/octet-stream"}
 # GET routes left out: the doctor and the setup plan start jobs that run
 # podman probes.
 SKIPPED = {"/api/v1/doctor", "/api/v1/setup/plan"}

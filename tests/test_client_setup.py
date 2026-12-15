@@ -5,9 +5,11 @@ steamos-add-to-steam, and the only host reached is the loopback fixture."""
 import socket
 import stat
 import subprocess
+from pathlib import Path
 
 import pytest
 
+from podstage import resources
 from podstage.client import moonlight, setup, shortcut, state, steaminput
 from podstage.client.api import ApiError, HostApi
 from podstage.web import auth, router
@@ -82,6 +84,54 @@ def test_place_self_drops_a_pending_update_marker(appimage):
     setup.place_self(appimage)
     # launch.sh would otherwise put .prev back over the client just placed.
     assert not (state.DATA_DIR / "update-pending").exists()
+
+
+def _steamos(tmp_path, monkeypatch):
+    f = tmp_path / "os-release"
+    f.write_text('ID=steamos\n')
+    monkeypatch.setattr(setup, "OS_RELEASE", f)
+
+
+def test_place_self_off_steamos_writes_the_menu_entry(appimage, tmp_path):
+    launcher = setup.place_self(appimage)
+    entry = setup.menu_entry_path()
+    assert entry == state.DATA_DIR.parent / "applications" / "podstage-client.desktop"
+    lines = entry.read_text().splitlines()
+    assert lines[0] == "[Desktop Entry]"
+    assert f'Exec="{launcher}"' in lines
+    icon = state.DATA_DIR / "icon.png"
+    assert f"Icon={icon}" in lines
+    assert icon.read_bytes() == (resources.ROOT / "assets" / "client" / "icon.png").read_bytes()
+    assert stat.S_IMODE(entry.stat().st_mode) == 0o644
+    ino = entry.stat().st_ino
+    setup.place_self(appimage)
+    assert entry.stat().st_ino == ino
+
+
+def test_place_self_on_steamos_writes_no_menu_entry(appimage, tmp_path, monkeypatch):
+    _steamos(tmp_path, monkeypatch)
+    setup.place_self(appimage)
+    assert not setup.menu_entry_path().exists()
+    assert not (state.DATA_DIR / "icon.png").exists()
+
+
+@pytest.mark.parametrize("path,exec_", [
+    ("/home/u/my apps/launch.sh", '"/home/u/my apps/launch.sh"'),
+    ('/home/u/a"b$c`d/launch.sh', '"/home/u/a\\\\"b\\\\$c\\\\`d/launch.sh"'),
+    ("/home/u/a\\b%/launch.sh", '"/home/u/a\\\\\\\\b%%/launch.sh"'),
+])
+def test_menu_entry_exec_quotes_the_path(path, exec_):
+    assert setup._exec_arg(Path(path)) == exec_
+
+
+def test_refresh_placed_replaces_the_placed_client_quietly(appimage, monkeypatch):
+    setup.refresh_placed()                       # no $APPIMAGE: nothing to place
+    assert not state.DATA_DIR.exists()
+    setup.place_self(appimage)
+    appimage.write_bytes(b"\x7fELF newer download")
+    monkeypatch.setenv("APPIMAGE", str(appimage))
+    setup.refresh_placed()
+    assert (state.DATA_DIR / "podstage.AppImage").read_bytes() == b"\x7fELF newer download"
 
 
 # -- moonlight -----------------------------------------------------------------
@@ -234,6 +284,22 @@ def test_create_shortcut_without_fallback_tool_raises(account, monkeypatch):
     assert not (account / "config" / "shortcuts.vdf").exists()
 
 
+def test_create_shortcut_skips_the_steam_flatpak_without_closing_it(tmp_path, monkeypatch):
+    (tmp_path / "flatpak-steam").mkdir()
+    monkeypatch.setattr(shortcut, "steam_roots", list)
+    monkeypatch.setattr(shortcut, "steam_running", lambda run=None: True)
+    monkeypatch.setattr(shortcut, "shutdown_steam",
+                        lambda *a, **k: pytest.fail("asked the Steam flatpak to close"))
+    with pytest.raises(setup.SetupError) as exc:
+        setup.create_shortcut(lambda: pytest.fail("asked to close the Steam flatpak"))
+    assert exc.value.code == "steam_flatpak"
+
+
+def test_create_shortcut_prefers_a_native_steam_next_to_the_flatpak(account, tmp_path):
+    (tmp_path / "flatpak-steam").mkdir()
+    assert setup.create_shortcut(lambda: True)[str(account)] == "added"
+
+
 def test_create_shortcut_closes_steam_after_the_yes(account, monkeypatch):
     running = [True]
     monkeypatch.setattr(shortcut, "steam_running", lambda run=None: running[0])
@@ -317,6 +383,22 @@ GAMING = {"XDG_CURRENT_DESKTOP": "gamescope", "PODSTAGE_LAUNCHER": "1"}
 ])
 def test_start_mode(st, kw, env, mode):
     assert setup.start_mode(st, find=lambda: ["moonlight"], env=env, **kw) == mode
+
+
+def test_start_mode_by_hand_off_steamos_shows_the_tiles_once_placed(appimage, tmp_path,
+                                                                    monkeypatch):
+    desktop = {"XDG_CURRENT_DESKTOP": "KDE"}
+    find = lambda: ["moonlight"]
+    assert setup.start_mode(SIGNED, find=find, env=desktop) == ("assistant", [])
+    setup.place_self(appimage)
+    assert setup.start_mode(SIGNED, find=find, env=desktop) == ("tiles", [])
+    # Something else missing, or a prefilled code: the assistant.
+    assert setup.start_mode(SIGNED, find=lambda: None, env=desktop) == ("assistant", [])
+    assert setup.start_mode(state.ClientState(), find=find, env=desktop) == ("assistant", [])
+    assert setup.start_mode(SIGNED, code="ABCDEF", find=find, env=desktop) == ("assistant", [])
+    # On SteamOS a manual start in Desktop Mode is the reinstall path.
+    _steamos(tmp_path, monkeypatch)
+    assert setup.start_mode(SIGNED, find=find, env=desktop) == ("assistant", [])
 
 
 def test_start_mode_in_gaming_mode_names_a_missing_moonlight():

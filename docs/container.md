@@ -53,6 +53,47 @@ podman run --rm --network host --pid=host \
 - Set `close_desktop_steam = false` in `config.toml`: with `--pid=host` the
   container can see the desktop Steam but should not signal it.
 
+## Compose
+
+[`containers/control/compose.yaml`](../containers/control/compose.yaml) holds
+the same flags as the `podman run` line above, plus `restart:
+unless-stopped`. It needs `podman compose` (podman-compose or
+docker-compose as provider) and reads `HOME` and `XDG_RUNTIME_DIR` from the
+calling shell:
+
+```bash
+mkdir -p $XDG_RUNTIME_DIR/podstage
+podman compose -f containers/control/compose.yaml up -d --build
+```
+
+The notes above apply unchanged. Extra libraries or a custom
+`sessions_home_root` go into `volumes` with the same path on both sides.
+`restart` covers crashes only: after a reboot, start it again or use the
+Quadlet unit below.
+
+## Quadlet
+
+[`containers/control/podstage.container`](../containers/control/podstage.container)
+runs the same container as a systemd user unit, started at login like
+`podstage web enable` does for the plain service. Use one of the two:
+
+```bash
+podstage web disable                       # the plain user unit, if enabled
+podman build -f containers/control/Containerfile -t podstage-control .
+systemctl --user enable --now podman.socket
+mkdir -p ~/.config/containers/systemd
+cp containers/control/podstage.container ~/.config/containers/systemd/
+systemctl --user daemon-reload
+systemctl --user start podstage
+journalctl --user -u podstage -f            # log
+```
+
+Quadlet units are generated, so `enable` does not apply: the `[Install]`
+section starts it at login. Add a `Volume=` line per extra library or custom
+`sessions_home_root`, same path on both sides. After a rebuild of the image,
+`systemctl --user restart podstage`. To check the generated unit:
+`/usr/libexec/podman/quadlet -dryrun -user`.
+
 ## Does not work
 
 - The visible Steam login (needs a display).
@@ -66,7 +107,7 @@ podman run --rm --network host --pid=host \
   `handoff_failed` in the container. Run `podstage uninstall` on the host.
 - mDNS: the image has no avahi tools, so neither `_podstage._tcp` nor
   sunshine's `_nvstream._tcp` is announced. Add the host by address in
-  Moonlight and in the Deck client.
+  Moonlight and in the podstage client.
 
 ## See also
 

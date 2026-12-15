@@ -1,6 +1,7 @@
-"""The client package: the podstage AppImage this host hands to Deck clients.
+"""The client package: the podstage AppImage this host hands to its clients.
 
-Clients install and update from ``GET /client/podstage.AppImage`` and check
+Clients install and update from ``GET /client/podstage.AppImage`` (browsers
+download ``/client/podstage-client.AppImage``) and check
 the file against ``hello.client.sha256``. The package is always this host's
 own version: a client never runs another release than the host it talks to.
 :func:`fetch` is the only code path that reaches the network, and it runs
@@ -23,6 +24,8 @@ FETCH_DIR = config.DATA_DIR / "web" / "client"
 # does not exist and the lookup moves on.
 DIST_DIR = resources.ROOT / "dist"
 RELEASE_URL = "https://github.com/slooock-dev/podstage/releases/download"
+# The browser download's file name; AppRun starts the client for it.
+DOWNLOAD_NAME = "podstage-client.AppImage"
 CHUNK = 65536
 _TIMEOUT = 30
 _SHA256 = re.compile(r"[0-9a-f]{64}")

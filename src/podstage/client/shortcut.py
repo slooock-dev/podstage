@@ -29,6 +29,8 @@ ART = {"capsule.png": "{id}p.png", "wide.png": "{id}.png", "hero.png": "{id}_her
 
 # Expanded at call time.
 ROOT_CANDIDATES = ("~/.local/share/Steam", "~/.steam/steam")
+FLATPAK_ROOTS = ("~/.var/app/com.valvesoftware.Steam/.local/share/Steam",
+                 "~/.var/app/com.valvesoftware.Steam/data/Steam")
 
 _BACKUP_SUFFIX = ".podstage-backup"
 # Results of :func:`write`; anything else in :func:`install_all` is an error text.
@@ -48,6 +50,13 @@ def steam_roots() -> list[Path]:
         if p.is_dir() and (r := p.resolve()) not in out:
             out.append(r)
     return out
+
+
+def flatpak_steam() -> bool:
+    """Whether the Steam flatpak (``com.valvesoftware.Steam``) has a Steam
+    tree. Its shortcuts are not written: its sandbox cannot run the
+    client's ``launch.sh``."""
+    return any(Path(c).expanduser().is_dir() for c in FLATPAK_ROOTS)
 
 
 def account_dirs(root: Path) -> list[Path]:

@@ -165,6 +165,7 @@ class FakeApi:
         self.connect_error, self.wait_error = connect_error, wait_error
         self.starts: list[dict] = []
         self.posted: list[tuple[str, str]] = []
+        self.client_ids: list[str] = []
 
     def state(self):
         self.calls.append("state")
@@ -219,9 +220,10 @@ class FakeApi:
         self.calls.append("pairings")
         return self.pairings_script.pop(0) if len(self.pairings_script) > 1 else self.pairings_script[0]
 
-    def pair(self, sandbox, pin, pairing_id=""):
+    def pair(self, sandbox, pin, pairing_id="", client_id=""):
         self.calls.append("api_pair")
         self.posted.append((pin, pairing_id))
+        self.client_ids.append(client_id)
         step = self.pair_script.pop(0)
         if isinstance(step, BaseException):
             raise step
@@ -262,10 +264,12 @@ class FakeUi:
 
 @pytest.fixture(autouse=True)
 def _no_real_processes(tmp_path, monkeypatch):
-    """No /proc walk or signal reaches a real process; no socket opens."""
+    """No /proc walk or signal reaches a real process; no socket opens;
+    no real Moonlight.conf is read."""
     root = tmp_path / "proc"
     root.mkdir()
     monkeypatch.setattr(moonlight, "PROC", root)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
 
     def no_kill(pid, sig):
         raise AssertionError(f"real kill({pid}, {sig})")
@@ -535,6 +539,35 @@ def test_unpaired_on_moonshine_retries_pair_until_true():
     assert w.connect() == "returned"
     assert w.verbs("api_pair") == 3 and "pairings" not in w.calls
     assert all(posted == (w.ui.pins[0], "") for posted in w.api.posted)
+    assert w.api.client_ids == ["", "", ""]          # no Moonlight.conf: host default
+
+
+def test_moonshine_pair_sends_the_moonlight_id_once_written(tmp_path):
+    """Moonlight writes its id on the first run, after pair started: each
+    try reads it anew."""
+    conf = (tmp_path / "home/.config/Moonlight Game Streaming Project/Moonlight.conf")
+    pending = ApiError(409, "pair_failed", "no pairing attempt pending")
+
+    class WritesConf(FakeApi):
+        def pair(self, sandbox, pin, pairing_id="", client_id=""):
+            conf.parent.mkdir(parents=True, exist_ok=True)
+            conf.write_text("[General]\nuniqueid=1a2b3c4d5e6f7a84\n")
+            return super().pair(sandbox, pin, pairing_id, client_id)
+
+    w = World(backend="moonshine", lists=[UNPAIRED, PAIRED], pairs=[30])
+    w.api = WritesConf(w.calls, clock=w.clock, backend="moonshine", pair=[pending, True])
+    assert w.connect() == "returned"
+    assert w.api.client_ids == ["", "1a2b3c4d5e6f7a84"]
+
+
+def test_sunshine_pair_sends_no_moonlight_id(tmp_path):
+    conf = (tmp_path / "home/.config/Moonlight Game Streaming Project/Moonlight.conf")
+    conf.parent.mkdir(parents=True)
+    conf.write_text("[General]\nuniqueid=1a2b3c4d5e6f7a84\n")
+    w = World(lists=[UNPAIRED, PAIRED], pairs=[30],
+              pairings=[[{"id": "req-7", "address": "192.0.2.50"}]])
+    assert w.connect() == "returned"
+    assert w.api.client_ids == [""]
 
 
 def test_pair_errors_other_than_pair_failed_propagate():

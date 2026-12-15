@@ -38,7 +38,9 @@ class ClientState:
     # Out of repr: a logged or dumped state would carry the device secret.
     token: str = field(default="", repr=False)
     device: str = ""
-    declined_version: str = ""
+    # Versions whose update failed: never offered again. client.json of
+    # 0.9.0 holds one string under "declined_version"; load() takes it over.
+    declined_versions: list[str] = field(default_factory=list)
     pending_version: str = ""
     paired: dict[str, bool] = field(default_factory=dict)
     pointer: dict[str, str] = field(default_factory=dict)
@@ -68,10 +70,22 @@ class ClientState:
                 if not isinstance(value, dict):
                     return cls()
                 value = {k: v for k, v in value.items() if isinstance(k, str) and v in POINTER_MODES}
+            elif f.name == "declined_versions":
+                if not isinstance(value, list):
+                    return cls()
+                value = [v for v in value if isinstance(v, str) and v]
             elif not isinstance(value, str):
                 return cls()
             kwargs[f.name] = value
+        legacy = data.get("declined_version")
+        if isinstance(legacy, str) and legacy and legacy not in kwargs.get("declined_versions", []):
+            kwargs["declined_versions"] = [*kwargs.get("declined_versions", []), legacy]
         return cls(**kwargs)
+
+    def decline(self, version: str) -> None:
+        """Block ``version`` for good (not saved)."""
+        if version not in self.declined_versions:
+            self.declined_versions.append(version)
 
     def pointer_mode(self, sandbox: dict) -> str:
         """The pointer mode of ``sandbox`` (an entry of the host's state): the

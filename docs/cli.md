@@ -80,7 +80,7 @@ podstage web enable|disable|status
 podstage web invite
 podstage web devices
 podstage web revoke <id|name>
-podstage web fetch-client          # the release AppImage for Deck clients
+podstage web fetch-client          # the release AppImage for clients
 ```
 
 Details: [web.md](web.md).

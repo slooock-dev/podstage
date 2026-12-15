@@ -1,5 +1,7 @@
-// Devices page: the browsers and Decks signed in to this host, and a
-// one-time code for another (the desktop app's Add device dialog). GET
+// Devices page: the browsers and Decks signed in to this host, a one-time
+// code for another (the desktop app's Add device dialog) and, when hello
+// names a client package, its download with a link invite: the client
+// signs in as this device instead of adding one. GET
 // auth/devices every POLL_MS, so a device that redeems a code shows up
 // without a reload; the list is rebuilt only when it changed. Revoke asks
 // first; revoking this device signs the page out. No QR code: the code and
@@ -151,9 +153,65 @@ async function addDevice() {
   });
 }
 
+// -- client download -------------------------------------------------------------
+
+const CLIENT_URL = "/client/podstage-client.AppImage";
+
+function sizeText(n) {
+  for (const unit of ["B", "KB", "MB", "GB"]) {
+    if (n < 1024 || unit === "GB") return unit === "B" ? `${n} B` : `${n.toFixed(1)} ${unit}`;
+    n /= 1024;
+  }
+  return "";
+}
+
+// The package hello names, null without one.
+function clientPackage(hello) {
+  return hello && hello.client && typeof hello.client === "object" ? hello.client : null;
+}
+
+// The line below the heading: version, size and how to start the client,
+// else that the host serves none.
+function clientLine(pkg) {
+  if (!pkg) return el("p", { class: "m-hint muted" }, t("This host serves no client for Linux / Steam Deck."));
+  const start = t("Make it executable, start it and sign in with an invite code.");
+  const known = pkg.version && typeof pkg.size === "number"
+    ? `${t("Version {version}, {size}.", { version: pkg.version, size: sizeText(pkg.size) })} ` : "";
+  return el("p", { class: "m-hint muted" }, known + start);
+}
+
+// A link invite for this device: the client signs in as this device
+// instead of adding one. It replaces a live invite, as Add device does.
+async function downloadClient() {
+  let invite;
+  try {
+    invite = await api.post("auth/invite", { link: true });
+  } catch (err) {
+    say(refusal(err), true);
+    return;
+  }
+  const script = el("input", { type: "text", readonly: true, "data-focus": true,
+    spellcheck: "false", "aria-label": t("Or in a console:") });
+  script.value = `curl -fsSL ${invite.url}/install.sh | sh`;
+  let layer = null;
+  layer = openDialog([
+    el("h2", {}, t("Download client (Linux / Steam Deck)")),
+    el("p", {}, el("a", { class: "button primary", href: CLIENT_URL, download: "podstage-client.AppImage",
+      "data-focus": true }, t("Download podstage-client.AppImage"))),
+    el("p", { class: "muted" }, t("Code for this device, valid until {time}: the client signs in as '{name}'.",
+      { time: clock(invite.expires), name: invite.device || "" })),
+    el("p", { class: "m-code mono" }, invite.code),
+    el("p", { class: "muted" }, t("Or in a console:")),
+    script,
+    el("div", { class: "m-actions" },
+      el("button", { type: "button", "data-focus": true, "data-back": true,
+        onclick: () => closeDialog(layer) }, t("Close"))),
+  ]);
+}
+
 // -- mount ---------------------------------------------------------------------
 
-function mount(content) {
+function mount(content, ctx) {
   ui.content = content;
   ui.devices = [];
   ui.current = "";
@@ -165,13 +223,16 @@ function mount(content) {
   const f = {};
   f.add = el("button", { type: "button", class: "primary", "data-focus": true, onclick: addDevice },
     t("Add device"));
+  const pkg = clientPackage(ctx && ctx.hello);
+  const download = pkg ? el("button", { type: "button", "data-focus": true, onclick: downloadClient },
+    t("Download client (Linux / Steam Deck)")) : null;
   f.status = el("p", { class: "m-detail muted", role: "status" });
   f.empty = el("p", { class: "placeholder", hidden: true }, t("No devices signed in."));
   f.rows = el("div", { class: "m-cards" });
   ui.f = f;
   content.append(
-    el("div", { class: "m-row" }, el("h1", { class: "m-grow" }, t("Devices")), f.add),
-    f.status, f.empty, f.rows);
+    el("div", { class: "m-row" }, el("h1", { class: "m-grow" }, t("Devices")), download, f.add),
+    clientLine(pkg), f.status, f.empty, f.rows);
   every(content, POLL_MS, load);
 }
 

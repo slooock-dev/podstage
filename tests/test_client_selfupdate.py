@@ -45,17 +45,42 @@ def test_decide_other_api_is_required():
 
 
 def test_decide_declined_version_with_equal_api_is_none():
-    st = ClientState(declined_version="0.9.1")
+    st = ClientState(declined_versions=["0.9.1"])
     assert selfupdate.decide("0.9.0", 1, _hello("0.9.1"), st) == "none"
 
 
 def test_decide_declined_version_with_other_api_is_still_required():
-    st = ClientState(declined_version="0.9.1")
+    st = ClientState(declined_versions=["0.9.1"])
     assert selfupdate.decide("0.9.0", 1, _hello("0.9.1", api=2), st) == "required"
 
 
 def test_decide_without_a_client_package_is_none():
     assert selfupdate.decide("0.9.0", 1, _hello("0.9.1", client=False), ClientState()) == "none"
+
+
+# -- menu_version ----------------------------------------------------------------
+
+def test_menu_version_names_an_offered_version():
+    assert selfupdate.menu_version("0.9.0", 1, _hello("0.9.1"), ClientState()) == "0.9.1"
+
+
+def test_menu_version_names_a_required_version():
+    assert selfupdate.menu_version("0.9.0", 1, _hello("0.9.1", api=2), ClientState()) == "0.9.1"
+
+
+def test_menu_version_hides_a_failed_version():
+    st = ClientState(declined_versions=["0.9.1"])
+    assert selfupdate.menu_version("0.9.0", 1, _hello("0.9.1"), st) == ""
+
+
+def test_menu_version_offers_a_newer_version_than_the_failed_one():
+    st = ClientState(declined_versions=["0.9.1"])
+    assert selfupdate.menu_version("0.9.0", 1, _hello("0.9.2"), st) == "0.9.2"
+
+
+@pytest.mark.parametrize("hello", [_hello("0.9.0"), _hello("0.9.1", client=False)])
+def test_menu_version_without_an_offer_is_empty(hello):
+    assert selfupdate.menu_version("0.9.0", 1, hello, ClientState()) == ""
 
 
 # -- apply -----------------------------------------------------------------------
@@ -140,9 +165,9 @@ def _rejected(body, hello, run=_run_sh):
     assert not (d / "podstage.AppImage.new").exists()
     assert not (d / "podstage.AppImage.prev").exists()
     assert not (d / "update-pending").exists()
-    assert st.declined_version == "0.9.1"
+    assert st.declined_versions == ["0.9.1"]
     assert st.pending_version == ""
-    assert ClientState.load().declined_version == "0.9.1"
+    assert ClientState.load().declined_versions == ["0.9.1"]
 
 
 def test_apply_rejects_a_wrong_sha256():
@@ -205,7 +230,7 @@ def test_apply_without_launch_sh_downloads_nothing():
     with pytest.raises(selfupdate.UpdateError):
         selfupdate.apply(api, _hello_for(body), st, run=_run_sh)
     assert api.calls == []
-    assert st.declined_version == ""
+    assert st.declined_versions == []
 
 
 def test_apply_without_a_client_package_downloads_nothing():
@@ -279,7 +304,7 @@ def test_a_failed_install_step_keeps_the_current_client_without_marker(monkeypat
     assert not (d / "podstage.AppImage.new").exists()
     assert not (d / "update-pending").exists()
     assert st.pending_version == ""
-    assert st.declined_version == ""
+    assert st.declined_versions == []
     monkeypatch.undo()
     assert ClientState.load().pending_version == ""
     assert sorted(p.name for p in d.iterdir() if p.name.startswith(".")) == []
@@ -326,15 +351,15 @@ def test_clean_without_a_data_dir_is_quiet():
 def test_note_start_on_the_old_version_declines_the_pending_one():
     st = ClientState(pending_version="0.9.1")
     selfupdate.note_start("0.9.0", st)
-    assert st.declined_version == "0.9.1"
+    assert st.declined_versions == ["0.9.1"]
     assert st.pending_version == ""
-    assert ClientState.load().declined_version == "0.9.1"
+    assert ClientState.load().declined_versions == ["0.9.1"]
 
 
 def test_note_start_on_the_new_version_declines_nothing_and_keeps_it_pending():
     st = ClientState(pending_version="0.9.0")
     selfupdate.note_start("0.9.0", st)
-    assert st.declined_version == ""
+    assert st.declined_versions == []
     assert st.pending_version == "0.9.0"
 
 
@@ -350,11 +375,27 @@ def test_a_new_client_that_crashes_before_confirming_is_declined_by_the_old_one(
     assert run() == ["old [client]|1"]            # launch.sh rolled back
     st = ClientState.load()
     selfupdate.note_start("0.9.0", st)
-    assert st.declined_version == "0.9.1"
-    assert ClientState.load().declined_version == "0.9.1"
+    assert st.declined_versions == ["0.9.1"]
+    assert ClientState.load().declined_versions == ["0.9.1"]
     assert ClientState.load().pending_version == ""
     hello = _hello("0.9.1")
     assert selfupdate.decide("0.9.0", 1, hello, ClientState.load()) == "none"
+
+
+def test_a_rolled_back_version_stays_blocked_after_another_fails():
+    """A rolled back, then B's check fails: both stay blocked."""
+    st = ClientState(pending_version="0.9.1")
+    selfupdate.note_start("0.9.0", st)
+    body = _script("0.9.2")
+    d = _installed()
+    with pytest.raises(selfupdate.UpdateError):
+        selfupdate.apply(FakeApi(body), _hello("0.9.2", sha256="f" * 64, size=len(body)), st,
+                         run=_run_sh)
+    assert (d / "podstage.AppImage").read_bytes() == OLD
+    st = ClientState.load()
+    assert st.declined_versions == ["0.9.1", "0.9.2"]
+    for version in ("0.9.1", "0.9.2"):
+        assert selfupdate.decide("0.9.0", 1, _hello(version), st) == "none"
 
 
 def test_a_confirmed_update_is_never_declined():
@@ -368,7 +409,7 @@ def test_a_confirmed_update_is_never_declined():
     st = ClientState.load()
     assert st.pending_version == ""
     selfupdate.note_start("0.9.1", st)
-    assert st.declined_version == ""
+    assert st.declined_versions == []
 
 
 def test_note_start_without_a_pending_update_writes_nothing():

@@ -49,7 +49,7 @@ podstage runtime build --backend moonshine
 | Core | `podstage.core` | `backends`, `runtime`, `udev`, `provisioner`, `monitor`, `sandbox`, `games`, `savesync`, `takeover`, `locks`, `doctor`, `elevate`, `sunshine_api`, `moonshine_api`, `steam`, `session`, `teardown` |
 | Web | `podstage.web` | `podstage serve`: stdlib HTTP server, `/api/v1` routes, device auth, the user unit, the client package |
 | Web front end | `assets/web` | the Play and Manage views (HTML, CSS, ES modules, no build step) |
-| Deck client | `podstage.client` | the Steam Deck front end over `/api/v1`, Moonlight, the Steam shortcut, self-update |
+| Client | `podstage.client` | the Linux client made for the Steam Deck, over `/api/v1`, Moonlight, the Steam shortcut, self-update |
 | Client assets | `assets/client` | artwork, `install.sh` (served by the invite page), `launch.sh` (the shortcut's target, rollback) |
 | Image | `containers/runtime` | the self-contained streaming sandbox (labwc → gamescope → Steam + sunshine) |
 | Image | `containers/moonshine` | the alternative backend image (moonshine → gamescope → Steam), built FROM the one above |
@@ -60,7 +60,7 @@ from it, so they cannot drift. Change container flags there.
 
 **`podstage.client` imports nothing from `podstage.core` or `podstage.config`
 except `podstage.core.binvdf`**, and nothing outside `client/ui/` imports
-PyQt6: the client runs on the Deck, where neither the host's core nor its
+PyQt6: the client runs on the Deck or another PC, where neither the host's core nor its
 config exists. `tests/test_client_imports.py` holds both rules.
 
 **Non-Python files are resolved through `podstage.resources.ROOT`**: the repo
@@ -162,8 +162,9 @@ Language selection: `config.language` (`auto`/`en`/`de`, set in the Setup panel)
   `dist/podstage-<version>-x86_64.AppImage` (needs curl and network, no FUSE).
   CI builds it on every change; publishing a GitHub release attaches it and
   its `.sha256` (`.github/workflows/release.yml`). Without arguments it
-  starts the Deck client on SteamOS (`ID=steamos` in `/etc/os-release`) and
-  the GUI elsewhere; any argument runs the CLI.
+  starts the client on SteamOS (`ID=steamos` in `/etc/os-release`) and
+  the GUI elsewhere; `client` starts the client anywhere, any other
+  argument runs the CLI.
 
 ## Docs
 

@@ -1,8 +1,9 @@
-# Deck client
+# Client
 
-The podstage client puts your sandboxes on a Steam Deck as tiles in Gaming
-Mode: one press starts the session on the host and connects Moonlight. This
-page covers installing it, what it changes on the Deck, updates and removal.
+The podstage client is a Linux app with Steam integration, made for the
+Steam Deck: your sandboxes as tiles in Gaming Mode, one press starts the
+session on the host and connects Moonlight. This page covers installing it,
+what it changes on the device, updates, other Linux PCs and removal.
 
 ## Install
 
@@ -10,10 +11,14 @@ On the host, create an invite: `podstage web invite`, *Add device* on the
 desktop app's Setup page, or Manage → Devices. On the Deck, switch to Desktop
 Mode and open the invite URL in a browser. The page offers two ways:
 
-- **Install client** downloads `podstage.AppImage`. Make it executable
+- **Install client** downloads `podstage-client.AppImage`. Make it executable
   (Dolphin: Properties → Permissions) and start it.
 - **In a console**: `curl -fsSL http://<host>:47800/i/<code>/install.sh | sh`
   places the client and starts it with host and code filled in.
+
+A browser already signed in to the host downloads the client from Manage →
+Devices (*Download client*); the code shown there signs the client in as
+that browser's device instead of adding one.
 
 The host serves the client of its own version. Without a client package (a
 pipx or source install without a build) the page says so; `podstage web
@@ -26,7 +31,8 @@ and verifies it.
   <img src="images/deck-assistant.png" width="70%" alt="First-run assistant">
 </p>
 
-1. **Place the client** in `~/.local/share/podstage-client/`.
+1. **Place the client** in `~/.local/share/podstage-client/`; off SteamOS
+   also a menu entry ([Other Linux PCs](#other-linux-pcs)).
 2. **Moonlight**: found, or installed as the Flathub flatpak
    `com.moonlight_stream.Moonlight` for this user.
 3. **Host**: pick a host found over mDNS or type its address, enter the code
@@ -40,12 +46,13 @@ and verifies it.
 Text input comes from on-screen pads in the assistant; Steam's keyboard is
 gone while Steam is closed.
 
-## What it changes on the Deck
+## What it changes on the device
 
 | Path | What |
 |---|---|
 | `~/.local/share/podstage-client/` | `podstage.AppImage`, `podstage.AppImage.prev` (the previous version), `launch.sh` (the shortcut's target) |
 | `~/.config/podstage-client/client.json` | host, device token (mode 0600), per-sandbox choices |
+| `~/.local/share/applications/podstage-client.desktop` | the menu entry, off SteamOS only (its icon is `icon.png` in the client's dir) |
 | `~/.local/share/Steam/userdata/<id>/config/shortcuts.vdf` | the *podstage* entry, per Steam account; the first write keeps the original as `shortcuts.vdf.podstage-backup` |
 | `…/userdata/<id>/config/grid/` | the shortcut's artwork |
 | `~/.local/share/Steam/controller_base/templates/controller_neptune_podstage.vdf` | Valve's *Gamepad with Mouse Trackpad* with the right trackpad click as a left click |
@@ -83,7 +90,8 @@ applies at the next start; it is locked while the sandbox's session runs.
 Pairings are per backend: the next connect pairs Moonlight again.
 
 The menu (≡) shows host, device and version, and offers *Other host*,
-*Sign out* (the host keeps the device until it is revoked) and *Quit*.
+*Sign out* (the host keeps the device until it is revoked) and *Quit*, plus
+*Update to <version>* while the host offers another client version.
 
 ## Updates and rollback
 
@@ -93,19 +101,48 @@ The menu (≡) shows host, device and version, and offers *Other host*,
 </p>
 
 When the host runs another version, the client offers its package: *Update
-now* or *Later*. A version you postponed is not offered again; a host with
-another API level requires the update. The download must match the host's
-size and sha256 and report the expected version before it replaces the
-client. The previous one stays as `podstage.AppImage.prev`; if the new
+now* or *Later*. *Later* holds until the client restarts; meanwhile the menu
+offers *Update to <version>*. A host with another API level requires the
+update. Every version whose check failed or that was rolled back stays
+blocked: neither the prompt nor the menu offers it again. The download must match the
+host's size and sha256 and report the expected version before it replaces
+the client. The previous one stays as `podstage.AppImage.prev`; if the new
 client does not come up, the next start through the shortcut rolls back to
 it.
+
+## Other Linux PCs
+
+The client is tested on the Steam Deck. On another Linux PC the same code
+runs with these differences:
+
+- **Start**: the downloaded `podstage-client.AppImage` starts the client: without
+  arguments AppRun picks the client for a file name that contains `client`,
+  on SteamOS for any name, else the desktop app. `<AppImage> client` starts
+  the client under any name.
+- **Menu entry**: the assistant's first step also writes *podstage client*
+  to the application menu (`~/.local/share/applications/podstage-client.desktop`,
+  icon in `~/.local/share/podstage-client/`). It starts `launch.sh`, so
+  updates and rollback apply. Once set up, starting the downloaded file
+  again shows the tiles and replaces the placed client with it.
+- **Moonlight**: the flatpak or a `moonlight` on `PATH`; the assistant
+  installs the flatpak only where `flatpak` exists.
+- **Host search** needs `avahi-browse`; without it, type the address.
+- **Steam shortcut**: only with Steam in `~/.local/share/Steam` or
+  `~/.steam/steam`. With only the Steam flatpak the step is skipped: its
+  sandbox cannot run `launch.sh`. Without any Steam the step reports no
+  Steam account and the assistant stops there; host and token are saved by
+  then, and the menu entry starts the client. The `steamos-add-to-steam`
+  fallback works where it is installed.
+- **Trackpad layout**: the shortcut step writes it too, but it is the Deck's
+  controller layout (`neptune`); other controllers ignore it.
 
 ## Removal
 
 1. In Steam, remove the *podstage* shortcut (or put
    `shortcuts.vdf.podstage-backup` back while Steam is closed).
-2. Delete `~/.local/share/podstage-client/` and
-   `~/.config/podstage-client/`.
+2. Delete `~/.local/share/podstage-client/`,
+   `~/.config/podstage-client/` and, off SteamOS, the menu entry
+   `~/.local/share/applications/podstage-client.desktop`.
 3. Optional: `controller_base/templates/controller_neptune_podstage.vdf`,
    and Moonlight (`flatpak uninstall com.moonlight_stream.Moonlight`).
 4. On the host: `podstage web revoke <device>`.
@@ -114,4 +151,4 @@ it.
 
 - [web.md](web.md)
 - [games.md](games.md#touch-and-trackpad-on-a-deck)
-- [troubleshooting.md](troubleshooting.md#deck-client)
+- [troubleshooting.md](troubleshooting.md#client)
