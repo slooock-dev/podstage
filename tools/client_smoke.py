@@ -28,15 +28,15 @@ os.environ["XDG_DATA_HOME"] = f"{_HOME}/data"
 os.environ["PS_LANG"] = "en"
 
 from PyQt6.QtCore import QEvent, QRect, Qt
-from PyQt6.QtGui import QKeyEvent
+from PyQt6.QtGui import QFont, QFontMetrics, QKeyEvent
 from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QWidget
 
 from podstage import __version__
 from podstage.client import flow, setup, steaminput
 from podstage.client.api import API_LEVEL, ApiError, HostUnreachable, Unauthorized
 from podstage.client.state import ClientState
+from podstage.client.ui import TEXT_PX, at_once
 from podstage.client.ui import app as app_module
-from podstage.client.ui import at_once
 from podstage.client.ui.app import MainWindow, status_text
 from podstage.client.ui.overlays import (
     Choice,
@@ -45,7 +45,7 @@ from podstage.client.ui.overlays import (
     Unreachable,
     UpdatePrompt,
 )
-from podstage.client.ui.tiles import TextEntry
+from podstage.client.ui.tiles import NAME_W, TextEntry, wrap_name
 from podstage.client.ui.wizard import Assistant, MissingScreen
 from podstage.ui.i18n import set_language, tr
 
@@ -291,7 +291,9 @@ LONG_NAMES = ("sandbox-steamdeck", "living-room-sandbox-for-guests-1",
 
 def check_long_names(win: MainWindow, api: FakeApi) -> bool:
     """A tile shows the whole name, smaller or on two lines, never cut off;
-    the session screen's title fits as well."""
+    the session screen's title fits as well. Two lines hold a name of up to
+    32 characters only in a narrow enough font: the limit is checked where
+    the smallest step's two lines can hold it."""
     ok = True
     saved = api.current
     api.current = dict(IDLE, sandboxes=[dict(IDLE["sandboxes"][1], name=n) for n in LONG_NAMES])
@@ -303,7 +305,11 @@ def check_long_names(win: MainWindow, api: FakeApi) -> bool:
             ok = fail(f"no tile for {name}")
             continue
         shown = tile.title.text()
-        if shown.replace("\n", "") != name or (len(name) <= 32 and shown.count("\n") > 1):
+        font = QFont(tile.font())
+        font.setWeight(QFont.Weight.DemiBold)
+        font.setPixelSize(TEXT_PX)
+        two_lines = len(wrap_name(name, QFontMetrics(font), NAME_W)) <= 2
+        if shown.replace("\n", "") != name or (two_lines and shown.count("\n") > 1):
             ok = fail(f"tile {name}: title {shown!r}")
         if tile.title.height() < tile.title.sizeHint().height():
             ok = fail(f"tile {name}: title squeezed to {tile.title.height()} px")
