@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The web service speaks plain http on the LAN. Its address is typed in at
+     the first start and can be any name or address; a domain-config names
+     single hosts only, no subnets, so cleartext is allowed in the base
+     config. The WebView loads only that host: every other origin opens
+     outside the app (MainActivity). -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

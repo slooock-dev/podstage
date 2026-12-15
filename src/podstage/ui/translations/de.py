@@ -946,6 +946,7 @@ TEXTS: dict[str, str] = {
     "Hold to stop {name}": "Halten, um {name} zu stoppen",
     "No game running": "Kein Spiel läuft",
     "Choose in Moonlight: {name}": "In Moonlight wählen: {name}",
+    "Open in Moonlight": "In Moonlight öffnen",
     "A device waits for pairing: {names}":
         "Ein Gerät wartet aufs Pairing: {names}",
     "{name} is streaming right now.": "{name} streamt gerade.",

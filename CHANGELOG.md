@@ -4,6 +4,15 @@ All notable changes to podstage are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.2] - 2026-12-15
+
+### Added
+
+- **Android client (experimental).** `clients/android/` wraps the web UI in a
+  WebView and adds *Open in Moonlight* to Play, an explicit intent to
+  Moonlight for Android's `ShortcutTrampoline`. Built locally with
+  `tools/build_apk.sh`, not in CI or the release ([guide](docs/android.md)).
+
 ## [0.9.1] - 2026-12-15
 
 ### Added

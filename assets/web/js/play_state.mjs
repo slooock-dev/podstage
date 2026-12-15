@@ -161,3 +161,17 @@ export function screenFor(state, sandbox, local) {
   if (question) return { ...screen("question", "confirm_start", "cancel"), question };
   return screen("ready", "start");
 }
+
+// The Android client's bridge (clients/android) in scope, else null. The
+// client injects it into pages of its host only; a browser has none.
+export function moonlightBridge(scope) {
+  const bridge = scope ? scope.podstageAndroid : null;
+  return bridge && typeof bridge.postMessage === "function" ? bridge : null;
+}
+
+// Play offers Open in Moonlight on a running session whose stream name and
+// app the host named (session/connect), and only with the bridge.
+export function moonlightOffered(screen, connect, bridge) {
+  return Boolean(bridge) && screen.state === "running"
+    && Boolean(connect && connect.name && connect.app);
+}

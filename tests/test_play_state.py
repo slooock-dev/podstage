@@ -193,3 +193,32 @@ def test_answers_are_start_request_fields(results):
 
 def test_resolution_presets_match_the_config(results):
     assert results["presets"] == {k: list(v) for k, v in config.RESOLUTION_PRESETS.items()}
+
+
+_BRIDGE_DRIVER = """
+import {{ moonlightBridge, moonlightOffered }} from {module};
+const post = {{ postMessage() {{}} }};
+const connect = {{ name: "host-sunshine", app: "Steam Big Picture" }};
+const running = {{ state: "running" }};
+console.log(JSON.stringify({{
+  android: moonlightOffered(running, connect, moonlightBridge({{ podstageAndroid: post }})),
+  browser: moonlightOffered(running, connect, moonlightBridge({{}})),
+  no_post_message: moonlightOffered(running, connect,
+                                    moonlightBridge({{ podstageAndroid: {{}} }})),
+  unpaired: moonlightOffered({{ state: "running_unpaired" }}, connect, post),
+  no_app: moonlightOffered(running, {{ ...connect, app: "" }}, post),
+  no_connect: moonlightOffered(running, null, post),
+}}));
+"""
+
+
+def test_open_in_moonlight_only_with_the_android_bridge(tmp_path):
+    driver = tmp_path / "bridge.mjs"
+    driver.write_text(_BRIDGE_DRIVER.format(module=json.dumps(MODULE.as_uri())))
+    proc = subprocess.run([NODE, str(driver)], capture_output=True, text=True,
+                          timeout=30, check=False)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == {"android": True, "browser": False,
+                                       "no_post_message": False, "unpaired": False,
+                                       "no_app": False, "no_connect": False}
+

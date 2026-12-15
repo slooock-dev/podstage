@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">podstage</string>
+    <string name="host_title">Host address</string>
+    <string name="host_message">The podstage web service, or an invite link from podstage web invite.</string>
+    <string name="host_hint" translatable="false">http://host:47800</string>
+    <string name="connect">Connect</string>
+    <string name="cancel">Cancel</string>
+    <string name="bad_host">Not an http address with a host name.</string>
+    <string name="unreachable_title">Host not reachable</string>
+    <string name="retry">Retry</string>
+    <string name="change_host">Change host</string>
+    <string name="no_local_network">Access to devices on the local network is off: Settings, Apps, podstage, Permissions, Nearby devices.</string>
+    <string name="no_moonlight">Moonlight for Android (com.limelight) is not installed.</string>
+</resources>

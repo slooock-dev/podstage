@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="change_host"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/change_host">
+        <intent
+            android:action="io.github.slooock_dev.podstage.CHANGE_HOST"
+            android:targetPackage="io.github.slooock_dev.podstage"
+            android:targetClass="io.github.slooock_dev.podstage.MainActivity" />
+    </shortcut>
+</shortcuts>

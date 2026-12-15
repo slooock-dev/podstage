@@ -18,8 +18,8 @@ import { deliberate, focus, focusFirst, focusables } from "./focus.mjs";
 import { holdButton } from "./hold.mjs";
 import { blockerText, t } from "./i18n.mjs";
 import {
-  ANSWER_FOR, RESOLUTION_PRESETS, openBlockers, screenFor, sessionJob, shownBlockers,
-  startAnywayAnswers,
+  ANSWER_FOR, RESOLUTION_PRESETS, moonlightBridge, moonlightOffered, openBlockers, screenFor,
+  sessionJob, shownBlockers, startAnywayAnswers,
 } from "./play_state.mjs";
 
 const POLL_MS = 2000;
@@ -851,6 +851,7 @@ function sessionModel(name) {
   if (screen.state === "running_unpaired") model.waiting = loc.pairings.map((p) => p.name);
   if (screen.state === "running" || screen.state === "running_unpaired") {
     model.stream = loc.connect ? loc.connect.name : "";
+    model.app = loc.connect ? loc.connect.app : "";
   }
   if (screen.state === "other_session") {
     model.other = s.sandbox;
@@ -870,6 +871,15 @@ function sessionModel(name) {
 // The answers that close a Steam (desktop or sandbox) take no activation
 // left over from the press that opened their screen (focus.deliberate).
 const DESTRUCTIVE = ["confirm_start", "start_anyway"];
+
+// Starts the stream in Moonlight for Android, which finds the host by name
+// among its paired computers.
+function moonlightButton(bridge, model) {
+  return el("button", { type: "button", class: "primary main", "data-focus": true,
+    "data-key": "moonlight", "data-main": "",
+    onclick: () => bridge.postMessage(JSON.stringify({ name: model.stream, app: model.app })) },
+  t("Open in Moonlight"));
+}
 
 function mainButton(action, screen, name, cls) {
   const button = el("button", { type: "button", class: cls, "data-focus": true, "data-key": action,
@@ -985,11 +995,14 @@ function sessionView(model) {
     since);
 
   const actions = el("div", { class: "actions" });
+  const bridge = moonlightBridge(globalThis);
+  const moonlight = moonlightOffered(screen, { name: model.stream, app: model.app }, bridge);
+  if (moonlight) actions.append(moonlightButton(bridge, model));
   // The presets are the main action of resolution_needed.
   if (screen.main !== "none" && screen.main !== "pick_resolution") actions.append(mainButton(screen.main, screen, name, "primary main"));
   if (screen.secondary) {
     actions.append(mainButton(screen.secondary, screen, name,
-      screen.main === "none" ? "primary secondary" : "secondary"));
+      screen.main === "none" && !moonlight ? "primary secondary" : "secondary"));
   }
   const parts = [head, el("div", { class: "session-body" }, body(model)), actions];
   const items = [["A", t("Select")], ["B", t("Back")]];

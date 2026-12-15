@@ -26,3 +26,14 @@ BACKLOG.md
 
 # Debugging and misc
 debug_screenshots/
+
+# Android client build (clients/android, tools/build_apk.sh)
+clients/android/.gradle/
+clients/android/.kotlin/
+clients/android/**/build/
+clients/android/local.properties
+clients/android/.idea/
+clients/android/captures/
+*.iml
+*.jks
+*.keystore
