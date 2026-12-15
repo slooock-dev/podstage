@@ -39,7 +39,8 @@
 #   PS_HDR             enabled → compositor.hdr in config.toml (unverified
 #                      that the server reads it) + gamescope --hdr-enabled
 #   PS_PERF_METRICS    enabled → per-app frametimes for the host GUI
-#   PS_TOUCH_CLICK_MODE      gamescope touch_click_mode pin (default 1)
+#   PS_TOUCH_CLICK_MODE      gamescope touch_click_mode pin (default 1,
+#                            applied by podstage-touch-pin in app.sh)
 #   PS_THUMBNAIL(_INTERVAL)  preview capture loop
 #   PS_MOONSHINE_LOG         MOONSHINE_LOG filter
 #   PS_MOONSHINE_KEEP_CONFIG 1 → do not regenerate config.toml
@@ -245,21 +246,6 @@ wait_gamescope_socket() {
         sleep 1
     done
 }
-
-# Steam flips gamescope's touch_click_mode to passthrough (4) when the client
-# advertises touch. moonshine's compositor has no wl_touch, so Steam should
-# never see one here, but every Moonlight input still arrives as POINTER
-# events, and passthrough silently eats those, so re-assert the warp+click
-# mode anyway. PS_TOUCH_CLICK_MODE=steam leaves Steam's choice alone.
-if [ "${PS_TOUCH_CLICK_MODE:-1}" != steam ]; then
-    (
-        wait_gamescope_socket || exit 0
-        while :; do
-            gamescopectl touch_click_mode "${PS_TOUCH_CLICK_MODE:-1}" >/dev/null 2>&1
-            sleep 30
-        done
-    ) &
-fi
 
 # Keep gamescope compositing (single buffer on its root surface). app.sh
 # starts it with --force-composition, but Steam writes the root property

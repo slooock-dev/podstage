@@ -820,4 +820,138 @@ TEXTS: dict[str, str] = {
     "not set: choose it with Browse … in the editor":
         "nicht gesetzt: im Editor mit »Durchsuchen …« wählen",
     "Use this folder": "Diesen Ordner verwenden",
+    # takeover from the desktop
+    "Take over from the desktop": "Vom Desktop übernehmen",
+    "Take over from the desktop …": "Vom Desktop übernehmen …",
+    "Take over": "Übernehmen",
+    "Non-Steam shortcuts of the desktop's Steam that start a Windows game. "
+    "The sandbox uses the game folder and the Wine prefix in place.":
+        "Nicht-Steam-Verknüpfungen des Desktop-Steam, die ein Windows-Spiel "
+        "starten. Die Sandbox nutzt Spielordner und Wine-Präfix an Ort und "
+        "Stelle.",
+    "State": "Status",
+    "(none set)": "(keins gesetzt)",
+    "ready": "bereit",
+    "ready, needs library_rw": "bereit, braucht library_rw",
+    "never started on the desktop": "auf dem Desktop nie gestartet",
+    "compat tool {tool} not installed": "Compat-Tool {tool} nicht installiert",
+    "already taken over": "bereits übernommen",
+    "Reading the desktop shortcuts …": "Desktop-Verknüpfungen werden gelesen …",
+    "Reading the desktop shortcuts failed: {msg}":
+        "Lesen der Desktop-Verknüpfungen fehlgeschlagen: {msg}",
+    "1 other shortcut is not a Windows game.":
+        "1 weitere Verknüpfung ist kein Windows-Spiel.",
+    "{n} other shortcuts are not Windows games.":
+        "{n} weitere Verknüpfungen sind keine Windows-Spiele.",
+    "No desktop shortcut starts a Windows game.":
+        "Keine Desktop-Verknüpfung startet ein Windows-Spiel.",
+    "Nothing to take over.": "Nichts zu übernehmen.",
+    "Reading {name} …": "{name} wird gelesen …",
+    "Reading {name} failed: {msg}": "Lesen von {name} fehlgeschlagen: {msg}",
+    "Starts": "Startet",
+    "MO2 window": "MO2-Fenster",
+    "Shared prefix": "Geteiltes Präfix",
+    "(the desktop's, used in place)": "(das des Desktops, an Ort und Stelle)",
+    "Detach": "Lösen",
+    "Detach the shared prefix": "Geteiltes Präfix lösen",
+    "The sandbox then starts an empty prefix of its own.":
+        "Die Sandbox startet dann ein leeres eigenes Präfix.",
+    "This game uses an official Proton. Switch this sandbox to library_rw?":
+        "Dieses Spiel nutzt ein offizielles Proton. Diese Sandbox auf "
+        "library_rw umstellen?",
+    "Not taken over: an overlay sandbox cannot share an official Proton "
+    "prefix.":
+        "Nicht übernommen: Eine Overlay-Sandbox kann kein Präfix eines "
+        "offiziellen Proton teilen.",
+    "Filled from the desktop shortcut. Save keeps it.":
+        "Aus der Desktop-Verknüpfung ausgefüllt. Speichern übernimmt es.",
+    "Filled from the desktop shortcut. Save keeps it and switches this "
+    "sandbox to library_rw.":
+        "Aus der Desktop-Verknüpfung ausgefüllt. Speichern übernimmt es und "
+        "stellt diese Sandbox auf library_rw um.",
+    "Wine writes here: always mounted for writing":
+        "Wine schreibt hier: immer mit Schreibzugriff eingebunden",
+    "Not copied: {names}. An overlay sandbox cannot share an official Proton "
+    "prefix; switch {sandbox} to library_rw first.":
+        "Nicht kopiert: {names}. Eine Overlay-Sandbox kann kein Präfix eines "
+        "offiziellen Proton teilen; {sandbox} zuerst auf library_rw umstellen.",
+    "Own copies in this sandbox": "Eigene Kopien in dieser Sandbox",
+    "Add file …": "Datei hinzufügen …",
+    "The session sees these files instead of the desktop's. Changes apply "
+    "at the next session start.":
+        "Die Sitzung sieht diese Dateien statt der des Desktops. Änderungen "
+        "gelten ab dem nächsten Sitzungsstart.",
+    "Remove own copy": "Eigene Kopie entfernen",
+    "gone on the desktop": "auf dem Desktop nicht mehr vorhanden",
+    "not applied, a link or a folder on the desktop":
+        "nicht angewendet, auf dem Desktop ein Link oder Ordner",
+    "changed {date}": "geändert {date}",
+    "Its folder is not shared live in the session":
+        "Ihr Ordner ist in der Sitzung nicht live geteilt",
+    "{path} is listed already.": "{path} ist schon aufgeführt.",
+    "not copied yet": "noch nicht kopiert",
+    "Edit": "Bearbeiten",
+    "Reset from desktop": "Vom Desktop zurücksetzen",
+    "Save the game first": "Zuerst das Spiel speichern",
+    "Copying failed: {msg}": "Kopieren fehlgeschlagen: {msg}",
+    "No application opens {path}.": "Keine Anwendung öffnet {path}.",
+    "Copy the desktop's {name} over this sandbox's copy? The sandbox's "
+    "changes to it are lost.":
+        "{name} des Desktops über die Kopie dieser Sandbox kopieren? Die "
+        "Änderungen der Sandbox daran gehen verloren.",
+    "Remove {name} from the own copies? Save deletes this sandbox's copy; "
+    "the desktop file stays.":
+        "{name} aus den eigenen Kopien entfernen? Speichern löscht die Kopie "
+        "dieser Sandbox; die Datei des Desktops bleibt.",
+    "The shared prefix is always checked.": "Das geteilte Präfix wird immer geprüft.",
+    "Shared prefix: saves are the desktop's, no sync":
+        "Geteiltes Präfix: Spielstände sind die des Desktops, kein Abgleich",
+    "Desktop": "Desktop",
+    # takeover from the folder scan
+    "Desktop shortcuts: {reason}": "Desktop-Verknüpfungen: {reason}",
+    "Desktop shortcut: take over": "Desktop-Verknüpfung: übernehmen",
+    "Desktop shortcut: take over (needs library_rw)":
+        "Desktop-Verknüpfung: übernehmen (braucht library_rw)",
+    "Desktop shortcut: {state}": "Desktop-Verknüpfung: {state}",
+    "Official Proton: {names}. Switch this sandbox to library_rw?":
+        "Offizielles Proton: {names}. Diese Sandbox auf library_rw umstellen?",
+    "Not added": "Nicht hinzugefügt",
+    "Shared with the desktop: folder {folder}, prefix {prefix}":
+        "Mit dem Desktop geteilt: Ordner {folder}, Präfix {prefix}",
+    "Shared with the desktop: folders {folders}, prefix {prefix}":
+        "Mit dem Desktop geteilt: Ordner {folders}, Präfix {prefix}",
+    "Compat tool: {tool}  Starts: {start}": "Compat-Tool: {tool}  Startet: {start}",
+    "Compat tool: {tool}  Starts: {start} (through MO2)":
+        "Compat-Tool: {tool}  Startet: {start} (über MO2)",
+    "Compat tool: {tool}  Starts: the MO2 window":
+        "Compat-Tool: {tool}  Startet: das MO2-Fenster",
+    "Own copy in this sandbox: {files}": "Eigene Kopie in dieser Sandbox: {files}",
+    "Take over also switches this sandbox to library_rw.":
+        "Übernehmen stellt diese Sandbox auch auf library_rw um.",
+    "Never run it on both sides at once. podstage checks at session start.":
+        "Nie auf beiden Seiten gleichzeitig starten. podstage prüft das beim "
+        "Sitzungsstart.",
+    # desktop Steam and desktop games around a session
+    "Process {pid} uses the shared prefix <code>{prefix}</code>":
+        "Prozess {pid} nutzt das geteilte Präfix <code>{prefix}</code>",
+    "Started anyway, this game is left out of the session.":
+        "Startest du trotzdem, fehlt dieses Spiel in der Session.",
+    "Desktop Steam is running": "Desktop-Steam läuft",
+    "Desktop Steam is running with the same account. Taken-over games fail "
+    "on both sides while both run.":
+        "Desktop-Steam läuft mit demselben Konto. Übernommene Spiele scheitern "
+        "auf beiden Seiten, solange beide laufen.",
+    "Start anyway leaves the taken-over games out of this session.":
+        "Trotzdem starten lässt die übernommenen Spiele in dieser Session weg.",
+    "Close desktop Steam and start": "Desktop-Steam schließen und starten",
+    "Could not close desktop Steam. Close it manually.":
+        "Desktop-Steam konnte nicht geschlossen werden. Bitte manuell schließen.",
+    "Desktop Steam is running with the same account. Desktop game starts fail "
+    "until it is restarted after the session.":
+        "Desktop-Steam läuft mit demselben Konto. Spielstarts auf dem Desktop "
+        "scheitern, bis es nach der Session neu gestartet wurde.",
+    "{name} runs on the desktop and is available in this session. Quit one "
+    "side now.":
+        "{name} läuft auf dem Desktop und ist in dieser Session verfügbar. "
+        "Beende jetzt eine Seite.",
 }

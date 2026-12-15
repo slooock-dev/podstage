@@ -5,17 +5,18 @@ from podstage.core import udev
 
 def test_owner_rule_grants_exactly_the_user():
     text = udev.owner_rule_text(user="alice")
-    # input x3 + uinput + uhid + cuse + moonshine's per-session cuse proxy
-    assert text.count('OWNER="alice"') == 7
+    # input x4 + uinput + uhid + cuse + moonshine's per-session cuse proxy
+    assert text.count('OWNER="alice"') == 8
     # DAC is purely owner-based — groups don't map through the rootless userns.
     assert "GROUP" not in text
 
 
 def test_owner_rule_covers_streaming_devices_and_uinput():
     text = udev.owner_rule_text(user="alice")
-    for match in ('ATTRS{name}=="Sunshine*"',
+    for match in ('ATTRS{name}=="Sunshine*"', 'ATTRS{name}=="libvirtualhid*"',
                   'ATTRS{name}=="*passthrough*"', 'ATTRS{id/vendor}=="28de"'):
-        assert match in text
+        assert match in udev.INPUT_MATCHES
+    assert udev.missing_matches(text, 'OWNER="alice"') == []
     assert 'KERNEL=="uinput"' in text
     # moonshine binds a CUSE proxy at /dev/uinput in its app sandbox; without
     # /dev/cuse Steam Input there creates no virtual controllers.
@@ -29,13 +30,37 @@ def test_owner_rule_covers_streaming_devices_and_uinput():
 def test_static_rule_pins_seat9_without_group():
     text = udev.STATIC_SRC.read_text()
     rules = [ln for ln in text.splitlines() if ln and not ln.startswith("#")]
-    for match in ('ATTRS{name}=="*passthrough*"', 'ATTRS{id/vendor}=="28de"'):
-        assert any(match in ln for ln in rules)
-    assert sum('ENV{ID_SEAT}="seat9"' in ln for ln in rules) == 3
+    # Every device the owner rule owns is pinned too: an unpinned one lands
+    # on seat0 and the desktop receives the client's input.
+    assert udev.missing_matches(text, udev.SEAT_ACTION) == []
+    assert sum('ENV{ID_SEAT}="seat9"' in ln for ln in rules) == len(udev.INPUT_MATCHES)
     assert all('MODE="0600"' in ln for ln in rules)
     assert not any("Wolf" in ln for ln in rules)
     # DAC is purely owner-based (generated rule) — no GROUP grants here.
     assert not any("GROUP" in ln for ln in rules)
+
+
+def test_libvirtualhid_devices_are_pinned_and_owned():
+    """sunshine builds on libvirtualhid name their keyboard, mouse, touch and
+    pen "libvirtualhid …" (vendor 1209, the shared pid.codes vendor). Without
+    the name match they stay on seat0 and drive the desktop."""
+    static = [ln for ln in udev.STATIC_SRC.read_text().splitlines()
+              if ln and not ln.startswith("#")]
+    owner = udev.owner_rule_text(user="alice").splitlines()
+    for rules, action in ((static, udev.SEAT_ACTION), (owner, 'OWNER="alice"')):
+        assert any('ATTRS{name}=="libvirtualhid*"' in ln and action in ln
+                   for ln in rules)
+        # Matched by name only, never by the shared vendor id.
+        assert not any("1209" in ln for ln in rules)
+
+
+def test_missing_matches_ignores_comments_and_other_actions():
+    text = ('# ATTRS{name}=="libvirtualhid*", ENV{ID_SEAT}="seat9"\n'
+            'SUBSYSTEMS=="input", ATTRS{name}=="Sunshine*", OWNER="bob"\n'
+            'SUBSYSTEMS=="input", ATTRS{name}=="*passthrough*", ENV{ID_SEAT}="seat9"\n')
+    assert udev.missing_matches(text, udev.SEAT_ACTION) == [
+        'ATTRS{name}=="Sunshine*"', 'ATTRS{name}=="libvirtualhid*"',
+        'ATTRS{id/vendor}=="28de"']
 
 
 def test_install_shell_single_root_line():

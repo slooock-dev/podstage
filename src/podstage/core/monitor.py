@@ -25,11 +25,11 @@ import re
 import shutil
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import config
-from . import provisioner, runtime
+from . import games, provisioner, runtime
 
 _APPID_RE = re.compile(r"SteamLaunch AppId=(\d+)")
 
@@ -331,6 +331,24 @@ class Snapshot:
     gpu: GpuStats | None = None
     host: HostStats | None = None
     perf: GamePerf | None = None
+    # games.desktop_conflicts of the owning profile, while running.
+    desktop_steam: bool = False
+    desktop_games: list[str] = field(default_factory=list)
+
+
+def _desktop_conflicts(client: str | None) -> games.DesktopConflicts | None:
+    """For the owning profile, None when podstage does not know it or the
+    scan fails. The config is loaded per call: the GUI may have changed the
+    profile. Any failure here (a hand-edited ``host_lock`` regex, a bad
+    field type) must not turn the snapshot into "not running"; doctor
+    reports such entries."""
+    if not client:
+        return None
+    try:
+        sc = config.AppConfig.load(config.CONFIG_FILE).get(client)
+        return games.desktop_conflicts(sc) if sc is not None else None
+    except Exception:  # noqa: BLE001 - the running state must show
+        return None
 
 
 def snapshot() -> Snapshot:
@@ -338,6 +356,7 @@ def snapshot() -> Snapshot:
     st = runtime.status()
     if not st.running:
         return Snapshot(False, detail=st.detail)
+    dc = _desktop_conflicts(st.client)
     return Snapshot(
         running=True,
         client_profile=st.client,
@@ -347,4 +366,6 @@ def snapshot() -> Snapshot:
         gpu=gpu_stats(),
         host=host_stats(),
         perf=game_perf(),
+        desktop_steam=dc.steam_same_account if dc else False,
+        desktop_games=dc.games if dc else [],
     )

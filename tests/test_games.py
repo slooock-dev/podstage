@@ -1,6 +1,7 @@
 """Non-Steam games: binary VDF, shortcut ids, sync, mounts, locks, scan."""
 
 import json
+import re
 import struct
 import subprocess
 from pathlib import Path
@@ -61,6 +62,15 @@ def test_binvdf_rejects_malformed(bad):
         binvdf.loads(bad)
 
 
+def test_binvdf_truncated_anywhere_is_value_error():
+    """A cut inside a numeric field must not escape as struct.error."""
+    data = binvdf.dumps({"m": {"i": 3000000001, "f": binvdf.Float32(1.5),
+                               "u": binvdf.UInt64(2**40), "n": binvdf.Int64(-3)}})
+    for cut in range(len(data)):
+        with pytest.raises(ValueError):
+            binvdf.loads(data[:cut])
+
+
 # -- ids, values --------------------------------------------------------------
 
 
@@ -104,14 +114,19 @@ def test_launcher_script_umu(monkeypatch, tmp_path):
 
 
 def test_launch_options_only_for_proton():
+    wrapper = f"/home/player/{games.LAUNCHER_DIR}/g-wrap.sh"
     g = GameEntry(id="g", name="G", target="/g/g.exe", env={"A": "1 2"}, args="-x",
                   mounts=["/data/a b:rw", "/x:y"])
     assert games.launch_options(g) == (
         "A='1 2' PRESSURE_VESSEL_FILESYSTEMS_RW='/data/a b' "
-        "PRESSURE_VESSEL_FILESYSTEMS_RO=/g %command% -x")
+        f"PRESSURE_VESSEL_FILESYSTEMS_RO=/g {wrapper} %command% -x")
     g = GameEntry(id="g", name="G", target="/g/g.exe",
                   env={"PRESSURE_VESSEL_FILESYSTEMS_RO": "/own"})
-    assert games.launch_options(g) == "PRESSURE_VESSEL_FILESYSTEMS_RO=/own:/g %command%"
+    assert games.launch_options(g) == (
+        f"PRESSURE_VESSEL_FILESYSTEMS_RO=/own:/g {wrapper} %command%")
+    # No env, args or saves: the start folder wrapper still runs.
+    g = GameEntry(id="g", name="G", target="g.exe")
+    assert games.launch_options(g) == f"{wrapper} %command%"
     g.kind = "native"
     assert games.launch_options(g) == ""
 
@@ -132,6 +147,22 @@ def test_validation():
     s.games[1].autostart = False
     with pytest.raises(ValueError, match="used twice"):
         s.validate_games()
+    # A launcher named like a proton game's wrapper would overwrite it.
+    s.games[1] = GameEntry(id="a-wrap", name="W", kind="native", target="/w.sh")
+    with pytest.raises(ValueError, match="clashes with the wrapper of 'a'"):
+        s.validate_games()
+    s.games[1].kind = "proton"
+    s.validate_games()
+
+
+def test_validation_relative_workdir():
+    # The launcher's `cd` exits 1 on it: the game would not start, silently.
+    for kind in ("proton", "umu", "native"):
+        with pytest.raises(ValueError, match="workdir must be an absolute path"):
+            GameEntry(id="a", name="x", kind=kind, target="/a/g.exe",
+                      workdir="data").validate()
+    for ok in ("/srv/game", "~/Games/G", "${HOST_HOME}/G", "${SANDBOX_HOME}/G", ""):
+        GameEntry(id="a", name="x", target="/a/g.exe", workdir=ok).validate()
 
 
 def test_game_slug():
@@ -284,6 +315,58 @@ def test_sync_moves_prefix_on_appid_change(tmp_path):
     assert (compat / f"{new}/pfx/save.dat").exists() and (compat / str(old)).is_dir()
 
 
+def _age(p: Path, seconds: int) -> None:
+    import os
+    os.utime(p, (seconds, seconds))
+
+
+def test_own_prefix_left_from_before_the_takeover(tmp_path):
+    # An entry refilled by a takeover keeps the prefix of its earlier runs:
+    # unused, not a failure, until something runs in it again.
+    home = _sandbox(tmp_path)
+    g = _takeover()
+    pfx = (home / ".local/share/Steam/steamapps/compatdata"
+           / str(games.shortcut_appid(g)) / "pfx")
+    assert games.own_prefix_used(home, g) is None
+    pfx.mkdir(parents=True)
+    (pfx / "user.reg").write_text("earlier runs")
+    _age(pfx / "user.reg", 1_000_000_000)
+    assert games.own_prefix_used(home, g) is False  # no session start since
+    games.sync(home, [g])
+    assert games.own_prefix_used(home, g) is False
+    games.sync(home, [g])
+    assert games.own_prefix_used(home, g) is False
+
+    (pfx.parent / "pfx.lock").write_text("")  # Proton ran there
+    assert games.own_prefix_used(home, g) is True
+    games.sync(home, [g])  # a later start does not take it as the new base
+    assert games.own_prefix_used(home, g) is True
+
+    # Detached, the own prefix is the game's; taken over again, the stamp
+    # is taken anew.
+    detached = GameEntry.from_dict({**g.to_dict(), "shared_prefix": ""})
+    games.sync(home, [detached])
+    assert games.own_prefix_used(home, detached) is None
+    games.sync(home, [g])
+    assert games.own_prefix_used(home, g) is False
+
+
+def test_own_prefix_made_after_the_takeover(tmp_path):
+    home = _sandbox(tmp_path)
+    g = _takeover()
+    games.sync(home, [g])
+    pfx = (home / ".local/share/Steam/steamapps/compatdata"
+           / str(games.shortcut_appid(g)) / "pfx")
+    pfx.mkdir(parents=True)
+    _age(pfx, 1_000_000_000)
+    assert games.own_prefix_used(home, g) is True
+    games.sync(home, [g])
+    assert games.own_prefix_used(home, g) is True
+    # A game left out of a start keeps its stamp.
+    games.sync(home, [])
+    assert games.own_prefix_used(home, g) is True
+
+
 def test_sync_leaves_unreadable_file(tmp_path):
     home = _sandbox(tmp_path)
     p = home / ".local/share/Steam/userdata/1/config/shortcuts.vdf"
@@ -314,13 +397,16 @@ def test_host_lock_hits(tmp_path):
     assert [(h.game.id, h.pid) for h in hits] == [("g", 10)]
 
 
-def _proc_entry(proc, pid, ppid, cmd=b"", ns="pid:[1]"):
+def _proc_entry(proc, pid, ppid, cmd=b"", ns="pid:[1]", environ=None):
     d = proc / str(pid)
     (d / "ns").mkdir(parents=True)
     (d / "ns/pid").symlink_to(ns)
     (d / "cmdline").write_bytes(cmd)
     # comm with a space and a paren: stat is parsed after the last ')'
     (d / "stat").write_text(f"{pid} (a b) c) S {ppid} 0 0\n")
+    if environ is not None:
+        (d / "environ").write_bytes(b"".join(f"{k}={v}".encode() + b"\0"
+                                             for k, v in environ.items()))
 
 
 def test_host_lock_hits_skip_the_session_container(tmp_path):
@@ -351,6 +437,78 @@ def test_host_lock_hits_look_up_the_session_only_on_a_match(tmp_path, monkeypatc
     assert games.host_lock_hits([g], proc=tmp_path) == [] and looked == []
     g.host_lock = "SomeGame"
     assert games.host_lock_hits([g], proc=tmp_path) == [] and looked == [1]
+
+
+def test_lock_pattern_forms():
+    rx = re.compile(games.lock_pattern("/var/home/user/mods/ExampleList/ModOrganizer.exe"))
+    for cmd in ("/home/user/mods/ExampleList/ModOrganizer.exe",
+                "/var/home/user/mods/ExampleList/ModOrganizer.exe",
+                "Z:\\home\\user\\mods\\ExampleList\\ModOrganizer.exe"):
+        assert rx.search(cmd), cmd
+    assert not rx.search("/home/user/mods/ExampleList2/ModOrganizer.exe")
+    spaced = "/var/home/user/Some Game/game.exe"
+    assert re.search(games.lock_pattern(spaced), "Z:\\home\\user\\Some Game\\game.exe")
+    assert re.search(games.lock_pattern("/opt/Some Game/game.exe"), "/opt/Some Game/game.exe")
+
+
+def test_prefix_lock_spellings_and_session_exclusion(tmp_path, monkeypatch):
+    import shutil
+    prefix = tmp_path / "var/home/user/mods/ExampleList/prefix"
+    (prefix / "pfx").mkdir(parents=True)
+    (tmp_path / "home").symlink_to("var/home")
+    alias = tmp_path / "home/user/mods/ExampleList/prefix"
+    proc = tmp_path / "proc"
+    _proc_entry(proc, 1, 0)
+    _proc_entry(proc, 40, 1)                                      # conmon
+    _proc_entry(proc, 50, 40, b"catatonit\0", "pid:[2]")         # container init
+    _proc_entry(proc, 60, 50, b"proton\0", "pid:[3]",            # nested pid ns
+                environ={"STEAM_COMPAT_DATA_PATH": f"{alias}/"})
+    _proc_entry(proc, 70, 40, b"wine\0", "pid:[2]",              # podman exec
+                environ={"WINEPREFIX": f"{prefix}/pfx"})
+    _proc_entry(proc, 80, 1, b"other\0", "pid:[4]",
+                environ={"STEAM_COMPAT_DATA_PATH": f"{prefix}2"})
+    _proc_entry(proc, 81, 1, b"locked\0", "pid:[4]")             # environ unreadable
+    (proc / "81/environ").mkdir()
+    g = GameEntry(id="m", name="Example Modlist", kind="proton",
+                  target="/x/ModOrganizer.exe", shared_prefix=str(prefix))
+    assert games.host_lock_hits([g], proc=proc, session_pid=50) == []
+    for env in ({"STEAM_COMPAT_DATA_PATH": f"{alias}/"},
+                {"STEAM_COMPAT_DATA_PATH": str(prefix)},
+                {"WINEPREFIX": f"{alias}/pfx/"},
+                {"WINEPREFIX": f"{prefix}/pfx"}):
+        shutil.rmtree(proc / "90", ignore_errors=True)
+        _proc_entry(proc, 90, 1, b"wine\0", "pid:[4]", environ=env)
+        hits = games.host_lock_hits([g], proc=proc, session_pid=50)
+        assert [(h.game.id, h.pid, h.via) for h in hits] == [("m", 90, "prefix")], env
+
+    # pfx as a symlink: WINEPREFIX names the link target.
+    shutil.rmtree(proc / "90")
+    real_pfx = tmp_path / "elsewhere/pfx"
+    real_pfx.mkdir(parents=True)
+    (prefix / "pfx").rmdir()
+    (prefix / "pfx").symlink_to(real_pfx)
+    _proc_entry(proc, 90, 1, b"winecfg\0", "pid:[4]", environ={"WINEPREFIX": str(real_pfx)})
+    hits = games.host_lock_hits([g], proc=proc, session_pid=50)
+    assert [(h.pid, h.via) for h in hits] == [(90, "prefix")]
+
+    # podstage's own ancestors (a shell with WINEPREFIX exported) never hit.
+    shutil.rmtree(proc / "90")
+    _proc_entry(proc, 95, 1, b"bash\0", "pid:[4]", environ={"WINEPREFIX": f"{alias}/pfx"})
+    _proc_entry(proc, 96, 95, b"podstage\0", "pid:[4]")
+    monkeypatch.setattr(games.os, "getpid", lambda: 96)
+    assert games.host_lock_hits([g], proc=proc, session_pid=50) == []
+    monkeypatch.setattr(games.os, "getpid", lambda: 999)
+    assert [h.pid for h in games.host_lock_hits([g], proc=proc, session_pid=50)] == [95]
+    _proc_entry(proc, 90, 1, b"wine\0", "pid:[4]", environ={"WINEPREFIX": str(real_pfx)})
+
+    reads = []
+    real = games._environ
+    monkeypatch.setattr(games, "_environ", lambda d: reads.append(d) or real(d))
+    plain = GameEntry(id="p", name="P", kind="proton", target="/x/p.exe",
+                      host_lock="wine")
+    hits = games.host_lock_hits([plain], proc=proc, session_pid=50)
+    assert [(h.pid, h.via) for h in hits] == [(90, "pattern")] and reads == []
+    assert games.host_lock_hits([g], proc=proc, session_pid=50) and reads
 
 
 def test_autostart_app():
@@ -436,9 +594,9 @@ def test_scan_suggestions(tmp_path):
 
 def test_scan_prefers_mod_organizer(tmp_path):
     root = tmp_path / "Games"
-    _touch(root / "List/GECK.exe", 900)
+    _touch(root / "List/Editor.exe", 900)
     _touch(root / "List/ModOrganizer.exe", 10)
-    _touch(root / "List/Stock Game/f4se_loader.exe", 50)
+    _touch(root / "List/Stock Game/script_loader.exe", 50)
     (s,) = gamescan.scan([root], [])
     assert s.best.path.name == "ModOrganizer.exe"
 
@@ -478,7 +636,7 @@ def test_session_options_autostart_and_mounts(tmp_path):
         Session(sc, app_config=AppConfig())._options(app="440")
 
 
-def test_session_start_refuses_on_host_lock(monkeypatch):
+def test_session_start_refuses_on_host_lock(monkeypatch, seat_rule):
     from podstage.core import session
     g = GameEntry(id="g", name="G", target="/g.exe", host_lock="x")
     hit = games.LockHit(g, 7, "x run")
@@ -521,8 +679,12 @@ def test_cli_game_lifecycle(tmp_path, monkeypatch, capsys):
     assert [x.id for x in AppConfig.load(path).get("b").games] == ["some-game", "some-game-2"]
 
     assert run("edit", "a", "some-game", "--mount", "/usr") == 1
+    own = config.own_copy_path("a", "some-game", "/g/x.ini")
+    own.parent.mkdir(parents=True)
+    own.write_text("x")
     assert run("remove", "a", "some-game") == 0
     assert AppConfig.load(path).get("a").games == []
+    assert not own.exists()  # its own copies go with it
 
 
 def test_cli_game_save_pairs(tmp_path, monkeypatch):
@@ -560,9 +722,12 @@ def test_cli_game_save_pairs(tmp_path, monkeypatch):
 
 def test_cli_scan_add_and_dirs(tmp_path, monkeypatch, capsys):
     from podstage import cli
+    from podstage.core import steam
     path = tmp_path / "config.toml"
     monkeypatch.setattr(config, "CONFIG_FILE", path)
-    AppConfig(sessions=[SessionConfig(name="a")]).save(path)
+    # The scan with a sandbox reads the host shortcuts: no host Steam here.
+    monkeypatch.setattr(steam, "find_steam_root", lambda: None)
+    AppConfig(sessions=[SessionConfig(name="a", home=str(tmp_path / "a"))]).save(path)
     _touch(tmp_path / "G/Alpha/alpha.exe", 3)
     _touch(tmp_path / "G/Beta/start.sh", mode=0o755)
     assert cli.main(["game", "dirs", "add", str(tmp_path / "G")]) == 0
@@ -849,9 +1014,9 @@ def test_save_binds_and_hooks_quote_paths(monkeypatch, tmp_path):
     _sh_ok(games.launcher_script(g, sandbox="deck"), tmp_path)
     p = GameEntry(id="somegame", name="Some Game", target="~/Games/Some Game/x.exe",
                   saves=[SavePair("~/Games/Some Game/Spielstände")])
-    _sh_ok(games.saves_wrapper(p, sandbox="deck"), tmp_path)
+    _sh_ok(games.proton_wrapper(p, sandbox="deck"), tmp_path)
     vault = str(config.saves_vault("deck", "somegame"))
-    assert vault in games.saves_wrapper(p, sandbox="deck").replace("'", "")
+    assert vault in games.proton_wrapper(p, sandbox="deck").replace("'", "")
     from podstage.core import runtime
     args = runtime.podman_run_args(runtime.RuntimeOptions(
         home_dir=tmp_path / "home", client="deck",
@@ -883,28 +1048,79 @@ def test_launcher_hooks_per_kind(monkeypatch, tmp_path):
         assert games.launcher_script(plain).endswith(f"exec {cmd}\n")
     p = GameEntry(id="somegame", name="SomeGame", target="/g/x.exe", args="-x",
                   saves=saves)
-    wrapper = f"/home/player/{games.LAUNCHER_DIR}/somegame-saves.sh"
+    wrapper = f"/home/player/{games.LAUNCHER_DIR}/somegame-wrap.sh"
     opts = games.launch_options(p)
     assert opts == f"PRESSURE_VESSEL_FILESYSTEMS_RO=/g {wrapper} %command% -x"
-    assert games.saves_wrapper(p, sandbox="deck").endswith(
+    p.saves = []
+    assert games.launch_options(p) == opts
+
+
+def _run_wrapper(text: str, tmp_path: Path, *argv: str) -> subprocess.CompletedProcess:
+    script = tmp_path / "wrap.sh"
+    script.write_text(text)
+    return subprocess.run(["sh", str(script), *argv], check=False,
+                          capture_output=True, text=True)
+
+
+def test_proton_wrapper_cd_then_exec(monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    folder = tmp_path / "Games/Some Game"
+    folder.mkdir(parents=True)
+    g = GameEntry(id="somegame", name="Some Game", target="~/Games/Some Game/x.exe")
+    assert games.proton_wrapper_path(g) == (
+        f"/home/player/{games.LAUNCHER_DIR}/somegame-wrap.sh")
+    text = games.proton_wrapper(g, sandbox="deck")
+    assert text.endswith(f"cd '{folder}' || exit 1\nexec \"$@\"\n")
+    # Steam starts the launch chain in its own root; the wrapper moves the
+    # chain (pressure-vessel, Proton, the exe) into the start folder.
+    r = _run_wrapper(text, tmp_path, "sh", "-c", 'pwd -P; echo "$1"', "_", "a b")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines() == [str(folder.resolve()), "a b"]
+    # workdir wins over the target's folder
+    (tmp_path / "Data").mkdir()
+    g.workdir = "~/Data"
+    r = _run_wrapper(games.proton_wrapper(g, sandbox="deck"), tmp_path, "pwd", "-P")
+    assert r.stdout.strip() == str((tmp_path / "Data").resolve())
+    # a missing start folder stops before the game runs
+    g.workdir = "~/Gone"
+    r = _run_wrapper(games.proton_wrapper(g, sandbox="deck"), tmp_path, "echo", "ran")
+    assert r.returncode == 1 and "ran" not in r.stdout
+
+
+def test_proton_wrapper_with_saves(monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    engine = "/home/player/.local/share/podstage/savesync.py"
+    vault = config.saves_vault("deck", "somegame")
+    p = GameEntry(id="somegame", name="SomeGame", target="/g/x.exe",
+                  saves=[SavePair("~/.local/share/SomeGame/saves")])
+    text = games.proton_wrapper(p, sandbox="deck")
+    assert "exec " not in text
+    assert text.endswith(
+        "cd /g || exit 1\n"
         "export PODSTAGE_SAVES_GAME=somegame\n"
         f"python3 {engine} pre {vault} --pid $$ --game somegame || true\n"
         '"$@"\n'
         "rc=$?\n"
         f"python3 {engine} post {vault} || true\n"
         "exit $rc\n")
-    p.saves = []
-    assert games.launch_options(p) == "PRESSURE_VESSEL_FILESYSTEMS_RO=/g %command% -x"
+    _sh_ok(text, tmp_path)
+    with pytest.raises(ValueError, match="sandbox name"):
+        games.proton_wrapper(p, sandbox="")
 
 
-def test_write_launchers_keeps_saves_wrapper(tmp_path):
-    p = GameEntry(id="somegame", name="SomeGame", target="/g/x.exe",
-                  saves=[SavePair("/mnt/s")])
+def test_write_launchers_drops_old_saves_wrapper(tmp_path):
+    d = tmp_path / games.LAUNCHER_DIR
+    d.mkdir(parents=True)
+    (d / "somegame-saves.sh").write_text("#!/bin/sh\n")
+    p = GameEntry(id="somegame", name="SomeGame", target="/g/x.exe")
     games.write_launchers(tmp_path, [p], sandbox="deck")
-    w = tmp_path / games.LAUNCHER_DIR / "somegame-saves.sh"
-    assert w.is_file() and w.stat().st_mode & 0o111
-    p.saves = []
+    assert sorted(f.name for f in d.iterdir()) == ["somegame-wrap.sh"]
+    w = d / "somegame-wrap.sh"
+    assert w.stat().st_mode & 0o111
+    p.saves = [SavePair("/mnt/s")]
     games.write_launchers(tmp_path, [p], sandbox="deck")
+    assert "post" in w.read_text()
+    games.write_launchers(tmp_path, [], sandbox="deck")
     assert not w.exists()
 
 
@@ -1115,3 +1331,375 @@ def test_host_folder_that_cannot_be_created(tmp_path, monkeypatch):
                 "problem", f"cannot be created: {ro} is not writable")
         finally:
             ro.chmod(0o755)
+
+
+# -- desktop takeover ---------------------------------------------------------
+
+_PREFIX = "~/.local/share/Steam/steamapps/compatdata/3000000001"
+
+
+def _takeover(**kw) -> GameEntry:
+    base = {"id": "example-modlist", "name": "Example Modlist", "kind": "proton",
+            "target": "~/mods/ExampleList/ModOrganizer.exe",
+            "mounts": ["~/mods/ExampleList:rw"], "shared_prefix": _PREFIX}
+    return GameEntry(**(base | kw))
+
+
+def test_takeover_validation(monkeypatch, tmp_path):
+    import re
+    host = tmp_path / "host"
+    monkeypatch.setattr(Path, "home", lambda: host)
+    monkeypatch.setattr(config, "SESSIONS_HOME_ROOT", tmp_path / "homes")
+    sandbox_home = tmp_path / "sandboxes/deck"
+
+    def check(*entries: GameEntry) -> None:
+        SessionConfig(name="deck", home=str(sandbox_home),
+                      games=list(entries)).validate_games()
+
+    def fails(fragment: str, *entries: GameEntry) -> None:
+        with pytest.raises(ValueError, match=re.escape(fragment)):
+            check(*entries)
+
+    check(_takeover())  # no host_lock: the prefix lock still holds
+    fails("shared_prefix needs kind proton",
+          _takeover(kind="umu", target="~/mods/ExampleList/x.exe"))
+    fails("absolute", _takeover(shared_prefix="compatdata/3000000001"))
+    fails("':'", _takeover(shared_prefix="/data/compat:data/3000000001"))
+    fails("system path", _takeover(shared_prefix="/usr/x"))
+    fails("inside the sandbox",
+          _takeover(shared_prefix=str(sandbox_home / "prefixes/3000000001")))
+    fails("inside the sandbox",
+          _takeover(shared_prefix=str(tmp_path / "homes/other/3000000001")))
+    fails("shared prefix: saves are the desktop's, no sync",
+          _takeover(saves=[SavePair("~/saves/ExampleList", "${PREFIX}/drive_c/x")]))
+    fails("STEAM_COMPAT_DATA_PATH",
+          _takeover(env={"STEAM_COMPAT_DATA_PATH": "/data/compat/1"}))
+    # own files: only below a folder the session shares live
+    check(_takeover(own_files=["~/mods/ExampleList/profiles/Default/gameprefs.ini"]))
+    check(_takeover(own_files=[
+        f"{_PREFIX}/pfx/drive_c/users/steamuser/AppData/Local/Some Game/settings.ini"]))
+    fails("not in a folder the session shares live",
+          _takeover(own_files=["~/elsewhere/gameprefs.ini"]))
+    fails("already per sandbox",
+          _takeover(mounts=["~/mods/ExampleList:rw", "~/data/Shared"],
+                    own_files=["~/data/Shared/gameprefs.ini"]))
+    fails("absolute", _takeover(own_files=["mods/ExampleList/gameprefs.ini"]))
+    fails("':'", _takeover(own_files=["~/mods/ExampleList/a:b.ini"]))
+    # one desktop shortcut, one entry per sandbox
+    other = GameEntry(id="some-game", name="Some Game", target="/g/x.exe",
+                      desktop_appid=3000000001)
+    fails("taken over twice", _takeover(desktop_appid=3000000001), other)
+    other.desktop_appid = 3000000002
+    check(_takeover(desktop_appid=3000000001), other)
+
+
+def test_prefix_row_and_root(monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    prefix = f"{tmp_path}/.local/share/Steam/steamapps/compatdata/3000000001"
+    g = _takeover()
+    assert games.MountRow(Path(prefix), True, "prefix") in games.game_mount_rows(g)
+    assert games.prefix_root(g) == prefix + "/pfx"
+    plain = _takeover(shared_prefix="")
+    assert all(r.origin != "prefix" for r in games.game_mount_rows(plain))
+    assert games.prefix_root(plain).startswith("/home/player/")
+
+
+_RW, _RO = games._PV_KEYS
+
+
+def test_runtime_env_merges_pv_rows():
+    # The target folder is a derived read-only row; listed again :rw it must
+    # land in one list only, pressure-vessel has no rule for a path in both.
+    g = GameEntry(id="g", name="Some Game", target="/data/game/g.exe",
+                  mounts=["/data/game:rw", "/data/game/sub:rw", "/data/other"])
+    env = games.runtime_env(g)
+    assert env[_RW] == "/data/game"
+    assert env[_RO] == "/data/other"
+
+
+def test_runtime_env_alias_paths(linked_home):
+    g = _takeover(mounts=["~/mods/ExampleList:rw", "~/Games/Some Game", "/data/x"])
+    env = games.runtime_env(g)
+    prefix = "/var/home/user/.local/share/Steam/steamapps/compatdata/3000000001"
+    assert env[_RW].split(":") == [
+        "/var/home/user/.local/share/Steam/steamapps/compatdata/3000000001",
+        "/home/user/.local/share/Steam/steamapps/compatdata/3000000001",
+        "/var/home/user/mods/ExampleList", "/home/user/mods/ExampleList"]
+    assert env[_RO].split(":") == [
+        "/data/x", "/var/home/user/Games/Some Game", "/home/user/Games/Some Game"]
+    assert env["STEAM_COMPAT_DATA_PATH"] == prefix
+
+
+def test_launch_options_shared_prefix(monkeypatch):
+    monkeypatch.setattr(games, "host_home", lambda: Path("/var/home/user"))
+    g = _takeover(shared_prefix="~/Steam Library/steamapps/compatdata/3000000001")
+    opts = games.launch_options(g)
+    want = ("STEAM_COMPAT_DATA_PATH="
+            "'/var/home/user/Steam Library/steamapps/compatdata/3000000001'")
+    assert want in opts
+    assert opts.index(want) < opts.index("%command%")
+    assert "STEAM_COMPAT_DATA_PATH" not in games.launch_options(
+        _takeover(shared_prefix=""))
+
+
+def test_home_link_plain_and_clashing_homes(linked_home, monkeypatch):
+    assert games.home_link() == ("user", Path("/var/home/user"))
+    assert games.home_link_problem() == ""
+    assert games.home_alias(Path("/var/home/user/mods")) == Path("/home/user/mods")
+    assert games.home_alias(Path("/var/home/user")) == Path("/home/user")
+    assert games.home_alias(Path("/data/mods")) is None
+    # plain /home, not a link
+    monkeypatch.setattr(games, "host_home", lambda: Path("/home/user"))
+    assert games.home_link() is None
+    assert games.home_alias(Path("/home/user/mods")) is None
+    # a home outside /home, linked elsewhere
+    monkeypatch.setattr(Path, "home", lambda: Path("/data/user"))
+    monkeypatch.setattr(games, "host_home", lambda: Path("/mnt/data/user"))
+    assert games.home_link() is None
+    assert games.home_link_problem() == ""
+    # host user named like the sandbox user
+    monkeypatch.setattr(Path, "home", lambda: Path("/home/player"))
+    monkeypatch.setattr(games, "host_home", lambda: Path("/var/home/player"))
+    assert games.home_link() is None
+    assert games.home_alias(Path("/var/home/player/mods")) is None
+    assert "player" in games.home_link_problem()
+
+
+def test_own_file_path_home_link_spelling(linked_home):
+    # The file dialog's "Home" gives the /home spelling; the session's live
+    # folders are the resolved one.
+    assert games.own_file_path("/home/user/mods/a.ini") == "/var/home/user/mods/a.ini"
+    assert games.own_file_path("/home/user") == "/var/home/user"
+    assert games.own_file_path("/home/username/a.ini") == "/home/username/a.ini"
+    g = _takeover(own_files=["/home/user/mods/ExampleList/profiles/a.ini"])
+    assert games.own_file_problems(g) == []
+
+
+def test_session_games_leave_out(tmp_path):
+    ready = tmp_path / "compatdata/ready"
+    (ready / "pfx").mkdir(parents=True)
+    bare = tmp_path / "compatdata/bare"
+    bare.mkdir()
+
+    def entry(gid: str, prefix: Path | None = None) -> GameEntry:
+        return GameEntry(id=gid, name=f"Game {gid}", target=f"/data/{gid}/g.exe",
+                         shared_prefix=str(prefix or ""))
+
+    sc = SessionConfig(name="deck", games=[
+        entry("locked", ready), entry("plain"), entry("bare", bare),
+        entry("gone", tmp_path / "compatdata/gone"), entry("asked", ready),
+        entry("kept", ready)])
+    kept, msgs = games.session_games(sc, locked={"locked", "plain"},
+                                     leave_out={"asked"})
+    assert [g.id for g in kept] == ["plain", "kept"]
+    gone = tmp_path / "compatdata/gone/pfx"
+    lead = "left out of this session"
+    assert msgs == [
+        f"Game locked: {lead}, runs on the desktop",
+        f"Game bare: {lead}, prefix missing ({bare}/pfx)",
+        f"Game gone: {lead}, prefix missing ({gone})",
+        f"Game asked: {lead}, desktop Steam runs with the same account"]
+    assert games.session_games(sc) == (
+        [g for g in sc.games if g.id in ("locked", "plain", "asked", "kept")],
+        msgs[1:3])
+
+
+def test_session_mounts_and_autostart_follow_the_kept_list(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    a = GameEntry(id="a", name="A", target=str(tmp_path / "a/a.exe"), autostart=True)
+    b = GameEntry(id="b", name="B", target=str(tmp_path / "b/b.exe"))
+    sc = SessionConfig(name="deck", games=[a, b])
+    assert games.session_mounts(sc, [b]) == ([str(tmp_path / "b")], [])
+    assert games.autostart_app(sc, [b]) == ""
+    assert games.autostart_app(sc, None) == str(games.game_id64(a))
+
+
+def _own_entry(tmp_path: Path, *own: str) -> GameEntry:
+    """A taken-over entry with its folders under tmp_path."""
+    mods, prefix = tmp_path / "mods/ExampleList", tmp_path / "compatdata/3000000001"
+    (prefix / "pfx").mkdir(parents=True, exist_ok=True)
+    mods.mkdir(parents=True, exist_ok=True)
+    return _takeover(target=str(mods / "ModOrganizer.exe"), mounts=[f"{mods}:rw"],
+                     shared_prefix=str(prefix), own_files=list(own))
+
+
+def test_own_binds_copy_once(tmp_path):
+    ini = tmp_path / "mods/ExampleList/profiles/Default/gameprefs.ini"
+    g = _own_entry(tmp_path, str(ini))
+    ini.parent.mkdir(parents=True)
+    ini.write_text("[Display]\nwidth=1920\n")
+    copy = config.own_copy_path("deck", g.id, str(ini))
+    [state] = games.own_files_state("deck", g)
+    assert (state.host, state.copy, state.copied, state.desktop_missing) == \
+        (ini, copy, None, False)
+    assert not copy.exists()  # state is read-only
+
+    assert games.own_binds("deck", [g]) == ([(copy, str(ini))], [])
+    assert copy.read_text() == "[Display]\nwidth=1920\n"
+    assert games.own_files_state("deck", g)[0].copied is not None
+
+    ini.write_text("[Display]\nwidth=1280\n")
+    assert games.own_binds("deck", [g]) == ([(copy, str(ini))], [])
+    assert copy.read_text() == "[Display]\nwidth=1920\n"  # never refreshed
+    assert games.reset_own_copy("deck", g, ini) == copy
+    assert copy.read_text() == "[Display]\nwidth=1280\n"
+    games.drop_own_copy("deck", g, ini)
+    assert not copy.exists() and ini.exists()
+    games.drop_own_copy("deck", g, ini)  # already gone: no error
+
+
+def test_drop_own_copies_of_a_removed_game(tmp_path):
+    # A later entry with the same id would otherwise pick up the old copy:
+    # ensure_own_copy never refreshes one.
+    ini = tmp_path / "mods/ExampleList/profiles/Default/gameprefs.ini"
+    g = _own_entry(tmp_path, str(ini))
+    ini.parent.mkdir(parents=True)
+    ini.write_text("x")
+    copy = games.ensure_own_copy("deck", g, ini)
+    other = games.ensure_own_copy("deck", config.GameEntry.from_dict(
+        {**g.to_dict(), "id": "other"}), ini)
+    games.drop_own_copies("deck", g.id)
+    assert not copy.parent.exists() and other.exists() and ini.exists()
+    games.drop_own_copies("deck", g.id)  # already gone: no error
+
+
+@pytest.mark.parametrize("sandbox, game_id", [
+    ("deck", ""), ("", "some-game"),            # a whole sandbox or all of OWN_ROOT
+    ("deck", "a/b"), ("de/ck", "some-game"),
+    ("deck", "a\\b"), ("de\\ck", "some-game"),
+    ("deck", ".."), ("..", "some-game"), ("deck", "a..b"),
+    ("deck", ".hidden"), (".deck", "some-game"), ("deck", "."),
+])
+def test_drop_own_copies_refuses_odd_names(tmp_path, sandbox, game_id):
+    keep = config.OWN_ROOT / "deck/other/abc-gameprefs.ini"
+    keep.parent.mkdir(parents=True)
+    keep.write_text("x")
+    with pytest.raises(ValueError):
+        games.drop_own_copies(sandbox, game_id)
+    assert keep.exists()
+
+
+def test_drop_own_copies_stays_inside_own_root(tmp_path, monkeypatch):
+    # A symlinked game folder that leads out of OWN_ROOT is not followed.
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "keep.ini").write_text("x")
+    (config.OWN_ROOT / "deck").mkdir(parents=True)
+    (config.OWN_ROOT / "deck/some-game").symlink_to(outside)
+    with pytest.raises(ValueError, match="outside"):
+        games.drop_own_copies("deck", "some-game")
+    assert (outside / "keep.ini").exists()
+
+
+def test_own_binds_missing_desktop_file(tmp_path):
+    ini = tmp_path / "mods/ExampleList/profiles/Default/gameprefs.ini"
+    g = _own_entry(tmp_path, str(ini))
+    ini.parent.mkdir(parents=True)
+    ini.write_text("x")
+    copy = games.ensure_own_copy("deck", g, ini)
+    ini.unlink()
+    assert games.own_binds("deck", [g]) == (
+        [], [f"own copy of {ini} not applied, the file is gone on the desktop"])
+    assert copy.read_text() == "x"  # the sandbox's copy stays
+    assert games.own_files_state("deck", g)[0].desktop_missing
+
+
+def test_own_binds_odd_files(tmp_path):
+    mods = tmp_path / "mods/ExampleList"
+    a, b = mods / "a/gameprefs.ini", mods / "b/gameprefs.ini"
+    folder, link = mods / "folder.ini", mods / "link.ini"
+    in_prefix = (tmp_path / "compatdata/3000000001/pfx/drive_c/users/steamuser"
+                 "/Documents/My Games/Some Game/gameprefs.ini")
+    g = _own_entry(tmp_path, str(a), str(b), str(folder), str(link), str(in_prefix))
+    assert games.own_file_problems(g) == []
+    for f in (a, b, in_prefix):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(str(f))
+    folder.mkdir()
+    link.symlink_to(a)
+
+    binds, msgs = games.own_binds("deck", [g])
+    copies = [c for c, _ in binds]
+    assert [h for _, h in binds] == [str(a), str(b), str(in_prefix)]
+    assert len(set(copies)) == 3  # same basename, distinct copies
+    assert [c.read_text() for c in copies] == [str(a), str(b), str(in_prefix)]
+    assert msgs == [f"own copy of {folder} not applied, not a regular file",
+                    f"own copy of {link} not applied, not a regular file"]
+    assert not config.own_copy_path("deck", g.id, str(link)).exists()
+    # The state names them: the session uses the desktop file there.
+    states = {st.host: (st.desktop_missing, st.not_regular)
+              for st in games.own_files_state("deck", g)}
+    assert states == {a: (False, False), b: (False, False),
+                      in_prefix: (False, False), folder: (False, True),
+                      link: (False, True)}
+    a.unlink()  # a dangling link is a link, not a missing file
+    assert games.own_files_state("deck", g)[3].not_regular
+    assert not games.own_files_state("deck", g)[3].desktop_missing
+
+
+# -- desktop Steam with the same account --------------------------------------
+
+DESKTOP_STEAM = "4243 /home/user/.local/share/Steam/ubuntu12_32/steamwebhelper"
+
+
+def _steam_login(steam: Path, *users: tuple[int, bool]) -> Path:
+    """A Steam root whose loginusers.vdf lists ``(steam id, most recent)``,
+    each account with a userdata folder."""
+    (steam / "config").mkdir(parents=True, exist_ok=True)
+    body = "".join(f'\t"{sid}"\n\t{{\n\t\t"MostRecent"\t\t"{int(most)}"\n\t}}\n'
+                   for sid, most in users)
+    (steam / "config/loginusers.vdf").write_text(f'"users"\n{{\n{body}}}\n')
+    for sid, _ in users:
+        (steam / "userdata" / str(sid & 0xFFFFFFFF)).mkdir(parents=True, exist_ok=True)
+    return steam
+
+
+def test_same_steam_account(tmp_path, monkeypatch):
+    home = _sandbox(tmp_path)                                  # account 1
+    host = _steam_login(tmp_path / "host", (STEAMID, True))
+    assert games.same_steam_account(home, host) is True
+    other = _steam_login(tmp_path / "other", (STEAMID + 1, True))
+    assert games.same_steam_account(home, other) is False
+    # Two accounts, none most recent: the desktop's one is unknown.
+    both = _steam_login(tmp_path / "both", (STEAMID, False), (STEAMID + 1, False))
+    assert games.same_steam_account(home, both) is False
+    assert games.same_steam_account(home, tmp_path / "no-steam") is False
+    assert games.same_steam_account(_sandbox(tmp_path / "x", login=False), host) is False
+    # No host root given: the desktop Steam is looked up.
+    from podstage.core import steam
+    monkeypatch.setattr(steam, "find_steam_root", lambda: host)
+    assert games.same_steam_account(home) is True
+    monkeypatch.setattr(steam, "find_steam_root", lambda: None)
+    assert games.same_steam_account(home) is False
+
+
+def test_desktop_conflicts(tmp_path, monkeypatch):
+    from podstage.core import steam
+    home = _sandbox(tmp_path)
+    host = _steam_login(tmp_path / "host", (STEAMID, True))
+    prefix = tmp_path / "compatdata/3000000001"
+    (prefix / "pfx").mkdir(parents=True)
+    m = GameEntry(id="m", name="Example Modlist", kind="proton",
+                  target="/x/ModOrganizer.exe", shared_prefix=str(prefix))
+    g = GameEntry(id="g", name="Some Game", target="/g.exe", host_lock="SomeGame")
+    sc = SessionConfig(name="deck", home=str(home), games=[m, g])
+    proc = tmp_path / "proc"
+    _proc_entry(proc, 1, 0)
+    _proc_entry(proc, 90, 1, b"wine\0", environ={"WINEPREFIX": f"{prefix}/pfx"})
+    _proc_entry(proc, 91, 1, b"/g/SomeGame.exe\0")
+    read: list = []
+    real_same = games.same_steam_account
+    monkeypatch.setattr(games, "same_steam_account",
+                        lambda *a: read.append(a) or real_same(*a))
+
+    dc = games.desktop_conflicts(sc, proc, 0, host)
+    # No desktop Steam: the accounts are not read. Only shared_prefix games.
+    assert dc == games.DesktopConflicts(False, ["Example Modlist"])
+    assert read == []
+    monkeypatch.setattr(steam, "pgrep_steam", lambda: DESKTOP_STEAM)
+    assert games.desktop_conflicts(sc, proc, 0, host).steam_same_account is True
+    other = _steam_login(tmp_path / "other", (STEAMID + 1, True))
+    assert games.desktop_conflicts(sc, proc, 0, other).steam_same_account is False
+    plain = SessionConfig(name="deck", home=str(home), games=[g])
+    assert games.desktop_conflicts(plain, proc, 0, host).games == []

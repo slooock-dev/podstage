@@ -1,4 +1,5 @@
-"""``podstage game``: non-Steam games per sandbox, and the folder scan."""
+"""``podstage game``: non-Steam games per sandbox, the folder scan, and
+the takeover of desktop shortcuts with their own copies."""
 
 from __future__ import annotations
 
@@ -10,8 +11,12 @@ from pathlib import Path
 
 from . import config
 from .config import AppConfig, GameEntry, SavePair, SessionConfig
-from .core import games, gamescan, sandbox, savesync
+from .core import games, gamescan, hostshortcuts, sandbox, savesync, takeover
+from .core.hostshortcuts import HostShortcut
 from .core.session import Session
+
+LIBRARY_RW_NEEDED = ("official Proton in an overlay sandbox: pass --library-rw "
+                     "to switch the sandbox to library_rw")
 
 
 def _load() -> AppConfig:
@@ -82,9 +87,30 @@ def _apply_saves(g: GameEntry, add: list[str], remove: list[str]) -> None:
         g.saves = [p for p in g.saves if _host_key(p.host) != key]
 
 
+def _apply_own(g: GameEntry, add: list[str], remove: list[str]) -> list[str]:
+    """``--own`` / ``--unown``; files compared through
+    :func:`games.own_file_path`, the copy key. Returns the host paths
+    dropped."""
+    have = {games.own_file_path(x) for x in g.own_files}
+    for line in takeover.own_entries(add):
+        f = games.own_file_path(line)
+        if f not in have:
+            g.own_files.append(line)
+            have.add(f)
+    dropped: list[str] = []
+    for raw in remove:
+        f = games.own_file_path(raw)
+        keep = [x for x in g.own_files if games.own_file_path(x) != f]
+        if len(keep) == len(g.own_files):
+            raise SystemExit(f"{raw} is not an own file of '{g.id}'")
+        g.own_files = keep
+        dropped.append(f)
+    return dropped
+
+
 def _apply(g: GameEntry, args: argparse.Namespace, sc: SessionConfig) -> None:
     for field in ("name", "kind", "target", "args", "workdir", "compat_tool",
-                  "prefix", "host_lock"):
+                  "prefix", "host_lock", "shared_prefix"):
         value = getattr(args, field, None)
         if value is not None:
             setattr(g, field, value)
@@ -120,7 +146,8 @@ def cmd_list(args: argparse.Namespace) -> int:
     logged_in = sandbox.steam_logged_in(sc.home_dir())
     for g in sc.games:
         status = games.entry_status(g, logged_in).replace("_", " ")
-        print(f"  {g.id:20} {g.kind:7} {status:13} {g.name}  ({g.target})")
+        mark = " (desktop)" if games.takes_over(g) else ""
+        print(f"  {g.id:20} {g.kind:7} {status:13} {g.name}{mark}  ({g.target})")
         for pair in g.saves:
             print(f"      save: {pair.host} = {pair.sandbox or '(default)'}")
     return 0
@@ -145,25 +172,44 @@ def cmd_edit(args: argparse.Namespace) -> int:
     sc = _sandbox(cfg, args.sandbox)
     g = _game(sc, args.game)
     old_id = games.shortcut_appid(g)
+    detach = args.shared_prefix == "" and bool(g.shared_prefix.strip())
     _apply(g, args, sc)
+    dropped = _apply_own(g, args.own or [], args.unown or [])
     if games.shortcut_appid(g) != old_id:
         print("The shortcut id changes with this edit: play time and the "
               "Steam Input layout start over; the Proton prefix moves along "
               "at the next session start.")
-    return _save(cfg, sc)
+    if detach:
+        print("The sandbox then starts an empty prefix of its own.")
+    rc = _save(cfg, sc)
+    if rc == 0:
+        for f in dropped:
+            if config.own_copy_path(sc.name, g.id, f).exists():
+                games.drop_own_copy(sc.name, g, Path(f))
+                print(f"Removed the own copy of {f}.")
+    return rc
 
 
 def cmd_remove(args: argparse.Namespace) -> int:
     cfg = _load()
     sc = _sandbox(cfg, args.sandbox)
-    sc.games.remove(_game(sc, args.game))
-    return _save(cfg, sc)
+    g = _game(sc, args.game)
+    sc.games.remove(g)
+    rc = _save(cfg, sc)
+    if rc == 0:
+        games.drop_own_copies(sc.name, g.id)
+    return rc
 
 
 def cmd_copy(args: argparse.Namespace) -> int:
     cfg = _load()
     src = _game(_sandbox(cfg, args.sandbox), args.game)
     dst = _sandbox(cfg, args.to)
+    if takeover.entry_needs_library_rw(dst, src):
+        print(f"not copied: {src.id!r} shares the desktop's official Proton "
+              f"prefix, which an overlay sandbox cannot share; switch "
+              f"'{dst.name}' to library_rw first", file=sys.stderr)
+        return 1
     g = GameEntry.from_dict(src.to_dict())
     g.id = config.game_slug(g.id, {x.id for x in dst.games})
     # Only one game may start with a session; the copy never takes it over.
@@ -185,12 +231,18 @@ def cmd_scan(args: argparse.Namespace) -> int:
     sc = _sandbox(cfg, args.sandbox) if args.sandbox else None
     found = [s for s in gamescan.scan(dirs, sc.games if sc else [])
              if args.show_ignored or not s.ignored]
+    # Only with a sandbox: a takeover needs one to check against.
+    shortcuts = hostshortcuts.read_host_shortcuts().items if sc else []
+    matches = takeover.match_scan(found, shortcuts) if shortcuts else {}
     for i, s in enumerate(found, 1):
         best = s.best
         what = (f"{best.kind:7} {gamescan.home_relative(best.path)}" if best
                 else "nothing to start")
         mark = " (already added)" if s.present else ""
-        hints = f"  [{', '.join(s.hints())}]" if s.hints() else ""
+        notes = s.hints()
+        if sc is not None and i - 1 in matches and not s.present:
+            notes.append(f"desktop shortcut: {_scan_state(sc, matches[i - 1])}")
+        hints = f"  [{', '.join(notes)}]" if notes else ""
         print(f"  {i:3}  {s.name}{mark}\n       {what}{hints}")
     if not args.add:
         if found and sc is None:
@@ -202,6 +254,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
         print("--add needs --sandbox", file=sys.stderr)
         return 1
     taken = {g.id for g in sc.games}
+    rc = 0
     for nr in args.add:
         if not 1 <= nr <= len(found):
             print(f"no suggestion {nr}", file=sys.stderr)
@@ -211,11 +264,178 @@ def cmd_scan(args: argparse.Namespace) -> int:
             print(f"skipped {nr} ({s.name}): "
                   + ("already added" if s.present else "nothing to start"))
             continue
+        note = ""
+        sh = matches.get(nr - 1)
+        if sh is not None:
+            t = takeover.build(sc, sh)
+            if t.entry is not None and t.needs_library_rw:
+                # Switching library_rw changes every game of the sandbox:
+                # only the explicit takeover flag does it.
+                print(f"skipped {nr} ({s.name}): official Proton in an overlay "
+                      "sandbox; take it over with: podstage game takeover "
+                      f"{sc.name} {sh.appid} --library-rw", file=sys.stderr)
+                rc = 1
+                continue
+            if t.entry is not None:
+                taken.add(t.entry.id)
+                sc.games.append(t.entry)
+                print(f"took over {nr}: {t.entry.name} as '{t.entry.id}'")
+                for line in takeover.dry_run_lines(t)[1:]:
+                    print(f"       {line}")
+                continue
+            # The explicit pick of a refused match is the user's choice.
+            note = f" (plain entry, desktop shortcut not taken over: {t.notes[0]})"
         g = s.to_entry(taken)
         taken.add(g.id)
         sc.games.append(g)
-        print(f"added {nr}: {g.name} as '{g.id}'")
-    return _save(cfg, sc)
+        print(f"added {nr}: {g.name} as '{g.id}'{note}")
+    return _save(cfg, sc) or rc
+
+
+def _scan_state(sc: SessionConfig, sh: HostShortcut) -> str:
+    state, reason = takeover.refusal(sc, sh)
+    if state != "ready":
+        return reason
+    if takeover.needs_library_rw(sc, sh):
+        return "take over (needs library_rw)"
+    return "take over"
+
+
+# -- takeover -----------------------------------------------------------------
+
+def _list_state(sc: SessionConfig, sh: HostShortcut) -> str:
+    state, reason = takeover.refusal(sc, sh)
+    if state != "ready":
+        return reason
+    return "ready, needs --library-rw" if takeover.needs_library_rw(sc, sh) else "ready"
+
+
+def _print_shortcuts(sc: SessionConfig, found: hostshortcuts.HostShortcuts) -> int:
+    if found.reason:
+        print(f"no desktop shortcuts: {found.reason}", file=sys.stderr)
+        return 1
+    rows = [(sh.name, gamescan.home_relative(sh.exe), sh.tool or "(none)",
+             _list_state(sc, sh)) for sh in found.items]
+    width = [max((len(r[k]) for r in rows), default=0) for k in range(3)]
+    for i, (name, exe, tool, state) in enumerate(rows, 1):
+        print(f"  {i:3}  {name:{width[0]}}  {exe:{width[1]}}  {tool:{width[2]}}  {state}")
+    if found.other:
+        print(f"{found.other} other shortcut"
+              + (" is not a Windows game." if found.other == 1
+                 else "s are not Windows games."))
+    if found.items:
+        print(f"\nTake over with: podstage game takeover {sc.name} <nr>")
+    return 0
+
+
+def _pick(items: list[HostShortcut], sel: str) -> HostShortcut | None:
+    """``sel`` as list number, appid or name (case ignored); None, with the
+    reason printed, for no or several matches."""
+    if sel.isdigit():
+        n = int(sel)
+        if 1 <= n <= len(items):
+            return items[n - 1]
+        hits = [sh for sh in items if sh.appid == n]
+    else:
+        key = sel.strip().casefold()
+        hits = [sh for sh in items if sh.name.strip().casefold() == key]
+    if len(hits) == 1:
+        return hits[0]
+    if hits:
+        print(f"{len(hits)} desktop shortcuts are named {sel!r}: pick one by "
+              "number or appid", file=sys.stderr)
+    else:
+        print(f"no desktop shortcut {sel!r}; list them with: podstage game "
+              "takeover <sandbox>", file=sys.stderr)
+    return None
+
+
+def _toml(g: GameEntry) -> str:
+    import tomli_w  # a runtime dependency; lazy like AppConfig.save
+    return tomli_w.dumps({"games": [g.to_dict()]})
+
+
+def cmd_takeover(args: argparse.Namespace) -> int:
+    cfg = _load()
+    sc = _sandbox(cfg, args.sandbox)
+    found = hostshortcuts.read_host_shortcuts()
+    if args.shortcut is None:
+        return _print_shortcuts(sc, found)
+    if not found.items:
+        print("no desktop shortcut to take over: "
+              + (found.reason or "none is a Windows game"), file=sys.stderr)
+        return 1
+    sh = _pick(found.items, args.shortcut)
+    if sh is None:
+        return 1
+    start = None if args.start is None else ("" if args.start == "window" else args.start)
+    own = [] if args.no_own else (args.own or None)
+    t = takeover.build(sc, sh, start=start, own=own, name=args.name,
+                       game_id=args.id)
+    lines = takeover.dry_run_lines(t)
+    if t.entry is None:
+        for line in lines:
+            print(line, file=sys.stderr)
+        return 1
+    g = t.entry
+    if args.start is not None and t.mo2 is None:
+        lines.append(f"Note: --start ignored, {sh.name} does not start through MO2")
+    switch = t.needs_library_rw and args.library_rw
+    if args.dry_run:
+        print(_toml(g), end="")
+        for line in lines:
+            print(line)
+        if switch:
+            print(f"Switches '{sc.name}' to library_rw.")
+    if t.needs_library_rw and not args.library_rw:
+        print(LIBRARY_RW_NEEDED, file=sys.stderr)
+        return 1
+    if args.dry_run:
+        return 0
+    for line in lines:
+        print(line)
+    sc.games.append(g)
+    if switch:
+        sc.library_rw = True
+    rc = _save(cfg, sc)
+    if rc == 0:
+        if switch:
+            print(f"Switched '{sc.name}' to library_rw.")
+        print(f"Took over '{g.name}' into '{sc.name}' as '{g.id}'.")
+    return rc
+
+
+def cmd_own(args: argparse.Namespace) -> int:
+    sc = _sandbox(_load(), args.sandbox)
+    g = _game(sc, args.game)
+    files = games.own_files_state(sc.name, g)
+    action = args.own_action or "list"
+    if action == "list":
+        if not files:
+            print(f"No own files in '{g.id}'.")
+        for i, f in enumerate(files, 1):
+            state = f"copied {_when(f.copied)}" if f.copied else "not copied yet"
+            if f.not_regular:
+                state += ", a link or a folder on the desktop"
+            elif f.desktop_missing:
+                state += ", desktop file missing"
+            print(f"  {i}: {gamescan.home_relative(f.host)}  [{state}]")
+        return 0
+    if not 1 <= args.nr <= len(files):
+        print(f"no own file {args.nr} in '{g.id}'", file=sys.stderr)
+        return 1
+    f = files[args.nr - 1]
+    make = games.ensure_own_copy if action == "path" else games.reset_own_copy
+    try:
+        copy = make(sc.name, g, f.host)
+    except OSError as e:
+        print(f"{action} failed: {f.host}: {e.strerror or e}", file=sys.stderr)
+        return 1
+    if action == "path":
+        print(copy)
+    else:
+        print(f"Copied {f.host} over {copy}; applies at the next session start.")
+    return 0
 
 
 def cmd_dirs(args: argparse.Namespace) -> int:
@@ -324,6 +544,20 @@ def _entry_options(p: argparse.ArgumentParser, adding: bool) -> None:
     p.add_argument("--host-lock", dest="host_lock", metavar="REGEX",
                    help="refuse the session start while a desktop process "
                         "command line matches")
+    if not adding:
+        sp = p.add_mutually_exclusive_group()
+        sp.add_argument("--shared-prefix", dest="shared_prefix", metavar="PATH",
+                        help="proton: the desktop's compat data folder (holds "
+                             "pfx/), used in place")
+        sp.add_argument("--no-shared-prefix", dest="shared_prefix",
+                        action="store_const", const="",
+                        help="detach: the sandbox starts an empty prefix of "
+                             "its own")
+        p.add_argument("--own", action="append", metavar="PATH",
+                       help="keep this file per sandbox (in a folder the "
+                            "session shares live)")
+        p.add_argument("--unown", action="append", metavar="PATH",
+                       help="share this file again, its own copy is deleted")
     p.add_argument("--autostart", action=argparse.BooleanOptionalAction,
                    default=None, help="start this game with the session")
 
@@ -366,6 +600,39 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--show-ignored", action="store_true",
                    help="also list folders with nothing to start")
     p.set_defaults(func=cmd_scan)
+
+    p = gs.add_parser("takeover", help="take over a desktop non-Steam "
+                      "shortcut (shared install and prefix); no shortcut: "
+                      "list them")
+    p.add_argument("sandbox")
+    p.add_argument("shortcut", nargs="?", metavar="NR|APPID|NAME")
+    p.add_argument("--name", help="tile name (default: the shortcut's)")
+    p.add_argument("--id", help="entry id (default: from the name)")
+    p.add_argument("--start", metavar="TITLE|window",
+                   help="MO2: executable title to start directly, 'window' "
+                        "for the MO2 window (default: the desktop's)")
+    og = p.add_mutually_exclusive_group()
+    og.add_argument("--own", action="append", metavar="PATH",
+                    help="file kept per sandbox (default: MO2's suggestions)")
+    og.add_argument("--no-own", action="store_true", help="no own copies")
+    p.add_argument("--library-rw", action="store_true",
+                   help="switch the sandbox to library_rw when the shortcut "
+                        "runs an official Proton")
+    p.add_argument("--dry-run", action="store_true",
+                   help="print the entry and what it takes over, change nothing")
+    p.set_defaults(func=cmd_takeover)
+
+    p = gs.add_parser("own", help="a game's own copies: list, path (made if "
+                      "missing), reset from the desktop")
+    p.add_argument("sandbox")
+    p.add_argument("game")
+    p.set_defaults(func=cmd_own)
+    os_ = p.add_subparsers(dest="own_action")
+    os_.add_parser("list", help="the own files and their state")
+    for action, text in (("path", "print the copy's path, made if missing"),
+                         ("reset", "copy the desktop file over the sandbox's")):
+        op = os_.add_parser(action, help=text)
+        op.add_argument("nr", type=int)
 
     p = gs.add_parser("saves", help="save sync state of a game; resolve, "
                       "restore, sync")

@@ -4,7 +4,7 @@ import pytest
 
 from podstage.core import sunshine_api
 
-PENDING = {"pairings": [{"address": "192.168.0.2", "id": "a" * 32, "name": "roth"}]}
+PENDING = {"pairings": [{"address": "192.168.0.2", "id": "a" * 32, "name": "handheld"}]}
 
 
 def _record(monkeypatch, get_result, post_result=None):
@@ -52,10 +52,10 @@ def test_pair_survives_an_api_without_the_pairing_list(monkeypatch):
 def test_pair_refuses_to_guess_between_two_pending(monkeypatch):
     # The PIN belongs to exactly one request and the endpoint blocks until that
     # pairing resolves, so guessing costs a wrong client its attempt.
-    two = {"pairings": [{"id": "b" * 32, "name": "roth", "address": "10.0.0.2"},
+    two = {"pairings": [{"id": "b" * 32, "name": "handheld", "address": "10.0.0.2"},
                         {"id": "c" * 32, "name": "deck", "address": "10.0.0.3"}]}
     calls = _record(monkeypatch, two, {"status": "true"})
-    with pytest.raises(sunshine_api.SunshineApiError, match="roth.*deck"):
+    with pytest.raises(sunshine_api.SunshineApiError, match="handheld.*deck"):
         sunshine_api.pair("1234", "deck")
     assert calls == [("/api/pin", None)]          # nothing posted
 

@@ -8,12 +8,13 @@ Only one session runs at a time, because games can only run from one Steam
 instance. ``runtime.start()`` enforces it.
 """
 
+import dataclasses
 import shutil
 import subprocess
 import time
 
 from .. import config
-from . import backends, games, provisioner, runtime, sandbox, savesync
+from . import backends, games, provisioner, runtime, sandbox, savesync, steam, udev
 
 # Upper bound for one engine run through podman exec (copies whole save
 # folders). Past it the stop goes on; the snapshot taken before every
@@ -21,19 +22,9 @@ from . import backends, games, provisioner, runtime, sandbox, savesync
 SAVES_EXEC_TIMEOUT = 60
 
 
-def _pgrep_steam() -> str:
-    """Command lines of all running steamwebhelper processes ("" on error)."""
-    try:
-        return subprocess.run(["pgrep", "-af", "steamwebhelper"],
-                              capture_output=True, text=True, check=False,
-                              timeout=10).stdout
-    except (OSError, subprocess.SubprocessError):
-        return ""
-
-
 def _steam_shutdown(env: dict | None = None) -> None:
     """Fire ``steam -shutdown`` (returns quickly; the actual shutdown is
-    asynchronous — callers poll). Never raises: a hung/failed command just
+    asynchronous: callers poll). Never raises: a hung/failed command just
     means the poll loop reports Steam as still running."""
     try:
         subprocess.run(["steam", "-shutdown"], env=env, capture_output=True,
@@ -47,14 +38,47 @@ class HostLockError(RuntimeError):
 
     def __init__(self, hits: list[games.LockHit]):
         self.hits = hits
-        lines = [f"{h.game.name}: pid {h.pid} matches {h.game.host_lock!r}"
+        lines = [f"{h.game.name}: pid {h.pid} uses the shared prefix"
+                 if h.via == "prefix" else
+                 f"{h.game.name}: pid {h.pid} matches {h.game.host_lock!r}"
                  for h in hits]
         force = "start anyway with --force"
         if any(h.game.saves for h in hits):
             force += ", its saves are then not synced in that session"
+        if any(h.game.shared_prefix.strip() for h in hits):
+            force += ", it is then left out of the session"
         super().__init__("running on the desktop, a shared prefix or save "
                          "would be used twice: " + "; ".join(lines)
                          + f" (stop it, or {force})")
+
+
+# Refusal of DesktopSteamError, and the warning while desktop Steam runs
+# with the sandbox's account (Session.start, Session.desktop_warnings).
+DESKTOP_STEAM_REFUSAL = ("desktop Steam runs with the same account; taken-over "
+                         "games would fail on both sides (close it, or --force "
+                         "to leave them out)")
+# The streamed login has no force path: it writes no shortcuts, so the
+# shortcuts of the last session stay and would launch next to desktop Steam.
+DESKTOP_STEAM_LOGIN_REFUSAL = ("desktop Steam runs with the same account; "
+                               "taken-over games would fail on both sides "
+                               "(close it first)")
+# close_desktop_steam on and the close failed: refused even when forced,
+# the GUI asks nothing with the setting on, so leaving the taken-over games
+# out would be silent.
+DESKTOP_STEAM_CLOSE_FAILED = ("desktop Steam did not close; taken-over games "
+                              "would fail on both sides (close it and start "
+                              "again)")
+DESKTOP_STEAM_WARNING = ("Desktop Steam is running with the same account. "
+                         "Desktop game starts fail until it is restarted "
+                         "after the session.")
+
+
+class DesktopSteamError(RuntimeError):
+    """Desktop Steam runs with the sandbox's account while the sandbox has
+    taken-over (``shared_prefix``) games."""
+
+    def __init__(self, message: str = DESKTOP_STEAM_REFUSAL) -> None:
+        super().__init__(message)
 
 
 class Session:
@@ -76,21 +100,20 @@ class Session:
         return provisioner.stream_steamapps(self.home).exists()
 
     def _host_steam_running(self) -> bool:
-        """True if a Steam is running under a HOME other than this session's.
+        """See :func:`steam.desktop_steam_running`."""
+        return steam.desktop_steam_running(self.home)
 
-        The container's own Steam shows up in a host pgrep too, with
-        ``/home/player/...`` paths (the in-container HOME) — that one is
-        neither the desktop nor the sandbox Steam, so it never counts.
-        """
-        out = _pgrep_steam()
-        return any(str(self.home) not in ln and "/home/player/" not in ln
-                   for ln in out.splitlines() if ln.strip())
+    def _desktop_same_account(self) -> bool:
+        # Running first: the account reads touch the host Steam and the
+        # sandbox home, needless while no desktop Steam runs.
+        return (steam.desktop_steam_running(self.home)
+                and games.same_steam_account(self.home))
 
     def sandbox_steam_running(self) -> bool:
         """True if the sandbox Steam (the visible login/settings instance)
         is open on the desktop. Steam is single-instance per HOME, so the
         container cannot start while it runs."""
-        out = _pgrep_steam()
+        out = steam.pgrep_steam()
         return any(str(self.home) in ln for ln in out.splitlines() if ln.strip())
 
     def close_sandbox_steam(self, timeout: int = 30) -> bool:
@@ -107,21 +130,55 @@ class Session:
             time.sleep(1)
         return False
 
-    def close_host_steam(self, timeout: int = 20) -> None:
-        """Gracefully shut down the desktop Steam, unless the user disabled it
-        (``close_desktop_steam`` off → a second Steam account can stream while
-        the desktop Steam keeps running)."""
-        if not self.app_config().close_desktop_steam:
-            return
-        if shutil.which("steam") is None or not self._host_steam_running():
-            return
+    def close_desktop_steam(self, timeout: int = 20) -> bool:
+        """Gracefully shut down the desktop Steam, whatever the setting.
+        True once it is gone (or none ran)."""
+        if not self._host_steam_running():
+            return True
+        if shutil.which("steam") is None:
+            return False
         print("Closing desktop Steam (games can only run from one Steam instance at a time)…")
         _steam_shutdown()
         for _ in range(timeout):
             if not self._host_steam_running():
-                return
+                return True
             time.sleep(1)
-        print("  (desktop Steam still running — close it manually if login conflicts)")
+        print("  (desktop Steam still running: close it manually if login conflicts)")
+        return False
+
+    def close_host_steam(self, timeout: int = 20) -> None:
+        """:meth:`close_desktop_steam`, unless the user disabled it
+        (``close_desktop_steam`` off: a second Steam account can stream while
+        the desktop Steam keeps running)."""
+        if self.app_config().close_desktop_steam:
+            self.close_desktop_steam(timeout)
+
+    def desktop_steam_conflict(self, *, close: bool = True) -> bool:
+        """True when desktop Steam runs with the sandbox's account and the
+        sandbox has taken-over (``shared_prefix``) games: a desktop start of
+        one dies and host Steam relaunches it until it restarts, and the
+        session's copy fails the same way.
+
+        With ``close_desktop_steam`` on, ``close`` shuts desktop Steam down
+        first and the check runs after it; without ``close`` there is no
+        conflict, :meth:`start` closes it itself (the GUI asks only when
+        the setting is off).
+        """
+        if not any(games.takes_over(g) for g in self.cfg.games):
+            return False
+        if self.app_config().close_desktop_steam:
+            if not close:
+                return False
+            self.close_desktop_steam()
+        return self._desktop_same_account()
+
+    def desktop_warnings(self) -> list[str]:
+        """What runs on the desktop next to the session
+        (:func:`games.desktop_conflicts`), one English line each."""
+        dc = games.desktop_conflicts(self.cfg)
+        lines = [DESKTOP_STEAM_WARNING] if dc.steam_same_account else []
+        return lines + [f"{name} runs on the desktop and is available in this "
+                        "session. Quit one side now." for name in dc.games]
 
     def provision_apps(self) -> None:
         """Share games into the sandbox (idempotent).
@@ -148,21 +205,41 @@ class Session:
 
     def _options(self, resolution: str | None = None, *, app: str = "",
                  attach: bool = False, mode: str = "pipeline",
-                 locked: frozenset[str] = frozenset()) -> runtime.RuntimeOptions:
+                 locked: frozenset[str] = frozenset(),
+                 leave_out: frozenset[str] = frozenset()) -> runtime.RuntimeOptions:
+        """The runtime options for this profile. ``locked``: ids whose host
+        lock matched at a forced start; ``leave_out``: ids to leave out
+        because desktop Steam runs with the same account. Both drop
+        ``shared_prefix`` games from the session (games.session_games)."""
         backend = backends.get(self.cfg.backend)
         self.cfg.validate_games()
-        auto = games.autostart_app(self.cfg)
+        kept, left_out = games.session_games(self.cfg, locked, leave_out)
+        for msg in left_out:
+            print(f"[podstage] {msg}")
+        auto = games.autostart_app(self.cfg, kept)
         if app and auto:
             raise ValueError(
                 f"a non-Steam game of '{self.cfg.name}' starts with the "
                 "session; drop the app id or that game's autostart")
         app = app or auto
-        mounts, missing = games.session_mounts(self.cfg)
+        mounts, missing = games.session_mounts(self.cfg, kept)
         for path in missing:
             print(f"[podstage] non-Steam game folder missing, not mounted: {path}")
-        binds, pending = games.save_binds(self.cfg.name, self.cfg, locked)
+        save, pending = games.save_binds(
+            self.cfg.name, dataclasses.replace(self.cfg, games=kept), locked)
         for msg in pending:
             print(f"[podstage] save sync: {msg}")
+        binds = [(str(host), dest) for host, dest in save]
+        own, skipped = games.own_binds(self.cfg.name, kept)
+        for msg in skipped:
+            print(f"[podstage] {msg}")
+        binds += [(str(copy), dest) for copy, dest in own]
+        link = games.home_link()
+        if link is not None:
+            # /home/<user>/... spellings resolve in the session only through
+            # this root; without it they name nothing and the game fails to
+            # find its files, with no error from podman.
+            binds.append((str(runtime.ensure_home_root(link)), "/home"))
         if backend.name != backends.SUNSHINE.name and mode != "pipeline":
             raise RuntimeError(
                 f"the {backend.label} backend only supports mode=pipeline "
@@ -225,7 +302,7 @@ class Session:
         env.update(experimental)
         if self.app_config().perf_metrics:
             env["PS_PERF_METRICS"] = "enabled"
-        if binds:
+        if save:
             env["PS_SAVES_VAULT"] = str(config.SAVES_ROOT / self.cfg.name)
         return runtime.RuntimeOptions(
             home_dir=self.home,
@@ -239,8 +316,8 @@ class Session:
             app_ids=self.cfg.app_ids,
             env=env,
             extra_mounts=mounts,
-            games=list(self.cfg.games),
-            binds=[(str(host), dest) for host, dest in binds],
+            games=kept,
+            binds=binds,
             library_rw=self.cfg.library_rw,
             stream_name=self.cfg.stream_name,
         )
@@ -297,6 +374,15 @@ class Session:
             print(f"Stream with: podstage session start {self.cfg.name}")
         return rc
 
+    def seat_rule_refusal(self) -> str | None:
+        """:func:`udev.seat_rule_refusal` for a backend whose client input
+        arrives as host evdev devices, else None. Checked before any side
+        effect of a start (desktop Steam close, provisioning); runtime.start
+        repeats it for the paths that bypass this class."""
+        if not backends.get_or_default(self.cfg.backend).seat_rules:
+            return None
+        return udev.seat_rule_refusal()
+
     def login(self, resolution: str | None = None) -> runtime.RuntimeStatus:
         """Start the session for a streamed Steam login (first or repeat).
 
@@ -307,12 +393,19 @@ class Session:
         library does not exist yet; the next regular ``start`` provisions.
         The visible host login (``setup``) stays available for settings Big
         Picture does not expose.
+
+        Raises :class:`DesktopSteamError` on :meth:`desktop_steam_conflict`,
+        with no force path, and RuntimeError on :meth:`seat_rule_refusal`.
         """
+        if refusal := self.seat_rule_refusal():
+            raise RuntimeError(refusal)
         if self.sandbox_steam_running():
             raise RuntimeError(
                 "the sandbox Steam is still open on the desktop; close it "
                 "before starting the streamed login"
             )
+        if self.desktop_steam_conflict():
+            raise DesktopSteamError(DESKTOP_STEAM_LOGIN_REFUSAL)
         self.home.mkdir(parents=True, exist_ok=True)
         locked = frozenset(h.game.id for h in games.host_lock_hits(self.cfg.games))
         opts = self._options(resolution, locked=locked)
@@ -328,10 +421,24 @@ class Session:
 
         ``resolution`` (WxH@R) is required for an "ask" profile and overrides
         a fixed one. Raises :class:`HostLockError` while a game's
-        ``host_lock`` matches a desktop process, unless ``force``; forced,
-        the matching games start without save sync for this session
-        (:func:`games.save_binds`).
+        ``host_lock`` matches a desktop process or a desktop process uses
+        its ``shared_prefix`` (:func:`games.host_lock_hits`), unless
+        ``force``; forced, the matching games start without save sync for
+        this session (:func:`games.save_binds`), a matching
+        ``shared_prefix`` game is left out (:func:`games.session_games`).
+
+        Raises :class:`DesktopSteamError` on :meth:`desktop_steam_conflict`,
+        unless ``force``; forced, every ``shared_prefix`` game is left out.
+        With ``close_desktop_steam`` on the conflict means the close failed:
+        refused even when forced.
+        Desktop Steam with the sandbox's account and nothing taken over
+        prints a warning only.
+
+        Raises RuntimeError on :meth:`seat_rule_refusal` before anything
+        else, ``force`` or not.
         """
+        if refusal := self.seat_rule_refusal():
+            raise RuntimeError(refusal)
         hits = games.host_lock_hits(self.cfg.games)
         if hits and not force:
             raise HostLockError(hits)
@@ -351,6 +458,18 @@ class Session:
                 "the sandbox Steam is still open on the desktop; close it "
                 "before starting the stream"
             )
+        conflict = self.desktop_steam_conflict()
+        if conflict and self.app_config().close_desktop_steam:
+            raise DesktopSteamError(DESKTOP_STEAM_CLOSE_FAILED)
+        if conflict and not force:
+            raise DesktopSteamError()
+        taken = frozenset(g.id for g in self.cfg.games if games.takes_over(g))
+        leave_out = taken if conflict else frozenset()
+        # Taken-over games without a conflict: the check above found no
+        # Steam with the same account, or desktop Steam was closed.
+        if conflict or (not taken and not self.app_config().close_desktop_steam
+                        and self._desktop_same_account()):
+            print(f"[podstage] {DESKTOP_STEAM_WARNING}")
         # sunshine rejects a client whose certificate sits in more than one
         # paired record, so a sandbox that collected duplicates (any
         # re-pairing before podstage healed them) would refuse every client
@@ -361,7 +480,7 @@ class Session:
             for name, uuid in sandbox.prune_duplicate_client_certs(self.home):
                 print(f"  dropped a duplicate pairing record: {name} ({uuid})")
         opts = self._options(resolution, app=app, attach=attach, mode=mode,
-                             locked=locked)
+                             locked=locked, leave_out=leave_out)
         # Stale from the previous session until the entrypoint rewrites it.
         (self.home / ".cache/podstage/client-mode").unlink(missing_ok=True)
         self.close_host_steam()

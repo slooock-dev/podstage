@@ -440,3 +440,38 @@ def test_malformed_save_entries_do_not_crash_the_load(tmp_path: Path):
         sc.validate_games()
     from podstage.config import GameEntry
     assert GameEntry.from_dict({"id": "g", "name": "G", "saves": 5}).saves == []
+
+
+# -- desktop takeover ---------------------------------------------------------
+
+def test_takeover_fields_round_trip(tmp_path: Path):
+    from podstage.config import GameEntry
+    path = tmp_path / "c.toml"
+    g = GameEntry(id="example-modlist", name="Example Modlist",
+                  target="~/mods/ExampleList/ModOrganizer.exe",
+                  mounts=["~/mods/ExampleList:rw"],
+                  shared_prefix="~/.local/share/Steam/steamapps/compatdata/3000000001",
+                  own_files=["~/mods/ExampleList/profiles/Default/gameprefs.ini"],
+                  desktop_appid=3000000001)
+    AppConfig(sessions=[SessionConfig(name="deck", games=[g])]).save(path)
+    assert AppConfig.load(path).sessions[0].games[0] == g
+    plain = GameEntry(id="some-game", name="Some Game", target="/g/x.exe")
+    AppConfig(sessions=[SessionConfig(name="deck", games=[plain])]).save(path)
+    text = path.read_text()
+    for key in ("shared_prefix", "own_files", "desktop_appid"):
+        assert key not in text
+    assert AppConfig.load(path).sessions[0].games[0] == plain
+
+
+def test_own_copy_path(tmp_path: Path):
+    import re
+    host = "/var/home/user/mods/ExampleList/profiles/Default/gameprefs.ini"
+    p = config.own_copy_path("deck", "example-modlist", host)
+    assert p.parent == tmp_path / "own/deck/example-modlist"  # OWN_ROOT at call time
+    assert str(p.parent).endswith("/own/deck/example-modlist")
+    assert re.fullmatch(r"[0-9a-f]{12}-gameprefs\.ini", p.name)
+    assert p == config.own_copy_path("deck", "example-modlist", host)
+    other = config.own_copy_path(
+        "deck", "example-modlist",
+        "/var/home/user/mods/OtherList/profiles/Default/gameprefs.ini")
+    assert other.name != p.name and other.name.endswith("-gameprefs.ini")

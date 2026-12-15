@@ -125,6 +125,13 @@ def sandbox_dirs() -> list[Path]:
     return sorted(d for d in root.iterdir() if d.is_dir())
 
 
+def _data_detail() -> str:
+    held = [what for root, what in ((config.SAVES_ROOT, "save sync snapshots"),
+                                    (config.OWN_ROOT, "own copies of game files"))
+            if root.is_dir()]
+    return str(config.DATA_DIR) + (f", incl. {', '.join(held)}" if held else "")
+
+
 def inventory() -> list[Artifact]:
     ports = _open_stream_ports()
     boxes = sandbox_dirs()
@@ -143,11 +150,10 @@ def inventory() -> list[Artifact]:
         Artifact("image", "runtime image", _image_present(), runtime.DEFAULT_IMAGE),
         Artifact("sandboxes", "sandboxes", bool(boxes),
                  ", ".join(b.name for b in boxes)),
-        # Also under --keep-sandboxes: the save sync vaults live here, not
-        # in the sandbox homes.
+        # Also under --keep-sandboxes: the save sync vaults and own copies
+        # live here, not in the sandbox homes.
         Artifact("data", "runtime data", config.DATA_DIR.exists(),
-                 str(config.DATA_DIR) + (", incl. save sync snapshots"
-                                         if config.SAVES_ROOT.is_dir() else "")),
+                 _data_detail()),
         Artifact("config", "configuration", config.CONFIG_DIR.exists(),
                  str(config.CONFIG_DIR)),
         Artifact("desktop", "desktop integration", bool(integration),

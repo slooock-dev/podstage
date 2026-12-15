@@ -130,12 +130,12 @@ undisturbed.
 ### How the hard parts are handled
 
 - **Input isolation.** sunshine's virtual devices are pinned to a dedicated
-  seat (udev `ID_SEAT=seat9`, matching `*passthrough*` and Valve's vendor id
-  28de) and labwc is pointed at that seat by a `libseat` LD_PRELOAD shim, so
-  client input can't reach the host desktop and vice versa. A generated
-  per-user udev OWNER rule grants the rootless container access (owner-uid
-  maps through the user namespace, groups don't). A private PipeWire is
-  started by the entrypoint.
+  seat: udev sets `ID_SEAT=seat9` on the names `Sunshine*`, `libvirtualhid*`
+  and `*passthrough*` and on Valve's vendor id 28de. labwc is pointed at that
+  seat by a `libseat` LD_PRELOAD shim, so client input can't reach the host
+  desktop and vice versa. A generated per-user udev OWNER rule grants the
+  rootless container access (owner-uid maps through the user namespace,
+  groups don't). A private PipeWire is started by the entrypoint.
 - **Rootless input hotplug.** The kernel delivers no udev uevents into a
   rootless user namespace. The seat shim therefore fakes labwc's udev monitor
   (inotify on /dev/input plus the visible udev DB, gated by `PS_FAKE_UDEV`),
@@ -160,6 +160,9 @@ undisturbed.
   tmpfs at `/dev/input`, kept populated with symlinks by
   `podstage-input-mirror`. `podstage-pad-bounce` (via `podman exec`) removes
   and restores the gamepads' symlinks, a real unplug/replug to every consumer.
+  seatd resolves the symlinks and accepts evdev only under
+  `/dev/input/event`, so the seat shim opens the mirrored nodes for labwc
+  itself; without that no keyboard, mouse, touch or pen reaches the session.
   The streamed pad itself lives on sunshine's uinput fd and cannot
   be bounced without dropping the stream (see `pad-bounce.c`).
 - **mDNS discovery.** There is no avahi in the container. Discovery is

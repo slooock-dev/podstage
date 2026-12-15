@@ -4,6 +4,90 @@ All notable changes to podstage are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.1] - 2026-12-15
+
+Rerun `podstage setup` (new udev rules) and rebuild both images (`podstage
+runtime build`, then `podstage runtime build --backend moonshine`): the touch
+click mode pin is a new script in the image, and the seat shim opens the input
+mirror's devices.
+
+### Added
+
+- **Touch and trackpad on a Deck.** Moonlight needs *Optimize mouse for remote
+  desktop instead of games* on, and the Moonlight shortcut's Steam Input the
+  right trackpad as *As mouse*; taps then hit in Big Picture and MO2.
+
+- **Take over from the desktop.** *Take over from the desktop …* in the game
+  editor, the folder scan and `podstage game takeover` turn a desktop Steam
+  non-Steam shortcut of a Windows game into an entry that uses the desktop's
+  game folder, Wine prefix and compat tool in place, with name, art, `:rw`
+  folders, host lock and the Mod Organizer 2 direct start (the desktop's
+  other MO2 arguments kept). A shortcut on Steam's own Proton needs a
+  `library_rw` sandbox (offered, otherwise not taken over), and folders that
+  a mount cannot carry (the home or above, a system path, a `:`) refuse the
+  takeover with the reason.
+- **Own copies.** Chosen files inside a shared folder stay per sandbox: the
+  session sees the sandbox's copy, made once from the desktop file, bound
+  over the desktop path and never refreshed from it (editor *Edit*,
+  `podstage game own`). Programs that replace the file by rename cannot save
+  it in the session, and an edit of the copy during a session applies at the
+  next start.
+- **Prefix lock.** A desktop process whose `WINEPREFIX` or
+  `STEAM_COMPAT_DATA_PATH` names a taken-over game's prefix refuses the
+  session start like a host lock match. A forced start leaves that game out
+  of the session.
+- **Desktop Steam with the sandbox's account.** With *Close the desktop Steam
+  when a session starts* off, a session start of a sandbox with taken-over
+  games is refused while desktop Steam runs under the same account (*Start
+  anyway* and `--force` leave those games out, the streamed login has no
+  override); with it on, a failed close refuses the start even when forced.
+  Desktop Steam or a taken-over game started on the desktop during a session
+  gets a warning on the Session page and in `podstage session status`.
+- **`/home` spelling in the session.** Where `/home` links to `/var/home`,
+  the container's `/home` holds the same link for the host user, so
+  `/home/<user>/…` paths in MO2 INIs, launch options and library paths
+  resolve.
+- **Doctor checks taken-over games**: the shared prefix, the compat tool
+  against the desktop's, own files (a link or a folder on the desktop
+  included), the desktop shortcut, a run in the sandbox's own prefix after
+  the takeover, the `/home` link and the account rule.
+
+### Changed
+
+- **The GUI tables sort by column** (header click, ascending and descending;
+  sizes and counts as numbers). The saved order of folders and variables stays
+  the load and add order, not the view's.
+- **Every proton game starts through `<id>-wrap.sh`**, which changes into
+  the start folder before `%command%` (the session's Steam does not) and
+  replaces `<id>-saves.sh`. The launch options of every existing proton
+  shortcut therefore change once at the next session start; appid, play
+  time and compat tool mapping stay.
+- **The touch click mode pin is event-driven.** `podstage-touch-pin` sets
+  gamescope's `touch_click_mode` before Steam starts and again whenever
+  Steam writes another mode to `STEAM_TOUCH_CLICK_MODE`, replacing the 30 s
+  re-pin during which mode 4 dropped pointer motion. It logs to the journal
+  on sunshine and to `$XDG_RUNTIME_DIR/app.log` in the container on
+  moonshine.
+- **A relative `workdir` is a validation error.** One such game entry blocks
+  its sandbox's session start until the path is absolute (`~/` and
+  `${HOST_HOME}` count).
+
+### Fixed
+
+- **Client input reached the desktop since 0.5.5** (security relevant; rerun
+  `podstage setup` and install the rules). sunshine's `libvirtualhid …`
+  keyboard, mouse, touch and pen devices are now seat-pinned and owned by
+  both udev rules, and doctor fails and a sunshine start refuses, even with
+  `--force`, while the installed seat rule lacks a device match.
+- **No keyboard, mouse, touch or pen on sunshine with `gamepad_reconnect`
+  on.** seatd refused every mirrored `/dev/input` symlink because it resolves
+  to `/dev/input-real`, so the seat shim opens those nodes for labwc
+  itself.
+- **A game folder in both pressure-vessel lists** had no defined access.
+  The rows are merged first, as for the container mounts: a folder lands in
+  `PRESSURE_VESSEL_FILESYSTEMS_RW` or `_RO`, write access winning, and one
+  covered by a listed parent with the same or more access is dropped.
+
 ## [0.8.0] - 2026-12-14
 
 Rebuild both images (`podstage runtime build`, then `podstage runtime build

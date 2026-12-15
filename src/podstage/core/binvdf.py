@@ -33,7 +33,11 @@ class Int64:
 
 def loads(data: bytes) -> dict:
     """Parse binary KeyValues. Raises ``ValueError`` on a malformed file."""
-    out, pos = _read_map(data, 0)
+    try:
+        out, pos = _read_map(data, 0)
+    except struct.error as e:
+        # A file cut inside a numeric field; callers catch ValueError only.
+        raise ValueError(f"truncated field: {e}") from e
     if pos != len(data):
         raise ValueError(f"trailing data at offset {pos}")
     return out

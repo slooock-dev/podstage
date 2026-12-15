@@ -52,6 +52,7 @@ from ..widgets import (
 )
 from ..workers import start_action
 from .games_page import HostLockDialog
+from .takeover import DesktopSteamDialog
 
 try:  # fallback reference for the RAM meter when /proc/meminfo is unreadable
     _RAM_TOTAL_MB = (os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")) >> 20
@@ -197,11 +198,28 @@ class SessionPage(QWidget):
         root = QVBoxLayout(body)
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(12)
+        root.addWidget(self._build_desktop_bar())
         root.addWidget(self._build_session_card())
         root.addWidget(self._build_preview_card())
         root.addWidget(self._build_load_card())
         root.addWidget(self._build_quality_card())
         root.addStretch(1)
+
+    def _build_desktop_bar(self) -> QWidget:
+        """Warning while the running session's desktop conflicts hold
+        (``Snapshot.desktop_steam`` / ``desktop_games``). Detection only:
+        podstage has no hook in host Steam."""
+        self._desktop_bar = QFrame()
+        self._desktop_bar.setProperty("card", True)
+        self._desktop_bar.setStyleSheet(f"QFrame {{ border-color: {theme.WARN}; }}")
+        lay = QVBoxLayout(self._desktop_bar)
+        lay.setContentsMargins(12, 8, 12, 8)
+        self._desktop_text = QLabel("")
+        self._desktop_text.setProperty("status", "warn")
+        self._desktop_text.setWordWrap(True)
+        lay.addWidget(self._desktop_text)
+        self._desktop_bar.hide()
+        return self._desktop_bar
 
     def _build_session_card(self) -> QWidget:
         frame, lay = card(tr("Session"))
@@ -744,9 +762,20 @@ class SessionPage(QWidget):
             tr("Stop the session to switch the backend.") if snap.running
             else tr("Applies at the next session start. Each backend keeps "
                     "its own pairings."))
+        self._update_desktop_bar(snap)
         self._update_perf(snap)
         self._update_load(snap)
         self._update_thumbnail(snap.running)
+
+    def _update_desktop_bar(self, snap: monitor.Snapshot) -> None:
+        lines = [tr("Desktop Steam is running with the same account. Desktop "
+                    "game starts fail until it is restarted after the "
+                    "session.")] if snap.desktop_steam else []
+        lines += [tr("{name} runs on the desktop and is available in this "
+                     "session. Quit one side now.", name=name)
+                  for name in snap.desktop_games]
+        self._desktop_text.setText("\n".join(lines))
+        self._desktop_bar.setVisible(bool(lines))
 
     def _update_resolution(self, running: bool) -> None:
         """With dynamic resolution the render size is only known once a client
@@ -884,6 +913,12 @@ class SessionPage(QWidget):
             self._last_error = tr("'{name}' has no Steam login yet. Log in via "
                                   "the 'Sandboxes' page first.", name=sc.name)
             return
+        # Before the dialogs: the desktop Steam close below must not run for
+        # a start the seat rule refuses anyway (core text, like the worker's).
+        refusal = session.seat_rule_refusal()
+        if refusal:
+            self._last_error = refusal
+            return
         close_sandbox_steam = False
         if session.sandbox_steam_running():
             answer = QMessageBox.question(
@@ -907,11 +942,33 @@ class SessionPage(QWidget):
             dlg = HostLockDialog(self, hits, lambda: games.host_lock_hits(sc.games))
             if not dlg.exec():
                 return
+        # Only with close_desktop_steam off: with it on, start() closes
+        # desktop Steam itself and refuses when that fails. force=True below
+        # leaves the taken-over games out, so without this question they
+        # would be dropped silently.
+        close_desktop_steam = leave_out = False
+        if session.desktop_steam_conflict(close=False):
+            steam_dlg = DesktopSteamDialog(self)
+            steam_dlg.exec()
+            if not steam_dlg.choice:
+                return
+            close_desktop_steam = steam_dlg.choice == "close"
+            leave_out = steam_dlg.choice == "force"
 
         def _launch() -> runtime.RuntimeStatus:
             if close_sandbox_steam and not session.close_sandbox_steam():
                 raise RuntimeError(tr(
                     "Could not close the sandbox Steam. Close it manually."))
+            if close_desktop_steam and not session.close_desktop_steam():
+                raise RuntimeError(tr(
+                    "Could not close desktop Steam. Close it manually."))
+            # force=True also overrides the desktop Steam refusal: unless the
+            # user chose to leave the games out, a desktop Steam started since
+            # the click must stop the start, not drop them silently.
+            if not leave_out and session.desktop_steam_conflict(close=False):
+                raise RuntimeError(tr(
+                    "Desktop Steam is running with the same account. "
+                    "Taken-over games fail on both sides while both run."))
             # The lock was answered above; a game started since is the
             # documented gap (core.games.host_lock_hits).
             return session.start(resolution=resolution, force=True)

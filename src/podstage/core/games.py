@@ -16,17 +16,20 @@ import shlex
 import shutil
 import stat
 import zlib
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from .. import config
-from . import binvdf, provisioner, savesync
+from . import binvdf, provisioner, savesync, steam
 
 # Where the runtime mounts the sandbox home (runtime.podman_run_args).
 CONTAINER_HOME = "/home/player"
 LAUNCHER_DIR = ".local/share/podstage/launchers"
 # Last shortcut appid per game id, to carry a prefix across an id change.
 APPIDS_FILE = ".local/share/podstage/game-appids.json"
+# Own-prefix stamp per taken-over game id (stamp_own_prefixes).
+OWN_PREFIX_FILE = ".local/share/podstage/own-prefix-stamps.json"
 STEAM_DIR = ".local/share/Steam"
 TAG = "podstage"
 UMU_RUN = "umu-run"
@@ -62,6 +65,50 @@ def host_home() -> Path:
     resolved one, so ``~`` must too, or a game's paths miss their mounts.
     """
     return Path.home().resolve()
+
+
+def _linked_home() -> tuple[str, Path] | None:
+    """``(user name, resolved home)`` when the home is ``/home/<user>`` and
+    resolves elsewhere, else None."""
+    home = Path.home()
+    real = host_home()
+    if home.parent != Path("/home") or real == home:
+        return None
+    return home.name, real
+
+
+def home_link() -> tuple[str, Path] | None:
+    """``(user name, resolved home)`` for the session's ``/home/<user>``
+    link, None when the host needs none or cannot have one.
+
+    The session sees the resolved spelling only; ``/home/<user>/...`` in a
+    library path, an MO2 INI or a script names nothing there and the game
+    fails to find its files. A host user named like the sandbox user gets no
+    link: ``/home/player`` is the sandbox home (:func:`home_link_problem`).
+    """
+    link = _linked_home()
+    if link is None or link[0] == PurePosixPath(CONTAINER_HOME).name:
+        return None
+    return link
+
+
+def home_link_problem() -> str:
+    """Why the host home gets no ``/home`` link although it needs one, "" if
+    it gets one or needs none."""
+    link = _linked_home()
+    if link is not None and link[0] == PurePosixPath(CONTAINER_HOME).name:
+        return ("host user 'player' shares the sandbox home path, /home "
+                "spellings are not served")
+    return ""
+
+
+def home_alias(p: Path) -> Path | None:
+    """The ``/home/<user>`` spelling of ``p`` when ``p`` lies below the
+    resolved home and the session has the link, else None."""
+    link = home_link()
+    if link is None or not p.is_relative_to(link[1]):
+        return None
+    return Path("/home", link[0]) / p.relative_to(link[1])
 
 
 def expand(value: str, home: Path | None = None) -> str:
@@ -119,6 +166,13 @@ def is_system_path(path: Path) -> bool:
     return any(s == t or s.startswith(t + "/") for t in _SYSTEM_TREES)
 
 
+def takes_over(g: config.GameEntry) -> bool:
+    """``g`` runs in the desktop's prefix (``shared_prefix`` of a proton
+    entry). The one test for it: lock, leave-out, mounts and the desktop
+    Steam refusal must agree on which games share the desktop install."""
+    return g.kind == "proton" and bool(g.shared_prefix.strip())
+
+
 @dataclass
 class MountRow:
     """One folder a game needs in the session."""
@@ -129,8 +183,8 @@ class MountRow:
 
 
 def game_mount_rows(g: config.GameEntry) -> list[MountRow]:
-    """Folders ``g`` needs: derived ones read-only (the umu prefix
-    writable, Wine writes there), then its own ``mounts``.
+    """Folders ``g`` needs: derived ones read-only (the umu prefix and the
+    ``shared_prefix`` writable, Wine writes there), then its own ``mounts``.
 
     Raises ``ValueError`` for an own mount that is relative or a system path.
     Derived folders inside the sandbox or the session's system are skipped,
@@ -145,6 +199,8 @@ def game_mount_rows(g: config.GameEntry) -> list[MountRow]:
         derived.append((workdir(g), "workdir"))
     if g.kind == "umu" and g.prefix.strip():
         derived.append((expand(g.prefix.strip()), "prefix"))
+    if takes_over(g):
+        derived.append((expand(g.shared_prefix.strip()), "prefix"))
     for path, origin in derived:
         p = Path(path)
         if p.is_absolute() and not is_system_path(p):
@@ -178,16 +234,19 @@ def merge_mounts(entries: list[str]) -> list[str]:
     return kept
 
 
-def session_mounts(cfg: config.SessionConfig) -> tuple[list[str], list[Path]]:
+def session_mounts(cfg: config.SessionConfig,
+                   games_list: list[config.GameEntry] | None = None
+                   ) -> tuple[list[str], list[Path]]:
     """``(mounts, missing)``: the profile's ``extra_mounts`` plus every
     game's folders, and the game folders that do not exist on the host.
+    ``games_list`` replaces ``cfg.games`` (the :func:`session_games` list).
 
     A missing game folder is left out instead of failing the start: that
     one game breaks, the rest of the session does not.
     """
     entries = list(cfg.extra_mounts)
     missing: list[Path] = []
-    for g in cfg.games:
+    for g in cfg.games if games_list is None else games_list:
         for row in game_mount_rows(g):
             if row.path.is_dir():
                 entries.append(f"{row.path}:rw" if row.writable else str(row.path))
@@ -208,26 +267,38 @@ def runtime_env(g: config.GameEntry) -> dict[str, str]:
     ``$HOME`` (``/home/player``) and its own paths: a host folder mounted
     into the session stays invisible there unless listed in
     ``PRESSURE_VESSEL_FILESYSTEMS_RW/RO``. Without it the game fails with
-    a bare exit code. A path with ``:`` cannot be listed (the separator)
-    and is skipped.
+    a bare exit code. Rows are merged as in :func:`merge_mounts` first: a
+    folder in both lists has no defined winner. Each folder below the home
+    is listed in its ``/home/<user>`` spelling too (:func:`home_alias`). A
+    path with ``:`` cannot be listed (the separator) and is skipped.
+
+    A ``shared_prefix`` entry sets ``STEAM_COMPAT_DATA_PATH``: without it
+    Proton runs the game in the shortcut's own fresh prefix.
     """
     env = {k: expand(v) for k, v in g.env.items()}
     try:
         rows = game_mount_rows(g)
     except ValueError:
         rows = []
+    entries = [f"{r.path}:rw" if r.writable else str(r.path)
+               for r in rows if ":" not in str(r.path)]
+    lists: dict[bool, list[str]] = {True: [], False: []}
+    for entry in merge_mounts(entries):
+        p, writable = config.parse_extra_mount(entry)
+        alias = home_alias(p)
+        lists[writable] += [str(p)] + ([str(alias)] if alias else [])
     for key, writable in zip(_PV_KEYS, (True, False), strict=True):
-        paths = [str(r.path) for r in rows
-                 if r.writable == writable and ":" not in str(r.path)]
-        paths = list(dict.fromkeys(paths))
-        if paths:
-            env[key] = ":".join(([env[key]] if env.get(key) else []) + paths)
+        if lists[writable]:
+            env[key] = ":".join(([env[key]] if env.get(key) else [])
+                                + lists[writable])
+    if takes_over(g):
+        env["STEAM_COMPAT_DATA_PATH"] = expand(g.shared_prefix.strip())
     return env
 
 
-def saves_wrapper_path(g: config.GameEntry) -> str:
-    """Session path of a proton game's save sync wrapper."""
-    return f"{CONTAINER_HOME}/{LAUNCHER_DIR}/{g.id}-saves.sh"
+def proton_wrapper_path(g: config.GameEntry) -> str:
+    """Session path of a proton game's wrapper."""
+    return f"{CONTAINER_HOME}/{LAUNCHER_DIR}/{g.id}-wrap.sh"
 
 
 def _save_hook(g: config.GameEntry, sandbox: str, command: str) -> list[str]:
@@ -249,11 +320,22 @@ def _save_hook(g: config.GameEntry, sandbox: str, command: str) -> list[str]:
             "exit $rc"]
 
 
-def saves_wrapper(g: config.GameEntry, *, sandbox: str) -> str:
-    """The wrapper a proton game's ``LaunchOptions`` put before ``%command%``."""
+def proton_wrapper(g: config.GameEntry, *, sandbox: str) -> str:
+    """The wrapper a proton game's ``LaunchOptions`` put before ``%command%``:
+    enters the start folder, then runs the game (between the save hooks
+    with ``saves``).
+
+    The session's Steam starts a shortcut's launch chain in its own root, not
+    in ``StartDir``; without the ``cd`` a game that resolves data relative to
+    its working folder runs from the wrong place, silently.
+    """
     lines = ["#!/bin/sh",
-             f"# podstage save sync for game '{g.id}', rewritten at every session start."]
-    lines += _save_hook(g, sandbox, '"$@"')
+             f"# podstage game '{g.id}', rewritten at every session start.",
+             f"cd {shlex.quote(workdir(g))} || exit 1"]
+    if g.saves:
+        lines += _save_hook(g, sandbox, '"$@"')
+    else:
+        lines.append('exec "$@"')
     return "\n".join(lines) + "\n"
 
 
@@ -284,16 +366,12 @@ def launcher_script(g: config.GameEntry, *, sandbox: str = "") -> str:
 
 
 def launch_options(g: config.GameEntry) -> str:
-    """``LaunchOptions`` of a proton shortcut: env, then the save sync
-    wrapper, before ``%command%``."""
+    """``LaunchOptions`` of a proton shortcut: env, then the wrapper, before
+    ``%command%``."""
     if g.kind != "proton":
         return ""
-    env = runtime_env(g)
-    if not (env or g.args.strip() or g.saves):
-        return ""
-    parts = [f"{k}={shlex.quote(v)}" for k, v in env.items()]
-    if g.saves:
-        parts.append(shlex.quote(saves_wrapper_path(g)))
+    parts = [f"{k}={shlex.quote(v)}" for k, v in runtime_env(g).items()]
+    parts.append(shlex.quote(proton_wrapper_path(g)))
     parts.append("%command%")
     if g.args.strip():
         parts.append(expand(g.args.strip()))
@@ -302,13 +380,13 @@ def launch_options(g: config.GameEntry) -> str:
 
 def write_launchers(home: Path, games: list[config.GameEntry], *,
                     sandbox: str = "") -> None:
-    """Write the launcher of every native/umu game and the save wrapper of
-    every proton game with ``saves``, drop the rest."""
+    """Write the launcher of every native/umu game and the wrapper of every
+    proton game, drop the rest."""
     d = home / LAUNCHER_DIR
     wanted = {f"{g.id}.sh": launcher_script(g, sandbox=sandbox)
               for g in games if g.kind in ("native", "umu")}
-    wanted.update({f"{g.id}-saves.sh": saves_wrapper(g, sandbox=sandbox)
-                   for g in games if g.kind == "proton" and g.saves})
+    wanted.update({Path(proton_wrapper_path(g)).name: proton_wrapper(g, sandbox=sandbox)
+                   for g in games if g.kind == "proton"})
     if wanted:
         d.mkdir(parents=True, exist_ok=True)
     for name, text in wanted.items():
@@ -327,6 +405,8 @@ def write_launchers(home: Path, games: list[config.GameEntry], *,
 def prefix_root(g: config.GameEntry) -> str:
     """The game's Wine prefix root (the ``pfx`` dir) as the session sees it;
     "" for native. umu without ``prefix`` uses umu-run's own default."""
+    if takes_over(g):
+        return str(Path(expand(g.shared_prefix.strip())) / "pfx")
     if g.kind == "proton":
         return (f"{CONTAINER_HOME}/{STEAM_DIR}/steamapps/compatdata/"
                 f"{shortcut_appid(g)}/pfx")
@@ -700,22 +780,260 @@ def write_save_plans(home: Path, sandbox: str,
                           (json.dumps(pairs, indent=1) + "\n").encode())
 
 
+# -- desktop takeover ---------------------------------------------------------
+
+def shared_prefix_problems(g: config.GameEntry, sandbox_home: Path) -> list[str]:
+    """Why ``g``'s ``shared_prefix`` cannot be mounted writable, one line per
+    problem. Inside a sandbox home, the session would share live a folder of
+    a Steam with logged-in credentials. Compared resolved, so a symlinked
+    spelling of the same folder does not slip past."""
+    raw = g.shared_prefix.strip()
+    if not raw:
+        return []
+    tag = f"game {g.id!r}"
+    p = os.path.normpath(expand(raw))
+    if not p.startswith("/"):
+        return [f"{tag}: shared_prefix must be an absolute path (got {raw!r})"]
+    if ":" in p:
+        return [f"{tag}: ':' is not allowed in shared_prefix ({p})"]
+    if is_system_path(Path(p)):
+        return [f"{tag}: shared_prefix {p} is a system path"]
+    real = Path(os.path.realpath(p))
+    for home, what in ((sandbox_home, "home"),
+                       (config.SESSIONS_HOME_ROOT, "homes folder")):
+        if real.is_relative_to(os.path.realpath(home)):
+            reason = f"shared_prefix {p} lies inside the sandbox {what} ({home})"
+            return [f"{tag}: {reason}"]
+    return []
+
+
+def own_file_problems(g: config.GameEntry) -> list[str]:
+    """Why an ``own_files`` path cannot get an own copy, one line per file.
+
+    The copy is bound over the desktop file, so the file must lie in a
+    folder the session shares live (a writable row, ``shared_prefix``
+    included). In a read-only row the sandbox's writes already land in its
+    own overlay upper.
+    """
+    if not g.own_files:
+        return []
+    try:
+        rows = game_mount_rows(g)
+    except ValueError as e:
+        return [str(e)]
+    out: list[str] = []
+    for raw in g.own_files:
+        tag = f"game {g.id!r}, own file"
+        f = own_file_path(raw)
+        if not f.startswith("/"):
+            out.append(f"{tag}: must be an absolute path (got {raw!r})")
+            continue
+        if ":" in f:
+            out.append(f"{tag}: ':' is not allowed ({f})")
+            continue
+        p = Path(f)
+        if any(p.is_relative_to(r.path) for r in rows if r.writable):
+            continue
+        if any(p.is_relative_to(r.path) for r in rows):
+            out.append(f"{tag} {f}: its folder is mounted read-only, writes "
+                       "there are already per sandbox")
+        else:
+            out.append(f"{tag} {f}: not in a folder the session shares live")
+    return out
+
+
+def own_file_path(raw: str) -> str:
+    """An ``own_files`` entry as the host path: expanded, normalised and in
+    the resolved home's spelling (a ``/home/<user>`` link's spelling would
+    miss every live folder), "" when blank. Every own-file lookup goes
+    through here: a second spelling of the same file would key a second
+    copy (config.own_copy_path)."""
+    raw = raw.strip()
+    if not raw:
+        return ""
+    p = Path(os.path.normpath(expand(raw)))
+    home = Path.home()
+    if p.is_relative_to(home):
+        p = host_home() / p.relative_to(home)
+    return os.path.normpath(p)
+
+
+@dataclass
+class OwnFile:
+    """One ``own_files`` entry of a game in one sandbox."""
+
+    host: Path
+    copy: Path
+    # ctime of the copy: when it was made or last written; None before.
+    copied: float | None
+    desktop_missing: bool
+    # A symlink or folder at the desktop path: the copy is never bound
+    # there (own_binds) and the session uses the desktop's file, silently
+    # for the game.
+    not_regular: bool = False
+
+
+def not_regular_file(host: Path) -> bool:
+    """``host`` is a symlink (dangling included) or not a file. A bind
+    would follow the link or hide a tree."""
+    return host.is_symlink() or (host.exists() and not host.is_file())
+
+
+def _own_copy(sandbox: str, g: config.GameEntry, host: Path | str
+              ) -> tuple[Path, Path]:
+    """``(host file, copy)`` for ``host`` through :func:`own_file_path`."""
+    f = own_file_path(str(host))
+    return Path(f), config.own_copy_path(sandbox, g.id, f)
+
+
+def own_files_state(sandbox: str, g: config.GameEntry) -> list[OwnFile]:
+    """The state of ``g``'s own files in ``sandbox``. Reads only."""
+    out: list[OwnFile] = []
+    for raw in g.own_files:
+        if not own_file_path(raw):
+            continue
+        host, copy = _own_copy(sandbox, g, raw)
+        try:
+            copied: float | None = copy.stat().st_ctime
+        except OSError:
+            copied = None
+        odd = not_regular_file(host)
+        out.append(OwnFile(host, copy, copied, not odd and not host.exists(),
+                           odd))
+    return out
+
+
+def _copy_file(host: Path, copy: Path) -> None:
+    # Through a temp file: a copy cut short would count as made and never
+    # be refreshed.
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    tmp = copy.with_name(copy.name + ".podstage-tmp")
+    try:
+        shutil.copy2(host, tmp)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    os.replace(tmp, copy)
+
+
+def ensure_own_copy(sandbox: str, g: config.GameEntry, host: Path) -> Path:
+    """The copy of ``host``, made from the desktop file if missing. An
+    existing copy is never refreshed: it holds the sandbox's settings."""
+    host, copy = _own_copy(sandbox, g, host)
+    if not copy.exists():
+        _copy_file(host, copy)
+    return copy
+
+
+def reset_own_copy(sandbox: str, g: config.GameEntry, host: Path) -> Path:
+    """Copy the desktop file again over the sandbox's copy. A running
+    session keeps the old file until its next start (new inode)."""
+    host, copy = _own_copy(sandbox, g, host)
+    _copy_file(host, copy)
+    return copy
+
+
+def drop_own_copy(sandbox: str, g: config.GameEntry, host: Path) -> None:
+    """Delete the sandbox's copy of ``host``; the desktop file stays."""
+    _own_copy(sandbox, g, host)[1].unlink(missing_ok=True)
+
+
+def drop_own_copies(sandbox: str, game_id: str) -> None:
+    """Delete every own copy of the removed game ``game_id`` in ``sandbox``.
+    A later entry with the same id would otherwise start with the old
+    copies: an existing copy is never refreshed.
+
+    Refuses names that would point the delete elsewhere: an empty name
+    takes a whole sandbox's copies or all of ``OWN_ROOT``, a separator,
+    ``..`` or a leading dot another folder. The resolved folder must lie
+    inside ``OWN_ROOT``: a symlinked game folder is not followed.
+    """
+    for what, name in (("sandbox", sandbox), ("game id", game_id)):
+        if (not name or "/" in name or "\\" in name or ".." in name
+                or name.startswith(".")):
+            raise ValueError(f"drop_own_copies: refusing {what} {name!r}")
+    target = config.own_game_dir(sandbox, game_id)
+    root = config.OWN_ROOT.resolve()
+    real = target.resolve()
+    if real == root or not real.is_relative_to(root):
+        raise ValueError(f"drop_own_copies: {target} resolves outside {root}")
+    try:
+        shutil.rmtree(target)
+    except FileNotFoundError:
+        pass
+
+
+def own_binds(sandbox: str, games_list: list[config.GameEntry]
+              ) -> tuple[list[tuple[Path, str]], list[str]]:
+    """``(binds, messages)``: ``(copy, host path)`` per own file of
+    ``games_list`` (the :func:`session_games` list), the copy made on first
+    use; one message per file left on the desktop's version.
+
+    Podman orders mounts by destination (parents first), so a file bind
+    lands on top of the folder bind that holds it. ``/home/<user>``
+    spellings reach the bind through the session's ``/home`` link. A bind
+    needs an existing target: a desktop file that is gone gets no bind and
+    the sandbox's copy stays for its return. A symlink or folder at the
+    path is never bound: the bind would follow the link or hide a tree.
+    """
+    binds: list[tuple[Path, str]] = []
+    messages: list[str] = []
+    for g in games_list:
+        for raw in g.own_files:
+            if not own_file_path(raw):
+                continue
+            host, _ = _own_copy(sandbox, g, raw)
+            if not_regular_file(host):
+                messages.append(f"own copy of {host} not applied, not a "
+                                "regular file")
+                continue
+            if not host.exists():
+                messages.append(f"own copy of {host} not applied, the file "
+                                "is gone on the desktop")
+                continue
+            binds.append((ensure_own_copy(sandbox, g, host), str(host)))
+    return binds, messages
+
+
 # -- Steam user data ----------------------------------------------------------
 
 _LOGIN_USER = re.compile(r'"(\d{17})"\s*\{([^{}]*)\}')
 
 
-def active_userdata(home: Path) -> Path | None:
-    """The sandbox's ``userdata/<account id>``: the most recent login, else
-    the only account there. None before the first login."""
-    steam = home / STEAM_DIR
+def steam_logins(steam: Path) -> list[tuple[str, bool]]:
+    """``(steam id, most recent)`` per account in the Steam root's
+    ``loginusers.vdf``, empty when there is none."""
     try:
         text = (steam / "config/loginusers.vdf").read_text(errors="replace")
     except OSError:
-        text = ""
-    users = _LOGIN_USER.findall(text)
-    recent = [sid for sid, body in users
-              if re.search(r'"MostRecent"\s*"1"', body)] or [sid for sid, _ in users]
+        return []
+    return [(sid, bool(re.search(r'"MostRecent"\s*"1"', body)))
+            for sid, body in _LOGIN_USER.findall(text)]
+
+
+def active_userdata(home: Path) -> Path | None:
+    """The sandbox's ``userdata/<account id>``, see :func:`active_userdata_in`."""
+    return active_userdata_in(home / STEAM_DIR)
+
+
+def active_userdata_in(steam: Path, *, strict: bool = False) -> Path | None:
+    """``userdata/<account id>`` of the Steam root ``steam``: the most recent
+    login, else the first listed account with user data, else the only
+    account there. None before the first login.
+
+    ``strict`` takes the MostRecent account or the only listed one and
+    nothing else, None otherwise. The host side needs it: any other pick may
+    not be the account the desktop runs, and reads another user's shortcuts.
+    """
+    users = steam_logins(steam)
+    recent = [sid for sid, most in users if most]
+    if strict:
+        pick = recent[:1] or ([users[0][0]] if len(users) == 1 else [])
+        if not pick:
+            return None
+        d = steam / "userdata" / str(int(pick[0]) & 0xFFFFFFFF)
+        return d if d.is_dir() else None
+    recent = recent or [sid for sid, _ in users]
     for sid in recent:
         d = steam / "userdata" / str(int(sid) & 0xFFFFFFFF)
         if d.is_dir():
@@ -726,6 +1044,18 @@ def active_userdata(home: Path) -> Path | None:
     except OSError:
         return None
     return dirs[0] if len(dirs) == 1 else None
+
+
+def same_steam_account(sandbox_home: Path, host_root: Path | None = None) -> bool:
+    """The desktop Steam (``host_root``, None: looked up) and the sandbox
+    are logged in with the same account. False when either side has no
+    login or the desktop's account is ambiguous (strict pick)."""
+    root = host_root if host_root is not None else steam.find_steam_root()
+    if root is None:
+        return False
+    host = active_userdata_in(root, strict=True)
+    mine = active_userdata(sandbox_home)
+    return host is not None and mine is not None and host.name == mine.name
 
 
 def _container_path(home: Path, p: Path) -> str:
@@ -842,6 +1172,84 @@ def _move_prefixes(home: Path, games: list[config.GameEntry],
         state.write_text(json.dumps(now, indent=1, sort_keys=True) + "\n")
 
 
+def _own_prefix(home: Path, g: config.GameEntry) -> Path:
+    return home / STEAM_DIR / "steamapps/compatdata" / str(shortcut_appid(g))
+
+
+def _own_prefix_stamp(home: Path, g: config.GameEntry) -> int | None:
+    """Newest mtime (ns) of the files at the top of ``g``'s own
+    ``compatdata/<appid>`` and its ``pfx``, None without a ``pfx``. Proton
+    rewrites ``pfx.lock`` and the registry files on every run there; a
+    rename keeps the mtimes (:func:`_move_prefixes`)."""
+    data = _own_prefix(home, g)
+    if not (data / "pfx").is_dir():
+        return None
+    newest = 0
+    for d in (data, data / "pfx"):
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    if e.is_file(follow_symlinks=False):
+                        newest = max(newest, e.stat(follow_symlinks=False).st_mtime_ns)
+        except OSError:
+            pass
+    return newest
+
+
+def _read_stamps(home: Path) -> dict:
+    try:
+        state = json.loads((home / OWN_PREFIX_FILE).read_text())
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def stamp_own_prefixes(home: Path, games: list[config.GameEntry]) -> None:
+    """Keep the own-prefix stamp of every taken-over game of ``games`` from
+    the first session start with its current ``shared_prefix`` (None: it had
+    no own prefix then). :func:`own_prefix_used` compares against it. A game
+    no longer taken over loses its stamp; one left out of this start keeps
+    it. Never re-taken for the same prefix: that would hide a failure."""
+    last = _read_stamps(home)
+    now = dict(last)
+    for g in games:
+        if not takes_over(g):
+            now.pop(g.id, None)
+            continue
+        prefix = g.shared_prefix.strip()
+        rec = now.get(g.id)
+        if isinstance(rec, dict) and rec.get("prefix") == prefix:
+            continue
+        now[g.id] = {"prefix": prefix, "stamp": _own_prefix_stamp(home, g)}
+    if now != last:
+        state = home / OWN_PREFIX_FILE
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps(now, indent=1, sort_keys=True) + "\n")
+
+
+def own_prefix_used(home: Path, g: config.GameEntry) -> bool | None:
+    """Whether the sandbox ran taken-over ``g`` in its own prefix.
+
+    None: no own ``pfx`` or ``g`` is not taken over. False: the ``pfx`` is
+    left from before the takeover (unchanged since the first session start
+    with this ``shared_prefix``, or no start since). True: made or run since,
+    so Steam ignored ``STEAM_COMPAT_DATA_PATH`` and the game ran without the
+    desktop's prefix. Nothing else reports that failure.
+    """
+    if not takes_over(g):
+        return None
+    stamp = _own_prefix_stamp(home, g)
+    if stamp is None:
+        return None
+    rec = _read_stamps(home).get(g.id)
+    if not (isinstance(rec, dict) and rec.get("prefix") == g.shared_prefix.strip()):
+        return False
+    base = rec.get("stamp")
+    if base is None:
+        return True
+    return not isinstance(base, int) or stamp > base
+
+
 def sync(home: Path, games: list[config.GameEntry], *,
          sandbox: str = "") -> SyncResult:
     """Write ``games`` into the sandbox Steam at ``home``.
@@ -865,6 +1273,7 @@ def sync(home: Path, games: list[config.GameEntry], *,
         res.skipped = f"{path} is unreadable ({e}); left as it is"
         return res
     _move_prefixes(home, games, res)
+    stamp_own_prefixes(home, games)
     entries = list((root.get("shortcuts") or {}).values())
     foreign = [e for e in entries if not _is_ours(e)]
     old = {e.get("appid"): e for e in entries if _is_ours(e)}
@@ -914,6 +1323,22 @@ class LockHit:
     game: config.GameEntry
     pid: int
     cmdline: str
+    # "pattern": the command line matched host_lock; "prefix": the process
+    # environment points at the game's shared_prefix.
+    via: str = "pattern"
+
+
+def lock_pattern(path: str) -> str:
+    """``host_lock`` regex for a resolved absolute path, matching it in a
+    host command line in every spelling the desktop uses: ``/var/home/``
+    with or without ``/var``, and Wine's ``Z:\\home\\...``. Every
+    component but the last ends at a separator: ``.../ExampleList/...``
+    does not match ``.../ExampleList2/...``."""
+    parts = [p for p in path.split("/") if p]
+    head = ""
+    if parts[:2] == ["var", "home"]:
+        head, parts = r"(?:[/\\]var)?[/\\]home", parts[2:]
+    return head + "".join(r"[/\\]" + re.escape(p) for p in parts)
 
 
 def _ppid(proc: Path, pid: int) -> int:
@@ -965,49 +1390,135 @@ class _SessionTree:
         return False
 
 
+def _environ(proc_pid: Path) -> dict[str, str]:
+    """Environment of a process (its ``/proc/<pid>`` folder), empty when
+    unreadable (another user's process, or gone)."""
+    try:
+        raw = (proc_pid / "environ").read_bytes()
+    except OSError:
+        return {}
+    env: dict[str, str] = {}
+    for item in raw.split(b"\0"):
+        key, sep, value = item.partition(b"=")
+        if sep:
+            env[key.decode(errors="replace")] = value.decode(errors="replace")
+    return env
+
+
+def _uses_prefix(env: dict[str, str], data: str, pfx: str) -> bool:
+    """``env`` runs Wine in the prefix: ``STEAM_COMPAT_DATA_PATH`` names its
+    compat data folder or ``WINEPREFIX`` its ``pfx/``, in any spelling."""
+    compat = env.get("STEAM_COMPAT_DATA_PATH")
+    wine = env.get("WINEPREFIX")
+    return bool((compat and os.path.realpath(compat) == data)
+                or (wine and os.path.realpath(wine) == pfx))
+
+
+def _ancestors(proc: Path, pid: int) -> set[int]:
+    """Parents of ``pid`` up to (not including) pid 1."""
+    out: set[int] = set()
+    pid = _ppid(proc, pid)
+    while pid > 1 and pid not in out:
+        out.add(pid)
+        pid = _ppid(proc, pid)
+    return out
+
+
 def host_lock_hits(games: list[config.GameEntry],
                    proc: Path = Path("/proc"),
                    session_pid: int | None = None) -> list[LockHit]:
-    """Host processes matching a game's ``host_lock``, one per game.
+    """Host processes using a game, one per game: the command line matches
+    its ``host_lock`` (``via="pattern"``), or, for a ``shared_prefix``
+    entry, the environment points at the prefix (``via="prefix"``). Two
+    Wine servers on one prefix corrupt it; the environment catches every
+    desktop process in the prefix (launcher, MO2, tools), whatever their
+    command line. An unreadable environment (another user) is skipped, and
+    so are podstage's own ancestors: an environment is inherited, and a
+    shell with ``WINEPREFIX`` exported would block every start from it.
 
     The host ``/proc`` also lists the running session's processes, with the
-    same command lines as on the desktop (host paths keep their place):
-    those are left out, or a game open in the sandbox would match its own
-    lock and stop, sync and doctor would treat it as a desktop game.
-    ``session_pid`` is the container init's host pid, 0 for none; None
-    looks it up, only once a process matches. Only what runs now: a game
-    started on the desktop after the session started goes unnoticed.
+    same command lines and prefix paths as on the desktop (host paths keep
+    their place): those are left out, or a game open in the sandbox would
+    match its own lock and stop, sync and doctor would treat it as a
+    desktop game. ``session_pid`` is the container init's host pid, 0 for
+    none; None looks it up, only once a process matches. Only what runs
+    now: a game started on the desktop after the session started goes
+    unnoticed.
     """
     patterns = [(g, re.compile(g.host_lock)) for g in games if g.host_lock]
-    if not patterns:
+    prefixes = []
+    for g in games:
+        if takes_over(g):
+            data = expand(g.shared_prefix.strip())
+            # pfx resolved on its own: a symlinked pfx/ points elsewhere.
+            prefixes.append((g, os.path.realpath(data),
+                             os.path.realpath(os.path.join(data, "pfx"))))
+    if not patterns and not prefixes:
         return []
     hits: list[LockHit] = []
     found: set[str] = set()
     own = os.getpid()
+    ancestors = _ancestors(proc, own) if prefixes else set()
     tree: _SessionTree | None = None
+
+    def in_session(pid: int) -> bool:
+        nonlocal tree, session_pid
+        if tree is None:
+            if session_pid is None:
+                from . import runtime  # runtime imports this module
+                session_pid = runtime.container_pid()
+            tree = _SessionTree(proc, session_pid)
+        return pid in tree
+
     for d in proc.iterdir():
         if not d.name.isdigit() or int(d.name) == own:
             continue
+        pid = int(d.name)
         try:
             raw = (d / "cmdline").read_bytes()
         except OSError:
             continue
         cmd = raw.replace(b"\0", b" ").decode(errors="replace").strip()
-        if not cmd:
+        matched: list[tuple[config.GameEntry, str]] = []
+        if cmd:
+            matched += [(g, "pattern") for g, rx in patterns
+                        if g.id not in found and rx.search(cmd)]
+        todo = [p for p in prefixes if p[0].id not in found]
+        if todo and pid not in ancestors:
+            env = _environ(d)
+            matched += [(g, "prefix") for g, data, pfx in todo
+                        if _uses_prefix(env, data, pfx)]
+        if not matched or in_session(pid):
             continue
-        for g, rx in patterns:
-            if g.id in found or not rx.search(cmd):
-                continue
-            if tree is None:
-                if session_pid is None:
-                    from . import runtime  # runtime imports this module
-                    session_pid = runtime.container_pid()
-                tree = _SessionTree(proc, session_pid)
-            if int(d.name) in tree:
-                break
-            found.add(g.id)
-            hits.append(LockHit(g, int(d.name), cmd))
+        for g, via in matched:
+            if g.id not in found:
+                found.add(g.id)
+                hits.append(LockHit(g, pid, cmd, via))
     return hits
+
+
+@dataclass
+class DesktopConflicts:
+    # Desktop Steam runs with the sandbox's account: desktop game starts
+    # die and host Steam relaunches them until it restarts.
+    steam_same_account: bool
+    # Names of shared_prefix games a desktop process uses.
+    games: list[str]
+
+
+def desktop_conflicts(sc: config.SessionConfig, proc: Path = Path("/proc"),
+                      session_pid: int | None = None,
+                      host_root: Path | None = None) -> DesktopConflicts:
+    """What runs on the desktop next to ``sc``'s session: desktop Steam
+    with its account (:func:`same_steam_account`, read only while one runs)
+    and the :func:`host_lock_hits` of its ``shared_prefix`` games. Not
+    blocked, only reported: podstage has no hook in host Steam."""
+    home = sc.home_dir()
+    same = (steam.desktop_steam_running(home)
+            and same_steam_account(home, host_root))
+    shared = [g for g in sc.games if takes_over(g)]
+    hits = host_lock_hits(shared, proc, session_pid) if shared else []
+    return DesktopConflicts(same, [h.game.name for h in hits])
 
 
 def target_missing(g: config.GameEntry) -> bool:
@@ -1028,7 +1539,51 @@ def entry_status(g: config.GameEntry, logged_in: bool) -> str:
     return "autostart" if g.autostart else "ready"
 
 
-def autostart_app(cfg: config.SessionConfig) -> str:
-    """``PS_APP`` for the profile's autostart game, "" without one."""
-    g = next((g for g in cfg.games if g.autostart), None)
+def autostart_app(cfg: config.SessionConfig,
+                  games_list: list[config.GameEntry] | None = None) -> str:
+    """``PS_APP`` for the profile's autostart game, "" without one.
+    ``games_list`` replaces ``cfg.games`` (the :func:`session_games` list)."""
+    listed = cfg.games if games_list is None else games_list
+    g = next((g for g in listed if g.autostart), None)
     return str(game_id64(g)) if g else ""
+
+
+def _left_out_reason(g: config.GameEntry, locked: AbstractSet[str],
+                     leave_out: AbstractSet[str]) -> str:
+    if not takes_over(g):
+        return ""
+    if g.id in locked:
+        # Two Wine servers on one prefix corrupt it.
+        return "runs on the desktop"
+    if g.id in leave_out:
+        return "desktop Steam runs with the same account"
+    pfx = Path(expand(g.shared_prefix.strip())) / "pfx"
+    if not pfx.is_dir():
+        # The prefix folder is then not mounted, and Proton silently creates
+        # a fresh prefix at that path inside the library overlay: the game
+        # starts without the desktop's setup.
+        return f"prefix missing ({pfx})"
+    return ""
+
+
+def session_games(cfg: config.SessionConfig,
+                  locked: AbstractSet[str] = frozenset(),
+                  leave_out: AbstractSet[str] = frozenset()
+                  ) -> tuple[list[config.GameEntry], list[str]]:
+    """``(kept, messages)``: the games this session writes, mounts and
+    autostarts, and one line per game left out.
+
+    Only ``shared_prefix`` entries are left out: when ``locked`` (running
+    on the desktop), in ``leave_out`` (desktop Steam with the same account)
+    or when the prefix lacks ``pfx/``. A left-out game has no shortcut for
+    this session (:func:`sync` removes it); other entries always stay.
+    """
+    kept: list[config.GameEntry] = []
+    messages: list[str] = []
+    for g in cfg.games:
+        reason = _left_out_reason(g, locked, leave_out)
+        if reason:
+            messages.append(f"{g.name}: left out of this session, {reason}")
+        else:
+            kept.append(g)
+    return kept, messages

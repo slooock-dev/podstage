@@ -33,8 +33,9 @@
 #   PS_PERF_METRICS   enabled → perf probe: per-app frametimes from gamescope
 #       into /run/podstage/perf.json for the host GUI
 #   PS_TOUCH_CLICK_MODE  gamescope touch_click_mode to pin (default 1 =
-#       pointer warp+click; "steam" leaves Steam's choice — it flips to
-#       touch passthrough for touch clients, which eats the streamed mouse)
+#       pointer warp+click; "steam" leaves Steam's choice: passthrough (4)
+#       whenever its UI has focus after controller input, which drops the
+#       streamed mouse; see touch-pin.sh)
 #   PS_FAKE_UDEV      1 → seat-shim fakes the udev hotplug monitor for labwc
 #       (required rootless: the kernel delivers no uevents into a user
 #        namespace; the host runtime always sets it)
@@ -232,11 +233,10 @@ JSON
     # mouse = disabled kills mouse AND touch injection (Sunshine drops touch
     # when mouse is off). Pointer input is cut by decision: motion reaches
     # the compositor (cursor visibly moves), but Steam -gamepadui never reacts
-    # to clicks — and gamescope's Wayland backend has no wl_touch at all, so
-    # native touch dies even earlier. Gamepad is the default path; the
-    # mouse_input feature sets PS_MOUSE_INPUT=enabled.
+    # to clicks. Gamepad is the default path; the mouse_input feature sets
+    # PS_MOUSE_INPUT=enabled.
     # native_pen_touch stays disabled so any re-enabled pointer arrives as
-    # mouse events (the only kind gamescope's Wayland backend understands).
+    # mouse events (native touch through labwc's headless output is untested).
     # desktop mode has no gamescope in the chain, so none of that applies;
     # the pointer default flips to enabled there.
     MOUSE_DEFAULT=disabled
@@ -353,24 +353,6 @@ wait_gamescope_socket() {
     done
     return 1
 }
-
-# --- touch click mode pin: keep host pointer motion warping ----------------
-# Steam flips gamescope's touch_click_mode to passthrough (4) when the
-# client advertises touch (its SteamOS touchscreen behavior — the Deck's
-# Moonlight does). But every kind of Moonlight input reaches this pipeline
-# as POINTER events, and gamescope funnels host pointer motion through its
-# touch path — in passthrough mode that silently eats the mouse. Re-assert
-# "left" (1: warp + click) every 30 s; PS_TOUCH_CLICK_MODE overrides the
-# mode, "steam" leaves Steam's choice alone.
-if [ "${PS_TOUCH_CLICK_MODE:-1}" != steam ] && [ "$PS_MODE" != desktop ]; then
-    (
-        wait_gamescope_socket || exit 0
-        while :; do
-            gamescopectl touch_click_mode "${PS_TOUCH_CLICK_MODE:-1}" >/dev/null 2>&1
-            sleep 30
-        done
-    ) &
-fi
 
 # --- perf probe: per-app FPS for the host GUI ------------------------------
 # Frametimes come from the compositor (gamescope_control PERF_QUERY), not from

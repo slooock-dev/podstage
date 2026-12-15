@@ -103,9 +103,11 @@ class ElideLabel(QLabel):
     """Single-line label that elides with '…' and shows the full text as a
     tooltip. Keeps dense rows from wrapping or clipping mid-word."""
 
-    def __init__(self, text: str = "") -> None:
+    def __init__(self, text: str = "",
+                 mode: Qt.TextElideMode = Qt.TextElideMode.ElideRight) -> None:
         super().__init__()
         self._full = ""
+        self._mode = mode
         self.setMinimumWidth(60)
         self.set_full_text(text)
 
@@ -121,7 +123,7 @@ class ElideLabel(QLabel):
     def _refresh(self) -> None:
         metrics = self.fontMetrics()
         super().setText(metrics.elidedText(
-            self._full, Qt.TextElideMode.ElideRight, max(self.width(), 60)))
+            self._full, self._mode, max(self.width(), 60)))
 
 
 def card(title: str) -> tuple[QFrame, QVBoxLayout]:

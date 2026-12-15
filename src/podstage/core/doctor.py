@@ -21,7 +21,16 @@ from enum import Enum
 from pathlib import Path
 
 from .. import config
-from . import backends, games, provisioner, runtime, savesync, steam, udev
+from . import (
+    backends,
+    games,
+    hostshortcuts,
+    provisioner,
+    runtime,
+    savesync,
+    steam,
+    udev,
+)
 
 CDI_SPEC = Path("/etc/cdi/nvidia.yaml")
 
@@ -137,8 +146,15 @@ def check_image() -> CheckResult:
     return CheckResult("image", Status.OK, f"present: {img_id[:12]}{role}")
 
 
-def game_problems(sc: "config.SessionConfig") -> list[str]:
-    """What keeps one sandbox's non-Steam games from starting."""
+def game_problems(sc: "config.SessionConfig", steam_root: Path | None = None,
+                  app: "config.AppConfig | None" = None,
+                  running: bool = False) -> list[str]:
+    """What keeps one sandbox's non-Steam games from starting.
+
+    ``steam_root`` (the host Steam, None: looked up when a taken-over game
+    needs it), ``app`` (None: loaded then) and ``running`` (this sandbox's
+    session runs now) only matter for taken-over games.
+    """
     out: list[str] = []
     try:
         sc.validate_games()
@@ -167,8 +183,110 @@ def game_problems(sc: "config.SessionConfig") -> list[str]:
             if not has_umu:
                 out.append(f"{g.id}: {image} has no umu-run (podstage runtime build)")
         out += _save_findings(sc, g)[0]
+        out += _takeover_findings(sc, g, steam_root)[0]
+    out += _takeover_sandbox_problems(sc, steam_root, app, running)
     for hit in games.host_lock_hits(sc.games):
         out.append(f"{hit.game.id}: running on the desktop (pid {hit.pid})")
+    return out
+
+
+def _is_takeover(g: "config.GameEntry") -> bool:
+    return bool(g.shared_prefix.strip() or g.own_files or g.desktop_appid)
+
+
+def _shared(sc: "config.SessionConfig") -> list["config.GameEntry"]:
+    return [g for g in sc.games if games.takes_over(g)]
+
+
+def _takeover_findings(sc: "config.SessionConfig", g: "config.GameEntry",
+                       steam_root: Path | None) -> tuple[list[str], list[str]]:
+    """``(problems, notes)`` of one taken-over game. Read-only. A prefix
+    folder that is missing altogether is already the "folder missing" line."""
+    problems: list[str] = []
+    notes: list[str] = []
+    if not _is_takeover(g):
+        return problems, notes
+    prefix = g.shared_prefix.strip()
+    if g.kind == "proton" and prefix:
+        data = Path(games.expand(prefix))
+        if data.is_dir() and not (data / "pfx").is_dir():
+            problems.append(f"{g.id}: shared prefix {data} is missing or has "
+                            "no pfx/")
+        if not g.host_lock:
+            problems.append(f"{g.id}: shared prefix without host_lock, only "
+                            "the prefix check guards it")
+        own = f"compatdata/{games.shortcut_appid(g)}/pfx"
+        used = games.own_prefix_used(sc.home_dir(), g)
+        if used:
+            problems.append(f"{g.id}: the sandbox ran its own prefix ({own}) "
+                            "after the takeover, Steam did not use the shared "
+                            "prefix")
+        elif used is False:
+            notes.append(f"{g.id}: {own} is left from before the takeover "
+                         "and unused; it holds the sandbox's earlier saves")
+    tool = g.compat_tool.strip()
+    root = steam_root if steam_root is not None else steam.find_steam_root()
+    if (g.kind == "proton" and tool and root is not None
+            and not provisioner.compat_tool_usable(
+                tool, hostshortcuts._host_tools(root))):
+        problems.append(f"{g.id}: compat tool {tool} is not on the host")
+    if g.desktop_appid and root is not None:
+        found = hostshortcuts.read_host_shortcuts(root)
+        # An unreadable host side says nothing about this shortcut.
+        if not found.reason:
+            sh = next((s for s in found.items if s.appid == g.desktop_appid),
+                      None)
+            if sh is None:
+                notes.append(f"{g.id}: desktop shortcut {g.desktop_appid} is gone")
+            elif tool and sh.tool and sh.tool != tool:
+                problems.append(
+                    f"{g.id}: the desktop runs it with {sh.tool}, the entry "
+                    f"with {tool}; Proton converts the prefix at every side "
+                    "switch")
+    if (g.kind == "proton" and tool and not sc.library_rw
+            and provisioner.compat_tool_usable(tool, set())):
+        problems.append(f"{g.id}: official Proton in an overlay sandbox, "
+                        "switch the sandbox to library_rw")
+    problems += games.own_file_problems(g)
+    for of in games.own_files_state(sc.name, g):
+        if of.not_regular:
+            problems.append(f"{g.id}: own file {of.host} is a link or a "
+                            "folder on the desktop, the session uses the "
+                            "desktop's")
+        elif of.desktop_missing:
+            problems.append(f"{g.id}: own file {of.host} is missing on the "
+                            "desktop")
+        elif of.copied is None:
+            notes.append(f"{g.id}: own copy of {of.host} is made at the next "
+                         "session start")
+    return problems, notes
+
+
+def _takeover_sandbox_problems(sc: "config.SessionConfig",
+                               steam_root: Path | None,
+                               app: "config.AppConfig | None",
+                               running: bool) -> list[str]:
+    """Taken-over facts of the whole sandbox: the ``/home`` link and the
+    desktop Steam account. A prefix hit on the desktop is the "running on the
+    desktop" line, not repeated here."""
+    shared = _shared(sc)
+    if not shared:
+        return []
+    out: list[str] = []
+    link = games.home_link_problem()
+    if link:
+        out.append(link)
+    if app is None:
+        app = config.AppConfig.load(config.CONFIG_FILE)
+    if not app.close_desktop_steam and games.same_steam_account(
+            sc.home_dir(), steam_root):
+        out.append("close_desktop_steam is off and host and sandbox use the "
+                   "same Steam account; taken-over games are refused at "
+                   "session start")
+    elif running and games.desktop_conflicts(
+            sc, host_root=steam_root).steam_same_account:
+        out.append("desktop Steam runs with the sandbox's account; desktop "
+                   "game starts die until it restarts")
     return out
 
 
@@ -199,14 +317,18 @@ def _save_findings(sc: "config.SessionConfig",
     return problems, notes
 
 
-def game_notes(sc: "config.SessionConfig") -> list[str]:
+def game_notes(sc: "config.SessionConfig",
+               steam_root: Path | None = None) -> list[str]:
     """Facts about one sandbox's games that need no action: host save
-    folders that the next start creates or that wait for their prefix."""
+    folders that the next start creates or that wait for their prefix, own
+    copies the next start makes, a desktop shortcut that is gone, an own
+    prefix left from before a takeover."""
     try:
         sc.validate_games()
     except ValueError:
         return []
-    return [n for g in sc.games for n in _save_findings(sc, g)[1]]
+    return [n for g in sc.games
+            for n in _save_findings(sc, g)[1] + _takeover_findings(sc, g, steam_root)[1]]
 
 
 def check_games() -> CheckResult:
@@ -214,7 +336,9 @@ def check_games() -> CheckResult:
     with_games = [sc for sc in cfg.sessions if sc.games]
     if not with_games:
         return CheckResult("non-Steam games", Status.OK, "none configured")
-    problems = [f"{sc.name}/{p}" for sc in with_games for p in game_problems(sc)]
+    st = runtime.status()
+    problems = [f"{sc.name}/{p}" for sc in with_games for p in game_problems(
+        sc, app=cfg, running=st.running and st.client in (None, "", sc.name))]
     notes = [f"{sc.name}/{n}" for sc in with_games for n in game_notes(sc)]
     total = sum(len(sc.games) for sc in with_games)
     if problems:
@@ -514,15 +638,17 @@ def check_udev_rules() -> CheckResult:
             f"{udev.STATIC_DEST.name} missing, client input would control the DESKTOP",
             fix=UDEV_FIX,
         )
-    try:
-        static_text = udev.STATIC_DEST.read_text()
-    except OSError:
-        static_text = ""
-    if "*passthrough*" not in static_text or "28de" not in static_text:
+    # Matched per rule line, not against the shipped text: a device the
+    # installed rule does not pin stays on seat0 and the desktop receives
+    # the client's input, silently. A sunshine start refuses on the same
+    # result (runtime.start).
+    unpinned = udev.unpinned_devices()
+    if unpinned:
         return CheckResult(
             "udev rules", Status.FAIL,
-            "installed seat rule is outdated: it must match *passthrough* "
-            "(sunshine's kb/mouse/touch) AND vendor 28de (Steam's virtual pad)",
+            "installed seat rule is outdated: it does not pin "
+            f"{', '.join(unpinned)} to seat9, so the desktop receives the "
+            "client's input from those devices",
             fix=UDEV_FIX,
         )
     if not udev.OWNER_DEST.exists():
@@ -541,6 +667,15 @@ def check_udev_rules() -> CheckResult:
         return CheckResult(
             "udev rules", Status.FAIL,
             f"installed owner rule does not grant user '{user}'. Regenerate it",
+            fix=UDEV_FIX,
+        )
+    unowned = udev.missing_matches(owner_text, udev.owner_action(user))
+    if unowned:
+        return CheckResult(
+            "udev rules", Status.FAIL,
+            "installed owner rule is outdated: it does not own "
+            f"{', '.join(unowned)}, so the container cannot open those "
+            "devices (no client input)",
             fix=UDEV_FIX,
         )
     if not udev.MODULES_DEST.exists():

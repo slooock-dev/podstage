@@ -27,12 +27,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import config, resources
-from . import backends, games, provisioner, steam
+from . import backends, games, provisioner, steam, udev
 
 CONTAINER_NAME = "podstage-runtime"
 DEFAULT_IMAGE = backends.SUNSHINE.image
 DEFAULT_STREAM_PORT = 47989
 STATE_FILE = config.DATA_DIR / "runtime" / "state.json"
+# Host folder mounted at /home when the host home is a /home symlink
+# (games.home_link): the mount point player/ for the sandbox home and the
+# link <user> -> resolved home, so /home/<user>/... spellings resolve in the
+# session. /home/player is bound on top of it.
+HOME_ROOT = config.DATA_DIR / "runtime" / "home-root"
 
 # The CDI GPU device injects only 64-bit NVIDIA userspace. Steam's client UI is
 # 32-bit and uses GLX/EGL, so without 32-bit NVIDIA libs it fails with
@@ -94,7 +99,7 @@ def _glxserver() -> Path | None:
 # itself or about the NESTED gamescope, which survives the compositor swap.
 _COMMON_ENV: dict[str, str | None] = {
     "PS_STEAM_FLAGS": "-gamepadui",
-    # gamescope touch_click_mode pin (entrypoint default 1, see there).
+    # gamescope touch_click_mode pin (touch-pin.sh default 1, see there).
     "PS_TOUCH_CLICK_MODE": None,
     "PS_PERF_METRICS": None,
     # In-container thumbnail loop (both entrypoints default to enabled, every
@@ -215,8 +220,11 @@ class RuntimeOptions:
     # (games.sync); their folders are already in extra_mounts.
     games: list[config.GameEntry] = field(default_factory=list)
     # Extra plain binds ``(host path, container path)``: the save sync
-    # staging folders and vault root (games.save_binds). Paths contain no
-    # ':' (games.save_problems), so ``-v`` needs no escaping.
+    # staging folders and vault root (games.save_binds), own copies over
+    # desktop files (games.own_binds), the /home root (HOME_ROOT,
+    # Session._options). Save and own-file paths contain no ':'
+    # (games.save_problems, games.own_file_problems), so ``-v`` needs no
+    # escaping.
     binds: list[tuple[str, str]] = field(default_factory=list)
 
     @property
@@ -448,7 +456,7 @@ def container_env(opts: RuntimeOptions, library_paths: list[Path],
         # same string. See advertised_name.
         backend.name_env: advertised_name(opts),
         "PS_APP": opts.app,
-        "STEAM_COMPAT_MOUNTS": ":".join(str(p) for p in library_paths),
+        "STEAM_COMPAT_MOUNTS": ":".join(_compat_mounts(opts, library_paths)),
         # Rootless container: the kernel delivers no udev uevents into this
         # user namespace, so Steam/SDL has to fall back to its own inotify
         # gamepad discovery. The seat-shim cannot cover SDL the way it covers
@@ -479,6 +487,38 @@ def container_env(opts: RuntimeOptions, library_paths: list[Path],
         env.setdefault("PS_WEB_USER", user)
         env.setdefault("PS_WEB_PASS", password)
     return env
+
+
+def _compat_mounts(opts: RuntimeOptions, library_paths: list[Path]) -> list[str]:
+    """Library paths for STEAM_COMPAT_MOUNTS, each followed by its
+    ``/home/<user>`` spelling while the /home root is mounted: a
+    libraryfolders.vdf or a script using that spelling otherwise names a
+    path pressure-vessel never binds, and the game finds no files."""
+    serves_home = any(dest == "/home" for _, dest in opts.binds)
+    paths: list[str] = []
+    for p in library_paths:
+        alias = games.home_alias(p) if serves_home else None
+        paths += [str(p)] + ([str(alias)] if alias else [])
+    return paths
+
+
+def ensure_home_root(link: tuple[str, Path]) -> Path:
+    """Prepare HOME_ROOT for ``link`` (games.home_link) and return it.
+
+    Holds ``player/`` (mount point of the sandbox home) and the one link
+    ``<user> -> <resolved home>``; a link with another name or target is
+    removed, so a renamed or moved host user never keeps a stale spelling.
+    """
+    user, real = link
+    (HOME_ROOT / Path(games.CONTAINER_HOME).name).mkdir(parents=True, exist_ok=True)
+    for entry in HOME_ROOT.iterdir():
+        if entry.is_symlink() and (entry.name != user
+                                   or os.readlink(entry) != str(real)):
+            entry.unlink()
+    alias = HOME_ROOT / user
+    if not alias.is_symlink():
+        alias.symlink_to(real)
+    return HOME_ROOT
 
 
 def _sunshine_only_env(opts: RuntimeOptions, vendor: str) -> dict[str, str]:
@@ -1206,7 +1246,10 @@ def is_running() -> bool:
 def start(opts: RuntimeOptions) -> RuntimeStatus:
     """Start the runtime container. Raises RuntimeError if one already runs
     (single-client model: games can only run from one Steam instance at a
-    time)."""
+    time), and for a ``seat_rules`` backend while the installed udev seat
+    rule misses a device match (:func:`udev.seat_rule_refusal`). No caller
+    passes a force past the latter: the cost is the desktop receiving the
+    client's keyboard."""
     if opts.client:
         config.validate_client_name(opts.client)
     st = status()
@@ -1219,6 +1262,8 @@ def start(opts: RuntimeOptions) -> RuntimeStatus:
         raise RuntimeError(
             f"the {spec.label} image ({opts.image_name}) is not built. Run: "
             f"podstage runtime build --backend {spec.name}")
+    if spec.seat_rules and (refusal := udev.seat_rule_refusal()):
+        raise RuntimeError(refusal)
     if image_is_stale(opts.image, backend=opts.backend):
         print(f"[podstage] the {spec.label} image is stale, {spec.src_subdir}/ "
               "changed since it was built; rebuild with: "

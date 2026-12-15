@@ -398,7 +398,11 @@ def cmd_session_status(args: argparse.Namespace) -> int:
     s = _resolve_session(args.name)
     if s is None:
         return 1
-    print(s.status())
+    state = s.status()
+    print(state)
+    if state == "running":
+        for line in s.desktop_warnings():
+            print(line)
     return 0
 
 
@@ -744,9 +748,13 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--attach", action="store_true",
                             help="stay attached in the foreground instead of detaching")
             sp.add_argument("--force", action="store_true",
-                            help="start although a non-Steam game's host_lock "
-                                 "matches a desktop process (that game runs "
-                                 "without save sync)")
+                            help="start although a non-Steam game runs on the "
+                                 "desktop or desktop Steam runs with the same "
+                                 "account (a matching game runs without save "
+                                 "sync, taken-over games are left out; still "
+                                 "refused when close_desktop_steam is on and "
+                                 "the close fails, and on sunshine when the "
+                                 "installed udev seat rule is outdated)")
             sp.add_argument("--mode", default="pipeline",
                             choices=["pipeline", "desktop", "steam", "probe", "shell"],
                             help="container mode (default: pipeline)")

@@ -11,6 +11,7 @@
 #   PS_DYNAMIC_RES   enabled → pipeline waits for the first client's mode
 #   PS_SUN_DIR       Sunshine config dir; empty → no Sunshine, no thumbnails
 #   PS_HDR           enabled → gamescope --hdr-enabled + DXVK_HDR
+#   PS_TOUCH_CLICK_MODE   touch_click_mode pin, read by podstage-touch-pin
 #   PS_THUMBNAIL / PS_THUMBNAIL_INTERVAL   preview capture loop
 #   HOME XDG_RUNTIME_DIR   from the container env
 set -uo pipefail
@@ -87,4 +88,5 @@ else
 fi
 
 exec gamescope --backend wayland -W "$CW" -H "$CH" -w "$CW" -h "$CH" -r "$CR" \
-    "${GS_EXTRA[@]}" -C 3000 --expose-wayland --force-windows-fullscreen -e -- "$@"
+    "${GS_EXTRA[@]}" -C 3000 --expose-wayland --force-windows-fullscreen -e -- \
+    podstage-touch-pin "$@"

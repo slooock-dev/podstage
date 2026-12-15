@@ -17,6 +17,8 @@ from .. import config
 from . import games
 
 MAX_DEPTH = 3
+# Art is taken from this depth and above; a walk for art stops here.
+ART_DEPTH = 2
 # Never the game: uninstallers, runtimes, crash reporters.
 _EXCLUDE = re.compile(
     r"(unins\d*|uninstall|redist|vc_?redist|vcredist|directx|dxsetup|dxwebsetup"
@@ -189,7 +191,7 @@ def scan_folder(folder: Path, max_depth: int = MAX_DEPTH) -> Suggestion:
             if p.is_symlink():
                 continue
             low = f.lower()
-            if low.endswith(games.ART_EXTS) and depth <= 2:
+            if low.endswith(games.ART_EXTS) and depth <= ART_DEPTH:
                 stem = Path(low).stem
                 for slot, words in _ART_WORDS:
                     if any(w in stem for w in words) and (

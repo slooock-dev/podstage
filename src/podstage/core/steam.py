@@ -5,6 +5,7 @@ game files into an isolated streaming library).
 """
 
 import re
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,6 +19,27 @@ _STEAM_ROOT_CANDIDATES = [
 ]
 
 _PATH_RE = re.compile(r'"path"\s+"([^"]+)"')
+
+
+def pgrep_steam() -> str:
+    """Command lines of all running steamwebhelper processes ("" on error)."""
+    try:
+        return subprocess.run(["pgrep", "-af", "steamwebhelper"],
+                              capture_output=True, text=True, check=False,
+                              timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def desktop_steam_running(sandbox_home: Path) -> bool:
+    """True if a Steam runs under a HOME other than ``sandbox_home``.
+
+    The container's own Steam shows up in a host pgrep too, with
+    ``/home/player/...`` paths (the in-container HOME): that one is neither
+    the desktop nor the sandbox Steam, so it never counts.
+    """
+    return any(str(sandbox_home) not in ln and "/home/player/" not in ln
+               for ln in pgrep_steam().splitlines() if ln.strip())
 
 
 def find_steam_root() -> Path | None:

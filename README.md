@@ -52,8 +52,7 @@ manages its lifecycle:
 - **wires the container to the machine**: GPU (CDI or `/dev/dri`), the host's
   32-bit GL and NGX libraries, input devices and `/dev/uinput`, the ports
 - **starts and supervises the session**: compositor, gamescope, Big Picture,
-  the streaming backend, plus a focus watchdog and a performance probe inside
-  the container
+  the streaming backend, plus a performance probe inside the container
 - **handles what surrounds the stream**: sunshine/moonlight pairing, mDNS, encoder
   settings, telemetry, the preview, and the first Steam login over the stream
 
@@ -259,7 +258,7 @@ settings Big Picture does not expose.
 |------|--------------|
 | **Session** | Start and stop the stream, the running game, the Performance card (game FPS, plus GPU/VRAM/encoder and the whole machine's CPU and RAM), a live preview, pairing, and the backend's quality settings: NVENC or VAAPI presets on sunshine, error correction on moonshine. |
 | **Sandboxes** | Profiles including the streaming backend, per-sandbox status (login, paired clients, disk and overlay usage with cleanup), and both Steam-login paths (over the stream or on the desktop). |
-| **Games** | [Non-Steam games](#non-steam-games) per sandbox: a cover grid with an editor (kind, start file, folders, art, autostart, host lock, save sync with conflicts and snapshots), the folder scan, and copy to another sandbox. |
+| **Games** | [Non-Steam games](#non-steam-games) per sandbox: a cover grid with an editor (kind, start file, folders, art, autostart, host lock, save sync with conflicts and snapshots, own copies), taking over a desktop shortcut, the folder scan, and copy to another sandbox. |
 | **Setup** | Doctor checks grouped by host, streaming and backend, each with a one-click fix; the one-time udev rules install, the sandbox location, desktop integration, streaming toggles (close the desktop Steam, mouse and keyboard, preview, performance metrics), experimental features, an update check, UI language, and the uninstaller. |
 | **Logs** | Live journald tail of the runtime container. |
 
@@ -292,9 +291,11 @@ podstage session start|stop|status <name>   # start: --resolution, --app, --forc
 podstage session pair <name> <PIN>
 podstage game list <sandbox>
 podstage game add <sandbox> --name N --target PATH [--kind proton|native|umu] [--mount PATH[:rw]]… [--save HOST[=SANDBOX]]… [--art SLOT=PATH]… [--host-lock REGEX] [--autostart]
-podstage game edit|remove <sandbox> <game>  # edit takes the add options, plus --unsave HOST
+podstage game edit|remove <sandbox> <game>  # edit takes the add options, plus --unsave HOST, --own|--unown PATH, --shared-prefix PATH|--no-shared-prefix
 podstage game copy <sandbox> <game> <to>
 podstage game scan [DIR…] [--sandbox S] [--add NR…]
+podstage game takeover <sandbox> [NR|APPID|NAME] [--name N] [--id ID] [--start TITLE|window] [--own PATH… | --no-own] [--library-rw] [--dry-run]
+podstage game own <sandbox> <game> [list | path NR | reset NR]
 podstage game dirs list|add|remove [DIR]
 podstage game saves <sandbox> <game> [resolve --keep host|sandbox | restore <snapshot> | sync]
 podstage experimental [enable|disable <feature>]
@@ -330,10 +331,13 @@ podstage game copy deck some-game tv          # same entry in another sandbox
 ```
 
 - **Scan** proposes one entry per game folder, with the most likely start
-  file; nothing is added until you confirm it. `game_dirs` in
-  `~/.config/podstage/config.toml` is global, shared by all sandboxes.
+  file; nothing is added until you confirm it. A folder that a desktop
+  shortcut starts is added as a [takeover](#take-over-from-the-desktop).
+  `game_dirs` in `~/.config/podstage/config.toml` is global, shared by all
+  sandboxes.
 - **Copy** takes the entry, not its prefix or saves, and never its
-  autostart.
+  autostart. A taken-over entry keeps sharing the desktop's prefix; one on
+  Steam's own Proton is not copied into an overlay sandbox.
 - **Folders.** The folders of the start file, the working folder and a umu
   prefix are mounted on their own; more with `--mount PATH[:rw]`. Read-only
   folders are per-sandbox overlays, writes stay in the sandbox. `:rw` folders
@@ -385,6 +389,78 @@ Sync runs at game start and end, there is no live sharing. Do not use `:rw`
 mounts to share saves: a pair inside one is rejected, and two sides writing
 one folder at once get no snapshot and no conflict check.
 
+### Take over from the desktop
+
+A Windows game or modlist that the desktop Steam starts as a non-Steam
+shortcut runs in a sandbox from the same install: same game folder, same Wine
+prefix, same compat tool, nothing copied. *Take over from the desktop …* in
+the game editor, the folder scan or the CLI fill the entry: name, art, compat
+tool, folders `:rw`, the shared prefix, a host lock and, for Mod Organizer 2,
+the direct start.
+
+```bash
+podstage game takeover deck                       # numbered desktop shortcuts
+podstage game takeover deck 2 --dry-run           # the entry, change nothing
+podstage game takeover deck "Example Modlist"
+podstage game own deck example-modlist path 1     # the sandbox's copy of a file
+```
+
+- **One install, used in turn, never on both sides at once.** Saves, mod
+  profiles and prefix changes are shared, there is no save sync. A desktop
+  process in the prefix (the game, `winecfg`, `protontricks`) or a host lock
+  match refuses the session start; *Start anyway* or `--force` leaves that
+  game out of the session.
+- **One Steam account at a time.** With desktop Steam and the session's Steam
+  up under one account, a desktop game start fails and Steam keeps relaunching
+  it. For a sandbox with taken-over games, a failed close by *Close the
+  desktop Steam when a session starts* refuses the start; with that setting
+  off, desktop Steam under the same account refuses it, and *Start anyway*
+  leaves those games out (the streamed login has no override). Desktop Steam
+  started during a session is only reported, on the Session page and by
+  `podstage session status`; restart it after the session, otherwise its
+  game starts keep failing.
+- **Proton relinks its builtin DLLs** at the first start after a side switch,
+  because the prefix's `config_info` names the Steam client path of the side
+  that ran it last. That costs a few seconds. Both sides must use the same
+  compat tool at the same path, otherwise every switch converts the prefix;
+  `podstage doctor` reports a tool that differs from the desktop's.
+- **Own copies** keep chosen files per sandbox, the client resolution in
+  `gameprefs.ini` for example: the session sees the sandbox's copy at the
+  desktop path, the desktop file stays as it is. The copy is made from the
+  desktop file once; later edits of the desktop file never reach it, only
+  *Reset from desktop* (`own … reset`) copies it again. Only programs
+  that rewrite the file in place can save it in the session, one that
+  replaces it by rename fails there (`EBUSY`). An edit of the sandbox's copy
+  (*Edit*) during a session applies at the next session start. A desktop
+  file that is a link or a folder gets no copy, the session uses the
+  desktop's; the editor and `podstage doctor` name it.
+- **Mod Organizer 2.** The entry starts the game directly through MO2 (the
+  desktop's executable title by default, `--start TITLE`) and keeps the
+  desktop's other MO2 arguments (`-p <profile>`, `-i <instance>`); the
+  suggested own copies come from that profile. The MO2 window is the other
+  choice (`--start window`); on a Steam Deck it takes touch and the trackpad
+  with two client settings (below).
+- **Steam's own Proton** in the desktop shortcut needs a sandbox with *Write
+  game updates to the host library* (`library_rw`): in the library overlay a
+  sandbox update of that Proton would differ from the desktop's and upgrade
+  the shared prefix. The takeover offers the switch; if declined, nothing is
+  taken over. Tools in `compatibilitytools.d` work in any sandbox.
+- **Touch and trackpad on a Deck.** Moonlight: *Optimize mouse for remote
+  desktop instead of games* on (absolute mouse, otherwise a tap arrives as a
+  large relative move). Steam Input of the Moonlight shortcut: right trackpad
+  *As mouse* (the gamepad templates map it to a stick).
+- **Paths.** Where `/home` is a link (`/home/<user>` → `/var/home/<user>`),
+  the session serves both spellings, so paths that desktop tools wrote in
+  either resolve. Other symlinked paths reach the session only resolved, the
+  takeover notes them. A game folder that is the home or lies above it, a
+  system path, or a path with `:` cannot be mounted: the takeover is refused
+  with the reason.
+- **If Steam ignores the shared prefix**, the game silently starts on an
+  empty prefix of the sandbox and looks like lost progress; `podstage doctor`
+  reports it ("the sandbox ran its own prefix"). The entry then still runs
+  as kind `umu` (after *Detach*) with `prefix = <host prefix>/pfx` and
+  `PROTONPATH=<compat tool folder>` in `env`.
+
 ## Optimization
 
 ### Image quality
@@ -425,8 +501,8 @@ network and the real `/dev/uinput`. Your Steam libraries and the read-only
 folders of non-Steam games are overlay lowerdirs by default, so a hostile game
 cannot modify host game files and its writes stay in per-sandbox storage. The
 per-sandbox "write game updates to the host library" option trades that
-protection for persistent updates; `:rw` folders and a umu prefix on the host
-are written directly. Otherwise
+protection for persistent updates; `:rw` folders, a umu prefix and the prefix
+of a taken-over game are written directly. Otherwise
 treat games with the same trust you would on the desktop.
 
 The images are built locally, from a digest-pinned base, a sha256-verified
@@ -441,6 +517,10 @@ moonshine commit.
   accessible to the container. Install both from the Setup page. If
   `/dev/uinput` stays unwritable afterwards, run
   `sudo udevadm trigger --sysname-match=uinput`.
+- **A host-installed Sunshine has no keyboard or mouse.** podstage's rules
+  match sunshine's virtual devices by name (`Sunshine*`, `libvirtualhid*`,
+  `*passthrough*`) and move them off the desktop seat, so a Sunshine on the
+  host loses them while the rules are installed.
 - **moonlight can't auto-discover the host.** Open mDNS in the firewall
   (`firewall-cmd --add-service=mdns`, offered as a Setup fix). Pairing by IP
   always works, as long as the profile's moonlight port block is open too,

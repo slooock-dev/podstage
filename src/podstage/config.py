@@ -117,6 +117,24 @@ def saves_vault(sandbox: str, game_id: str) -> Path:
     return SAVES_ROOT / sandbox / game_id
 
 
+# Own copies (GameEntry.own_files): per sandbox and game, bound over the
+# desktop file in the session. Outside the HOME volume, like the vaults.
+OWN_ROOT = DATA_DIR / "own"
+
+
+def own_game_dir(sandbox: str, game_id: str) -> Path:
+    """The folder of one game's own copies in ``sandbox``. Reads
+    ``OWN_ROOT`` at call time."""
+    return OWN_ROOT / sandbox / game_id
+
+
+def own_copy_path(sandbox: str, game_id: str, host_path: str) -> Path:
+    """The sandbox's own copy of the desktop file ``host_path`` (expanded,
+    absolute). The hash keeps two files of the same name apart."""
+    slug = hashlib.sha1(host_path.encode()).hexdigest()[:12]
+    return own_game_dir(sandbox, game_id) / f"{slug}-{Path(host_path).name}"
+
+
 # Generated per install; a fixed default would be a known LAN-reachable credential.
 WEB_CREDENTIALS_FILE = DATA_DIR / "runtime" / "web_credentials.json"
 
@@ -238,6 +256,15 @@ class GameEntry:
     keep their location inside the session. ``mounts`` uses the
     ``extra_mounts`` syntax; the folders of ``target``, ``workdir`` and
     ``prefix`` are added read-only on their own (core.games.game_mounts).
+
+    Taken over from a desktop shortcut (proton only):
+      * ``shared_prefix``: the host compat data folder (holding ``pfx/``),
+        used in place and mounted writable. Excludes ``saves``: the saves
+        are the desktop's.
+      * ``own_files``: host files inside a live-shared folder that the
+        sandbox keeps its own copy of (config.own_copy_path).
+      * ``desktop_appid``: the host shortcut's appid, 0 for none; marks the
+        entry as taken over, never used to find the prefix.
     """
 
     id: str
@@ -259,6 +286,9 @@ class GameEntry:
     # Save folders synced at game start and end (core.savesync);
     # [[sessions.games.saves]] in TOML.
     saves: list[SavePair] = field(default_factory=list)
+    shared_prefix: str = ""
+    own_files: list[str] = field(default_factory=list)
+    desktop_appid: int = 0
 
     def __post_init__(self) -> None:
         # Entries that are not tables are dropped instead of failing the load.
@@ -289,6 +319,15 @@ class GameEntry:
             raise ValueError(f"game {self.id!r}: unknown kind {self.kind!r}")
         if not self.target.strip():
             raise ValueError(f"game {self.id!r} has no target")
+        workdir = self.workdir.strip()
+        if workdir:
+            # Imported here: core.games imports this module.
+            from .core import games
+            # The launcher's `cd` exits 1 on a relative folder: the game
+            # would not start, without a message.
+            if not games.expand(workdir).startswith("/"):
+                raise ValueError(f"game {self.id!r}: workdir must be an "
+                                 f"absolute path (got {workdir!r})")
         unknown = set(self.art) - set(ART_SLOTS)
         if unknown:
             raise ValueError(f"game {self.id!r}: unknown art slot(s) "
@@ -299,6 +338,16 @@ class GameEntry:
             except re.error as e:
                 raise ValueError(f"game {self.id!r}: host_lock is not a "
                                  f"valid pattern ({e})") from None
+        if self.shared_prefix.strip():
+            if self.kind != "proton":
+                raise ValueError(f"game {self.id!r}: shared_prefix needs kind "
+                                 "proton")
+            if self.saves:
+                raise ValueError(f"game {self.id!r}: shared prefix: saves are "
+                                 "the desktop's, no sync")
+            if "STEAM_COMPAT_DATA_PATH" in self.env:
+                raise ValueError(f"game {self.id!r}: STEAM_COMPAT_DATA_PATH in "
+                                 "env contradicts shared_prefix")
 
 
 def game_slug(name: str, taken: AbstractSet[str] = frozenset()) -> str:
@@ -409,27 +458,47 @@ class SessionConfig:
     def validate_games(self) -> None:
         """Raise ``ValueError`` unless the game list can be written as is."""
         ids: set[str] = set()
+        desktop: dict[int, str] = {}
         for g in self.games:
             g.validate()
             if g.id in ids:
                 raise ValueError(f"game id {g.id!r} used twice in {self.name!r}")
             ids.add(g.id)
+            first = desktop.setdefault(g.desktop_appid, g.id)
+            if g.desktop_appid and first != g.id:
+                raise ValueError(f"game {g.id!r}: desktop shortcut "
+                                 f"{g.desktop_appid} taken over twice in "
+                                 f"{self.name!r} (also {first!r})")
         auto = [g.id for g in self.games if g.autostart]
         if len(auto) > 1:
             raise ValueError(f"{self.name!r}: only one game may start with the "
                              f"session (set on {', '.join(auto)})")
         # Imported here: core.games imports this module.
         from .core import games
+        kept_by: dict[str, str] = {}
         for g in self.games:
-            problems = games.save_problems(g, self.extra_mounts)
+            problems = (games.save_problems(g, self.extra_mounts)
+                        + games.shared_prefix_problems(g, self.home_dir())
+                        + games.own_file_problems(g))
             if problems:
                 raise ValueError(problems[0])
-            # A proton game's save wrapper shares the launcher folder; a
-            # launcher of the same name would overwrite it.
-            other = self.game(f"{g.id}-saves")
-            if g.saves and g.kind == "proton" and other and other.kind != "proton":
-                raise ValueError(f"game id {other.id!r} clashes with the save "
-                                 f"sync wrapper of {g.id!r}")
+            # Each own file is one bind destination; podman refuses a second
+            # mount on it and the whole session fails to start.
+            mine: set[str] = set()
+            for f in filter(None, map(games.own_file_path, g.own_files)):
+                if f in mine:
+                    raise ValueError(f"game {g.id!r}: own file {f} listed twice")
+                mine.add(f)
+                first = kept_by.setdefault(f, g.id)
+                if first != g.id:
+                    raise ValueError(f"game {g.id!r}: own file {f} is also kept "
+                                     f"by {first!r}")
+            # A proton game's wrapper shares the launcher folder; a launcher
+            # of the same name would overwrite it.
+            other = self.game(f"{g.id}-wrap")
+            if g.kind == "proton" and other and other.kind != "proton":
+                raise ValueError(f"game id {other.id!r} clashes with the "
+                                 f"wrapper of {g.id!r}")
 
     def game(self, game_id: str) -> GameEntry | None:
         return next((g for g in self.games if g.id == game_id), None)

@@ -109,9 +109,10 @@ COPY labwc-rc.xml /etc/xdg/labwc/rc.xml
 # keyboard/mouse (input leak in both directions). Also fakes the udev
 # hotplug monitor (inotify + eventfd on a pthread) because the kernel
 # delivers no uevents into the rootless user namespace, blanks the outer
-# cursor (PS_SHOW_CURSOR) and pins flat pointer accel (PS_POINTER_ACCEL) —
-# all via interposed wlroots symbols, so it works for any wlroots
-# compositor. LD_PRELOAD; the entrypoint loads it for labwc only.
+# cursor (PS_SHOW_CURSOR), pins flat pointer accel (PS_POINTER_ACCEL) and
+# opens the input mirror's nodes that seatd refuses, all via interposed
+# wlroots/libseat symbols, so it works for any wlroots compositor.
+# LD_PRELOAD; the entrypoint loads it for labwc only.
 #
 # Keeper: a silent, persistent uinput pointer so the seat's POINTER
 # capability never drops while Sunshine's virtual devices come and go —
@@ -214,8 +215,9 @@ RUN useradd -u 1000 -m -s /bin/bash player
 COPY entrypoint.sh /usr/local/bin/podstage-entrypoint
 COPY runner.sh /usr/local/bin/podstage-runner
 COPY resize.sh /usr/local/bin/podstage-resize
+COPY touch-pin.sh /usr/local/bin/podstage-touch-pin
 RUN chmod +x /usr/local/bin/podstage-entrypoint /usr/local/bin/podstage-runner \
-        /usr/local/bin/podstage-resize
+        /usr/local/bin/podstage-resize /usr/local/bin/podstage-touch-pin
 
 # Streaming ports (Moonlight): TCP 47984/47989/48010, UDP 47998-48000/48100/48200
 EXPOSE 47984/tcp 47989/tcp 48010/tcp 47998/udp 47999/udp 48000/udp 48100/udp 48200/udp

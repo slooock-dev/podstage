@@ -1,11 +1,17 @@
-"""CLI command structure: sandbox owns the profile lifecycle, session the
-running stream. Parse-only, no handler runs."""
+"""CLI command structure (sandbox owns the profile lifecycle, session the
+running stream), and the takeover and own-copy commands on a fake host."""
 
 import argparse
 
 import pytest
+import test_hostshortcuts
+from test_hostshortcuts import APPID, Host, _config_vdf, _exe, _record, _write
 
-from podstage import cli
+from podstage import cli, config
+from podstage.config import AppConfig, GameEntry, SessionConfig
+from podstage.core import games, hostshortcuts
+
+fake_host = test_hostshortcuts.fake_host   # the fixture, under its name
 
 
 def test_sandbox_owns_the_profile_verbs():
@@ -135,3 +141,359 @@ def test_setup_applied_records_the_ufw_fixes(monkeypatch, tmp_path):
     assert state["mdns firewall"] is True
     # recorded with the ports podstage opened, not the single one it printed
     assert "47989/tcp" in state["stream firewall"]
+
+
+def test_session_start_force_help_names_left_out_games(capsys):
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["session", "start", "x", "--help"])
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "taken-over games are left out" in help_text
+
+
+# -- game takeover / own (fake host under tmp_path) ----------------------------
+
+MO2_INI = (
+    "[General]\nselected_profile=@ByteArray(Default)\n"
+    "[customExecutables]\nsize=1\n"
+    "1\\title=Play Game\n1\\binary=Z:\\\\games\\\\Some Game\\\\game.exe\n")
+INI = "~/mods/ExampleList/profiles/Default/gameprefs.ini"
+PREFIX = f"~/.local/share/Steam/steamapps/compatdata/{APPID}"
+LIBRARY_RW = ("official Proton in an overlay sandbox: pass --library-rw to "
+              "switch the sandbox to library_rw")
+
+
+def _modlist(host: Host) -> None:
+    folder = host.real / "mods/ExampleList"
+    (folder / "ModOrganizer.ini").write_text(MO2_INI)
+    profile = folder / "profiles/Default"
+    profile.mkdir(parents=True)
+    (profile / "settings.ini").write_text("[General]\nLocalSettings=true\n")
+    (profile / "gameprefs.ini").write_text("desktop")
+
+
+def _set_tool(host: Host, tool: str) -> None:
+    (host.steam / "config/config.vdf").write_text(
+        _config_vdf({"0": "proton_experimental", str(APPID): tool}))
+
+
+def _cli(host: Host, tmp_path, monkeypatch, *names: str, **kw):
+    """Config with tmp-home sandboxes; the host Steam lookup finds the fake
+    host (patched through the module the reader calls at run time)."""
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(config, "CONFIG_FILE", path)
+    monkeypatch.setattr(hostshortcuts.steam, "find_steam_root", lambda: host.steam)
+    AppConfig(sessions=[SessionConfig(name=n, home=str(tmp_path / "sandboxes" / n), **kw)
+                        for n in names or ("deck",)]).save(path)
+    config.pin_sessions_home_root()   # cli.main does it; "unchanged" checks follow
+
+    def run(*argv):
+        return cli.main(["game", *argv])
+
+    def sandbox(name="deck"):
+        return AppConfig.load(path).get(name)
+
+    return path, run, sandbox
+
+
+def test_cli_takeover_list(fake_host, tmp_path, monkeypatch, capsys):
+    _exe(fake_host, "Games/Old/old.exe")
+    _write(fake_host, _record(fake_host),
+           _record(fake_host, appid=APPID + 1, AppName="Old Game",
+                   Exe=f'"{fake_host.home}/Games/Old/old.exe"'),
+           _record(fake_host, appid=APPID + 2, Exe='"/usr/bin/lutris"'))
+    _, run, _ = _cli(fake_host, tmp_path, monkeypatch)
+    assert run("takeover", "deck") == 0
+    out = capsys.readouterr().out.splitlines()
+    first = next(line for line in out if "Example Modlist" in line)
+    assert first.split()[0] == "1"
+    assert "~/mods/ExampleList/ModOrganizer.exe" in first
+    assert "GE-Proton-Example" in first and first.endswith("ready")
+    second = next(line for line in out if "Old Game" in line)
+    assert second.split()[0] == "2"
+    assert second.endswith("never started on the desktop, it has no prefix yet")
+    assert "1 other shortcut is not a Windows game." in out
+
+    monkeypatch.setattr(hostshortcuts.steam, "find_steam_root", lambda: None)
+    assert run("takeover", "deck") == 1
+    assert "host Steam not found" in capsys.readouterr().err
+
+
+def test_cli_takeover_dry_run_prints_toml_and_lines(fake_host, tmp_path,
+                                                    monkeypatch, capsys):
+    _modlist(fake_host)
+    _write(fake_host, _record(fake_host, LaunchOptions='"moshortcut://:Play Game"'))
+    path, run, sandbox = _cli(fake_host, tmp_path, monkeypatch)
+    before = path.read_text()
+    assert run("takeover", "deck", "1", "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert "[[games]]" in out and 'id = "example-modlist"' in out
+    assert f'shared_prefix = "{PREFIX}"' in out
+    assert f"desktop_appid = {APPID}" in out
+    assert ('Fills: name, compat tool, folder (write), shared prefix, desktop '
+            'lock, direct start "Play Game", own copy gameprefs.ini') in out
+    assert path.read_text() == before
+    assert sandbox().games == []
+
+
+def test_cli_takeover_adds_entry(fake_host, tmp_path, monkeypatch, capsys):
+    _modlist(fake_host)
+    _exe(fake_host, "Games/Some Game/game.exe")
+    _write(fake_host, _record(fake_host),
+           _record(fake_host, appid=APPID + 1, AppName="Some Game",
+                   Exe=f'"{fake_host.home}/Games/Some Game/game.exe"',
+                   StartDir=f'"{fake_host.home}/Games/Some Game/"'))
+    (fake_host.steam / f"steamapps/compatdata/{APPID + 1}/pfx").mkdir(parents=True)
+    (fake_host.steam / "config/config.vdf").write_text(_config_vdf(
+        {str(APPID): "GE-Proton-Example", str(APPID + 1): "GE-Proton-Example"}))
+    _, run, sandbox = _cli(fake_host, tmp_path, monkeypatch, "deck", "two")
+
+    assert run("takeover", "deck", "1") == 0
+    [g] = sandbox().games
+    assert (g.id, g.desktop_appid, g.shared_prefix) == ("example-modlist", APPID, PREFIX)
+    assert g.own_files == [INI] and g.args == '"moshortcut://:Play Game"'
+    assert "Took over 'Example Modlist' into 'deck' as 'example-modlist'." in (
+        capsys.readouterr().out)
+
+    # by name, with every choice; the window start drops the MO2 word
+    assert run("takeover", "two", "example MODLIST", "--name", "Renamed",
+               "--id", "mine", "--start", "window", "--no-own") == 0
+    [g] = sandbox("two").games
+    assert (g.id, g.name, g.args, g.own_files) == ("mine", "Renamed", "", [])
+    assert run("takeover", "two", str(APPID + 1), "--own",
+               f"{fake_host.real}/Games/Some Game/./game.ini") == 0
+    g = sandbox("two").game("some-game")
+    assert g.own_files == ["~/Games/Some Game/game.ini"]
+    capsys.readouterr()
+
+    # by appid; taken over already
+    assert run("takeover", "deck", str(APPID)) == 1
+    assert "already taken over in this sandbox by 'example-modlist'" in (
+        capsys.readouterr().err)
+    assert run("takeover", "deck", "nope") == 1
+    assert "no desktop shortcut 'nope'" in capsys.readouterr().err
+
+    # --start on a shortcut without MO2 is named, not silently dropped
+    assert run("takeover", "deck", "2", "--start", "Play Game", "--dry-run") == 0
+    assert "--start ignored, Some Game does not start through MO2" in (
+        capsys.readouterr().out)
+
+
+def test_cli_takeover_refused_states(fake_host, tmp_path, monkeypatch, capsys):
+    _write(fake_host, _record(fake_host))
+    path, run, sandbox = _cli(fake_host, tmp_path, monkeypatch)
+    before = path.read_text()
+    pfx = fake_host.steam / f"steamapps/compatdata/{APPID}/pfx"
+    pfx.rmdir()
+    assert run("takeover", "deck", "1") == 1
+    assert run("takeover", "deck", "1", "--dry-run") == 1
+    err = capsys.readouterr().err
+    assert err.count("Not possible: never started on the desktop, it has no "
+                     "prefix yet") == 2
+    pfx.mkdir()
+
+    _set_tool(fake_host, "Missing-Tool")
+    assert run("takeover", "deck", "1") == 1
+    assert "compat tool Missing-Tool is not installed on the host" in capsys.readouterr().err
+    _set_tool(fake_host, "GE-Proton-Example")
+
+    _write(fake_host, _record(fake_host, Exe=f'"{fake_host.home}/game.exe"',
+                              StartDir=f'"{fake_host.home}"'))
+    assert run("takeover", "deck", "1") == 1
+    assert "game folder ~ is the home or a folder above it" in capsys.readouterr().err
+    assert path.read_text() == before and sandbox().games == []
+
+
+def test_cli_takeover_library_rw_flag(fake_host, tmp_path, monkeypatch, capsys):
+    _set_tool(fake_host, "proton_experimental")
+    _write(fake_host, _record(fake_host))
+    path, run, sandbox = _cli(fake_host, tmp_path, monkeypatch)
+    before = path.read_text()
+    assert run("takeover", "deck", "1") == 1
+    assert LIBRARY_RW in capsys.readouterr().err
+    assert path.read_text() == before
+
+    assert run("takeover", "deck", "1", "--library-rw") == 0
+    sc = sandbox()
+    assert sc.library_rw is True and [g.id for g in sc.games] == ["example-modlist"]
+    assert "Switched 'deck' to library_rw." in capsys.readouterr().out
+
+
+def test_cli_copy_follows_library_rw_rule(fake_host, tmp_path, monkeypatch, capsys):
+    """game copy of a taken-over game on Steam's own Proton into an overlay
+    sandbox is refused like the takeover; into a library_rw one it copies."""
+    _set_tool(fake_host, "proton_experimental")
+    _write(fake_host, _record(fake_host))
+    path, run, sandbox = _cli(fake_host, tmp_path, monkeypatch, "deck", "two")
+    assert run("takeover", "deck", "1", "--library-rw") == 0
+    capsys.readouterr()
+    before = path.read_text()
+    assert run("copy", "deck", "example-modlist", "two") == 1
+    err = capsys.readouterr().err
+    assert "not copied: 'example-modlist'" in err and "library_rw" in err
+    assert path.read_text() == before and sandbox("two").games == []
+
+    cfg = AppConfig.load(path)
+    cfg.get("two").library_rw = True
+    cfg.save(path)
+    assert run("copy", "deck", "example-modlist", "two") == 0
+    assert [g.desktop_appid for g in sandbox("two").games] == [APPID]
+
+
+def test_cli_edit_shared_prefix_and_own(fake_host, tmp_path, monkeypatch, capsys):
+    _modlist(fake_host)
+    _, run, sandbox = _cli(fake_host, tmp_path, monkeypatch)
+    assert run("add", "deck", "--name", "Some Game", "--target",
+               "~/mods/ExampleList/ModOrganizer.exe",
+               "--mount", "~/mods/ExampleList:rw") == 0
+    assert run("edit", "deck", "some-game", "--shared-prefix", PREFIX,
+               "--own", f"{fake_host.real}/mods/ExampleList/profiles/Default/gameprefs.ini") == 0
+    g = sandbox().games[0]
+    assert (g.shared_prefix, g.own_files) == (PREFIX, [INI])
+    # another spelling of the same file is no second entry
+    assert run("edit", "deck", "some-game", "--own",
+               "~/mods/ExampleList/profiles/./Default/gameprefs.ini") == 0
+    assert sandbox().games[0].own_files == [INI]
+    # outside a live-shared folder: refused, nothing saved
+    assert run("edit", "deck", "some-game", "--own", "~/elsewhere.ini") == 1
+    assert sandbox().games[0].own_files == [INI]
+
+    copy = games.ensure_own_copy("deck", g, fake_host.real / INI[2:])
+    capsys.readouterr()
+    assert run("edit", "deck", "some-game", "--unown", INI, "--no-shared-prefix") == 0
+    g = sandbox().games[0]
+    assert (g.shared_prefix, g.own_files) == ("", [])
+    assert not copy.exists() and (fake_host.real / INI[2:]).read_text() == "desktop"
+    out = capsys.readouterr().out
+    assert f"Removed the own copy of {fake_host.real / INI[2:]}." in out
+    assert "The sandbox then starts an empty prefix of its own." in out
+
+    with pytest.raises(SystemExit) as e:
+        run("edit", "deck", "some-game", "--shared-prefix", PREFIX, "--no-shared-prefix")
+    assert e.value.code == 2
+
+
+def test_cli_own_list_path_reset(fake_host, tmp_path, monkeypatch, capsys):
+    _modlist(fake_host)
+    desktop = fake_host.real / INI[2:]
+    _, run, _ = _cli(fake_host, tmp_path, monkeypatch)
+    assert run("add", "deck", "--name", "Some Game", "--target",
+               "~/mods/ExampleList/ModOrganizer.exe",
+               "--mount", "~/mods/ExampleList:rw") == 0
+    assert run("add", "deck", "--name", "Plain", "--target", "/g/x.exe") == 0
+    assert run("edit", "deck", "some-game", "--own", INI) == 0
+    capsys.readouterr()
+
+    assert run("own", "deck", "some-game") == 0
+    assert f"  1: {INI}  [not copied yet]" in capsys.readouterr().out
+    assert run("own", "deck", "some-game", "path", "1") == 0
+    copy = config.own_copy_path("deck", "some-game", str(desktop))
+    assert capsys.readouterr().out.strip() == str(copy)
+    assert copy.read_text() == "desktop"
+    copy.write_text("sandbox")
+    assert run("own", "deck", "some-game", "path", "1") == 0   # never refreshed
+    assert copy.read_text() == "sandbox"
+    assert run("own", "deck", "some-game", "list") == 0
+    assert "[copied " in capsys.readouterr().out
+
+    assert run("own", "deck", "some-game", "reset", "1") == 0
+    assert copy.read_text() == "desktop"
+    assert "applies at the next session start" in capsys.readouterr().out
+
+    assert run("own", "deck", "some-game", "reset", "2") == 1
+    assert "no own file 2 in 'some-game'" in capsys.readouterr().err
+    assert run("own", "deck", "plain") == 0
+    assert "No own files in 'plain'." in capsys.readouterr().out
+
+    copy.unlink()
+    desktop.unlink()
+    assert run("own", "deck", "some-game") == 0
+    assert "[not copied yet, desktop file missing]" in capsys.readouterr().out
+    desktop.mkdir()
+    assert run("own", "deck", "some-game") == 0
+    assert ("[not copied yet, a link or a folder on the desktop]"
+            in capsys.readouterr().out)
+    desktop.rmdir()
+    assert run("own", "deck", "some-game", "path", "1") == 1
+    assert "path failed" in capsys.readouterr().err
+
+
+def test_cli_scan_marks_and_takes_over(fake_host, tmp_path, monkeypatch, capsys):
+    _modlist(fake_host)
+    _exe(fake_host, "mods/Other/game.exe")
+    _, run, sandbox = _cli(fake_host, tmp_path, monkeypatch, "deck", "two", "three")
+    mods = str(fake_host.real / "mods")
+    _write(fake_host, _record(fake_host))
+
+    assert run("scan", mods, "--sandbox", "deck") == 0
+    out = capsys.readouterr().out
+    assert out.count("desktop shortcut: take over") == 1
+    block = out[out.index("ExampleList"):]
+    assert "desktop shortcut: take over" in block[:block.index("Other")]
+
+    assert run("scan", mods, "--sandbox", "deck", "--add", "1", "2") == 0
+    by_name = {g.name: g for g in sandbox().games}
+    assert by_name["Example Modlist"].shared_prefix == PREFIX
+    assert by_name["Example Modlist"].desktop_appid == APPID
+    assert not by_name["Other"].shared_prefix
+    assert "took over 1: Example Modlist as 'example-modlist'" in capsys.readouterr().out
+
+    # official Proton in an overlay sandbox: nothing added, pointed to --library-rw
+    _set_tool(fake_host, "proton_experimental")
+    assert run("scan", mods, "--sandbox", "two", "--add", "1") == 1
+    assert sandbox("two").games == []
+    err = capsys.readouterr().err
+    assert ("skipped 1 (ExampleList): official Proton in an overlay sandbox; "
+            f"take it over with: podstage game takeover two {APPID} --library-rw") in err
+
+    # refused shortcut: the explicit pick is added as a plain entry
+    (fake_host.steam / f"steamapps/compatdata/{APPID}/pfx").rmdir()
+    assert run("scan", mods, "--sandbox", "three") == 0
+    assert "desktop shortcut: never started on the desktop" in capsys.readouterr().out
+    assert run("scan", mods, "--sandbox", "three", "--add", "1") == 0
+    [g] = sandbox("three").games
+    assert (g.shared_prefix, g.desktop_appid) == ("", 0)
+    assert ("plain entry, desktop shortcut not taken over: never started on "
+            "the desktop") in capsys.readouterr().out
+
+
+def test_cli_list_marks_desktop(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(config, "CONFIG_FILE", path)
+    taken = GameEntry(id="example-modlist", name="Example Modlist", target="/g/m.exe",
+                      shared_prefix="/g/compatdata/3000000001", desktop_appid=APPID)
+    plain = GameEntry(id="some-game", name="Some Game", target="/g/g.exe")
+    AppConfig(sessions=[SessionConfig(name="deck", home=str(tmp_path / "deck"),
+                                      games=[taken, plain])]).save(path)
+    assert cli.main(["game", "list", "deck"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert "Example Modlist (desktop)" in out[0]
+    assert "(desktop)" not in out[1]
+
+
+def test_cli_session_status_warnings(tmp_path, monkeypatch, capsys):
+    from podstage.core import runtime
+    sc = SessionConfig(name="deck", home=str(tmp_path / "deck"))
+    monkeypatch.setattr(cli, "_load_or_seed_config", lambda: AppConfig(sessions=[sc]))
+    seen: list = []
+
+    def conflicts(s, *a, **kw):
+        seen.append(s)
+        return games.DesktopConflicts(True, ["Example Modlist"])
+
+    monkeypatch.setattr(games, "desktop_conflicts", conflicts)
+    monkeypatch.setattr(runtime, "status",
+                        lambda: runtime.RuntimeStatus(running=True, client="deck"))
+    assert cli.main(["session", "status", "deck"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "running",
+        ("Desktop Steam is running with the same account. Desktop game "
+         "starts fail until it is restarted after the session."),
+        ("Example Modlist runs on the desktop and is available in this "
+         "session. Quit one side now.")]
+    # stopped: the desktop is not looked at
+    seen.clear()
+    monkeypatch.setattr(runtime, "status",
+                        lambda: runtime.RuntimeStatus(running=False, client=None))
+    assert cli.main(["session", "status", "deck"]) == 0
+    assert capsys.readouterr().out.splitlines() == ["stopped"]
+    assert seen == []

@@ -73,6 +73,10 @@ class Backend:
                   gamepads through /dev/uhid and Steam Input needs the
                   /dev/hidraw* node appearing with them, which cannot be
                   pre-mounted)
+    seat_rules    client keyboard, mouse, touch and pen arrive as host evdev
+                  devices that only the installed udev seat rule keeps off the
+                  desktop; runtime.start refuses while it misses a device
+                  match (moonshine feeds them into its own Wayland seat)
     vulkan_video  requires a Vulkan video-encode queue on the GPU
     needs_kcmp    moonshine imports frames via kcmp; see SECCOMP_PROFILE in
                   core/runtime.py
@@ -96,6 +100,7 @@ class Backend:
     live_config: bool
     res_locked: bool
     full_dev: bool
+    seat_rules: bool
     vulkan_video: bool
     needs_kcmp: bool
     nested_procfs: bool
@@ -128,6 +133,7 @@ SUNSHINE = Backend(
     live_config=True,        # POST /api/config + /api/restart
     res_locked=True,         # the first client's mode, until the container restarts
     full_dev=False,          # /dev/uinput + /dev/input suffice
+    seat_rules=True,         # client input as evdev devices on the host
     vulkan_video=False,
     needs_kcmp=False,
     nested_procfs=False,     # labwc + sunshine mount no procfs of their own
@@ -148,6 +154,7 @@ MOONSHINE = Backend(
     live_config=False,       # config changes need a session restart
     res_locked=False,        # compositor and app are relaunched per session
     full_dev=True,           # inputtino: /dev/uhid + the hidraw node
+    seat_rules=False,        # mouse and keyboard go into its Wayland seat
     vulkan_video=True,
     needs_kcmp=True,         # kcmp(2) for the DMA-BUF import cache
     nested_procfs=True,      # moonshine's app sandbox: bwrap --unshare-pid --proc

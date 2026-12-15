@@ -194,7 +194,7 @@ def test_extra_mount_parsing():
         config.parse_extra_mount("relative/path")
 
 
-def test_start_rejects_missing_extra_mount(tmp_path, monkeypatch):
+def test_start_rejects_missing_extra_mount(tmp_path, monkeypatch, seat_rule):
     import pytest
 
     monkeypatch.setattr(runtime, "status",
@@ -731,7 +731,7 @@ def test_web_port_only_exists_for_sunshine():
     assert _ms(stream_port=48989).web_port is None
 
 
-def test_start_skips_the_host_publisher_for_moonshine(tmp_path, monkeypatch):
+def test_start_skips_the_host_publisher_for_moonshine(tmp_path, monkeypatch, seat_rule):
     """moonshine carries its own mDNS responder; running avahi-publish-service
     next to it would advertise the same service twice."""
     started: list = []
@@ -847,6 +847,64 @@ def test_killing_a_publisher_leaves_no_zombie():
             pytest.fail("publisher was killed but left as a zombie")
         _time.sleep(0.02)
     pytest.fail("child never terminated")
+
+
+def _start_stubs(monkeypatch):
+    monkeypatch.setattr(runtime, "status", lambda: runtime.RuntimeStatus(running=False))
+    monkeypatch.setattr(runtime, "image_exists", lambda image: True)
+    monkeypatch.setattr(runtime, "image_is_stale",
+                        lambda image=None, backend=None: False)
+    monkeypatch.setattr(runtime, "shared_library_paths",
+                        lambda home, provision=True, app_ids=None: [])
+
+
+def test_sunshine_start_refuses_an_outdated_seat_rule(tmp_path, monkeypatch, seat_rule):
+    """sunshine's devices outside seat9 drive the desktop with the client's
+    input, silently. Every start path (CLI, GUI, login, run.sh) ends here,
+    and none passes a force past it. The missing extra mount is the stopper:
+    without the guard the start fails there, before podman, avahi or
+    provisioning."""
+    import pytest
+
+    from podstage.core import udev
+
+    _start_stubs(monkeypatch)
+    opts = _opts(home_dir=tmp_path / "home", provision=False,
+                 extra_mounts=[str(tmp_path / "missing")])
+    seat_rule.write_text("".join(ln + "\n" for ln in udev.STATIC_SRC.read_text()
+                                 .splitlines() if "libvirtualhid" not in ln))
+    with pytest.raises(RuntimeError, match="podstage setup") as exc:
+        runtime.start(opts)
+    assert "does not pin" in str(exc.value)
+    assert 'libvirtualhid*' in str(exc.value)
+    seat_rule.unlink()
+    with pytest.raises(RuntimeError, match="is not installed"):
+        runtime.start(opts)
+
+
+def test_sunshine_start_passes_a_current_seat_rule(tmp_path, monkeypatch, seat_rule):
+    """The shipped rule passes; the start then stops at the next check."""
+    import pytest
+
+    _start_stubs(monkeypatch)
+    with pytest.raises(RuntimeError, match="extra mount source missing"):
+        runtime.start(_opts(home_dir=tmp_path / "home", provision=False,
+                            extra_mounts=[str(tmp_path / "missing")]))
+
+
+def test_moonshine_start_ignores_the_seat_rule(tmp_path, monkeypatch):
+    """moonshine feeds client mouse and keyboard into its own Wayland seat;
+    no installed rule must not block it."""
+    import pytest
+
+    from podstage.core import udev
+
+    _start_stubs(monkeypatch)
+    monkeypatch.setattr(runtime, "ensure_seccomp_profile", lambda: tmp_path / "s.json")
+    assert not udev.STATIC_DEST.exists()
+    with pytest.raises(RuntimeError, match="extra mount source missing"):
+        runtime.start(_ms(home_dir=tmp_path / "home", provision=False,
+                          extra_mounts=[str(tmp_path / "missing")]))
 
 
 def test_start_refuses_an_unbuilt_backend_image(tmp_path, monkeypatch):
@@ -1274,3 +1332,38 @@ def test_xbox_pad_keeps_the_narrow_device_set():
     joined = " ".join(runtime.podman_run_args(_opts(), library_paths=LIBS))
     assert "-v /dev:/dev" not in joined
     assert "--device /dev/uinput" in joined
+
+
+def test_home_root_volume(tmp_path):
+    home_bind = (str(runtime.HOME_ROOT), "/home")
+    args = runtime.podman_run_args(_opts(binds=[home_bind]), library_paths=LIBS)
+    vol = args.index(f"{runtime.HOME_ROOT}:/home")
+    assert args[vol - 1] == "-v"
+    assert vol < args.index("/tmp/home-x:/home/player")
+    plain = runtime.podman_run_args(_opts(), library_paths=LIBS)
+    assert not any(a.endswith(":/home") for a in plain)
+
+    real = tmp_path / "var/home/user"
+    assert runtime.ensure_home_root(("user", real)) == runtime.HOME_ROOT
+    assert (runtime.HOME_ROOT / "player").is_dir()
+    assert os.readlink(runtime.HOME_ROOT / "user") == str(real)
+    # A renamed or moved host user: the stale link goes, the new one lands.
+    moved = tmp_path / "data/home/user"
+    runtime.ensure_home_root(("user", moved))
+    assert os.readlink(runtime.HOME_ROOT / "user") == str(moved)
+    runtime.ensure_home_root(("other", moved))
+    assert sorted(p.name for p in runtime.HOME_ROOT.iterdir()) == ["other", "player"]
+    assert os.readlink(runtime.HOME_ROOT / "other") == str(moved)
+
+
+def test_compat_mounts_alias(linked_home):
+    libs = [Path("/var/home/user/.local/share/Steam/steamapps"),
+            Path("/data/lib/steamapps")]
+    served = _opts(binds=[(str(runtime.HOME_ROOT), "/home")])
+    env = runtime.container_env(served, libs, vendor="amd")
+    assert env["STEAM_COMPAT_MOUNTS"].split(":") == [
+        "/var/home/user/.local/share/Steam/steamapps",
+        "/home/user/.local/share/Steam/steamapps", "/data/lib/steamapps"]
+    # Without the /home volume the spelling names nothing in the session.
+    env = runtime.container_env(_opts(), libs, vendor="amd")
+    assert env["STEAM_COMPAT_MOUNTS"].split(":") == [str(p) for p in libs]

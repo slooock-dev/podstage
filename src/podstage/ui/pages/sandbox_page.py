@@ -26,7 +26,6 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -34,6 +33,7 @@ from PyQt6.QtWidgets import (
 from ... import config
 from ...core import backends, provisioner, runtime, sandbox
 from ...core.session import Session
+from .. import tables
 from ..i18n import tr
 from ..widgets import ComboBox, SpinBox, card
 from ..workers import start_action
@@ -496,6 +496,7 @@ class SandboxPage(QWidget):
                 else QHeaderView.ResizeMode.ResizeToContents)
         self._table.setMinimumHeight(160)
         self._table.itemSelectionChanged.connect(self._update_login_btn)
+        tables.setup(self._table)
         lay.addWidget(self._table)
 
         buttons = QHBoxLayout()
@@ -552,45 +553,52 @@ class SandboxPage(QWidget):
         return self._ctx.config.get(self._table.item(row, COL["name"]).text())
 
     def refresh(self) -> None:
-        selected = self._table.currentRow()
+        current = self._selected()
+        selected = current.name if current is not None else None
         sessions = self._ctx.config.sessions
-        self._table.setRowCount(len(sessions))
-        for row, sc in enumerate(sessions):
-            info = sandbox.inspect(sc)
-            if sc.dynamic_resolution:
-                resolution = tr("Client (auto)")
-            elif sc.is_ask():
-                resolution = tr("Pick at startup")
-            else:
-                resolution = sc.resolution
-            login = tr("✓ logged in") if info.logged_in else (
-                tr("empty") if not info.exists else tr("✗ no login"))
-            paired = ", ".join(info.paired) if info.paired else "—"
-            # Keyed, not positional: a column declared without a value raises
-            # KeyError here instead of shifting every later cell one to the
-            # left. An assert would not, it disappears under python -O.
-            values = {
-                "name": sc.name,
-                "resolution": resolution,
-                "backend": backends.get_or_default(sc.backend).label,
-                "port": str(sc.sunshine_port_base),
-                "login": login,
-                "pairings": paired,
-                "size": _fmt_size(self._sizes.get(sc.name)),
-                "overlay": _fmt_size(self._overlay_sizes.get(sc.name)),
-            }
-            for key, _label, _stretch, right in _COLUMNS:
-                value = values[key]
-                item = QTableWidgetItem(value)
-                if right:
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight
-                                          | Qt.AlignmentFlag.AlignVCenter)
-                # A long name or client list still elides at the minimum
-                # window width; the tooltip keeps it readable.
-                item.setToolTip(value)
-                self._table.setItem(row, COL[key], item)
-        if 0 <= selected < len(sessions):
-            self._table.selectRow(selected)
+        with tables.refilling(self._table):
+            self._table.setRowCount(len(sessions))
+            for row, sc in enumerate(sessions):
+                info = sandbox.inspect(sc)
+                if sc.dynamic_resolution:
+                    resolution = tr("Client (auto)")
+                elif sc.is_ask():
+                    resolution = tr("Pick at startup")
+                else:
+                    resolution = sc.resolution
+                login = tr("✓ logged in") if info.logged_in else (
+                    tr("empty") if not info.exists else tr("✗ no login"))
+                paired = ", ".join(info.paired) if info.paired else "—"
+                # Keyed, not positional: a column declared without a value raises
+                # KeyError here instead of shifting every later cell one to the
+                # left. An assert would not, it disappears under python -O.
+                values = {
+                    "name": sc.name,
+                    "resolution": resolution,
+                    "backend": backends.get_or_default(sc.backend).label,
+                    "port": str(sc.sunshine_port_base),
+                    "login": login,
+                    "pairings": paired,
+                    "size": _fmt_size(self._sizes.get(sc.name)),
+                    "overlay": _fmt_size(self._overlay_sizes.get(sc.name)),
+                }
+                keys = {"port": sc.sunshine_port_base,
+                        "size": self._sizes.get(sc.name) or -1,
+                        "overlay": self._overlay_sizes.get(sc.name) or -1}
+                for key, _label, _stretch, right in _COLUMNS:
+                    value = values[key]
+                    item = tables.SortItem(value, keys.get(key))
+                    if right:
+                        item.setTextAlignment(Qt.AlignmentFlag.AlignRight
+                                              | Qt.AlignmentFlag.AlignVCenter)
+                    # A long name or client list still elides at the minimum
+                    # window width; the tooltip keeps it readable.
+                    item.setToolTip(value)
+                    self._table.setItem(row, COL[key], item)
+        row = next((r for r in range(self._table.rowCount())
+                    if self._table.item(r, COL["name"]).text() == selected), -1)
+        if row >= 0:
+            self._table.selectRow(row)
         self._update_login_btn()
         self._refresh_sizes()
 
@@ -644,14 +652,16 @@ class SandboxPage(QWidget):
         """
         if not ok:
             return
-        for row in range(self._table.rowCount()):
-            name = self._table.item(row, COL["name"]).text()
-            for key, values in (("size", self._sizes),
-                                ("overlay", self._overlay_sizes)):
-                item = self._table.item(row, COL[key])
-                text = _fmt_size(values.get(name))
-                item.setText(text)
-                item.setToolTip(text)
+        with tables.refilling(self._table):
+            for row in range(self._table.rowCount()):
+                name = self._table.item(row, COL["name"]).text()
+                for key, values in (("size", self._sizes),
+                                    ("overlay", self._overlay_sizes)):
+                    item = self._table.item(row, COL[key])
+                    text = _fmt_size(values.get(name))
+                    item.setText(text)
+                    item.setToolTip(text)
+                    item.set_key(values.get(name) or -1)
 
     # -- profile CRUD ----------------------------------------------------
     def _on_new(self) -> None:

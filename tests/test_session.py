@@ -1,5 +1,10 @@
+import pytest
+
 from podstage.config import AppConfig, SessionConfig
 from podstage.core.session import Session
+
+# Every start here passes the seat rule check unless a test removes the rule.
+pytestmark = pytest.mark.usefixtures("seat_rule")
 
 
 def test_options_forward_preview_interval_env():
@@ -118,7 +123,7 @@ def test_options_forward_dynamic_resolution():
 
 
 def test_host_steam_running_ignores_container_steam(monkeypatch):
-    from podstage.core import session as session_mod
+    from podstage.core import steam
 
     s = Session(SessionConfig(name="deck"))
     container = ("4242 /home/player/.local/share/Steam/ubuntu12_32/"
@@ -126,14 +131,14 @@ def test_host_steam_running_ignores_container_steam(monkeypatch):
     desktop = "4243 /home/someone/.local/share/Steam/ubuntu12_32/steamwebhelper"
     own = f"4244 {s.home}/.local/share/Steam/ubuntu12_32/steamwebhelper"
 
-    monkeypatch.setattr(session_mod, "_pgrep_steam", lambda: container)
+    monkeypatch.setattr(steam, "pgrep_steam", lambda: container)
     assert s._host_steam_running() is False  # container Steam is not the desktop's
 
-    monkeypatch.setattr(session_mod, "_pgrep_steam",
+    monkeypatch.setattr(steam, "pgrep_steam",
                         lambda: f"{container}\n{desktop}")
     assert s._host_steam_running() is True
 
-    monkeypatch.setattr(session_mod, "_pgrep_steam", lambda: own)
+    monkeypatch.setattr(steam, "pgrep_steam", lambda: own)
     assert s._host_steam_running() is False
     assert s.sandbox_steam_running() is True
 
@@ -408,6 +413,19 @@ def test_forced_start_leaves_out_saves_of_locked_games(tmp_path, monkeypatch, ca
     assert "locked" in out and "desktop" in out
 
 
+def test_host_lock_error_names_left_out():
+    from podstage.config import GameEntry
+    from podstage.core import games, session
+    g = GameEntry(id="m", name="Example Modlist", kind="proton",
+                  target="/x/ModOrganizer.exe", shared_prefix="/var/home/user/prefix")
+    msg = str(session.HostLockError([games.LockHit(g, 42, "wine", "prefix")]))
+    assert "Example Modlist: pid 42 uses the shared prefix" in msg
+    assert "left out of the session" in msg
+    plain = GameEntry(id="g", name="Some Game", target="/g.exe", host_lock="SomeGame")
+    msg = str(session.HostLockError([games.LockHit(plain, 7, "SomeGame.exe")]))
+    assert "matches 'SomeGame'" in msg and "left out" not in msg
+
+
 def _saves_session(tmp_path, monkeypatch, run_result=(0, "")):
     """A running 'deck' session with two save-synced games; records the
     podman calls and the stop."""
@@ -471,3 +489,281 @@ def test_stop_without_saves_runs_no_reconcile(monkeypatch):
     monkeypatch.setattr(runtime, "stop", lambda: True)
     assert Session(SessionConfig(name="deck")).stop() is True
     assert calls == []
+
+
+def _modlist_session(tmp_path):
+    """A 'deck' sandbox with a taken-over modlist (autostart) and a plain
+    game, every folder present under tmp_path."""
+    from podstage.config import GameEntry
+    mods = tmp_path / "mods/ExampleList"
+    prefix = tmp_path / "compatdata/3000000001"
+    (prefix / "pfx").mkdir(parents=True)
+    mods.mkdir(parents=True)
+    (tmp_path / "games/some").mkdir(parents=True)
+    m = GameEntry(id="m", name="Example Modlist",
+                  target=str(mods / "ModOrganizer.exe"), mounts=[f"{mods}:rw"],
+                  shared_prefix=str(prefix), autostart=True)
+    g = GameEntry(id="g", name="Some Game", target=str(tmp_path / "games/some/g.exe"))
+    sc = SessionConfig(name="deck", home=str(tmp_path / "deck"), games=[m, g])
+    return Session(sc, app_config=AppConfig()), m
+
+
+def test_options_drop_left_out_games(tmp_path, capsys):
+    from podstage.core import games
+    s, m = _modlist_session(tmp_path)
+    full = s._options()
+    assert [g.id for g in full.games] == ["m", "g"]
+    assert full.app == str(games.game_id64(m))
+    assert f"{tmp_path}/compatdata/3000000001:rw" in full.extra_mounts
+    capsys.readouterr()
+
+    for opts in (s._options(locked=frozenset({"m"})),
+                 s._options(leave_out=frozenset({"m"}))):
+        assert [g.id for g in opts.games] == ["g"]
+        assert opts.app == ""
+        assert opts.extra_mounts == [f"{tmp_path}/games/some"]
+    out = capsys.readouterr().out
+    assert ("[podstage] Example Modlist: left out of this session, runs on "
+            "the desktop") in out
+    assert ("[podstage] Example Modlist: left out of this session, desktop "
+            "Steam runs with the same account") in out
+
+
+def test_options_pass_own_binds(tmp_path, capsys):
+    from podstage import config
+    s, m = _modlist_session(tmp_path)
+    ini = tmp_path / "mods/ExampleList/profiles/Default/gameprefs.ini"
+    gone = tmp_path / "mods/ExampleList/profiles/Default/gone.ini"
+    m.own_files = [str(ini), str(gone)]
+    ini.parent.mkdir(parents=True)
+    ini.write_text("x")
+    copy = config.own_copy_path("deck", m.id, str(ini))
+
+    assert s._options(locked=frozenset({"m"})).binds == []  # left out
+    assert not config.OWN_ROOT.exists()
+    capsys.readouterr()
+
+    assert s._options().binds == [(str(copy), str(ini))]
+    assert copy.read_text() == "x"
+    assert (f"[podstage] own copy of {gone} not applied, the file "
+            "is gone on the desktop") in capsys.readouterr().out
+
+
+def test_options_bind_home_root(tmp_path, linked_home, monkeypatch):
+    import os
+    from pathlib import Path
+
+    from podstage.core import games, runtime
+    sc = SessionConfig(name="deck", home=str(tmp_path / "deck"))
+    opts = Session(sc, app_config=AppConfig())._options()
+    assert opts.binds == [(str(runtime.HOME_ROOT), "/home")]
+    assert os.readlink(runtime.HOME_ROOT / "user") == "/var/home/user"
+    assert (runtime.HOME_ROOT / "player").is_dir()
+    assert "PS_SAVES_VAULT" not in opts.env  # the volume is no save bind
+
+    # Host user named like the sandbox user: no link, the session still starts.
+    monkeypatch.setattr(runtime, "HOME_ROOT", tmp_path / "root-2")
+    monkeypatch.setattr(Path, "home", lambda: Path("/home/player"))
+    monkeypatch.setattr(games, "host_home", lambda: Path("/var/home/player"))
+    assert Session(sc, app_config=AppConfig())._options().binds == []
+    assert not runtime.HOME_ROOT.exists()
+
+
+# -- desktop Steam with the same account ---------------------------------------
+
+DESKTOP_STEAM = "4243 /home/user/.local/share/Steam/ubuntu12_32/steamwebhelper"
+STEAMID = 76561197960265729  # account id 1
+
+
+def _steam_login(steam, steamid=STEAMID):
+    (steam / "config").mkdir(parents=True, exist_ok=True)
+    (steam / "config/loginusers.vdf").write_text(
+        f'"users"\n{{\n\t"{steamid}"\n\t{{\n\t\t"MostRecent"\t\t"1"\n\t}}\n}}\n')
+    (steam / "userdata" / str(steamid & 0xFFFFFFFF)).mkdir(parents=True, exist_ok=True)
+
+
+def _same_account(tmp_path, monkeypatch, close_desktop_steam=False, shared=True):
+    """The modlist sandbox logged in with the account the desktop Steam
+    runs (host root under tmp_path); records what runtime.start got."""
+    from podstage.core import games, runtime, sandbox, steam
+    s, m = _modlist_session(tmp_path)
+    if not shared:
+        s.cfg.games = [g for g in s.cfg.games if g is not m]
+    s._app_config = AppConfig(close_desktop_steam=close_desktop_steam)
+    _steam_login(s.home / ".local/share/Steam")
+    _steam_login(tmp_path / "host-steam")
+    monkeypatch.setattr(steam, "find_steam_root", lambda: tmp_path / "host-steam")
+    monkeypatch.setattr(steam, "pgrep_steam", lambda: DESKTOP_STEAM)
+    monkeypatch.setattr(games, "host_lock_hits", lambda gs, proc=None: [])
+    monkeypatch.setattr(s, "is_bootstrapped", lambda: True)
+    monkeypatch.setattr(sandbox, "steam_logged_in", lambda home: True)
+    monkeypatch.setattr(s, "sandbox_steam_running", lambda: False)
+    monkeypatch.setattr(s, "close_host_steam", lambda timeout=20: None)
+    monkeypatch.setattr(sandbox, "prune_duplicate_client_certs", lambda home: [])
+    seen: dict = {}
+    monkeypatch.setattr(runtime, "start", lambda opts: seen.setdefault("opts", opts))
+    return s, seen
+
+
+WARNING = ("[podstage] Desktop Steam is running with the same account. Desktop "
+           "game starts fail until it is restarted after the session.")
+
+
+def test_start_refuses_same_account_with_shared_prefix(tmp_path, monkeypatch):
+    import pytest
+
+    from podstage.core import session
+    s, seen = _same_account(tmp_path, monkeypatch)
+    assert s.desktop_steam_conflict() is True
+    with pytest.raises(session.DesktopSteamError,
+                       match="desktop Steam runs with the same account; "
+                             "taken-over games would fail on both sides "
+                             r"\(close it, or --force to leave them out\)"):
+        s.start()
+    assert seen == {}
+
+
+def test_login_refuses_same_account_with_shared_prefix(tmp_path, monkeypatch):
+    """No force path: a repeat login would launch the stale taken-over
+    shortcuts next to desktop Steam."""
+    import pytest
+
+    from podstage.core import session
+    s, seen = _same_account(tmp_path, monkeypatch)
+    with pytest.raises(session.DesktopSteamError,
+                       match=r"taken-over games would fail on both sides "
+                             r"\(close it first\)$"):
+        s.login()
+    assert seen == {}
+    s, seen = _same_account(tmp_path / "plain", monkeypatch, shared=False)
+    s.login()
+    assert "opts" in seen
+
+
+def test_start_forced_leaves_shared_out(tmp_path, monkeypatch, capsys):
+    s, seen = _same_account(tmp_path, monkeypatch)
+    s.start(force=True)
+    assert [g.id for g in seen["opts"].games] == ["g"]
+    out = capsys.readouterr().out
+    assert ("[podstage] Example Modlist: left out of this session, desktop "
+            "Steam runs with the same account") in out
+    assert WARNING in out
+
+
+def test_start_without_shared_prefix_only_warns(tmp_path, monkeypatch, capsys):
+    from podstage.core import steam
+    s, seen = _same_account(tmp_path, monkeypatch, shared=False)
+    assert s.desktop_steam_conflict() is False
+    s.start()
+    assert [g.id for g in seen.pop("opts").games] == ["g"]
+    assert WARNING in capsys.readouterr().out
+    # Another account on the desktop: nothing to warn about.
+    _steam_login(tmp_path / "other", STEAMID + 1)
+    monkeypatch.setattr(steam, "find_steam_root", lambda: tmp_path / "other")
+    s.start()
+    assert "opts" in seen
+    assert WARNING not in capsys.readouterr().out
+
+
+def test_conflict_closes_first_when_setting_on(tmp_path, monkeypatch):
+    from podstage.core import steam
+    s, _ = _same_account(tmp_path, monkeypatch, close_desktop_steam=True)
+    closed: list = []
+
+    def close(timeout=20):
+        closed.append(timeout)
+        monkeypatch.setattr(steam, "pgrep_steam", lambda: "")
+        return True
+
+    monkeypatch.setattr(s, "close_desktop_steam", close)
+    # Asking only (GUI): start() would close it, so no conflict to show.
+    assert s.desktop_steam_conflict(close=False) is False
+    assert closed == []
+    assert s.desktop_steam_conflict() is False
+    assert closed == [20]
+    # Closing failed: the conflict stands.
+    monkeypatch.setattr(steam, "pgrep_steam", lambda: DESKTOP_STEAM)
+    monkeypatch.setattr(s, "close_desktop_steam", lambda timeout=20: False)
+    assert s.desktop_steam_conflict() is True
+
+
+def test_start_refuses_when_close_fails_even_forced(tmp_path, monkeypatch):
+    """Setting on, desktop Steam still up after the close: leaving the
+    taken-over games out would be silent (the GUI asks nothing then)."""
+    import pytest
+
+    from podstage.core import session
+    s, seen = _same_account(tmp_path, monkeypatch, close_desktop_steam=True)
+    monkeypatch.setattr(s, "close_desktop_steam", lambda timeout=20: False)
+    for force in (False, True):
+        with pytest.raises(session.DesktopSteamError,
+                           match=r"desktop Steam did not close; taken-over "
+                                 r"games would fail on both sides \(close it "
+                                 r"and start again\)$"):
+            s.start(force=force)
+    assert seen == {}
+
+
+def test_close_host_steam_follows_the_setting(tmp_path, monkeypatch):
+    s, _ = _modlist_session(tmp_path)
+    calls: list = []
+    monkeypatch.setattr(s, "close_desktop_steam",
+                        lambda timeout=20: calls.append(timeout) or True)
+    s._app_config = AppConfig(close_desktop_steam=False)
+    s.close_host_steam()
+    assert calls == []
+    s._app_config = AppConfig()
+    s.close_host_steam()
+    assert calls == [20]
+
+
+def test_desktop_warnings(tmp_path, monkeypatch):
+    from podstage.core import games
+    s, _ = _modlist_session(tmp_path)
+    seen: list = []
+
+    def conflicts(sc, *a, **kw):
+        seen.append(sc)
+        return games.DesktopConflicts(True, ["Example Modlist"])
+
+    monkeypatch.setattr(games, "desktop_conflicts", conflicts)
+    assert s.desktop_warnings() == [
+        ("Desktop Steam is running with the same account. Desktop game starts "
+         "fail until it is restarted after the session."),
+        ("Example Modlist runs on the desktop and is available in this "
+         "session. Quit one side now.")]
+    assert seen == [s.cfg]
+    monkeypatch.setattr(games, "desktop_conflicts",
+                        lambda sc, *a, **kw: games.DesktopConflicts(False, []))
+    assert s.desktop_warnings() == []
+
+
+def test_refused_start_leaves_desktop_steam_alone(tmp_path, monkeypatch, seat_rule):
+    """--force skips the host lock and desktop Steam refusals, never the seat
+    rule: the cost would be the desktop receiving the client's keyboard. The
+    check comes first, so a refused start or login closes nothing."""
+    import pytest
+
+    from podstage.core import runtime, sandbox
+
+    def must_not_run(*a, **kw):
+        raise AssertionError("side effect before the seat rule check")
+
+    seat_rule.unlink()
+    s = Session(SessionConfig(name="deck", home=str(tmp_path / "deck")))
+    monkeypatch.setattr(s, "is_bootstrapped", lambda: True)
+    monkeypatch.setattr(sandbox, "steam_logged_in", lambda home: True)
+    for name in ("sandbox_steam_running", "desktop_steam_conflict",
+                 "close_host_steam", "close_desktop_steam"):
+        monkeypatch.setattr(s, name, must_not_run)
+    monkeypatch.setattr(runtime, "start", must_not_run)
+    with pytest.raises(RuntimeError, match="seat rule .* is not installed"):
+        s.start(resolution="1280x800@60", force=True)
+    with pytest.raises(RuntimeError, match="seat rule .* is not installed"):
+        s.login(resolution="1280x800@60")
+
+
+def test_moonshine_session_start_skips_the_seat_rule(tmp_path, seat_rule):
+    seat_rule.unlink()
+    assert Session(SessionConfig(name="d", backend="moonshine")).seat_rule_refusal() is None
+    assert Session(SessionConfig(name="d")).seat_rule_refusal()

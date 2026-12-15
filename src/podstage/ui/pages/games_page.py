@@ -1,15 +1,19 @@
 """Games page: non-Steam games per sandbox.
 
 A cover grid of the selected sandbox's games with an editor beside it, a
-folder scan that suggests entries, and an empty state with the ways to get a
-first game in. Everything saves to config.toml; core.games.sync writes it
-into the sandbox Steam at the next session start. The editor also holds the
+folder scan that suggests entries (desktop shortcuts among them taken over),
+and an empty state with the ways to get a first game in. Everything saves to
+config.toml; core.games.sync writes it into the sandbox Steam at the next
+session start. The editor also holds the
 game's save sync: folder pairs, vault status, conflicts and snapshots
 (core.savesync); actions on a vault go through Session.save_command.
 """
 
 from __future__ import annotations
 
+import dataclasses
+import html
+import os
 import zlib
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -38,6 +42,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QStackedWidget,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -46,16 +51,34 @@ from PyQt6.QtWidgets import (
 
 from ... import config
 from ...config import GameEntry
-from ...core import games, gamescan, provisioner, runtime, sandbox, savesync
+from ...core import (
+    games,
+    gamescan,
+    hostshortcuts,
+    mo2,
+    provisioner,
+    runtime,
+    sandbox,
+    savesync,
+    takeover,
+)
+from ...core.hostshortcuts import HostShortcut
 from ...core.session import Session
-from .. import theme
+from .. import tables, theme
 from ..i18n import tr
-from ..widgets import ComboBox, card
+from ..widgets import ComboBox, ElideLabel, card
 from ..workers import start_action
+from .takeover import OwnCopiesCard, TakeoverDialog, TakeoverSummaryDialog, state_text
 
 COVER = QSize(120, 180)
 # Grid items: True when the game's save vault has an open conflict.
 CONFLICT_ROLE = Qt.ItemDataRole.UserRole + 1
+# Grid items: True when the game is taken over from the desktop.
+DESKTOP_ROLE = Qt.ItemDataRole.UserRole + 4
+# Folder table rows: the access core derives for the folder (None for an
+# added one), and whether the loaded entry listed the folder in its mounts.
+DEFAULT_ROLE = Qt.ItemDataRole.UserRole + 2
+LISTED_ROLE = Qt.ItemDataRole.UserRole + 3
 _TILE_COLOURS = ("#2b3a55", "#3a2b55", "#2b5546", "#553a2b", "#4a2b3f",
                  "#2b4a55", "#454a2b", "#3f3f4a")
 
@@ -109,8 +132,15 @@ def cover_pixmap(name: str, art: Path | None, size: QSize = COVER) -> QPixmap:
     return pix
 
 
-def mark_conflict(pix: QPixmap) -> QPixmap:
-    """``pix`` with the "saves differ" badge in its top left corner."""
+def mark_cover(pix: QPixmap, conflict: bool, desktop: bool) -> QPixmap:
+    """``pix`` with its badges stacked in the top left corner: "Saves
+    differ" for an open save conflict, "Desktop" for a taken-over game. The
+    tile text has no room for them: a long status elides them away."""
+    badges = [(tr("Saves differ"), theme.WARN, theme.BG)] if conflict else []
+    if desktop:
+        badges.append((tr("Desktop"), theme.ACCENT, theme.FG))
+    if not badges:
+        return pix
     out = QPixmap(pix)
     p = QPainter(out)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -119,13 +149,16 @@ def mark_conflict(pix: QPixmap) -> QPixmap:
     font.setBold(True)
     p.setFont(font)
     fm = p.fontMetrics()
-    text = fm.elidedText(tr("Saves differ"), Qt.TextElideMode.ElideRight, out.width() - 22)
-    rect = QRect(6, 6, fm.horizontalAdvance(text) + 10, fm.height() + 4)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(theme.WARN))
-    p.drawRoundedRect(rect, 4, 4)
-    p.setPen(QColor(theme.BG))
-    p.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+    y = 6
+    for label, fill, ink in badges:
+        text = fm.elidedText(label, Qt.TextElideMode.ElideRight, out.width() - 22)
+        rect = QRect(6, y, fm.horizontalAdvance(text) + 10, fm.height() + 4)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(fill))
+        p.drawRoundedRect(rect, 4, 4)
+        p.setPen(QColor(ink))
+        p.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+        y += rect.height() + 4
     p.end()
     return out
 
@@ -326,6 +359,11 @@ class GameEditor(QWidget):
         self._entry = GameEntry(id="", name="")
         self._home = Path()
         self._sandbox_name = ""
+        self._sc: config.SessionConfig | None = None
+        # Set by a takeover of an official Proton into an overlay sandbox:
+        # the page switches the sandbox to library_rw with the Save.
+        self.library_rw_pending = False
+        self._mo2: mo2.Mo2Info | None = None
         self._extra_mounts: list[str] = []
         self._saves_status: dict | None = None
         self._pair_rows: list[SavePairRow] = []
@@ -407,6 +445,26 @@ class GameEditor(QWidget):
         row.addWidget(browse)
         self._target_label = QLabel(tr("Start file"))
         form.addRow(self._target_label, row)
+        self._takeover_row = QWidget()
+        col = QVBoxLayout(self._takeover_row)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(4)
+        row = QHBoxLayout()
+        self._takeover_btn = QPushButton(tr("Take over from the desktop …"))
+        self._takeover_btn.clicked.connect(self._on_takeover)
+        row.addWidget(self._takeover_btn)
+        row.addStretch(1)
+        col.addLayout(row)
+        self._takeover_note = _caption("")
+        self._takeover_note.hide()
+        col.addWidget(self._takeover_note)
+        self._takeover_label = QLabel("")
+        form.addRow(self._takeover_label, self._takeover_row)
+        self._starts = ComboBox()
+        self._starts.setAccessibleName(tr("Starts"))
+        self._starts.activated.connect(self._on_starts)
+        self._starts_label = QLabel(tr("Starts"))
+        form.addRow(self._starts_label, self._starts)
         self._args = QLineEdit()
         self._args.setPlaceholderText(tr("optional"))
         form.addRow(tr("Arguments"), self._args)
@@ -417,6 +475,21 @@ class GameEditor(QWidget):
         self._tool.setEditable(True)
         self._tool_label = QLabel(tr("Compat tool"))
         form.addRow(self._tool_label, self._tool)
+        self._shared_row = QWidget()
+        col = QVBoxLayout(self._shared_row)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(2)
+        self._shared_path = ElideLabel("", Qt.TextElideMode.ElideLeft)
+        self._shared_path.setProperty("mono", True)
+        col.addWidget(self._shared_path)
+        row = QHBoxLayout()
+        row.addWidget(_caption(tr("(the desktop's, used in place)")), 1)
+        detach = QPushButton(tr("Detach"))
+        detach.clicked.connect(self._on_detach)
+        row.addWidget(detach)
+        col.addLayout(row)
+        self._shared_label = QLabel(tr("Shared prefix"))
+        form.addRow(self._shared_label, self._shared_row)
         self._prefix = QLineEdit()
         self._prefix.setPlaceholderText(tr("WINEPREFIX, e.g. ~/Games/SomeGame/pfx"))
         self._prefix_label = QLabel(tr("Wine prefix"))
@@ -436,6 +509,7 @@ class GameEditor(QWidget):
         self._folders.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._folders.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._folders.setMinimumHeight(110)
+        tables.setup(self._folders)
         lay.addWidget(self._folders)
         row = QHBoxLayout()
         add = QPushButton(tr("Add folder …"))
@@ -452,6 +526,10 @@ class GameEditor(QWidget):
             "prefix shared with the desktop. For saves, use Saves below.")))
         root.addWidget(frame)
 
+        # OWN COPIES
+        self._own = OwnCopiesCard()
+        root.addWidget(self._own)
+
         # ENVIRONMENT
         frame, lay = card(tr("Environment"))
         self._env = QTableWidget(0, 2)
@@ -459,10 +537,15 @@ class GameEditor(QWidget):
         self._env.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self._env.verticalHeader().setVisible(False)
         self._env.setMinimumHeight(90)
+        # Sorting is off while a cell is edited: the row stays under the
+        # cursor until the edit ends.
+        self._env_delegate = _EditDelegate(self._env)
+        self._env.setItemDelegate(self._env_delegate)
+        tables.setup(self._env)
         lay.addWidget(self._env)
         row = QHBoxLayout()
         add = QPushButton(tr("Add variable"))
-        add.clicked.connect(lambda: self._add_env_row("", ""))
+        add.clicked.connect(lambda: self._add_env_row("", "", edit=True))
         rm = QPushButton(tr("Remove variable"))
         rm.clicked.connect(lambda: self._env.removeRow(self._env.currentRow()))
         row.addWidget(add)
@@ -481,6 +564,8 @@ class GameEditor(QWidget):
         self._lock.setPlaceholderText(tr("process pattern (regex), e.g. [g]ame[.]exe"))
         form.addRow(tr("Warn if this runs on the desktop"), self._lock)
         lay.addLayout(form)
+        self._lock_note = _caption(tr("The shared prefix is always checked."))
+        lay.addWidget(self._lock_note)
         self._autostart = QCheckBox(tr("Start with the session"))
         lay.addWidget(self._autostart)
         root.addWidget(frame)
@@ -532,10 +617,11 @@ class GameEditor(QWidget):
         row = QHBoxLayout()
         self._find_saves = QPushButton(tr("Find save folder …"))
         self._find_saves.clicked.connect(self._on_find_saves)
-        add = QPushButton(tr("Add folder pair"))
-        add.clicked.connect(lambda: self._select_pair(self._add_pair("", "")))
+        self._add_pair_btn = QPushButton(tr("Add folder pair"))
+        self._add_pair_btn.clicked.connect(
+            lambda: self._select_pair(self._add_pair("", "")))
         row.addWidget(self._find_saves)
-        row.addWidget(add)
+        row.addWidget(self._add_pair_btn)
         row.addStretch(1)
         lay.addLayout(row)
         self._saves_details = QLabel("")
@@ -544,10 +630,14 @@ class GameEditor(QWidget):
             Qt.TextInteractionFlag.TextSelectableByMouse)
         self._saves_details.hide()
         lay.addWidget(self._saves_details)
-        lay.addWidget(_caption(tr(
+        self._saves_note = _caption(tr(
             "Synced at every game start and end; the host holds the truth. "
             "Before anything is overwritten, the old state goes into a "
-            "snapshot. Changed folders apply at the next session start.")))
+            "snapshot. Changed folders apply at the next session start."))
+        lay.addWidget(self._saves_note)
+        self._saves_shared = _caption(tr(
+            "Shared prefix: saves are the desktop's, no sync"))
+        lay.addWidget(self._saves_shared)
         root.addWidget(frame)
 
         # SNAPSHOTS
@@ -581,23 +671,39 @@ class GameEditor(QWidget):
 
         for w in (self._target, self._workdir, self._prefix):
             w.editingFinished.connect(self._refresh_folders)
+        for w in (self._target, self._args):
+            w.editingFinished.connect(self._refresh_starts)
 
     # data in / out
     def load(self, g: GameEntry, home: Path, status: str, is_new: bool, *,
              sandbox_name: str = "", extra_mounts: list[str] | tuple[str, ...] = (),
-             saves_status: dict | None = None) -> None:
+             saves_status: dict | None = None,
+             sc: config.SessionConfig | None = None) -> None:
         """``saves_status``: savesync.status of the game's vault, None for
-        a new entry (no vault yet)."""
-        self._loading = True
+        a new entry (no vault yet). ``sc`` is the sandbox, needed for a
+        takeover."""
         self._orig = None if is_new else g
-        self._entry = GameEntry.from_dict(g.to_dict())
         self._home = home
+        self._sc = sc
         self._sandbox_name = sandbox_name
         self._extra_mounts = list(extra_mounts)
         self._saves_status = saves_status
         self._last_note = ""
-        self._name.setText(g.name)
+        self.library_rw_pending = False
+        self._set_takeover_note("")
         self._status.setText(status_label(status) if status else "")
+        self._remove.setVisible(not is_new)
+        self._copy.setVisible(not is_new)
+        self._keep_sandbox.setText(tr("Keep {sandbox}", sandbox=sandbox_name))
+        self._show(g)
+
+    def _show(self, g: GameEntry) -> None:
+        """Fill the form with ``g``; fields without a widget stay in
+        ``self._entry``."""
+        self._loading = True
+        self._entry = GameEntry.from_dict(g.to_dict())
+        home = self._home
+        self._name.setText(g.name)
         self._kind_btns.get(g.kind, self._kind_btns["proton"]).setChecked(True)
         self._target.setText(g.target)
         self._args.setText(g.args)
@@ -614,24 +720,28 @@ class GameEditor(QWidget):
                 i = self._tool.count() - 1
             self._tool.setCurrentIndex(i)
         self._prefix.setText(g.prefix)
-        self._env.setRowCount(0)
-        for k, v in g.env.items():
-            self._add_env_row(k, v)
+        with tables.refilling(self._env):
+            self._env.setRowCount(0)
+            for k, v in g.env.items():
+                self._add_env_row(k, v)
         self._lock.setText(g.host_lock)
         self._autostart.setChecked(g.autostart)
         for slot, w in self._art.items():
             w.set_path(g.art.get(slot, ""))
-        self._remove.setVisible(not is_new)
-        self._copy.setVisible(not is_new)
         for r in list(self._pair_rows):
             self._drop_pair_row(r)
         self._current_pair = None
         for pair in g.saves:
             self._add_pair(pair.host, pair.sandbox)
-        self._keep_sandbox.setText(tr("Keep {sandbox}", sandbox=sandbox_name))
+        self._own.load(self._sandbox_name, g.own_files,
+                       self._orig.own_files if self._orig is not None else [])
+        # Rows of the entry shown before would be kept as the user's own
+        # and replace this entry's mounts.
+        self._folders.setRowCount(0)
         self._loading = False
         self._on_kind()
         self._refresh_folders()
+        self._refresh_starts()
         self._render_saves_status()
 
     def entry(self) -> GameEntry:
@@ -647,7 +757,10 @@ class GameEditor(QWidget):
             g.compat_tool = self._tool.currentText().strip()
         g.prefix = self._prefix.text().strip() if g.kind == "umu" else ""
         g.env = {}
-        for r in range(self._env.rowCount()):
+        # Saved in the order the variables were loaded or added, not the
+        # view's sort.
+        for r in sorted(range(self._env.rowCount()),
+                        key=lambda r: tables.index_at(self._env, r)):
             k = (self._env.item(r, 0).text() if self._env.item(r, 0) else "").strip()
             if k:
                 g.env[k] = self._env.item(r, 1).text() if self._env.item(r, 1) else ""
@@ -662,6 +775,7 @@ class GameEditor(QWidget):
         g.saves = [config.SavePair(host=r.host.text().strip(),
                                    sandbox=r.sandbox.text().strip())
                    for r in self._pair_rows]
+        g.own_files = self._own.files()
         return g
 
     def is_dirty(self) -> bool:
@@ -678,12 +792,118 @@ class GameEditor(QWidget):
         self._tool_label.setVisible(kind == "proton")
         self._prefix.setVisible(kind == "umu")
         self._prefix_label.setVisible(kind == "umu")
+        self._show_takeover_rows()
         self._target_label.setText(tr("Program or script") if kind == "native"
                                    else tr("Windows exe"))
-        self._find_saves.setEnabled(kind != "native")
         self._find_saves.setToolTip(
             tr("Linux games: choose the folder with Browse …") if kind == "native"
             else tr("Lists the user folders of a Wine prefix, newest first"))
+        self._refresh_folders()
+
+    # takeover
+    def _kind(self) -> str:
+        return next((k for k, b in self._kind_btns.items() if b.isChecked()), "proton")
+
+    def _show_takeover_rows(self) -> None:
+        proton = self._kind() == "proton"
+        shared = self._entry.shared_prefix.strip()
+        self._shared_path.set_full_text(shared)
+        for w, on in ((self._takeover_row, proton), (self._takeover_label, proton),
+                      (self._starts, proton and self._mo2 is not None),
+                      (self._starts_label, proton and self._mo2 is not None),
+                      # Detach stays reachable on another kind: Save
+                      # refuses a shared prefix there.
+                      (self._shared_row, bool(shared)),
+                      (self._shared_label, bool(shared)),
+                      (self._lock_note, proton and bool(shared)),
+                      (self._saves_shared, proton and bool(shared)),
+                      (self._saves_note, not (proton and bool(shared)))):
+            w.setVisible(on)
+        self._takeover_btn.setEnabled(self._sc is not None)
+        # The shared prefix is the desktop's: a save pair would sync it
+        # against itself (games.save_problems refuses it at Save).
+        locked = proton and bool(shared)
+        self._find_saves.setEnabled(not locked and self._kind() != "native")
+        self._add_pair_btn.setEnabled(not locked)
+        for r in self._pair_rows:
+            r.setEnabled(not locked)
+
+    def _refresh_starts(self) -> None:
+        """Offer MO2's executables when the start file is ModOrganizer.exe
+        with its ini; the current one is the ``moshortcut://`` title in
+        the arguments."""
+        if self._loading:
+            return
+        raw = games.expand(self._target.text().strip())
+        self._mo2 = mo2.read_mo2(Path(raw)) if raw.startswith("/") else None
+        self._starts.clear()
+        if self._mo2 is not None:
+            for title in self._mo2.titles:
+                self._starts.addItem(title, title)
+            self._starts.addItem(tr("MO2 window"), "")
+            current = takeover.mo2_start(self._args.text())
+            i = self._starts.findData(current)
+            if i < 0:
+                self._starts.insertItem(0, current, current)
+                i = 0
+            self._starts.setCurrentIndex(i)
+        self._show_takeover_rows()
+
+    def _on_starts(self, _index: int) -> None:
+        self._args.setText(takeover.with_mo2_start(
+            self._args.text(), self._starts.currentData() or ""))
+
+    def _set_takeover_note(self, text: str) -> None:
+        self._takeover_note.setText(text)
+        self._takeover_note.setVisible(bool(text))
+
+    def _on_takeover(self) -> None:
+        if self._sc is None:
+            return
+        dlg = TakeoverDialog(self, self._sc, self._target.text().strip(),
+                             game_id=self._entry.id or None)
+        if dlg.exec() and dlg.result_takeover is not None:
+            self.apply_takeover(dlg.result_takeover)
+        dlg.deleteLater()
+
+    def apply_takeover(self, t: takeover.Takeover) -> bool:
+        """Fill the form with ``t``'s entry; Save persists it. An official
+        Proton in an overlay sandbox needs library_rw: declined, nothing is
+        filled."""
+        if t.entry is None:
+            return False
+        if t.needs_library_rw:
+            answer = QMessageBox.question(self, tr("Take over from the desktop"), tr(
+                "This game uses an official Proton. Switch this sandbox to "
+                "library_rw?"))
+            if answer != QMessageBox.StandardButton.Yes:
+                self._set_takeover_note(tr(
+                    "Not taken over: an overlay sandbox cannot share an "
+                    "official Proton prefix."))
+                return False
+        self.library_rw_pending = t.needs_library_rw
+        g = GameEntry.from_dict(t.entry.to_dict())
+        g.id = self._entry.id
+        g.autostart = self._autostart.isChecked()
+        self._show(g)
+        self._set_takeover_note(
+            tr("Filled from the desktop shortcut. Save keeps it and switches "
+               "this sandbox to library_rw.") if self.library_rw_pending
+            else tr("Filled from the desktop shortcut. Save keeps it."))
+        return True
+
+    def _on_detach(self) -> None:
+        answer = QMessageBox.question(self, tr("Detach the shared prefix"), tr(
+            "The sandbox then starts an empty prefix of its own."))
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._entry.shared_prefix = ""
+        # Without the prefix the entry no longer stands for the desktop
+        # shortcut: no Desktop badge, no drift checks.
+        self._entry.desktop_appid = 0
+        self.library_rw_pending = False
+        self._set_takeover_note("")
+        self._show_takeover_rows()
         self._refresh_folders()
 
     def _art_dir(self) -> Path:
@@ -698,76 +918,142 @@ class GameEditor(QWidget):
             if not self._name.text().strip():
                 self._name.setText(Path(path).parent.name)
             self._refresh_folders()
+            self._refresh_starts()
 
-    def _add_env_row(self, key: str, value: str) -> None:
+    def _add_env_row(self, key: str, value: str, edit: bool = False) -> None:
+        """Append a variable. ``edit``: select it and open its name for
+        typing; sorting stays off until the edit ends, so the row does not
+        jump away."""
+        resort = self._env.isSortingEnabled()
+        self._env.setSortingEnabled(False)
         r = self._env.rowCount()
         self._env.insertRow(r)
-        self._env.setItem(r, 0, QTableWidgetItem(key))
-        self._env.setItem(r, 1, QTableWidgetItem(value))
+        self._env.setItem(r, 0, tables.SortItem(key))
+        self._env.setItem(r, 1, tables.SortItem(value))
+        tables.tag(self._env, r, 1 + max(
+            (tables.index_at(self._env, i) for i in range(r)), default=-1))
+        if edit:
+            self._env.selectRow(r)
+            self._env.scrollToItem(self._env.item(r, 0))
+            self._env.editItem(self._env.item(r, 0))
+            # No editor opened: nothing would turn sorting back on.
+            if resort and (self._env.state()
+                           != QAbstractItemView.State.EditingState):
+                self._env.setSortingEnabled(True)
+        elif resort:
+            self._env.setSortingEnabled(True)
 
-    def _access_combo(self, writable: bool) -> ComboBox:
+    def _access_combo(self, writable: bool, forced: bool = False) -> ComboBox:
+        """``forced``: core mounts the folder writable whatever is chosen
+        (a Wine prefix); the combo shows write and cannot change."""
         c = ComboBox()
         c.setMinimumWidth(90)
         c.addItem(tr("read"), False)
         c.addItem(tr("write"), True)
-        c.setCurrentIndex(1 if writable else 0)
+        c.setCurrentIndex(1 if writable or forced else 0)
+        if forced:
+            c.setEnabled(False)
+            c.setToolTip(tr("Wine writes here: always mounted for writing"))
         c.currentIndexChanged.connect(self._check_saves)
+        c.currentIndexChanged.connect(self._refresh_own)
         return c
 
     def _refresh_folders(self) -> None:
         if self._loading:
             return
-        # Keep the user's access choices and added rows across a rebuild.
-        current = {self._folders.item(r, 0).text(): (
-                       self._folders.item(r, 0).data(Qt.ItemDataRole.UserRole),
-                       _combo(self._folders, r, 2).currentData())
-                   for r in range(self._folders.rowCount())}
+        # Keep the user's access choices and added rows across a rebuild,
+        # keyed by the expanded path the derived rows carry.
+        current: dict[str, tuple[str, bool, bool]] = {}
+        for r in self._folder_rows():
+            item = self._folders.item(r, 0)
+            current[str(Path(games.expand(item.text())))] = (
+                item.data(Qt.ItemDataRole.UserRole),
+                bool(_combo(self._folders, r, 2).currentData()),
+                bool(item.data(LISTED_ROLE)))
         g = self.entry() if self._folders.rowCount() else self._entry
         probe = GameEntry.from_dict(g.to_dict())
         probe.mounts = []
-        rows: list[tuple[str, str, bool]] = []
+        # [path, origin, writable, derived access (None: added), listed]
+        rows: list[list] = []
         try:
             for row in games.game_mount_rows(probe):
                 path = str(row.path)
-                writable = current.get(path, (None, False))[1]
-                rows.append((path, row.origin, bool(writable)))
+                _origin, chosen, listed = current.get(path, ("", False, False))
+                rows.append([path, row.origin, row.writable or chosen,
+                             row.writable, listed])
         except ValueError:
             pass
         seen = {r[0] for r in rows}
         for m in (g.mounts if self._folders.rowCount() == 0 else []):
             p, writable = config.parse_extra_mount(games.expand(m))
             if str(p) in seen:
-                rows = [(a, o, writable if a == str(p) else w) for a, o, w in rows]
+                for r in rows:
+                    if r[0] == str(p):
+                        r[2] = r[3] or writable
+                        r[4] = True
             else:
-                rows.append((str(p), "added", writable))
+                rows.append([str(p), "added", writable, None, False])
                 seen.add(str(p))
-        for path, (origin, writable) in current.items():
+        for path, (origin, writable, _listed) in current.items():
             if origin == "added" and path not in seen:
-                rows.append((path, "added", bool(writable)))
+                rows.append([path, "added", writable, None, False])
                 seen.add(path)
-        self._folders.setRowCount(0)
-        for path, origin, writable in rows:
-            r = self._folders.rowCount()
-            self._folders.insertRow(r)
-            item = QTableWidgetItem(gamescan.home_relative(Path(path)))
-            item.setData(Qt.ItemDataRole.UserRole, origin)
-            item.setToolTip(path)
-            self._folders.setItem(r, 0, item)
-            self._folders.setItem(r, 1, QTableWidgetItem(origin_label(origin)))
-            self._folders.setCellWidget(r, 2, self._access_combo(writable))
+        with tables.refilling(self._folders):
+            self._folders.setRowCount(0)
+            for path, origin, writable, derived, listed in rows:
+                item = self._append_folder(path, origin, writable, derived is True)
+                item.setData(DEFAULT_ROLE, derived)
+                item.setData(LISTED_ROLE, listed)
         self._check_saves()
+        self._refresh_own()
+
+    def _refresh_own(self) -> None:
+        """Own copies follow the folders shared live."""
+        if not self._loading:
+            self._own.render(self.entry(), self._art_dir())
+
+    def _folder_rows(self) -> list[int]:
+        """View rows of the folder table in the order they were built or
+        added, not the view's sort: the saved mounts keep that order."""
+        return sorted(range(self._folders.rowCount()),
+                      key=lambda r: tables.index_at(self._folders, r))
+
+    def _append_folder(self, path: str, origin: str, writable: bool,
+                       forced: bool) -> QTableWidgetItem:
+        """Add a folder row at the end (sorting off meanwhile) and return its
+        first cell."""
+        r = self._folders.rowCount()
+        self._folders.insertRow(r)
+        item = tables.SortItem(gamescan.home_relative(Path(path)))
+        item.setData(Qt.ItemDataRole.UserRole, origin)
+        item.setToolTip(path)
+        self._folders.setItem(r, 0, item)
+        tables.tag(self._folders, r, 1 + max(
+            (tables.index_at(self._folders, i) for i in range(r)), default=-1))
+        self._folders.setItem(r, 1, tables.SortItem(origin_label(origin)))
+        access = tables.SortItem()
+        combo = self._access_combo(writable, forced)
+        tables.bind_combo(access, combo)
+        self._folders.setItem(r, 2, access)
+        self._folders.setCellWidget(r, 2, combo)
+        return item
 
     def _mounts_from_table(self, g: GameEntry) -> list[str]:
         if self._folders.rowCount() == 0:
             return list(g.mounts)
         out: list[str] = []
-        for r in range(self._folders.rowCount()):
-            path = self._folders.item(r, 0).text()
-            origin = self._folders.item(r, 0).data(Qt.ItemDataRole.UserRole)
+        for r in self._folder_rows():
+            item = self._folders.item(r, 0)
+            path = item.text()
+            derived = item.data(DEFAULT_ROLE)
             writable = bool(_combo(self._folders, r, 2).currentData())
-            # Derived read-only rows come back on their own; only what the
-            # user added or opened for writing is stored.
-            if origin == "added" or writable:
+            # Derived rows come back on their own with their derived access;
+            # stored are added rows, a changed access, and a writable line
+            # the entry already had (a redundant prefix ":rw": dropping it
+            # would make the entry dirty on load).
+            if (item.data(Qt.ItemDataRole.UserRole) == "added"
+                    or writable != bool(derived)
+                    or (writable and item.data(LISTED_ROLE))):
                 out.append(f"{path}:rw" if writable else path)
         return out
 
@@ -775,14 +1061,13 @@ class GameEditor(QWidget):
         path = QFileDialog.getExistingDirectory(self, tr("Add folder …"), str(self._art_dir()))
         if not path:
             return
-        r = self._folders.rowCount()
-        self._folders.insertRow(r)
-        item = QTableWidgetItem(gamescan.home_relative(Path(path)))
-        item.setData(Qt.ItemDataRole.UserRole, "added")
-        self._folders.setItem(r, 0, item)
-        self._folders.setItem(r, 1, QTableWidgetItem(origin_label("added")))
-        self._folders.setCellWidget(r, 2, self._access_combo(False))
+        with tables.refilling(self._folders):
+            item = self._append_folder(path, "added", False, False)
+        row = self._folders.row(item)
+        self._folders.selectRow(row)
+        self._folders.scrollToItem(item)
         self._check_saves()
+        self._refresh_own()
 
     def _on_remove_folder(self) -> None:
         r = self._folders.currentRow()
@@ -795,6 +1080,7 @@ class GameEditor(QWidget):
             return
         self._folders.removeRow(r)
         self._check_saves()
+        self._refresh_own()
 
     # save sync
     def _add_pair(self, host: str, sandbox: str) -> SavePairRow:
@@ -1026,18 +1312,56 @@ class GameEditor(QWidget):
 # -- scan dialog --------------------------------------------------------------
 
 
+class _EditDelegate(QStyledItemDelegate):
+    """Turns the table's sorting off while a cell is edited, on again when
+    the editor closes."""
+
+    def __init__(self, table: QTableWidget) -> None:
+        super().__init__(table)
+        self._table = table
+        self.closeEditor.connect(self._on_close)
+
+    def _on_close(self, *_args) -> None:
+        try:
+            self._table.setSortingEnabled(True)
+        except RuntimeError:
+            pass   # the table is already deleted (teardown)
+
+    def createEditor(self, parent, option, index):
+        self._table.setSortingEnabled(False)
+        return super().createEditor(parent, option, index)
+
+
 class ScanDialog(QDialog):
-    """Folders to scan (the global game_dirs) and the suggestions found."""
+    """Folders to scan (the global game_dirs) and the suggestions found.
+
+    A row whose folder holds a desktop shortcut's exe (or start folder)
+    starts with that exe and takes the shortcut over while it is picked;
+    a refused takeover is added as a plain entry. Accepted leaves the
+    entries in ``added``, and ``library_rw`` True when the sandbox must
+    switch to library_rw with them. ``steam_root`` None looks the host
+    Steam up (on the worker).
+    """
 
     COL_CHECK, COL_COVER, COL_NAME, COL_START, COL_KIND, COL_HINT = range(6)
 
-    def __init__(self, parent, ctx, sc: config.SessionConfig) -> None:
+    def __init__(self, parent, ctx, sc: config.SessionConfig,
+                 steam_root: Path | None = None) -> None:
         super().__init__(parent)
         self._ctx = ctx
         self._sc = sc
+        self._steam_root = steam_root
         self._pool: list = []
         self._found: list[gamescan.Suggestion] = []
+        self._matches: dict[int, HostShortcut] = {}   # index into _found
+        self._rows: list[gamescan.Suggestion] = []
+        self._row_sh: list[HostShortcut | None] = []
+        self._row_ready: list[bool] = []
+        self._busy = False
+        self._closed = False
+        self._generation = 0      # bumped per table fill; row indices change
         self.added: list[GameEntry] = []
+        self.library_rw = False
         self.setWindowTitle(tr("Scan folders"))
         self.resize(900, 560)
         root = QVBoxLayout(self)
@@ -1058,10 +1382,14 @@ class ScanDialog(QDialog):
         self._table.verticalHeader().setVisible(False)
         self._table.verticalHeader().setDefaultSectionSize(54)
         self._table.setIconSize(QSize(32, 48))
+        tables.setup(self._table)
         root.addWidget(self._table, 1)
 
         self._status = _caption("")
         root.addWidget(self._status)
+        self._desktop_status = _caption("")
+        self._desktop_status.hide()
+        root.addWidget(self._desktop_status)
         foot = QHBoxLayout()
         self._show_ignored = QCheckBox(tr("Show ignored"))
         self._show_ignored.toggled.connect(self._fill)
@@ -1126,22 +1454,36 @@ class ScanDialog(QDialog):
         dirs = [Path(d) for d in self._ctx.config.game_dirs]
         if not dirs:
             self._found = []
+            self._matches = {}
             self._fill()
             self._status.setText(tr("Add a folder that holds your games."))
             return
         self._status.setText(tr("Scanning …"))
         self._add.setEnabled(False)
         box: list = []
+        games_now = list(self._sc.games)
+        steam_root = self._steam_root
 
         def _scan() -> str:
-            box.append(gamescan.scan(dirs, self._sc.games))
+            found = gamescan.scan(dirs, games_now)
+            # Host reads stay on this worker (shortcuts.vdf, resolving every
+            # shortcut's paths). A host without Steam or with an unreadable
+            # file yields a reason, never an exception: the scan still shows.
+            host = hostshortcuts.read_host_shortcuts(steam_root)
+            usable = [i for i, s in enumerate(found) if not s.ignored]
+            hits = takeover.match_scan([found[i] for i in usable], host.items)
+            box.append((found, {usable[k]: sh for k, sh in hits.items()}, host.reason))
             return "scanned"
 
         def _done(ok: bool, msg: str) -> None:
+            if self._closed:
+                return
             if not ok:
                 self._status.setText(tr("Scan failed: {msg}", msg=msg))
                 return
-            self._found = box[0]
+            self._found, self._matches, reason = box[0]
+            self._desktop_status.setText(tr("Desktop shortcuts: {reason}", reason=reason))
+            self._desktop_status.setVisible(bool(reason))
             self._fill()
 
         start_action(self._pool, _scan, "Scan", _done)
@@ -1163,77 +1505,261 @@ class ScanDialog(QDialog):
         return " | ".join(parts)
 
     def _fill(self) -> None:
+        self._generation += 1
         self._table.blockSignals(True)
-        rows = [s for s in self._found if self._show_ignored.isChecked() or not s.ignored]
+        shown = [i for i, s in enumerate(self._found)
+                 if self._show_ignored.isChecked() or not s.ignored]
+        rows = [self._found[i] for i in shown]
         self._rows = rows
-        self._table.setRowCount(len(rows))
-        for r, s in enumerate(rows):
-            usable = not s.present and not s.ignored
-            check = QTableWidgetItem()
-            check.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
-                           if usable else Qt.ItemFlag.NoItemFlags)
-            check.setCheckState(Qt.CheckState.Checked if usable and not s.installer
-                                else Qt.CheckState.Unchecked)
-            check.setData(Qt.ItemDataRole.AccessibleTextRole, s.name)
-            self._table.setItem(r, self.COL_CHECK, check)
-            cover = QTableWidgetItem()
-            cover.setIcon(QIcon(cover_pixmap(s.name, s.art.get("grid"), QSize(32, 48))))
-            cover.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            self._table.setItem(r, self.COL_COVER, cover)
-            name = QTableWidgetItem(s.name)
-            if not usable:
-                name.setFlags(Qt.ItemFlag.NoItemFlags)
-            self._table.setItem(r, self.COL_NAME, name)
-            start = ComboBox()
-            for c in s.candidates:
-                start.addItem(str(c.path.relative_to(s.folder)), c)
-            start.setEnabled(usable)
-            self._table.setCellWidget(r, self.COL_START, start)
-            kind = ComboBox()
-            kind.setMinimumWidth(170)
-            for k in config.GAME_KINDS:
-                kind.addItem(kind_label(k), k)
-            if s.best:
-                kind.setCurrentIndex(config.GAME_KINDS.index(s.best.kind))
-            kind.setEnabled(usable)
-            start.currentIndexChanged.connect(
-                lambda _i, start=start, kind=kind: kind.setCurrentIndex(
-                    config.GAME_KINDS.index(start.currentData().kind)))
-            self._table.setCellWidget(r, self.COL_KIND, kind)
-            hint = QTableWidgetItem(self._hint(s))
-            hint.setFlags(Qt.ItemFlag.ItemIsEnabled if usable else Qt.ItemFlag.NoItemFlags)
-            self._table.setItem(r, self.COL_HINT, hint)
+        self._row_sh = [None if self._found[i].present else self._matches.get(i)
+                        for i in shown]
+        self._row_ready = [sh is not None and takeover.refusal(self._sc, sh)[0] == "ready"
+                           for sh in self._row_sh]
+        with tables.refilling(self._table):
+            self._table.setRowCount(len(rows))
+            for r, s in enumerate(rows):
+                usable = not s.present and not s.ignored
+                sh = self._row_sh[r]
+                check = tables.CheckItem()
+                check.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
+                               if usable else Qt.ItemFlag.NoItemFlags)
+                # A refused takeover starts unchecked: checked, it becomes a
+                # plain entry.
+                pick = self._row_ready[r] if sh is not None else not s.installer
+                check.setCheckState(Qt.CheckState.Checked if usable and pick
+                                    else Qt.CheckState.Unchecked)
+                check.setData(Qt.ItemDataRole.AccessibleTextRole, s.name)
+                self._table.setItem(r, self.COL_CHECK, check)
+                tables.tag(self._table, r, r)
+                cover = tables.SortItem("", int(bool(s.art.get("grid"))))
+                cover.setIcon(QIcon(cover_pixmap(s.name, s.art.get("grid"), QSize(32, 48))))
+                cover.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                self._table.setItem(r, self.COL_COVER, cover)
+                # A takeover keeps the desktop's name; a refused one is a plain
+                # row (folder name, best start file), as with `game scan --add`.
+                name = tables.SortItem(sh.name if sh is not None and usable
+                                       and self._row_ready[r] else s.name)
+                if not usable:
+                    name.setFlags(Qt.ItemFlag.NoItemFlags)
+                self._table.setItem(r, self.COL_NAME, name)
+                start = ComboBox()
+                for c in self._start_candidates(s, sh if self._row_ready[r] else None):
+                    start.addItem(self._start_label(s, c.path), c)
+                start.setEnabled(usable)
+                self._table.setCellWidget(r, self.COL_START, start)
+                start_key = tables.SortItem()
+                tables.bind_combo(start_key, start)
+                self._table.setItem(r, self.COL_START, start_key)
+                kind = ComboBox()
+                kind.setMinimumWidth(170)
+                for k in config.GAME_KINDS:
+                    kind.addItem(kind_label(k), k)
+                if start.count():
+                    kind.setCurrentIndex(config.GAME_KINDS.index(start.currentData().kind))
+                kind.setEnabled(usable)
+                start.currentIndexChanged.connect(
+                    lambda _i, r=r, start=start, kind=kind: self._on_start(r, start, kind))
+                self._table.setCellWidget(r, self.COL_KIND, kind)
+                kind_key = tables.SortItem()
+                tables.bind_combo(kind_key, kind)
+                self._table.setItem(r, self.COL_KIND, kind_key)
+                hint = tables.SortItem()
+                hint.setFlags(Qt.ItemFlag.ItemIsEnabled if usable else Qt.ItemFlag.NoItemFlags)
+                self._table.setItem(r, self.COL_HINT, hint)
+                if usable:
+                    self._show_row_takeover(r)
+                else:
+                    hint.setText(self._hint(s))
         self._table.blockSignals(False)
         if self._ctx.config.game_dirs:
             self._status.setText(tr("{n} folder(s) found.", n=len(rows)))
         self._update_count()
 
+    @staticmethod
+    def _start_candidates(s: gamescan.Suggestion,
+                          sh: HostShortcut | None) -> list[gamescan.Candidate]:
+        """``s``'s candidates, the exe of the shortcut ``sh`` (taken over)
+        first, added when the scan did not list it (a start-folder match)."""
+        if sh is None:
+            return list(s.candidates)
+        exe = os.path.realpath(sh.exe)
+        own = next((c for c in s.candidates if os.path.realpath(c.path) == exe),
+                   gamescan.Candidate(sh.exe, "proton", 0, 0))
+        return [own, *(c for c in s.candidates if c is not own)]
+
+    @staticmethod
+    def _start_label(s: gamescan.Suggestion, path: Path) -> str:
+        if path.is_relative_to(s.folder):
+            return str(path.relative_to(s.folder))
+        return gamescan.home_relative(path)
+
+    def _row(self, i: int) -> int:
+        """View row of scan row ``i``: the table may be sorted, so rows are
+        addressed by list index and mapped here."""
+        return tables.row_of(self._table, i)
+
+    def _takes_over(self, r: int) -> bool:
+        """Scan row ``r`` takes its desktop shortcut over: matched, not
+        refused, started with the shortcut's exe."""
+        return (self._row_sh[r] is not None and self._row_ready[r]
+                and _combo(self._table, self._row(r), self.COL_START).currentIndex() == 0)
+
+    def _on_start(self, r: int, start: ComboBox, kind: ComboBox) -> None:
+        kind.setCurrentIndex(config.GAME_KINDS.index(start.currentData().kind))
+        self._show_row_takeover(r)
+
+    def _show_row_takeover(self, r: int) -> None:
+        """Note and kind of a usable row: a takeover runs the shortcut's
+        Proton, its kind is fixed; another start file is a plain entry. A
+        refused takeover names its state whatever the start file."""
+        s, sh = self._rows[r], self._row_sh[r]
+        kind = _combo(self._table, self._row(r), self.COL_KIND)
+        hint = self._table.item(self._row(r), self.COL_HINT)
+        if self._takes_over(r):
+            kind.setCurrentIndex(config.GAME_KINDS.index("proton"))
+        kind.setEnabled(not self._takes_over(r))
+        if sh is None or (self._row_ready[r] and not self._takes_over(r)):
+            hint.setText(self._hint(s))
+            hint.setToolTip("")
+            return
+        label, reason = state_text(self._sc, sh, None)
+        if reason:
+            text = tr("Desktop shortcut: {state}", state=label)
+        elif takeover.needs_library_rw(self._sc, sh):
+            text = tr("Desktop shortcut: take over (needs library_rw)")
+        else:
+            text = tr("Desktop shortcut: take over")
+        hint.setText(text)
+        hint.setToolTip(reason)
+
     def _checked(self) -> list[int]:
-        return [r for r in range(self._table.rowCount())
-                if self._table.item(r, self.COL_CHECK).checkState() == Qt.CheckState.Checked]
+        """Scan rows ticked, in scan order whatever the table's sort (the
+        order the games are added in)."""
+        return sorted(
+            tables.index_at(self._table, r) for r in range(self._table.rowCount())
+            if self._table.item(r, self.COL_CHECK).checkState() == Qt.CheckState.Checked)
 
     def _set_all(self, state: Qt.CheckState) -> None:
         """Check or uncheck every shown row that can be added."""
-        for r in range(self._table.rowCount()):
-            item = self._table.item(r, self.COL_CHECK)
-            if item.flags() & Qt.ItemFlag.ItemIsUserCheckable:
-                item.setCheckState(state)
+        with tables.refilling(self._table):
+            for r in range(self._table.rowCount()):
+                item = self._table.item(r, self.COL_CHECK)
+                if item.flags() & Qt.ItemFlag.ItemIsUserCheckable:
+                    item.setCheckState(state)
 
     def _update_count(self, *_args) -> None:
         n = len(self._checked())
         self._add.setText(tr("Add {n} game(s)", n=n))
-        self._add.setEnabled(n > 0)
+        self._add.setEnabled(n > 0 and not self._busy)
 
     def _on_add(self) -> None:
+        """Build the picked takeovers on a worker (MO2 ini, artwork walk of
+        the game folder), then :meth:`_finish`."""
+        rows = self._checked()
+        picks = [(r, sh, self._table.item(self._row(r), self.COL_NAME).text())
+                 for r in rows if self._takes_over(r)
+                 and (sh := self._row_sh[r]) is not None]
+        if not picks:
+            self._finish(rows, {})
+            return
+        self._busy = True
+        self._update_count()
+        status = self._status.text()
+        self._status.setText(tr("Reading the desktop shortcuts …"))
+        box: dict[int, takeover.Takeover] = {}
+        sc = self._sc
+        generation = self._generation
+
+        def _work() -> str:
+            for r, sh, name in picks:
+                box[r] = takeover.build(sc, sh, name=name)
+            return "built"
+
+        def _done(ok: bool, msg: str) -> None:
+            if self._closed:
+                return
+            self._busy = False
+            self._update_count()
+            if generation != self._generation:
+                return   # rescanned meanwhile: the rows are other games now
+            if not ok:
+                self._status.setText(tr("Reading the desktop shortcuts failed: {msg}",
+                                        msg=msg))
+                return
+            self._status.setText(status)
+            self._finish(rows, box)
+
+        start_action(self._pool, _work, "Takeover", _done)
+
+    def _finish(self, rows: list[int], built: dict[int, takeover.Takeover]) -> None:
+        """Add ``rows``: built takeovers after one library_rw question,
+        validation and the summary, the rest as plain entries. No to the
+        question unchecks the rows that need it and adds nothing; a failed
+        validation or Cancel adds nothing."""
+        ready = {r: t for r, t in built.items() if t.entry is not None}
+        need = [r for r, t in ready.items() if t.needs_library_rw]
+        if need:
+            answer = QMessageBox.question(self, tr("Take over from the desktop"), tr(
+                "Official Proton: {names}. Switch this sandbox to library_rw?",
+                names=", ".join(
+                    self._table.item(self._row(r), self.COL_NAME).text() for r in need)))
+            if answer != QMessageBox.StandardButton.Yes:
+                self._table.blockSignals(True)
+                with tables.refilling(self._table):
+                    for r in need:
+                        row = self._row(r)
+                        self._table.item(row, self.COL_CHECK).setCheckState(
+                            Qt.CheckState.Unchecked)
+                        self._table.item(row, self.COL_HINT).setText(tr(
+                            "Not taken over: an overlay sandbox cannot share an "
+                            "official Proton prefix."))
+                self._table.blockSignals(False)
+                self._update_count()
+                return
         taken = {g.id for g in self._sc.games}
-        for r in self._checked():
-            s = self._rows[r]
-            cand = _combo(self._table, r, self.COL_START).currentData()
-            g = s.to_entry(taken, cand, self._table.item(r, self.COL_NAME).text())
-            g.kind = _combo(self._table, r, self.COL_KIND).currentData()
+        added: list[GameEntry] = []
+        for r in rows:
+            t = ready.get(r)
+            if t is not None and t.entry is not None:
+                g = GameEntry.from_dict(t.entry.to_dict())
+                g.id = config.game_slug(g.name, taken)
+            else:
+                # Plain rows, a picked refused takeover among them.
+                s = self._rows[r]
+                row = self._row(r)
+                cand = _combo(self._table, row, self.COL_START).currentData()
+                g = s.to_entry(taken, cand, self._table.item(row, self.COL_NAME).text())
+                g.kind = _combo(self._table, row, self.COL_KIND).currentData()
             taken.add(g.id)
-            self.added.append(g)
+            added.append(g)
+        # The checks of editor Save and `game scan --add`, before the
+        # summary: an entry failing them would stop the session start (two
+        # takeovers suggesting one own file, a mount podman refuses).
+        probe = dataclasses.replace(self._sc, games=[*self._sc.games, *added])
+        try:
+            probe.validate_games()
+            for x in probe.games:
+                games.game_mount_rows(x)
+        except ValueError as e:
+            QMessageBox.warning(self, tr("Not added"), str(e))
+            return
+        if ready:
+            dlg = TakeoverSummaryDialog(self, [ready[r] for r in sorted(ready)])
+            accepted = dlg.exec()
+            dlg.deleteLater()
+            if not accepted:
+                return
+        self.added = added
+        self.library_rw = bool(need)
         self.accept()
+
+    def done(self, result: int) -> None:
+        # A QThread destroyed while it runs aborts the process; the flag
+        # makes a result still queued skip the closed dialog.
+        for worker in list(self._pool):
+            worker.wait()
+        self._closed = True
+        super().done(result)
 
 
 # -- save folder scan ---------------------------------------------------------
@@ -1330,6 +1856,7 @@ class SaveScanDialog(QDialog):
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._table.itemSelectionChanged.connect(self._on_pick)
         self._table.doubleClicked.connect(self._on_use)
+        tables.setup(self._table)
         root.addWidget(self._table, 1)
         root.addWidget(_caption(tr(
             "Hidden: Windows and Wine defaults (Microsoft, Temp, wine…), caches "
@@ -1443,21 +1970,23 @@ class SaveScanDialog(QDialog):
         start_action(self._pool, _work, "Save folder scan", _done)
 
     def _fill(self) -> None:
-        self._table.setRowCount(len(self._found))
-        for r, c in enumerate(self._found):
-            item = QTableWidgetItem(c.rel)
-            item.setToolTip(str(c.path))
-            self._table.setItem(r, 0, item)
-            self._table.setItem(r, 1, QTableWidgetItem(str(c.files)))
-            self._table.setItem(r, 2, QTableWidgetItem(_size_text(c.size)))
-            self._table.setItem(r, 3, QTableWidgetItem(saves_when(c.newest)))
+        with tables.refilling(self._table):
+            self._table.setRowCount(len(self._found))
+            for r, c in enumerate(self._found):
+                item = tables.SortItem(c.rel)
+                item.setToolTip(str(c.path))
+                self._table.setItem(r, 0, item)
+                tables.tag(self._table, r, r)
+                self._table.setItem(r, 1, tables.SortItem(str(c.files), c.files))
+                self._table.setItem(r, 2, tables.SortItem(_size_text(c.size), c.size))
+                self._table.setItem(r, 3, tables.SortItem(saves_when(c.newest), c.newest))
         self._on_pick()
 
     def _choice(self) -> tuple[str | None, str] | None:
-        rows = self._table.selectionModel().selectedRows()
-        if not rows or rows[0].row() >= len(self._found):
+        i = tables.selected_index(self._table)
+        if i is None or i >= len(self._found):
             return None
-        c = self._found[rows[0].row()]
+        c = self._found[i]
         sandbox = f"{games.PREFIX_TOKEN}/drive_c/users/steamuser/{c.rel}"
         host = gamescan.home_relative(c.path.resolve()) if self._side == "host" else None
         return host, sandbox
@@ -1530,15 +2059,32 @@ class HostLockDialog(QDialog):
         self.clear = False
 
     def _show(self, hits: list[games.LockHit]) -> None:
-        parts = [tr("<b>{name}</b> runs on the desktop. Its prefix or saves "
+        self._text.setText("<br><br>".join(map(self._hit_text, hits)))
+
+    @staticmethod
+    def _hit_text(h: games.LockHit) -> str:
+        """Rich text of one hit. A prefix hit has no pattern to show (the
+        entry's ``host_lock`` may be empty); a taken-over game is left out
+        when forced (:func:`games.session_games`), so its saves line does
+        not apply."""
+        esc = html.escape
+        lines = [tr("<b>{name}</b> runs on the desktop. Its prefix or saves "
                     "are shared with the sandbox; running it twice can "
-                    "damage them.", name=h.game.name)
-                 + "<br>" + tr("Process {pid}, pattern <code>{pattern}</code>",
-                               pid=h.pid, pattern=h.game.host_lock)
-                 + ("<br>" + tr("If started anyway, its saves are not synced "
-                                "during that session.") if h.game.saves else "")
-                 for h in hits]
-        self._text.setText("<br><br>".join(parts))
+                    "damage them.", name=esc(h.game.name))]
+        if h.via == "prefix":
+            lines.append(tr("Process {pid} uses the shared prefix "
+                            "<code>{prefix}</code>",
+                            pid=h.pid, prefix=esc(h.game.shared_prefix)))
+        else:
+            lines.append(tr("Process {pid}, pattern <code>{pattern}</code>",
+                            pid=h.pid, pattern=esc(h.game.host_lock)))
+        if games.takes_over(h.game):
+            lines.append(tr("Started anyway, this game is left out of the "
+                            "session."))
+        elif h.game.saves:
+            lines.append(tr("If started anyway, its saves are not synced "
+                            "during that session."))
+        return "<br>".join(lines)
 
     def _on_again(self) -> None:
         hits = self._recheck()
@@ -1731,10 +2277,12 @@ class GamesPage(QWidget):
             attention += status == "path_missing" or conflict
             conflicts += conflict
             pix = cover_pixmap(g.name, _art_path(g, "grid"))
-            item = QListWidgetItem(QIcon(mark_conflict(pix) if conflict else pix),
+            desktop = bool(g.desktop_appid)
+            item = QListWidgetItem(QIcon(mark_cover(pix, conflict, desktop)),
                                    f"{g.name}\n{short_kind_label(g.kind)} | {status_label(status)}")
             item.setData(Qt.ItemDataRole.UserRole, g.id)
             item.setData(CONFLICT_ROLE, conflict)
+            item.setData(DESKTOP_ROLE, desktop)
             item.setToolTip(games.target(g))
             if status == "path_missing" or conflict:
                 item.setForeground(QColor(theme.WARN))
@@ -1792,7 +2340,8 @@ class GamesPage(QWidget):
         self._editing_id = None if is_new else g.id
         self._editor.load(g, sc.home_dir(), status, is_new, sandbox_name=sc.name,
                           extra_mounts=sc.extra_mounts,
-                          saves_status=None if is_new else self._saves_status(sc, g))
+                          saves_status=None if is_new else self._saves_status(sc, g),
+                          sc=sc)
         self._editor_scroll.show()
         self._body.setCurrentIndex(0)
 
@@ -1855,8 +2404,23 @@ class GamesPage(QWidget):
             QMessageBox.warning(self, tr("Not saved"), str(e))
             return
         sc.games = new_list
+        # Only while the entry still shares the desktop prefix: a kind
+        # change or Detach after the question leaves nothing to switch for.
+        if self._editor.library_rw_pending and games.takes_over(g):
+            sc.library_rw = True
         self._editing_id = g.id
         self._ctx.save()
+        if orig is not None:
+            # Lines gone from the list (x or a takeover refill): a copy left
+            # behind would come back stale when the file is listed again.
+            kept = {games.own_file_path(x) for x in g.own_files}
+            for f in sorted({games.own_file_path(x) for x in orig.own_files} - kept):
+                if not f:
+                    continue
+                try:
+                    games.drop_own_copy(sc.name, g, Path(f))
+                except OSError as e:
+                    QMessageBox.warning(self, tr("Own copies in this sandbox"), str(e))
         self._open_editor(g, is_new=False)
 
     def _on_saves_action(self, action: str, arg: str) -> None:
@@ -1890,8 +2454,24 @@ class GamesPage(QWidget):
         self._editing_id = None
         self._editor_scroll.hide()
         self._ctx.save()
+        try:
+            games.drop_own_copies(sc.name, orig.id)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, tr("Own copies in this sandbox"), str(e))
 
     def _copy_entries(self, entries: list[GameEntry], dst: config.SessionConfig) -> None:
+        """Copy ``entries`` into ``dst``. A taken-over game on Steam's own
+        Proton is left out while ``dst`` is an overlay sandbox: its Proton
+        build there would upgrade the desktop's prefix."""
+        refused = [g for g in entries if takeover.entry_needs_library_rw(dst, g)]
+        if refused:
+            QMessageBox.information(self, tr("Copy to sandbox"), tr(
+                "Not copied: {names}. An overlay sandbox cannot share an "
+                "official Proton prefix; switch {sandbox} to library_rw first.",
+                names=", ".join(g.name for g in refused), sandbox=dst.name))
+            entries = [g for g in entries if g not in refused]
+            if not entries:
+                return
         taken = {x.id for x in dst.games}
         for src in entries:
             g = GameEntry.from_dict(src.to_dict())
@@ -1937,9 +2517,19 @@ class GamesPage(QWidget):
         if sc is None:
             return
         dlg = ScanDialog(self, self._ctx, sc)
-        if dlg.exec() and dlg.added:
-            sc.games.extend(dlg.added)
-            self._ctx.save()
+        if dlg.exec():
+            self.add_scanned(sc, dlg.added, dlg.library_rw)
+
+    def add_scanned(self, sc: config.SessionConfig, added: list[GameEntry],
+                    library_rw: bool) -> None:
+        """Store the scan's entries; ``library_rw`` switches the sandbox with
+        them (the takeovers asked for it)."""
+        if not added:
+            return
+        sc.games.extend(added)
+        if library_rw:
+            sc.library_rw = True
+        self._ctx.save()
 
     def _on_stream_login(self) -> None:
         sc = self._current()

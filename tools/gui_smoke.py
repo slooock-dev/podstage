@@ -5,8 +5,10 @@ in ui/ stay green there.
 
     QT_QPA_PLATFORM=offscreen python tools/gui_smoke.py
 
-Runs against a throwaway XDG_CONFIG_HOME in English, so the result does not
-depend on the machine's config.toml.
+Runs against a throwaway XDG_CONFIG_HOME and XDG_DATA_HOME in English, so
+the result does not depend on the machine's config.toml or data dir. The
+takeover check reads a fake host Steam below the throwaway dir, never the
+real one.
 """
 
 import atexit
@@ -18,11 +20,13 @@ import time
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-# Before the podstage imports: CONFIG_DIR derives from XDG_CONFIG_HOME at
-# import time, and the label checks below expect the English source strings.
+# Before the podstage imports: CONFIG_DIR and DATA_DIR derive from the XDG
+# variables at import time, and the label checks below expect the English
+# source strings.
 _CFG_HOME = tempfile.mkdtemp(prefix="podstage-gui-smoke-")
 atexit.register(shutil.rmtree, _CFG_HOME, True)
 os.environ["XDG_CONFIG_HOME"] = _CFG_HOME
+os.environ["XDG_DATA_HOME"] = os.path.join(_CFG_HOME, "data")
 os.environ["PS_LANG"] = "en"
 
 from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, Qt, pyqtSignal
@@ -383,6 +387,190 @@ def check_pair_dialog_names_the_announced_host(win) -> bool:
     return ok
 
 
+def check_desktop_warnings(win) -> bool:
+    """Desktop Steam and desktop games around a session: the Session page
+    warning bar, DesktopSteamDialog and its routing in _on_start, the lock
+    dialog's prefix text.
+
+    pytest cannot import the GUI, and a wrong routing drops taken-over games
+    without a sign. _on_start runs against a stub Session with no games, so
+    nothing here reads /proc, runs pgrep or starts a session.
+    """
+    from podstage.core import games
+    from podstage.ui.pages import games_page
+    from podstage.ui.pages import session_page as sp
+    from podstage.ui.pages.takeover import DesktopSteamDialog
+
+    page = win._session_page
+    shots = os.environ.get("PS_SMOKE_SHOTS")
+    ok = True
+    original_profile = page._profile
+    page._profile = lambda: None
+    try:
+        page.on_snapshot(monitor.Snapshot(running=True, desktop_steam=True,
+                                          desktop_games=["Example Modlist"]))
+        text = page._desktop_text.text()
+        if (page._desktop_bar.isHidden() or "same account" not in text
+                or "Example Modlist runs on the desktop" not in text):
+            print(f"gui smoke: FAILED (desktop warning bar: hidden="
+                  f"{page._desktop_bar.isHidden()}, text {text!r})")
+            ok = False
+        if shots:
+            win._nav.setCurrentRow(win._stack.indexOf(page))
+            QApplication.processEvents()
+            page.grab().save(f"{shots}/session-desktop-warning.png")
+        page.on_snapshot(monitor.Snapshot(running=False))
+        if not page._desktop_bar.isHidden():
+            print("gui smoke: FAILED (desktop warning bar stays after the session)")
+            ok = False
+    finally:
+        page._profile = original_profile
+
+    dlg = DesktopSteamDialog(page)
+    if shots:
+        dlg.grab().save(f"{shots}/desktop-steam-dialog.png")
+    buttons = {b.text(): b for b in dlg.findChildren(sp.QPushButton)}
+    for label, choice in (("Close desktop Steam and start", "close"),
+                          ("Start anyway", "force"), ("Cancel", "")):
+        d = DesktopSteamDialog(page)
+        btn = next((b for b in d.findChildren(sp.QPushButton)
+                    if b.text() == label), None)
+        if btn is None:
+            print(f"gui smoke: FAILED (DesktopSteamDialog lacks {label!r}, "
+                  f"has {sorted(buttons)})")
+            return False
+        btn.click()
+        if d.choice != choice:
+            print(f"gui smoke: FAILED (DesktopSteamDialog {label!r} gives "
+                  f"choice {d.choice!r}, expected {choice!r})")
+            ok = False
+        d.deleteLater()
+    dlg.deleteLater()
+
+    prefix = "/home/user/.local/share/Steam/steamapps/compatdata/3000000001"
+    taken = config.GameEntry(id="m", name="Example Modlist",
+                             target="/home/user/mods/ExampleList/ModOrganizer.exe",
+                             shared_prefix=prefix)
+    lock = games_page.HostLockDialog(
+        page, [games.LockHit(taken, 4242, "ModOrganizer.exe", via="prefix")], list)
+    if shots:
+        lock.grab().save(f"{shots}/games-lock-prefix.png")
+    text = lock._text.text()
+    lock.deleteLater()
+    if ("uses the shared prefix" not in text or prefix not in text
+            or "pattern" in text or "left out of the session" not in text
+            or "saves are not synced" in text):
+        print(f"gui smoke: FAILED (lock dialog prefix hit text {text!r})")
+        ok = False
+    return _check_start_routing(page, sp) and ok
+
+
+def _check_start_routing(page, sp) -> bool:
+    """_on_start asks DesktopSteamDialog when desktop_steam_conflict(close=
+    False) holds; "close" closes desktop Steam in the worker before the
+    forced start, a failed close stops the start. Unless the user chose to
+    leave the games out, the worker checks again: a desktop Steam started
+    since the click stops the start. A seat rule refusal stops the start
+    before any dialog or desktop Steam close."""
+    calls: list = []
+    state = {"conflict": [], "choice": "", "closed": True, "refusal": None}
+
+    class _StubSession:
+        def __init__(self, sc, app_config=None):
+            self.home = Path(_CFG_HOME)
+
+        def sandbox_steam_running(self):
+            return False
+
+        def seat_rule_refusal(self):
+            return state["refusal"]
+
+        def desktop_steam_conflict(self, *, close=True):
+            calls.append(f"conflict close={close}")
+            return state["conflict"].pop(0) if state["conflict"] else False
+
+        def close_desktop_steam(self, timeout=20):
+            calls.append("close")
+            return state["closed"]
+
+        def start(self, resolution=None, force=False):
+            calls.append(f"start force={force}")
+
+    class _StubDialog(sp.DesktopSteamDialog):
+        def exec(self):
+            calls.append("dialog")
+            self.choice = state["choice"]
+            return 1 if self.choice else 0
+
+    launched: list = []
+    stubs = {
+        "Session": _StubSession, "DesktopSteamDialog": _StubDialog,
+        "start_action": lambda pool, fn, label, done: launched.append(fn),
+        "sandbox": type("_Sandbox", (), {
+            "is_bootstrapped": staticmethod(lambda home: True),
+            "steam_logged_in": staticmethod(lambda home: True)}),
+    }
+    originals = {k: getattr(sp, k) for k in stubs}
+    original_profile = page._profile
+    sc = config.SessionConfig(name="probe")
+    page._profile = lambda: sc
+    # (conflict at the click, then in the worker), choice, close result,
+    # expected calls, expected worker error.
+    ask = "conflict close=False"
+    cases = (
+        ([False, False], "", True, [ask, ask, "start force=True"], ""),
+        ([False, True], "", True, [ask, ask], "same account"),
+        ([True], "", True, [ask, "dialog"], None),
+        ([True], "force", True, [ask, "dialog", "start force=True"], ""),
+        ([True, False], "close", True,
+         [ask, "dialog", "close", ask, "start force=True"], ""),
+        ([True, True], "close", True,
+         [ask, "dialog", "close", ask], "same account"),
+        ([True], "close", False,
+         [ask, "dialog", "close"], "Could not close desktop Steam"),
+    )
+    ok = True
+    try:
+        for name, value in stubs.items():
+            setattr(sp, name, value)
+        for conflict, choice, closed, expected, error in cases:
+            state.update(conflict=list(conflict), choice=choice, closed=closed)
+            calls.clear()
+            launched.clear()
+            page._on_start()
+            got_error = None
+            if launched:
+                try:
+                    launched[0]()
+                    got_error = ""
+                except RuntimeError as e:
+                    got_error = str(e)
+            # error None: no worker; "": the worker ran clean; else a part
+            # of the message the worker raised.
+            matched = (got_error == error if not error
+                       else got_error is not None and error in got_error)
+            if calls != expected or not matched:
+                print(f"gui smoke: FAILED (start routing conflict={conflict} "
+                      f"choice={choice!r} closed={closed}: calls {calls}, "
+                      f"error {got_error!r})")
+                ok = False
+            page._pending = None
+        state.update(conflict=[True], choice="close", refusal="seat rule probe")
+        calls.clear()
+        launched.clear()
+        page._on_start()
+        if calls or launched or page._last_error != "seat rule probe":
+            print(f"gui smoke: FAILED (seat rule refusal: calls {calls}, "
+                  f"worker {bool(launched)}, error {page._last_error!r})")
+            ok = False
+    finally:
+        for name, value in originals.items():
+            setattr(sp, name, value)
+        page._profile = original_profile
+        page._last_error = ""
+    return ok
+
+
 def check_extra_mount_picker() -> bool:
     """The folder picker appends to the extra-mount list.
 
@@ -472,12 +660,13 @@ def check_games_page() -> bool:
     """
     root = Path(tempfile.mkdtemp(prefix="podstage-gui-games-"))
     atexit.register(shutil.rmtree, root, True)
-    saved_root = config.SAVES_ROOT
+    saved_root, saved_own = config.SAVES_ROOT, config.OWN_ROOT
     config.SAVES_ROOT = root / "vaults"
+    config.OWN_ROOT = root / "own"
     try:
         return _check_games_page(root)
     finally:
-        config.SAVES_ROOT = saved_root
+        config.SAVES_ROOT, config.OWN_ROOT = saved_root, saved_own
 
 
 def _check_games_page(root: Path) -> bool:
@@ -553,13 +742,16 @@ def _check_games_page(root: Path) -> bool:
     if not _check_save_refusal(page, games_page):
         return False
 
-    dlg = games_page.ScanDialog(page, page._ctx, sc)
-    for worker in list(dlg._pool):
-        worker.wait(10000)
-    QApplication.processEvents()
+    # A host without Steam: one reason line, the scan as before.
+    dlg = games_page.ScanDialog(page, page._ctx, sc, steam_root=root / "no-steam")
+    _wait_pool(dlg)
     names = [dlg._table.item(r, dlg.COL_NAME).text() for r in range(dlg._table.rowCount())]
     if names != ["Free Game", "Other"]:
         print(f"gui smoke: FAILED (scan dialog rows {names})")
+        return False
+    if (dlg._desktop_status.isHidden()
+            or dlg._desktop_status.text() != "Desktop shortcuts: no Steam login on the host"):
+        print(f"gui smoke: FAILED (scan dialog host reason {dlg._desktop_status.text()!r})")
         return False
     present = dlg._table.item(0, dlg.COL_CHECK).checkState() == Qt.CheckState.Unchecked
     if not present or dlg._add.text() != "Add 1 game(s)":
@@ -576,6 +768,10 @@ def _check_games_page(root: Path) -> bool:
     if shots:
         dlg.resize(900, 420)
         dlg.grab().save(f"{shots}/games-scan.png")
+    if not _check_takeover(root, page, games_page, shots):
+        return False
+    if not _check_table_sorting(root, page, games_page):
+        return False
     lock = games_page.HostLockDialog(page, [games.LockHit(g, 4242, "free.exe")],
                                      list)
     if shots:
@@ -584,6 +780,785 @@ def _check_games_page(root: Path) -> bool:
         page._fill()
         QApplication.processEvents()
         page.grab().save(f"{shots}/games-empty.png")
+    return True
+
+
+TAKEOVER_APPID = 3000000001
+MO2_INI = (
+    "[General]\nselected_profile=@ByteArray(Default)\n"
+    "[customExecutables]\nsize=2\n"
+    "1\\title=Play Game\n1\\binary=Z:\\\\games\\\\Some Game\\\\game.exe\n"
+    "2\\title=Example SE\n"
+    "2\\binary=Z:\\\\games\\\\Some Game\\\\some_se64_loader.exe\n")
+
+
+def make_fake_host(root: Path) -> tuple[Path, Path]:
+    """``(steam root, modlist exe)``: a host Steam below ``root`` (the shape
+    of tests/test_hostshortcuts.py) with four shortcuts: an MO2 modlist
+    ready to take over, a game on Steam's own Proton, one never started on
+    the desktop and a launcher that is no Windows game."""
+    from podstage.core import binvdf
+
+    steam = root / "host/Steam"
+    (steam / "config").mkdir(parents=True)
+    (steam / "config/loginusers.vdf").write_text(
+        '"users"\n{\n\t"76561197960265729"\n\t{\n\t\t"AccountName"\t\t"x"\n'
+        '\t\t"MostRecent"\t\t"1"\n\t}\n}\n')
+    t = "\t" * 5
+    tools = {"0": "proton_experimental", str(TAKEOVER_APPID): "GE-Proton-Example"}
+    entries = "".join(f'{t}"{app}"\n{t}{{\n{t}\t"name"\t\t"{tool}"\n'
+                      f'{t}\t"config"\t\t""\n{t}\t"priority"\t\t"250"\n{t}}}\n'
+                      for app, tool in tools.items())
+    (steam / "config/config.vdf").write_text(
+        '"InstallConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n'
+        '\t\t\t"Steam"\n\t\t\t{\n\t\t\t\t"CompatToolMapping"\n\t\t\t\t{\n'
+        f'{entries}\t\t\t\t}}\n\t\t\t}}\n\t\t}}\n\t}}\n}}\n')
+    (steam / "compatibilitytools.d/GE-Proton-Example").mkdir(parents=True)
+    for appid in (TAKEOVER_APPID, TAKEOVER_APPID + 1):
+        (steam / f"steamapps/compatdata/{appid}/pfx").mkdir(parents=True)
+    cfg = steam / "userdata/1/config"
+    (cfg / "grid").mkdir(parents=True)
+
+    modlist = root / "host/mods/ExampleList"
+    (modlist / "profiles/Default").mkdir(parents=True)
+    (modlist / "ModOrganizer.exe").write_bytes(b"MZ")
+    (modlist / "ModOrganizer.ini").write_text(MO2_INI)
+    (modlist / "profiles/Default/settings.ini").write_text("[General]\nLocalSettings=true\n")
+    (modlist / "profiles/Default/gameprefs.ini").write_text("")
+    for rel in ("Games/Some Game/game.exe", "Games/Old Game/old.exe"):
+        (root / "host" / rel).parent.mkdir(parents=True)
+        (root / "host" / rel).write_bytes(b"MZ")
+
+    def record(appid: int, name: str, exe: Path, options: str = "") -> dict:
+        return {"appid": appid, "AppName": name, "Exe": f'"{exe}"',
+                "StartDir": f'"{exe.parent}/"', "icon": "",
+                "LaunchOptions": options, "FlatpakAppID": ""}
+
+    records = [
+        record(TAKEOVER_APPID + 2, "Old Game", root / "host/Games/Old Game/old.exe"),
+        record(TAKEOVER_APPID + 1, "Some Game", root / "host/Games/Some Game/game.exe"),
+        record(TAKEOVER_APPID, "Example Modlist", modlist / "ModOrganizer.exe",
+               'mangohud %command% "moshortcut://:Play Game"'),
+        {"appid": TAKEOVER_APPID + 3, "AppName": "Launcher", "Exe": "/usr/bin/true"},
+    ]
+    (cfg / "shortcuts.vdf").write_bytes(binvdf.dumps(
+        {"shortcuts": {str(i): r for i, r in enumerate(records)}}))
+    return steam, modlist / "ModOrganizer.exe"
+
+
+def _wait_pool(dlg) -> None:
+    """Run the dialog's workers to the end, results delivered."""
+    for _ in range(3):
+        for worker in list(dlg._pool):
+            worker.wait(10000)
+        QApplication.processEvents()
+
+
+def _names(table, col=0) -> list[str]:
+    return [table.item(r, col).text() for r in range(table.rowCount())]
+
+
+def check_sandbox_sorting() -> bool:
+    """Sandbox table: sizes sort as numbers, the selected row maps to its
+    profile whatever the order, a size update keeps the cells aligned."""
+    cfg = config.AppConfig(sessions=[
+        config.SessionConfig(name="alpha", sunshine_port_base=50000),
+        config.SessionConfig(name="beta", sunshine_port_base=9000),
+        config.SessionConfig(name="gamma", sunshine_port_base=20000),
+    ])
+    page = SandboxPage(_StubCtx(cfg))
+    page.refresh()
+    table = page._table
+    if _names(table, COL["name"]) != ["alpha", "beta", "gamma"]:
+        print("gui smoke: FAILED (sandbox table lost its initial order)")
+        return False
+    page._sizes.update({"alpha": 9 * 1024, "beta": 100 * 1024 ** 2, "gamma": 2 * 1024 ** 2})
+    page._overlay_sizes.update({"alpha": 1, "beta": 1, "gamma": 1})
+    table.sortByColumn(COL["port"], Qt.SortOrder.AscendingOrder)
+    if _names(table, COL["name"]) != ["beta", "gamma", "alpha"]:
+        print(f"gui smoke: FAILED (ports sort as text: {_names(table, COL['name'])})")
+        return False
+    table.selectRow(0)
+    if page._selected().name != "beta":
+        print("gui smoke: FAILED (sandbox selection does not follow the sort)")
+        return False
+    table.sortByColumn(COL["size"], Qt.SortOrder.DescendingOrder)
+    page._on_sizes_done(True, "sizes")
+    if _names(table, COL["name"]) != ["beta", "gamma", "alpha"]:
+        print(f"gui smoke: FAILED (sizes sort as text: {_names(table, COL['name'])})")
+        return False
+    if page._selected().name != "beta":
+        print("gui smoke: FAILED (selected sandbox lost after a size update)")
+        return False
+    page.refresh()
+    if page._selected() is None or page._selected().name != "beta":
+        print("gui smoke: FAILED (refresh lost the selected sandbox under a sort)")
+        return False
+    return True
+
+
+def _check_table_sorting(root: Path, page, games_page) -> bool:
+    """Header sort of the dialog tables: the picked item stays the clicked
+    row, the saved order is independent of the view order."""
+    from podstage.ui import tables
+    from podstage.ui.pages.takeover import TakeoverDialog
+
+    editor, sc = page._editor, page._current()
+    steam = root / "host/Steam"
+
+    # Takeover dialog: initial order kept, then sorted both ways.
+    dlg = TakeoverDialog(editor, sc, "", steam_root=steam)
+    _wait_pool(dlg)
+    tab = dlg._table
+    first = _names(tab, dlg.COL_NAME)
+    if first != [it.name for it in dlg._items]:
+        print(f"gui smoke: FAILED (takeover dialog initial order {first})")
+        return False
+    for order in (Qt.SortOrder.DescendingOrder, Qt.SortOrder.AscendingOrder):
+        tab.sortByColumn(dlg.COL_NAME, order)
+        names = _names(tab, dlg.COL_NAME)
+        if names != sorted(first, key=str.casefold, reverse=order == Qt.SortOrder.DescendingOrder):
+            print(f"gui smoke: FAILED (takeover dialog sort {order}: {names})")
+            return False
+        for r in range(tab.rowCount()):
+            tab.selectRow(r)
+            _wait_pool(dlg)
+            picked = dlg._built.shortcut.name if dlg._built else None
+            if picked != names[r]:
+                print(f"gui smoke: FAILED (takeover row {r} {names[r]!r} picked {picked!r})")
+                return False
+    dlg.deleteLater()
+
+    # Folder scan dialog.
+    cfg = page._ctx.config
+    saved_dirs = cfg.game_dirs
+    cfg.game_dirs = [str(root / "host/mods"), str(root / "host/Games")]
+    try:
+        scan = games_page.ScanDialog(page, page._ctx, sc, steam_root=steam)
+        _wait_pool(scan)
+        tab = scan._table
+        n = tab.rowCount()
+        initial = _names(tab, scan.COL_NAME)
+        if n < 2:
+            print(f"gui smoke: FAILED (scan dialog shows {n} rows)")
+            return False
+        for col in (scan.COL_NAME, scan.COL_START, scan.COL_KIND, scan.COL_CHECK):
+            for order in (Qt.SortOrder.AscendingOrder, Qt.SortOrder.DescendingOrder):
+                tab.sortByColumn(col, order)
+                QApplication.processEvents()
+                if sorted(_names(tab, scan.COL_NAME)) != sorted(initial):
+                    print(f"gui smoke: FAILED (scan rows changed by sorting column {col})")
+                    return False
+                for r in range(n):
+                    i = tables.index_at(tab, r)
+                    s, sh = scan._rows[i], scan._row_sh[i]
+                    labels = {scan._start_label(s, c.path) for c in scan._start_candidates(
+                        s, sh if scan._row_ready[i] else None)}
+                    start = games_page._combo(tab, r, scan.COL_START).currentText()
+                    if (tab.item(r, scan.COL_NAME).text() not in (s.name, getattr(sh, "name", s.name))
+                            or (labels and start not in labels)):
+                        print(f"gui smoke: FAILED (scan row {r} no longer matches item {i} "
+                              f"after sorting column {col})")
+                        return False
+        tab.sortByColumn(scan.COL_NAME, Qt.SortOrder.DescendingOrder)
+        scan._set_all(Qt.CheckState.Unchecked)
+        usable = [r for r in range(n)
+                  if tab.item(r, scan.COL_CHECK).flags() & Qt.ItemFlag.ItemIsUserCheckable]
+        if not usable:
+            print("gui smoke: FAILED (scan dialog has no usable row)")
+            return False
+        top = usable[0]
+        tab.item(top, scan.COL_CHECK).setCheckState(Qt.CheckState.Checked)
+        if scan._checked() != [tables.index_at(tab, top)]:
+            print(f"gui smoke: FAILED (scan checked {scan._checked()}, row {top})")
+            return False
+        scan.reject()
+    finally:
+        cfg.game_dirs = saved_dirs
+
+    # Editor tables: saved order follows loading and adding, not the view.
+    editor._env.setRowCount(0)
+    editor._add_env_row("BETA", "2")
+    editor._add_env_row("ALPHA", "1")
+    editor._env.sortByColumn(0, Qt.SortOrder.AscendingOrder)
+    if _names(editor._env) != ["ALPHA", "BETA"] or list(editor.entry().env) != ["BETA", "ALPHA"]:
+        print(f"gui smoke: FAILED (env sort {_names(editor._env)}, saved "
+              f"{list(editor.entry().env)})")
+        return False
+    editor._add_env_row("GAMMA", "3", edit=True)
+    cur = editor._env.currentRow()
+    if cur < 0 or editor._env.item(cur, 0).text() != "GAMMA":
+        print("gui smoke: FAILED (a new env row is not selected)")
+        return False
+    if list(editor.entry().env) != ["BETA", "ALPHA", "GAMMA"]:
+        print(f"gui smoke: FAILED (env saved order {list(editor.entry().env)})")
+        return False
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QAbstractItemView
+    editing = editor._env.state() == QAbstractItemView.State.EditingState
+    if editor._env.isSortingEnabled() == editing:
+        print(f"gui smoke: FAILED (env sorting {editor._env.isSortingEnabled()} "
+              f"while editing={editing})")
+        return False
+    if editing:
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Escape)
+        QApplication.processEvents()
+    if not editor._env.isSortingEnabled():
+        print("gui smoke: FAILED (env sorting stays off after the edit)")
+        return False
+
+    picks = []
+    for name in ("zzz-dir", "aaa-dir"):
+        d = root / name
+        d.mkdir(exist_ok=True)
+        picks.append(str(d))
+    real_pick = games_page.QFileDialog.getExistingDirectory
+    seq = iter(picks)
+    games_page.QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: next(seq))
+    try:
+        editor._on_add_folder()
+        editor._folders.sortByColumn(0, Qt.SortOrder.AscendingOrder)
+        editor._on_add_folder()
+    finally:
+        games_page.QFileDialog.getExistingDirectory = real_pick
+    cur = editor._folders.currentRow()
+    if cur < 0 or not editor._folders.item(cur, 0).text().endswith("aaa-dir"):
+        print("gui smoke: FAILED (a new folder row is not selected)")
+        return False
+    mounts = editor.entry().mounts
+    if [Path(m).name for m in mounts[-2:]] != ["zzz-dir", "aaa-dir"]:
+        print(f"gui smoke: FAILED (folder saved order {mounts})")
+        return False
+    return True
+
+
+def _check_takeover(root: Path, page, games_page, shots) -> bool:
+    """Takeover dialog on a fake host: the shortcut of the editor's start
+    file first, states named, only a ready row can be taken; the fill shows
+    Starts and Shared prefix, survives Save and a reload, the official
+    Proton question refuses without filling on No, Detach (still shown on
+    another kind) clears the prefix and the desktop appid.
+    QMessageBox.question is stubbed: a modal box would block."""
+    from podstage.ui.pages.takeover import TakeoverDialog
+
+    steam, exe = make_fake_host(root)
+    page._on_add()
+    QApplication.processEvents()
+    editor = page._editor
+    if not editor._own.isHidden():
+        print("gui smoke: FAILED (own copies card on a new entry without a live folder)")
+        return False
+    editor._target.setText(str(exe))
+    sc = page._current()
+    dlg = TakeoverDialog(editor, sc, str(exe), steam_root=steam)
+    _wait_pool(dlg)
+    rows = [(dlg._table.item(r, dlg.COL_NAME).text(),
+             dlg._table.item(r, dlg.COL_STATE).text())
+            for r in range(dlg._table.rowCount())]
+    want = [("Example Modlist", "ready"), ("Old Game", "never started on the desktop"),
+            ("Some Game", "ready, needs library_rw")]
+    if rows != want:
+        print(f"gui smoke: FAILED (takeover dialog rows {rows})")
+        return False
+    if dlg._footer.text() != "1 other shortcut is not a Windows game.":
+        print(f"gui smoke: FAILED (takeover footer {dlg._footer.text()!r})")
+        return False
+    detail = dlg._detail.text()
+    if (not detail.startswith("Fills: name") or 'direct start "Play Game"' not in detail
+            or "Not taken over: mangohud" not in detail or not dlg._take.isEnabled()):
+        print(f"gui smoke: FAILED (takeover detail {detail!r})")
+        return False
+    if shots:
+        dlg.resize(860, 520)
+        dlg.grab().save(f"{shots}/takeover-dialog.png")
+        print(f"gui smoke: saved {shots}/takeover-dialog.png")
+    dlg._table.selectRow(1)
+    _wait_pool(dlg)
+    if dlg._take.isEnabled() or not dlg._detail.text().startswith("Not possible"):
+        print("gui smoke: FAILED (a never started shortcut can be taken over)")
+        return False
+    dlg._table.selectRow(2)
+    _wait_pool(dlg)
+    official = dlg._built
+    dlg._table.selectRow(0)
+    _wait_pool(dlg)
+    dlg._on_take()
+    t = dlg.result_takeover
+    if t is None or official is None or not official.needs_library_rw:
+        print("gui smoke: FAILED (takeover dialog gave no result)")
+        return False
+
+    answers: list = []
+    real_question = games_page.QMessageBox.question
+    games_page.QMessageBox.question = staticmethod(lambda *a, **k: answers.pop(0))
+    try:
+        answers.append(games_page.QMessageBox.StandardButton.No)
+        if editor.apply_takeover(official) or editor._takeover_note.isHidden():
+            print("gui smoke: FAILED (declined library_rw still filled the editor)")
+            return False
+        if editor.entry().shared_prefix or editor.library_rw_pending:
+            print("gui smoke: FAILED (declined library_rw left a shared prefix)")
+            return False
+        editor.apply_takeover(t)
+        QApplication.processEvents()
+        if shots:
+            editor.grab().save(f"{shots}/takeover-filled.png")
+        # Not saved yet: no id, so no copy to edit or reset.
+        unsaved = _own_rows(editor._own)
+        if (editor._own.isHidden() or len(unsaved) != 1
+                or unsaved[0][1:] != ("not copied yet", False, False)):
+            print(f"gui smoke: FAILED (own copies of the unsaved takeover {unsaved})")
+            return False
+        starts = [editor._starts.itemText(i) for i in range(editor._starts.count())]
+        if (editor._starts.isHidden() or editor._shared_row.isHidden()
+                or starts != ["Play Game", "Example SE", "MO2 window"]
+                or editor._starts.currentText() != "Play Game"):
+            print(f"gui smoke: FAILED (filled editor: starts {starts}, shared row "
+                  f"hidden {editor._shared_row.isHidden()})")
+            return False
+        editor._starts.setCurrentIndex(1)
+        editor._starts.activated.emit(1)
+        if editor._args.text() != '"moshortcut://:Example SE"':
+            print(f"gui smoke: FAILED (Starts set the arguments {editor._args.text()!r})")
+            return False
+        editor._save.click()
+        QApplication.processEvents()
+        g = sc.game(editor._entry.id)
+        if (g is None or g.desktop_appid != TAKEOVER_APPID or not g.shared_prefix
+                or [Path(f).name for f in g.own_files] != ["gameprefs.ini"]):
+            print(f"gui smoke: FAILED (saved takeover {g})")
+            return False
+        page._grid.setCurrentRow(0)     # another entry in between: no rows carried
+        QApplication.processEvents()
+        page._open_editor(g, is_new=False)
+        QApplication.processEvents()
+        if editor.entry().to_dict() != g.to_dict() or editor.is_dirty():
+            print(f"gui smoke: FAILED (taken-over round trip {editor.entry().to_dict()} "
+                  f"!= {g.to_dict()})")
+            return False
+        if not _check_prefix_row(editor, games_page, writable_line=False):
+            return False
+        if shots:
+            editor.grab().save(f"{shots}/takeover-editor.png")
+            print(f"gui smoke: saved {shots}/takeover-editor.png")
+        if not _check_shared_captions(page, games_page, editor, g, shots):
+            return False
+        if not _check_own_copies(root, page, editor, answers, shots):
+            return False
+        g = sc.game(g.id)
+        # A ":rw" line for the prefix that the entry already has stays (no
+        # dirty load) until Detach, which takes it along.
+        listed = config.GameEntry.from_dict(g.to_dict())
+        listed.mounts = [*g.mounts, g.shared_prefix + ":rw"]
+        editor.load(listed, Path(sc.home_dir()), "", False, sandbox_name=sc.name, sc=sc)
+        QApplication.processEvents()
+        if editor.entry().to_dict() != listed.to_dict() or editor.is_dirty():
+            print(f"gui smoke: FAILED (listed prefix line round trip "
+                  f"{editor.entry().mounts} != {listed.mounts})")
+            return False
+        if not _check_prefix_row(editor, games_page, writable_line=True):
+            return False
+        # Another kind: Save refuses the shared prefix, Detach stays there.
+        editor._kind_btns["umu"].click()
+        QApplication.processEvents()
+        if editor._shared_row.isHidden():
+            print("gui smoke: FAILED (Detach hidden after a kind change)")
+            return False
+        answers.append(games_page.QMessageBox.StandardButton.Yes)
+        editor._on_detach()
+        if (not editor._shared_row.isHidden() or editor.entry().shared_prefix
+                or editor.entry().desktop_appid):
+            print("gui smoke: FAILED (Detach kept the shared prefix or the "
+                  "desktop appid)")
+            return False
+        editor._kind_btns["proton"].click()
+        QApplication.processEvents()
+        if editor.entry().mounts != g.mounts:
+            print(f"gui smoke: FAILED (Detach left mounts {editor.entry().mounts})")
+            return False
+        answers.append(games_page.QMessageBox.StandardButton.Yes)
+        if not editor.apply_takeover(official) or not editor.library_rw_pending:
+            print("gui smoke: FAILED (accepted library_rw not pending)")
+            return False
+        answers.append(games_page.QMessageBox.StandardButton.Yes)
+        editor._on_detach()
+        if editor.library_rw_pending:
+            print("gui smoke: FAILED (Detach kept the library_rw switch)")
+            return False
+    finally:
+        games_page.QMessageBox.question = real_question
+    if not _check_copy_refusal(page, games_page, official):
+        return False
+    page._on_removed(sc.game(g.id))
+    if sc.game(g.id) is not None or config.own_game_dir(sc.name, g.id).exists():
+        print("gui smoke: FAILED (Remove left the game or its own copies)")
+        return False
+    if not _check_scan_takeover(root, page, games_page, steam, shots):
+        return False
+    page._fill()
+    return True
+
+
+def _check_scan_takeover(root: Path, page, games_page, steam: Path, shots) -> bool:
+    """Folder scan over the fake host's game folders into a fresh sandbox.
+    QMessageBox.question and the summary's exec() are stubbed: a modal
+    dialog would block."""
+    from podstage.ui.pages.takeover import TakeoverSummaryDialog
+
+    cfg = page._ctx.config
+    sc = config.SessionConfig(name="scan", home=str(root / "scan-home"))
+    dirs = cfg.game_dirs
+    cfg.sessions.append(sc)
+    cfg.game_dirs = [str(root / "host/mods"), str(root / "host/Games")]
+    answers: list = []
+    verdicts: list[int] = []
+    shown: list[list] = []
+
+    class Summary(TakeoverSummaryDialog):
+        def __init__(self, parent, items):
+            super().__init__(parent, items)
+            shown.append(items)
+
+        def exec(self):
+            if shots and len(shown) == 1:
+                self.grab().save(f"{shots}/takeover-summary.png")
+                print(f"gui smoke: saved {shots}/takeover-summary.png")
+            return verdicts.pop(0)
+
+    warned: list[str] = []
+    real_question = games_page.QMessageBox.question
+    real_warn = games_page.QMessageBox.warning
+    games_page.QMessageBox.question = staticmethod(lambda *a, **k: answers.pop(0))
+    # A refused validation must fail the smoke, not hang it in a modal box.
+    games_page.QMessageBox.warning = staticmethod(
+        lambda _parent, _title, text, *a, **k: warned.append(text))
+    games_page.TakeoverSummaryDialog = Summary
+    try:
+        if not _scan_takeover_steps(page, games_page, sc, steam, answers, verdicts,
+                                    shown, shots):
+            return False
+        if warned:
+            print(f"gui smoke: FAILED (scan add refused: {warned})")
+            return False
+        return True
+    finally:
+        games_page.QMessageBox.question = real_question
+        games_page.QMessageBox.warning = real_warn
+        games_page.TakeoverSummaryDialog = TakeoverSummaryDialog
+        cfg.sessions.remove(sc)
+        cfg.game_dirs = dirs
+
+
+def _scan_rows(dlg) -> dict[str, tuple[bool, str, str, bool]]:
+    """``{name: (checked, note, start file, kind editable)}`` per scan row."""
+    from podstage.ui.pages import games_page
+
+    out = {}
+    for r in range(dlg._table.rowCount()):
+        out[dlg._table.item(r, dlg.COL_NAME).text()] = (
+            dlg._table.item(r, dlg.COL_CHECK).checkState() == Qt.CheckState.Checked,
+            dlg._table.item(r, dlg.COL_HINT).text(),
+            games_page._combo(dlg._table, r, dlg.COL_START).currentText(),
+            games_page._combo(dlg._table, r, dlg.COL_KIND).isEnabled())
+    return out
+
+
+def _scan_takeover_steps(page, games_page, sc, steam, answers, verdicts, shown,
+                         shots) -> bool:
+    """Matched rows start with the shortcut's exe under its name, the never
+    started one unchecked. No to the library_rw question unchecks that row
+    and adds nothing; the summary's Cancel adds nothing; Take over adds the
+    takeover and the picked refused row as a plain entry. Yes switches the
+    sandbox to library_rw with the add."""
+    from podstage.core import gamescan
+    from podstage.ui.pages.takeover import TakeoverSummaryDialog
+
+    Yes, No = (games_page.QMessageBox.StandardButton.Yes,
+               games_page.QMessageBox.StandardButton.No)
+    (steam.parent / "Games/Some Game/editor.exe").write_bytes(b"MZ")
+    dlg = games_page.ScanDialog(page, page._ctx, sc, steam_root=steam)
+    _wait_pool(dlg)
+    rows = _scan_rows(dlg)
+    want = {
+        "Example Modlist": (True, "Desktop shortcut: take over", "ModOrganizer.exe", False),
+        "Old Game": (False, "Desktop shortcut: never started on the desktop",
+                     "old.exe", True),
+        "Some Game": (True, "Desktop shortcut: take over (needs library_rw)",
+                      "game.exe", False),
+    }
+    if rows != want or not dlg._desktop_status.isHidden():
+        print(f"gui smoke: FAILED (scan takeover rows {rows}, host reason "
+              f"{dlg._desktop_status.text()!r})")
+        return False
+    names = list(rows)
+    # Another start file makes the row a plain entry; back on the
+    # shortcut's exe it takes over again.
+    start = games_page._combo(dlg._table, names.index("Some Game"), dlg.COL_START)
+    start.setCurrentIndex(1)
+    plain = _scan_rows(dlg)["Some Game"]
+    start.setCurrentIndex(0)
+    if plain[1:] != ("1 more exe", "editor.exe", True) or _scan_rows(dlg) != want:
+        print(f"gui smoke: FAILED (scan row off the shortcut's exe {plain})")
+        return False
+    if shots:
+        dlg.resize(900, 420)
+        dlg.grab().save(f"{shots}/games-scan-takeover.png")
+        print(f"gui smoke: saved {shots}/games-scan-takeover.png")
+
+    answers.append(No)
+    dlg._on_add()
+    _wait_pool(dlg)
+    rows = _scan_rows(dlg)
+    dropped = rows["Some Game"]
+    if (shown or dlg.added or dlg.result() or dropped[0] or not dropped[1].startswith(
+            "Not taken over: an overlay sandbox")):
+        print(f"gui smoke: FAILED (No to library_rw: summary {len(shown)}, "
+              f"added {dlg.added}, row {dropped})")
+        return False
+
+    dlg._table.item(names.index("Old Game"), dlg.COL_CHECK).setCheckState(
+        Qt.CheckState.Checked)
+    verdicts.append(0)
+    dlg._on_add()
+    _wait_pool(dlg)
+    if ([[t.entry.name for t in items] for items in shown] != [["Example Modlist"]]
+            or dlg.added or dlg.result()):
+        print(f"gui smoke: FAILED (summary Cancel: shown {len(shown)}, added {dlg.added})")
+        return False
+    t = shown[0][0]
+    lines = TakeoverSummaryDialog.lines(t, t.entry)
+    modlist = gamescan.home_relative(steam.parent / "mods/ExampleList")
+    want_lines = [
+        f"Shared with the desktop: folder {modlist}, prefix {t.entry.shared_prefix}",
+        "Compat tool: GE-Proton-Example  Starts: Play Game (through MO2)",
+        "Own copy in this sandbox: gameprefs.ini"]
+    if lines != want_lines:
+        print(f"gui smoke: FAILED (summary lines {lines})")
+        return False
+
+    verdicts.append(1)
+    dlg._on_add()
+    _wait_pool(dlg)
+    added = [(g.name, g.desktop_appid, g.kind) for g in dlg.added]
+    if (added != [("Example Modlist", TAKEOVER_APPID, "proton"), ("Old Game", 0, "proton")]
+            or not dlg.result() or dlg.library_rw):
+        print(f"gui smoke: FAILED (scan takeover added {added}, library_rw "
+              f"{dlg.library_rw})")
+        return False
+    page.add_scanned(sc, dlg.added, dlg.library_rw)
+    if sc.library_rw or [g.name for g in sc.games] != ["Example Modlist", "Old Game"]:
+        print(f"gui smoke: FAILED (scan add stored {[g.name for g in sc.games]})")
+        return False
+
+    dlg = games_page.ScanDialog(page, page._ctx, sc, steam_root=steam)
+    _wait_pool(dlg)
+    picked = [n for n, row in _scan_rows(dlg).items() if row[0]]
+    answers.append(Yes)
+    verdicts.append(1)
+    dlg._on_add()
+    _wait_pool(dlg)
+    added = [(g.name, g.desktop_appid) for g in dlg.added]
+    if picked != ["Some Game"] or added != [("Some Game", TAKEOVER_APPID + 1)]:
+        print(f"gui smoke: FAILED (library_rw scan add: picked {picked}, added {added})")
+        return False
+    page.add_scanned(sc, dlg.added, dlg.library_rw)
+    if not sc.library_rw or len(sc.games) != 3:
+        print("gui smoke: FAILED (Yes to library_rw did not switch the sandbox)")
+        return False
+    return True
+
+
+def _own_rows(card) -> list[tuple[str, str, bool, bool]]:
+    """``(path, state, Edit enabled, Reset enabled)`` per own copies row."""
+    from PyQt6.QtWidgets import QPushButton
+
+    out = []
+    for i in range(card._rows.count()):
+        row = card._rows.itemAt(i).widget()
+        labels = row.findChildren(QLabel)
+        buttons = {b.text(): b for b in row.findChildren(QPushButton)}
+        out.append((labels[0]._full, labels[1].text(),
+                    buttons["Edit"].isEnabled(),
+                    buttons["Reset from desktop"].isEnabled()))
+    return out
+
+
+def _check_shared_captions(page, games_page, editor, g, shots) -> bool:
+    """A taken-over entry: the Desktop badge on its cover only, below the
+    conflict badge when both show; save controls disabled with the shared
+    prefix caption, the lock card's fixed line."""
+    from podstage.ui import theme
+
+    page._fill()    # the stub ctx's save() emits no config_changed
+    items = [page._grid.item(i) for i in range(page._grid.count())]
+    marked = [it.data(Qt.ItemDataRole.UserRole) for it in items
+              if it.data(games_page.DESKTOP_ROLE)]
+    if marked != [g.id]:
+        print(f"gui smoke: FAILED (Desktop badge on covers {marked})")
+        return False
+    tile = next(it for it in items if it.data(games_page.DESKTOP_ROLE))
+    painted = tile.icon().pixmap(games_page.COVER).toImage().pixelColor(9, 14).name()
+    if painted != theme.ACCENT:
+        print(f"gui smoke: FAILED (Desktop badge not painted: {painted})")
+        return False
+    both = games_page.mark_cover(games_page.cover_pixmap("x", None), True, True).toImage()
+    column = {both.pixelColor(9, y).name() for y in range(6, 60)}
+    if both.pixelColor(9, 14).name() != theme.WARN or theme.ACCENT not in column:
+        print("gui smoke: FAILED (conflict and Desktop badges do not stack)")
+        return False
+    if shots:
+        both.save(f"{shots}/cover-badges.png")
+    if shots:
+        page.grab().save(f"{shots}/games-page-takeover.png")
+    if (editor._find_saves.isEnabled() or editor._add_pair_btn.isEnabled()
+            or editor._saves_shared.isHidden() or not editor._saves_note.isHidden()
+            or editor._lock_note.isHidden()):
+        print("gui smoke: FAILED (saves and lock cards of a shared prefix entry)")
+        return False
+    return True
+
+
+def _check_own_copies(root: Path, page, editor, answers: list, shots) -> bool:
+    """Own copies card of the saved takeover: Reset makes the copy, Add file
+    rejects a file outside a live folder with the core text and a listed
+    one, takes one inside (Edit and Reset off until saved), x removes the
+    row and Save deletes the copy, a link on the desktop is named. Edit is
+    never clicked: it opens a real application. QMessageBox.question answers come from ``answers``
+    (stubbed by the caller)."""
+    from podstage.core import games
+    from podstage.ui.pages import takeover as takeover_ui
+
+    card = editor._own
+    modlist = root / "host/mods/ExampleList"
+    prefs = str(modlist / "profiles/Default/gameprefs.ini")
+    rows = _own_rows(card)
+    if card.isHidden() or rows != [("profiles/Default/gameprefs.ini",
+                                    "not copied yet", True, True)]:
+        print(f"gui smoke: FAILED (own copies rows {rows})")
+        return False
+    sc = page._current()
+    g = sc.game(editor._entry.id)
+    copy = config.own_copy_path(sc.name, g.id, prefs)
+    answers.append(takeover_ui.QMessageBox.StandardButton.Yes)
+    card._on_reset(prefs)
+    today = time.strftime("%Y-%m-%d")
+    if not copy.is_file() or _own_rows(card)[0][1] != f"changed {today}":
+        print(f"gui smoke: FAILED (Reset from desktop: {_own_rows(card)})")
+        return False
+
+    picked: list[str] = []
+    warned: list[str] = []
+    real_open = takeover_ui.QFileDialog.getOpenFileName
+    real_warn = takeover_ui.QMessageBox.warning
+    takeover_ui.QFileDialog.getOpenFileName = staticmethod(
+        lambda *a, **k: (picked.pop(0), ""))
+    takeover_ui.QMessageBox.warning = staticmethod(
+        lambda _parent, _title, text, *a, **k: warned.append(text))
+    try:
+        picked.append(str(root / "host/Games/Some Game/game.exe"))
+        card._on_add()
+        if len(_own_rows(card)) != 1 or not any(
+                "not in a folder the session shares live" in w for w in warned):
+            print(f"gui smoke: FAILED (Add file outside a live folder: {warned})")
+            return False
+        picked.append(prefs)
+        card._on_add()
+        if len(_own_rows(card)) != 1 or "is listed already" not in warned[-1]:
+            print(f"gui smoke: FAILED (Add file of a listed file: {warned})")
+            return False
+        picked.append(str(modlist / "ModOrganizer.ini"))
+        card._on_add()
+    finally:
+        takeover_ui.QFileDialog.getOpenFileName = real_open
+        takeover_ui.QMessageBox.warning = real_warn
+    rows = _own_rows(card)
+    if rows[1:] != [("ModOrganizer.ini", "not copied yet", False, False)]:
+        print(f"gui smoke: FAILED (Add file inside the modlist: {rows})")
+        return False
+    QApplication.processEvents()    # new rows show through a queued call
+    if shots:
+        editor.grab().save(f"{shots}/own-copies-editor.png")
+        print(f"gui smoke: saved {shots}/own-copies-editor.png")
+
+    answers.append(takeover_ui.QMessageBox.StandardButton.Yes)
+    card._on_drop(prefs)
+    if [r[0] for r in _own_rows(card)] != ["ModOrganizer.ini"] or not copy.is_file():
+        print("gui smoke: FAILED (x removed the copy before the Save)")
+        return False
+    editor._save.click()
+    QApplication.processEvents()
+    saved = sc.game(g.id)
+    if copy.exists() or saved is None or [Path(games.own_file_path(f)).name
+                                          for f in saved.own_files] != ["ModOrganizer.ini"]:
+        print(f"gui smoke: FAILED (Save after x: copy left {copy.exists()}, "
+              f"own files {saved and saved.own_files})")
+        return False
+    # Saved now: Edit and Reset open up; Reset leaves a copy for the
+    # removal check.
+    answers.append(takeover_ui.QMessageBox.StandardButton.Yes)
+    editor._own._on_reset(str(modlist / "ModOrganizer.ini"))
+    if _own_rows(editor._own) != [("ModOrganizer.ini", f"changed {today}", True, True)]:
+        print(f"gui smoke: FAILED (saved line {_own_rows(editor._own)})")
+        return False
+    # A link on the desktop: the session uses the desktop file, the row says so.
+    ini = modlist / "ModOrganizer.ini"
+    aside = modlist / "ModOrganizer.ini.real"
+    ini.rename(aside)
+    ini.symlink_to(aside)
+    try:
+        editor._own._render_rows()
+        rows = _own_rows(editor._own)
+        if rows != [("ModOrganizer.ini",
+                     "not applied, a link or a folder on the desktop", False, False)]:
+            print(f"gui smoke: FAILED (own file that is a link: {rows})")
+            return False
+    finally:
+        ini.unlink()
+        aside.rename(ini)
+        editor._own._render_rows()
+    return True
+
+
+def _check_prefix_row(editor, games_page, writable_line: bool) -> bool:
+    """The shared prefix row says write and cannot change: core mounts it
+    writable whatever the combo says."""
+    for r in range(editor._folders.rowCount()):
+        item = editor._folders.item(r, 0)
+        if item.data(Qt.ItemDataRole.UserRole) != "prefix":
+            continue
+        combo = games_page._combo(editor._folders, r, 2)
+        if combo.currentData() is not True or combo.isEnabled():
+            print(f"gui smoke: FAILED (shared prefix row access {combo.currentText()!r}, "
+                  f"enabled {combo.isEnabled()}, listed line {writable_line})")
+            return False
+        return True
+    print("gui smoke: FAILED (no shared prefix row in the folder table)")
+    return False
+
+
+def _check_copy_refusal(page, games_page, official) -> bool:
+    """Copy to sandbox leaves out a taken-over game on Steam's own Proton
+    while the target is an overlay sandbox, and copies it into a
+    library_rw one."""
+    shown: list[str] = []
+    other = page._ctx.config.get("other")
+    real_info = games_page.QMessageBox.information
+    games_page.QMessageBox.information = staticmethod(
+        lambda _parent, _title, text, *a, **k: shown.append(text))
+    try:
+        page._copy_entries([official.entry], other)
+        if other.games or not any("Not copied: Some Game" in t for t in shown):
+            print(f"gui smoke: FAILED (overlay copy of an official Proton takeover: "
+                  f"{[x.id for x in other.games]}, {shown})")
+            return False
+        other.library_rw = True
+        page._copy_entries([official.entry], other)
+        if [x.desktop_appid for x in other.games] != [official.entry.desktop_appid]:
+            print("gui smoke: FAILED (copy into a library_rw sandbox refused)")
+            return False
+    finally:
+        games_page.QMessageBox.information = real_info
+        other.games, other.library_rw = [], False
     return True
 
 
@@ -693,6 +1668,8 @@ def _check_save_refusal(page, games_page) -> bool:
 
 def main() -> int:
     app = QApplication(sys.argv)
+    if not check_sandbox_sorting():
+        return 1
     if not check_sandbox_columns():
         return 1
     win = MainWindow()
@@ -720,6 +1697,7 @@ def main() -> int:
     ok = check_backend_switch(win) and ok
     ok = check_load_card_is_host_wide(win) and ok
     ok = check_pair_dialog_names_the_announced_host(win) and ok
+    ok = check_desktop_warnings(win) and ok
     ok = check_games_page() and ok
     if win._poll is not None:
         win._poll.stop()

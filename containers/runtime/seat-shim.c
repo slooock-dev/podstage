@@ -1,4 +1,4 @@
-/* LD_PRELOAD shim for labwc (wlroots): five jobs, all compositor-only. Each
+/* LD_PRELOAD shim for labwc (wlroots): six jobs, all compositor-only. Each
  * is explained at its own section below.
  *
  * 1. Seat name: report the STREAMING seat ("seat9", where the host udev rule
@@ -11,14 +11,18 @@
  *    uevents, so hotplug never sees devices created mid-session. This is what
  *    lets the container run rootless at all.
  * 5. Cursor idle-hide (PS_SHOW_CURSOR only).
+ * 6. Input mirror opens: open the evdev nodes seatd refuses behind the
+ *    gamepad_reconnect symlink mirror.
  *
- * Logging: hotplug and delivery each print one line to stderr, ungated on
- * purpose. They are the only signal that a device was seen but never
- * attached, the failure this file exists to prevent.
+ * Logging: hotplug, delivery and mirror opens each print one line to stderr,
+ * ungated on purpose. They are the only signal that a device was seen but
+ * never attached, the failure this file exists to prevent.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -33,6 +37,75 @@ const char *libseat_seat_name(void *seat) {
     (void)seat;
     const char *name = getenv("PS_SEAT_NAME");
     return (name && name[0]) ? name : "seat9";
+}
+
+/* ---- input mirror opens ------------------------------------------------- */
+
+/* With the input mirror (gamepad_reconnect) /dev/input/eventN is a symlink
+ * onto /dev/input-real/eventN. seatd canonicalizes every path and accepts
+ * evdev only under the literal prefix /dev/input/event, so it refuses each
+ * mirrored node with ENOENT and labwc attaches no keyboard, mouse, touch or
+ * pen at all. Silent: the pad still works, Steam opens it itself.
+ *
+ * For a path that resolves to the same-named eventN in the real dir, open
+ * the canonical node here with seatd's flags and hand wlroots a device id
+ * from a range seatd never reaches (its ids count up from 1, at most 128
+ * open at once). The name check keeps a repointed link in the world-writable
+ * mirror from attaching another node under this device's udev identity.
+ * Device selection is unchanged: libinput drops foreign ID_SEATs before it
+ * asks to open, seatd makes no seat check of its own, and the node's udev
+ * OWNER rule gates this open as it gates seatd's. Lost is only seatd's
+ * revoke on a session switch, which the single-session container never
+ * does. Every other path still goes to seatd. Only a -DPS_SHIM_TEST build
+ * reads PS_INPUT_REAL_DIR in place of the real dir; the image build never
+ * does. */
+#define MD_REAL_DIR "/dev/input-real"
+#define MD_ID_BASE 0x10000
+
+static int md_next_id = MD_ID_BASE;
+
+static int md_is_mirrored(const char *path, const char *canon) {
+    const char *dir = MD_REAL_DIR;
+#ifdef PS_SHIM_TEST
+    const char *over = getenv("PS_INPUT_REAL_DIR");
+    if (over && over[0])
+        dir = over;
+#endif
+    size_t n = strlen(dir);
+    if (strncmp(canon, dir, n) != 0 || strncmp(canon + n, "/event", 6) != 0
+            || strchr(canon + n + 1, '/'))
+        return 0;
+    const char *name = strrchr(path, '/');
+    return strcmp(name ? name + 1 : path, canon + n + 1) == 0;
+}
+
+int libseat_open_device(void *seat, const char *path, int *fd) {
+    char canon[PATH_MAX];
+    if (path && fd && realpath(path, canon) && md_is_mirrored(path, canon)) {
+        int f = open(canon, O_RDWR | O_NOCTTY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+        if (f < 0) {
+            int err = errno;
+            fprintf(stderr, "[seat-shim] open %s FAILED: %s\n", canon, strerror(err));
+            errno = err;
+            return -1;
+        }
+        *fd = f;
+        fprintf(stderr, "[seat-shim] open %s via %s\n", path, canon);
+        return __atomic_fetch_add(&md_next_id, 1, __ATOMIC_RELAXED);
+    }
+    int (*real)(void *, const char *, int *) = dlsym(RTLD_NEXT, "libseat_open_device");
+    if (!real) { errno = ENOSYS; return -1; }
+    return real(seat, path, fd);
+}
+
+/* wlroots closes the fd itself; seatd only drops its own copy, and for a
+ * mirror open there is none. */
+int libseat_close_device(void *seat, int device_id) {
+    if (device_id >= MD_ID_BASE)
+        return 0;
+    int (*real)(void *, int) = dlsym(RTLD_NEXT, "libseat_close_device");
+    if (!real) { errno = ENOSYS; return -1; }
+    return real(seat, device_id);
 }
 
 /* ---- fake udev monitor -------------------------------------------------- */

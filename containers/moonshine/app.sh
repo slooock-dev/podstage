@@ -10,7 +10,8 @@
 # Env from moonshine:  WAYLAND_DISPLAY, DISPLAY, PULSE_SERVER,
 #                      ENABLE_MOONSHINE_WSI, MOONSHINE_CLIENT_WIDTH/HEIGHT/FRAMERATE
 # Env from the entrypoint: PS_RESOLUTION, PS_DYNAMIC_RES, PS_STEAM_FLAGS,
-#                      PS_APP, PS_HDR
+#                      PS_APP, PS_HDR, PS_TOUCH_CLICK_MODE (read by
+#                      podstage-touch-pin)
 set -uo pipefail
 
 : "${PS_RESOLUTION:=1920x1080@60}"
@@ -98,6 +99,10 @@ export LIBDECOR_PLUGIN_DIR="${XDG_RUNTIME_DIR:-/tmp}/no-libdecor"
 # its Wayland backend without a VkSwapchain, so it loses nothing.
 export DISABLE_FERRISCOPE_WSI=1
 
+# Client touch reaches gamescope as pointer events too: ferriscope turns
+# touch into pointer events in its default mode. podstage-touch-pin keeps
+# gamescope's touch_click_mode on warp + click for both (see touch-pin.sh).
+
 exec gamescope --backend wayland -W "$W" -H "$H" -w "$W" -h "$H" -r "$R" \
     -f -b "${GS_EXTRA[@]}" -C 3000 --expose-wayland --force-windows-fullscreen \
-    --force-composition -e -- "${STEAM_LAUNCH[@]}"
+    --force-composition -e -- podstage-touch-pin "${STEAM_LAUNCH[@]}"

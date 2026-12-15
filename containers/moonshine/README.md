@@ -29,8 +29,8 @@ profile dialog). The sunshine backend stays the default.
 
 The whole labwc bug class (seat capability churn, faked udev hotplug, cursor
 delegation) disappears structurally: moonshine's compositor never opens an
-evdev device. gamescope still runs nested, so the focus watchdog, the perf
-probe and the `touch_click_mode` pin carry over unchanged.
+evdev device. gamescope still runs nested, so the perf probe and the
+`touch_click_mode` pin (`podstage-touch-pin`) carry over unchanged.
 
 `gamepad_ds5` is a sunshine switch (`gamepad = ds5` in `sunshine.conf`), so
 `core/session.py` drops `PS_GAMEPAD_DS5` here instead of shipping dead env.

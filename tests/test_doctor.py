@@ -166,10 +166,7 @@ def test_udev_check_fails_without_owner_rule(tmp_path, monkeypatch):
     from podstage.core import udev
 
     static = tmp_path / "99-podstage-virtual-inputs.rules"
-    static.write_text('SUBSYSTEMS=="input", ATTRS{name}=="*passthrough*", '
-                      'ENV{ID_SEAT}="seat9", MODE="0600"\n'
-                      'SUBSYSTEMS=="input", ATTRS{id/vendor}=="28de", '
-                      'ENV{ID_SEAT}="seat9", MODE="0600"\n')
+    static.write_text(udev.STATIC_SRC.read_text())
     monkeypatch.setattr(udev, "STATIC_DEST", static)
     monkeypatch.setattr(udev, "OWNER_DEST", tmp_path / "71-missing.rules")
     result = doctor.check_udev_rules()
@@ -183,7 +180,7 @@ def test_udev_check_ok_with_both_rules(tmp_path, monkeypatch):
     from podstage.core import udev
 
     static = tmp_path / "99-podstage-virtual-inputs.rules"
-    static.write_text('*passthrough* 28de')
+    static.write_text(udev.STATIC_SRC.read_text())
     owner = tmp_path / "71-podstage-input-owner.rules"
     owner.write_text(udev.owner_rule_text(getpass.getuser()))
     monkeypatch.setattr(udev, "STATIC_DEST", static)
@@ -204,7 +201,7 @@ def test_udev_check_flags_an_outdated_owner_rule(tmp_path, monkeypatch):
     from podstage.core import udev
 
     static = tmp_path / "99-podstage-virtual-inputs.rules"
-    static.write_text('*passthrough* 28de')
+    static.write_text(udev.STATIC_SRC.read_text())
     owner = tmp_path / "71-podstage-input-owner.rules"
     current = udev.owner_rule_text(getpass.getuser())
     owner.write_text("\n".join(ln for ln in current.splitlines()
@@ -216,6 +213,49 @@ def test_udev_check_flags_an_outdated_owner_rule(tmp_path, monkeypatch):
     assert res.status is doctor.Status.WARN
     assert "outdated" in res.detail and res.fix == doctor.UDEV_FIX
 
+
+
+def _installed_rules(tmp_path, monkeypatch, drop: str):
+    """Shipped static rule and current owner rule, each without the rule
+    lines containing ``drop``."""
+    import getpass
+
+    from podstage.core import udev
+
+    def without(text):
+        return "".join(ln + "\n" for ln in text.splitlines() if drop not in ln)
+
+    static = tmp_path / "99-podstage-virtual-inputs.rules"
+    static.write_text(without(udev.STATIC_SRC.read_text()))
+    owner = tmp_path / "71-podstage-input-owner.rules"
+    owner.write_text(without(udev.owner_rule_text(getpass.getuser())))
+    monkeypatch.setattr(udev, "STATIC_DEST", static)
+    monkeypatch.setattr(udev, "OWNER_DEST", owner)
+    udev.MODULES_DEST.write_text(udev.MODULES_TEXT)
+    return static, owner
+
+
+def test_udev_check_fails_on_a_seat_rule_without_libvirtualhid(tmp_path, monkeypatch):
+    """sunshine's libvirtualhid devices outside seat9 drive the desktop with
+    the client's input. A rule from before the match must not pass."""
+    _installed_rules(tmp_path, monkeypatch, drop="libvirtualhid")
+    res = doctor.check_udev_rules()
+    assert res.status is doctor.Status.FAIL
+    assert "seat rule is outdated" in res.detail
+    assert "libvirtualhid*" in res.detail
+    assert res.fix == doctor.UDEV_FIX
+
+
+def test_udev_check_fails_on_an_owner_rule_without_libvirtualhid(tmp_path, monkeypatch):
+    from podstage.core import udev
+
+    static, _ = _installed_rules(tmp_path, monkeypatch, drop="libvirtualhid")
+    static.write_text(udev.STATIC_SRC.read_text())
+    res = doctor.check_udev_rules()
+    assert res.status is doctor.Status.FAIL
+    assert "owner rule is outdated" in res.detail
+    assert "libvirtualhid*" in res.detail
+    assert res.fix == doctor.UDEV_FIX
 
 # -- moonshine backend checks ------------------------------------------------
 #
@@ -806,3 +846,208 @@ def test_moonshine_cuse_check(tmp_path, monkeypatch):
     assert doctor.check_moonshine_cuse().status is doctor.Status.INFO
     monkeypatch.setattr(doctor.os, "access", lambda p, m: True)
     assert doctor.check_moonshine_cuse().status is doctor.Status.OK
+
+
+# -- taken-over games ---------------------------------------------------------
+
+import os
+
+import test_hostshortcuts
+from test_hostshortcuts import APPID, _config_vdf, _record, _write
+
+from podstage.core import games, hostshortcuts, steam, takeover
+
+fake_host = test_hostshortcuts.fake_host   # the fixture, under its name
+
+
+def _taken(host, tmp_path, monkeypatch, **sc_kw):
+    """A sandbox holding the entry takeover.build makes for the fixture's
+    shortcut. Nothing reaches the real host: root passed explicitly, hit
+    scan and pgrep stubbed."""
+    monkeypatch.setattr(runtime, "image_label", lambda image, label: "x")
+    monkeypatch.setattr(games, "host_lock_hits", lambda gs, *a: [])
+    _write(host, _record(host))
+    [sh] = hostshortcuts.read_host_shortcuts(host.steam).items
+    sc = config.SessionConfig(name="deck", home=str(tmp_path / "sandboxes/deck"),
+                              library_rw=True, **sc_kw)
+    (sc.home_dir() / ".local/share/Steam/compatibilitytools.d"
+     / "GE-Proton-Example").mkdir(parents=True)
+    t = takeover.build(sc, sh)
+    assert t.entry is not None
+    sc.games.append(t.entry)
+    return sc, t.entry
+
+
+def _problems(sc, host, **kw):
+    kw.setdefault("app", config.AppConfig())
+    return doctor.game_problems(sc, steam_root=host.steam, **kw)
+
+
+def test_doctor_taken_over_game_is_clean(fake_host, tmp_path, monkeypatch):
+    sc, _g = _taken(fake_host, tmp_path, monkeypatch)
+    assert _problems(sc, fake_host) == []
+    assert doctor.game_notes(sc, steam_root=fake_host.steam) == []
+
+
+def test_doctor_shared_prefix_missing(fake_host, tmp_path, monkeypatch):
+    sc, g = _taken(fake_host, tmp_path, monkeypatch)
+    data = fake_host.steam / f"steamapps/compatdata/{APPID}"
+    (data / "pfx").rmdir()
+    assert _problems(sc, fake_host) == [
+        f"{g.id}: shared prefix {data} is missing or has no pfx/"]
+    # A prefix folder gone altogether is the existing "folder missing" line only.
+    data.rmdir()
+    assert _problems(sc, fake_host) == [f"{g.id}: folder missing ({data})"]
+
+
+def test_doctor_shared_prefix_no_host_lock(fake_host, tmp_path, monkeypatch):
+    sc, g = _taken(fake_host, tmp_path, monkeypatch)
+    g.host_lock = ""
+    assert _problems(sc, fake_host) == [
+        (f"{g.id}: shared prefix without host_lock, only the prefix check "
+        "guards it")]
+
+
+def test_doctor_host_tool_missing(fake_host, tmp_path, monkeypatch):
+    sc, g = _taken(fake_host, tmp_path, monkeypatch)
+    (fake_host.steam / "compatibilitytools.d/GE-Proton-Example").rmdir()
+    assert (f"{g.id}: compat tool GE-Proton-Example is not on the host"
+            in _problems(sc, fake_host))
+
+
+def test_doctor_shortcut_gone_and_tool_drift(fake_host, tmp_path, monkeypatch):
+    sc, g = _taken(fake_host, tmp_path, monkeypatch)
+    (fake_host.steam / "compatibilitytools.d/GE-Proton-Other").mkdir()
+    (fake_host.steam / "config/config.vdf").write_text(
+        _config_vdf({"0": "proton_experimental", str(APPID): "GE-Proton-Other"}))
+    assert _problems(sc, fake_host) == [
+        (f"{g.id}: the desktop runs it with GE-Proton-Other, the entry with "
+        "GE-Proton-Example; Proton converts the prefix at every side switch")]
+    _write(fake_host)
+    assert _problems(sc, fake_host) == []
+    assert doctor.game_notes(sc, steam_root=fake_host.steam) == [
+        f"{g.id}: desktop shortcut {APPID} is gone"]
+
+
+def test_doctor_official_tool_overlay(fake_host, tmp_path, monkeypatch):
+    sc, g = _taken(fake_host, tmp_path, monkeypatch)
+    g.compat_tool = "proton_experimental"
+    assert _problems(sc, fake_host) == [
+        (f"{g.id}: the desktop runs it with GE-Proton-Example, the entry with "
+        "proton_experimental; Proton converts the prefix at every side switch")]
+    sc.library_rw = False
+    assert (f"{g.id}: official Proton in an overlay sandbox, switch the "
+            "sandbox to library_rw" in _problems(sc, fake_host))
+
+
+def test_doctor_own_file_states(fake_host, tmp_path, monkeypatch):
+    sc, g = _taken(fake_host, tmp_path, monkeypatch)
+    ini = fake_host.real / "mods/ExampleList/profiles/Default/gameprefs.ini"
+    g.own_files = [str(ini)]
+    assert _problems(sc, fake_host) == [
+        f"{g.id}: own file {ini} is missing on the desktop"]
+    ini.parent.mkdir(parents=True)
+    ini.write_text("")
+    assert _problems(sc, fake_host) == []
+    assert doctor.game_notes(sc, steam_root=fake_host.steam) == [
+        f"{g.id}: own copy of {ini} is made at the next session start"]
+    ini.unlink()
+    ini.mkdir()
+    assert _problems(sc, fake_host) == [
+        (f"{g.id}: own file {ini} is a link or a folder on the desktop, the "
+         "session uses the desktop's")]
+    g.own_files = [str(tmp_path / "elsewhere.ini")]
+    assert any("not in a folder the session shares live" in p
+               for p in _problems(sc, fake_host))
+
+
+def test_doctor_home_link_clash(fake_host, tmp_path, monkeypatch):
+    sc, g = _taken(fake_host, tmp_path, monkeypatch)
+    monkeypatch.setattr(games, "home_link_problem", lambda: "clash")
+    assert _problems(sc, fake_host) == ["clash"]
+    sc.games[:] = [x for x in sc.games if x is not g]
+    sc.games.append(config.GameEntry(id="plain", name="P", kind="native",
+                                     target=str(tmp_path)))
+    assert "clash" not in _problems(sc, fake_host)
+
+
+def _same_account(host, tmp_path, monkeypatch):
+    sc, g = _taken(host, tmp_path, monkeypatch)
+    state = sc.home_dir() / ".local/share/Steam"
+    (state / "config").mkdir(parents=True)
+    (state / "userdata/1").mkdir(parents=True)
+    test_hostshortcuts._login(state, (test_hostshortcuts.STEAMID, True))
+    return sc, g
+
+
+def test_doctor_same_account_setting(fake_host, tmp_path, monkeypatch):
+    sc, _g = _same_account(fake_host, tmp_path, monkeypatch)
+    assert _problems(sc, fake_host) == []
+    off = config.AppConfig(close_desktop_steam=False)
+    assert _problems(sc, fake_host, app=off) == [
+        ("close_desktop_steam is off and host and sandbox use the same Steam "
+        "account; taken-over games are refused at session start")]
+    # Running: the setting line is the one report of this fact.
+    monkeypatch.setattr(steam, "pgrep_steam", lambda: "1 /desktop/steamwebhelper")
+    assert len(_problems(sc, fake_host, app=off, running=True)) == 1
+
+
+def test_doctor_live_conflicts(fake_host, tmp_path, monkeypatch):
+    sc, g = _same_account(fake_host, tmp_path, monkeypatch)
+    monkeypatch.setattr(steam, "pgrep_steam", lambda: "1 /desktop/steamwebhelper")
+    assert _problems(sc, fake_host) == []
+    assert _problems(sc, fake_host, running=True) == [
+        ("desktop Steam runs with the sandbox's account; desktop game starts "
+        "die until it restarts")]
+    # A prefix hit stays the "running on the desktop" line, once.
+    hit = games.LockHit(g, 42, "x", "prefix")
+    monkeypatch.setattr(games, "host_lock_hits", lambda gs, *a: [hit])
+    out = _problems(sc, fake_host, running=True)
+    assert [p for p in out if "running on the desktop" in p] == [
+        f"{g.id}: running on the desktop (pid 42)"]
+    assert len(out) == 2
+
+
+def test_doctor_check_games_passes_running_state(fake_host, tmp_path, monkeypatch):
+    sc, _g = _same_account(fake_host, tmp_path, monkeypatch)
+    seen = []
+    monkeypatch.setattr(config.AppConfig, "load",
+                        classmethod(lambda cls, p: config.AppConfig(sessions=[sc])))
+    monkeypatch.setattr(runtime, "status",
+                        lambda: runtime.RuntimeStatus(True, client="deck"))
+    monkeypatch.setattr(doctor, "game_problems",
+                        lambda s, **kw: seen.append(kw["running"]) or [])
+    assert doctor.check_games().status != doctor.Status.WARN
+    assert seen == [True]
+
+
+def test_doctor_sandbox_own_prefix(fake_host, tmp_path, monkeypatch):
+    sc, g = _taken(fake_host, tmp_path, monkeypatch)
+    appid = games.shortcut_appid(g)
+    games.stamp_own_prefixes(sc.home_dir(), sc.games)  # session start
+    (sc.home_dir() / f".local/share/Steam/steamapps/compatdata/{appid}/pfx"
+     ).mkdir(parents=True)
+    assert _problems(sc, fake_host) == [
+        (f"{g.id}: the sandbox ran its own prefix (compatdata/{appid}/pfx) "
+         "after the takeover, Steam did not use the shared prefix")]
+
+
+def test_doctor_own_prefix_from_before_the_takeover(fake_host, tmp_path,
+                                                    monkeypatch):
+    # A refilled entry that ran before keeps its prefix: a note, no problem.
+    sc, g = _taken(fake_host, tmp_path, monkeypatch)
+    appid = games.shortcut_appid(g)
+    pfx = sc.home_dir() / f".local/share/Steam/steamapps/compatdata/{appid}/pfx"
+    pfx.mkdir(parents=True)
+    (pfx / "user.reg").write_text("earlier runs")
+    os.utime(pfx / "user.reg", (1_000_000_000, 1_000_000_000))
+    note = (f"{g.id}: compatdata/{appid}/pfx is left from before the "
+            "takeover and unused; it holds the sandbox's earlier saves")
+    for _start in range(2):
+        assert _problems(sc, fake_host) == []
+        assert doctor.game_notes(sc, steam_root=fake_host.steam) == [note]
+        games.stamp_own_prefixes(sc.home_dir(), sc.games)
+    (pfx / "user.reg").write_text("ran again")
+    assert _problems(sc, fake_host) == [
+        (f"{g.id}: the sandbox ran its own prefix (compatdata/{appid}/pfx) "
+         "after the takeover, Steam did not use the shared prefix")]

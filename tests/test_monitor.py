@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import time
 
 from podstage.core import monitor
@@ -167,3 +168,52 @@ def test_host_stats_cpu_percentage_over_the_interval(monkeypatch):
     stats = monitor.host_stats(sample_interval=0)
     assert stats.cpu_pct == 50.0
     assert (stats.mem_used_mb, stats.mem_total_mb) == (8, 16)
+
+
+def test_snapshot_desktop_fields(monkeypatch):
+    """Filled from the owning profile, read from the config file at call time."""
+    from podstage import config
+    from podstage.config import AppConfig, SessionConfig
+    from podstage.core import games, runtime
+    AppConfig(sessions=[SessionConfig(name="deck")]).save(config.CONFIG_FILE)
+    for name in ("active_game", "gpu_stats", "host_stats", "game_perf"):
+        monkeypatch.setattr(monitor, name, lambda: None)
+    seen: list = []
+
+    def conflicts(sc, *a, **kw):
+        seen.append(sc.name)
+        return games.DesktopConflicts(True, ["Example Modlist"])
+
+    monkeypatch.setattr(games, "desktop_conflicts", conflicts)
+    monkeypatch.setattr(runtime, "status",
+                        lambda: runtime.RuntimeStatus(True, client="deck"))
+    snap = monitor.snapshot()
+    assert (snap.desktop_steam, snap.desktop_games) == (True, ["Example Modlist"])
+    assert seen == ["deck"]
+    # Stopped, or owned by a profile podstage does not know: nothing read.
+    for st in (runtime.RuntimeStatus(False), runtime.RuntimeStatus(True, client="gone")):
+        monkeypatch.setattr(runtime, "status", lambda st=st: st)
+        snap = monitor.snapshot()
+        assert (snap.desktop_steam, snap.desktop_games) == (False, [])
+    assert seen == ["deck"]
+
+
+def test_snapshot_desktop_failure_keeps_running_state(monkeypatch):
+    """A failing desktop scan (a hand-edited host_lock regex) never hides
+    the running session."""
+    from podstage import config
+    from podstage.config import AppConfig, SessionConfig
+    from podstage.core import games, runtime
+    AppConfig(sessions=[SessionConfig(name="deck")]).save(config.CONFIG_FILE)
+    for name in ("active_game", "gpu_stats", "host_stats", "game_perf"):
+        monkeypatch.setattr(monitor, name, lambda: None)
+
+    def broken(sc, *a, **kw):
+        raise re.error("unterminated character set")
+
+    monkeypatch.setattr(games, "desktop_conflicts", broken)
+    monkeypatch.setattr(runtime, "status",
+                        lambda: runtime.RuntimeStatus(True, client="deck"))
+    snap = monitor.snapshot()
+    assert snap.running and snap.client_profile == "deck"
+    assert (snap.desktop_steam, snap.desktop_games) == (False, [])

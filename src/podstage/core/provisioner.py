@@ -316,7 +316,7 @@ def share_custom_compat_tools(stream_home: Path, steam_root: Path | None = None)
     return shared
 
 
-def _extract_compat_block(text: str) -> str | None:
+def extract_compat_block(text: str) -> str | None:
     """Return the full ``"CompatToolMapping" { … }`` block (balanced braces)."""
     key = '"CompatToolMapping"'
     start = text.find(key)
@@ -381,7 +381,7 @@ def drop_unusable_mappings(block: str, usable: set[str]) -> tuple[str, list[str]
     return _COMPAT_ENTRY.sub(keep, block), sorted(set(dropped))
 
 
-def _compat_entries(block: str) -> dict[str, str]:
+def compat_entries(block: str) -> dict[str, str]:
     """``{app id: entry text}``, verbatim with its leading newline and indent."""
     return {m.group(1): m.group(0) for m in _COMPAT_ENTRY.finditer(block)}
 
@@ -399,9 +399,9 @@ def merge_compat_mappings(host_block: str, sandbox_block: str,
 
     Returns the merged block and the number of entries the session held.
     """
-    host = _compat_entries(host_block)
-    sandbox = _compat_entries(sandbox_block)
-    base = _compat_entries(baseline)
+    host = compat_entries(host_block)
+    sandbox = compat_entries(sandbox_block)
+    base = compat_entries(baseline)
     def norm(entry: str) -> str:
         return "".join(entry.split())   # indentation must not count as a change
 
@@ -455,7 +455,7 @@ def mirror_compat_mappings(stream_home: Path,
     host_cfg = steam_root / "config/config.vdf"
     if not host_cfg.exists():
         return CompatMirror()
-    host_block = _extract_compat_block(host_cfg.read_text(errors="replace"))
+    host_block = extract_compat_block(host_cfg.read_text(errors="replace"))
     if host_block is None:
         return CompatMirror()
     usable = usable_compat_tools(stream_home)
@@ -464,7 +464,7 @@ def mirror_compat_mappings(stream_home: Path,
     host_block = "\t\t\t\t" + host_block
 
     text = cfg.read_text(errors="replace")
-    existing = _extract_compat_block(text)
+    existing = extract_compat_block(text)
     baseline = stream_home / COMPAT_BASELINE
     try:
         base_text = baseline.read_text(errors="replace")
@@ -545,10 +545,10 @@ def default_compat_tool(stream_home: Path) -> str:
     """The sandbox's global compat tool (mapping ``"0"``), "" for none."""
     cfg = stream_home / ".local/share/Steam/config/config.vdf"
     try:
-        block = _extract_compat_block(cfg.read_text(errors="replace"))
+        block = extract_compat_block(cfg.read_text(errors="replace"))
     except OSError:
         return ""
-    entry = _compat_entries(block or "").get("0", "")
+    entry = compat_entries(block or "").get("0", "")
     m = _TOOL_NAME.search(entry)
     return m.group(1) if m else ""
 
@@ -577,10 +577,10 @@ def set_compat_mappings(stream_home: Path, wanted: dict[str, str],
     if wanted:
         ensure_compat_default(stream_home)
     text = cfg.read_text(errors="replace")
-    block = _extract_compat_block(text)
+    block = extract_compat_block(text)
     if block is None:
         return False
-    entries = _compat_entries(block)
+    entries = compat_entries(block)
     new_block = block
     for app in drop:
         if app in entries:
