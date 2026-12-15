@@ -15,8 +15,8 @@ Privacy by construction: HOME and every XDG directory point at a temp
 tree before podstage is imported, and the run refuses to start when a
 podstage path still lies outside it. Host probes are fixture answers; an
 audit hook refuses subprocesses, connections other than the web service on
-127.0.0.1:47801 and reads of the real home, /proc of other processes and
-/sys, and the run then writes nothing. Before writing, every text the
+127.0.0.1:47801 and reads of the real home (except ``--out``), /proc of
+other processes and /sys, and the run then writes nothing. Before writing, every text the
 pages show is checked against the real user name, host name and home.
 """
 
@@ -179,14 +179,17 @@ def namespace_argv(argv: list[str], private: list[str]) -> tuple[list[str], dict
 
 
 class Guard:
-    """Audit hook: refuses what would reach the real machine and records it."""
+    """Audit hook: refuses what would reach the real machine and records it.
+    ``out``, the explicit output directory, stays open even under the real
+    home (CI's runner temp lies there)."""
 
-    def __init__(self, root: Path, private: list[str]) -> None:
+    def __init__(self, root: Path, private: list[str], out: Path | None = None) -> None:
         self.violations: list[str] = []
         self.private = [p for p in private if p.startswith("/")]
         self.allowed = sorted({str(root), os.path.realpath(root), str(REPO),
                                os.path.realpath(REPO), sys.prefix, sys.base_prefix,
-                               os.path.realpath(sys.prefix)})
+                               os.path.realpath(sys.prefix),
+                               *((os.path.abspath(out), os.path.realpath(out)) if out else ())})
         # All of /run/user: in the namespace getuid() is 0, not the real uid.
         self.runtime = "/run/user"
         # Real sandboxes of a checkout (Steam credentials), even though the
@@ -775,7 +778,7 @@ def main(argv: list[str] | None = None) -> int:
 def _run(args, root: Path, home: Path, private: list[str]) -> int:
     import threading
 
-    guard = Guard(root, private)
+    guard = Guard(root, private, args.out)
     sys.path[:] = [p for p in sys.path if not guard.path_blocked(p or ".")]
     sys.path.insert(0, str(REPO / "tools"))
     stray = refuse_real_paths(root, homes=False)
