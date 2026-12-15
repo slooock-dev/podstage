@@ -1,4 +1,8 @@
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 from podstage.core import steam
 
@@ -37,3 +41,52 @@ def test_library_folders_includes_root_without_vdf(tmp_path: Path):
 def test_find_steam_root_none(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(steam, "_STEAM_ROOT_CANDIDATES", [tmp_path / "absent"])
     assert steam.find_steam_root() is None
+
+
+# The real lookup: the autouse fixture in conftest replaces it per test.
+_REAL_PGREP_STEAM = steam.pgrep_steam
+
+
+def _pids(out: str) -> set[int]:
+    return {int(ln.split()[0]) for ln in out.splitlines() if ln.strip()}
+
+
+@pytest.fixture
+def real_pgrep(monkeypatch):
+    if shutil.which("pgrep") is None:
+        pytest.skip("no pgrep")
+    monkeypatch.setattr(steam, "pgrep_steam", _REAL_PGREP_STEAM)
+
+
+def _waiting(argv: list[str]) -> subprocess.Popen:
+    """``argv`` blocked on its stdin until the test closes it."""
+    return subprocess.Popen(argv, stdin=subprocess.PIPE)
+
+
+def _end(proc: subprocess.Popen) -> None:
+    proc.kill()
+    proc.wait()
+
+
+def test_a_shell_naming_steamwebhelper_is_no_steam(real_pgrep):
+    """A shell or editor whose command line holds the word is not a running
+    Steam; counting it asks the desktop Steam question for nothing."""
+    shell = _waiting(["sh", "-c", "read -r _; : steamwebhelper"])
+    try:
+        assert shell.pid not in _pids(steam.pgrep_steam())
+    finally:
+        _end(shell)
+
+
+def test_a_steamwebhelper_executable_counts(real_pgrep, tmp_path):
+    exe = tmp_path / "Steam" / "steamwebhelper"
+    exe.parent.mkdir()
+    exe.symlink_to(shutil.which("sh"))
+    helper = _waiting([str(exe), "-c", "read -r _"])
+    try:
+        lines = [ln for ln in steam.pgrep_steam().splitlines()
+                 if ln.split() and int(ln.split()[0]) == helper.pid]
+        assert len(lines) == 1 and str(tmp_path) in lines[0]
+        assert steam.desktop_steam_running(tmp_path / "sandbox") is True
+    finally:
+        _end(helper)

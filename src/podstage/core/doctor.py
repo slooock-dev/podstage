@@ -14,6 +14,7 @@ import os
 import platform
 import re
 import shutil
+import socket
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -55,8 +56,9 @@ class Status(str, Enum):
 # which group a check belongs to.
 GROUP_HOST = "host"
 GROUP_STREAMING = "streaming"
+GROUP_WEB = "web"
 GROUP_ORDER = [GROUP_HOST, GROUP_STREAMING, backends.SUNSHINE.name,
-               backends.MOONSHINE.name]
+               backends.MOONSHINE.name, GROUP_WEB]
 
 
 @dataclass
@@ -102,7 +104,7 @@ def configured_backends() -> set[str]:
     try:
         used = {s.backend
                 for s in config.AppConfig.load(config.CONFIG_FILE).sessions}
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, config.ConfigInvalid):
         used = set()
     return used or {backends.DEFAULT}
 
@@ -119,6 +121,7 @@ def config_signature(cfg: "config.AppConfig") -> tuple:
         tuple(sorted((s.name, s.backend, s.sunshine_port_base)
                      for s in cfg.sessions)),
         bool(cfg.experimental.get("gamepad_ds5")),   # check_uhid reads this
+        (cfg.web.enabled, cfg.web.bind, cfg.web.port),  # the web checks
     )
 
 
@@ -733,12 +736,12 @@ def check_mdns() -> CheckResult:
     return CheckResult("mdns firewall", Status.OK, "no host firewall running")
 
 
-# Ports moonlight needs, as offsets from a profile's base port. A custom
-# base shifts the whole set. Both backends use the same block. The default base (47989) yields
+# Ports moonlight needs, as offsets from a profile's base port
+# (backends.STREAM_*_OFFSETS). A custom base shifts the whole set. Both
+# backends use the same block. The default base (47989) yields
 # TCP 47984/47989/48010 and UDP 47998-48000/48100/48200.
-# TCP: https/http/rtsp. UDP: video/control/audio + 2.
-_STREAM_TCP_OFFSETS = [-5, 0, 21]
-_STREAM_UDP_OFFSETS = [9, 10, 11, 111, 211]
+_STREAM_TCP_OFFSETS = backends.STREAM_TCP_OFFSETS
+_STREAM_UDP_OFFSETS = backends.STREAM_UDP_OFFSETS
 
 
 def stream_port_bases() -> list[int]:
@@ -747,7 +750,7 @@ def stream_port_bases() -> list[int]:
     try:
         bases = {s.sunshine_port_base
                  for s in config.AppConfig.load(config.CONFIG_FILE).sessions}
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, config.ConfigInvalid):
         bases = set()
     return sorted(bases) or [runtime.DEFAULT_STREAM_PORT]
 
@@ -820,6 +823,8 @@ def record_ufw_fix(check: str) -> None:
     if check == "stream firewall":
         tcp, udp = stream_ports()
         state[check] = [f"{p}/tcp" for p in tcp] + [f"{p}/udp" for p in udp]
+    elif check == "web firewall":
+        state[check] = [f"{_web_settings().port}/tcp"]
     else:
         state[check] = True
     try:
@@ -842,14 +847,20 @@ def _ufw_fix_recorded(check: str, ports: list[str] | None = None) -> bool:
 
 
 def ufw_applied_ports() -> list[str]:
-    """The stream ports podstage itself opened through ufw, from its record.
+    """The stream and web service ports podstage itself opened through ufw,
+    from its record.
 
     Ownership comes from this record and never from the rule file: a rule that
     merely matches a stream port looks exactly like one of podstage's own, so
     the rules cannot tell whose allow it is.
     """
-    applied = _ufw_fix_state().get("stream firewall")
-    return applied if isinstance(applied, list) else []
+    state = _ufw_fix_state()
+    ports: list[str] = []
+    for check in ("stream firewall", "web firewall"):
+        applied = state.get(check)
+        if isinstance(applied, list):
+            ports += [p for p in applied if isinstance(p, str) and p not in ports]
+    return ports
 
 
 def ufw_mdns_applied() -> bool:
@@ -1125,7 +1136,7 @@ def check_uhid() -> CheckResult:
         enabled = bool(cfg.experimental.get("gamepad_ds5")) or any(
             s.sunshine_extra.get("gamepad") in ("ds4", "ds5")
             for s in cfg.sessions)
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, config.ConfigInvalid):
         enabled = False
     if not enabled:
         return CheckResult("uhid (PS4/PS5)", Status.OK,
@@ -1228,6 +1239,169 @@ def check_sunshine_conflict() -> CheckResult:
     return CheckResult("sunshine-conflict", Status.OK, "no always-on sunshine service")
 
 
+# -- web service ---------------------------------------------------------------
+#
+# podstage.web.service is imported inside the checks: core must import
+# without web, and web.server imports core.
+
+WEB_OFF = "web service off"
+WEB_ENABLE_FIX = "podstage web enable"
+
+
+def _web_settings() -> "config.WebConfig":
+    """``[web]``; the defaults (service undecided) when the config is
+    missing or unreadable."""
+    try:
+        return config.AppConfig.load(config.CONFIG_FILE).web
+    except (OSError, config.ConfigInvalid):
+        return config.WebConfig()
+
+
+def web_port() -> int:
+    """The web service's TCP port from ``[web]``."""
+    return _web_settings().port
+
+
+def _web_off(name: str) -> CheckResult | None:
+    """INFO for every web check unless the service is enabled."""
+    if _web_settings().enabled is True:
+        return None
+    return CheckResult(name, Status.INFO, WEB_OFF)
+
+
+def _port_free(bind: str, port: int) -> bool:
+    """Whether a listener could bind ``port`` the way ``serve`` does."""
+    addr = "127.0.0.1" if bind == "127.0.0.1" else "0.0.0.0"
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((addr, port))
+        except OSError:
+            return False
+    return True
+
+
+def check_web_port() -> CheckResult:
+    """The web port must lie outside every sandbox's port block (stream
+    ports and backend web UI) and be free, or held by our own unit."""
+    if off := _web_off("web port"):
+        return off
+    from ..web import service
+    from .actions.sandboxes import port_block
+    try:
+        cfg = config.AppConfig.load(config.CONFIG_FILE)
+    except (OSError, config.ConfigInvalid) as exc:
+        return CheckResult("web port", Status.WARN, f"config unreadable: {exc}")
+    port = cfg.web.port
+    for sc in cfg.sessions:
+        if port in port_block(sc.sunshine_port_base, sc.backend):
+            return CheckResult(
+                "web port", Status.FAIL,
+                f"{port}/tcp is in the port block of sandbox {sc.name} "
+                f"(base {sc.sunshine_port_base}): change [web] port or the sandbox's base")
+    if _port_free(cfg.web.bind, port):
+        return CheckResult("web port", Status.OK, f"{port}/tcp free")
+    if service.UNIT_FILE.exists() and service.is_active():
+        return CheckResult("web port", Status.OK, f"{port}/tcp held by {service.UNIT_NAME}")
+    return CheckResult("web port", Status.WARN,
+                       f"{port}/tcp in use by another program; the web service cannot listen")
+
+
+def check_web_firewall() -> CheckResult:
+    """The web port must be open for LAN devices, same firewalld/ufw logic
+    as :func:`check_stream_firewall`. A loopback bind needs no rule."""
+    if off := _web_off("web firewall"):
+        return off
+    web = _web_settings()
+    if web.bind == "127.0.0.1":
+        return CheckResult("web firewall", Status.OK, "loopback only, no rule needed")
+    port, token = web.port, f"{web.port}/tcp"
+    gap = f"{token}. Devices on the network cannot reach the web service"
+    if _firewalld_running():
+        fix = _stream_fw_fix([port], [])
+        rc, out = _run(["firewall-cmd", "--list-ports"])
+        if rc != 0:
+            return CheckResult("web firewall", Status.WARN,
+                               f"cannot query firewalld ({out})", fix=fix)
+        if _fw_covered(port, "tcp", _fw_open_ranges(out)):
+            return CheckResult("web firewall", Status.OK, f"{token} open")
+        return CheckResult("web firewall", Status.WARN, "closed: " + gap, fix=fix)
+    if ufw_enabled():
+        fix = _stream_fw_fix_ufw([port], [])
+        ranges = ufw_open_ranges()
+        if ranges is None:
+            if _ufw_fix_recorded("web firewall", [token]):
+                return CheckResult("web firewall", Status.OK,
+                                   f"{token} applied by podstage, not verifiable without root")
+            return CheckResult("web firewall", Status.WARN,
+                               "ufw is active and its rule list is not readable, "
+                               f"so {token} cannot be verified", fix=fix)
+        try:
+            rules_text = UFW_USER_RULES.read_text(errors="replace")
+        except OSError:
+            rules_text = ""
+        ranges = _subtract_ports(ranges, _ufw_shadowed_ports(rules_text))
+        if _fw_covered(port, "tcp", ranges):
+            return CheckResult("web firewall", Status.OK, f"{token} open")
+        return CheckResult("web firewall", Status.WARN, "closed in ufw: " + gap, fix=fix)
+    return CheckResult("web firewall", Status.OK,
+                       "no host firewall running (ports unrestricted)")
+
+
+def check_web_unit() -> CheckResult:
+    """The user unit exists, runs this install's launcher and is active."""
+    if off := _web_off("web unit"):
+        return off
+    from ..web import service
+    if not service.UNIT_FILE.exists():
+        return CheckResult("web unit", Status.WARN, f"no user unit {service.UNIT_NAME}",
+                           fix=WEB_ENABLE_FIX)
+    if not service.unit_is_current():
+        return CheckResult("web unit", Status.WARN,
+                           f"{service.UNIT_NAME} starts another podstage install",
+                           fix=WEB_ENABLE_FIX)
+    if not service.is_active():
+        return CheckResult("web unit", Status.WARN,
+                           f"{service.UNIT_NAME} not running, see "
+                           f"journalctl --user -u {service.UNIT_NAME}",
+                           fix=WEB_ENABLE_FIX)
+    return CheckResult("web unit", Status.OK, f"{service.UNIT_NAME} running")
+
+
+def check_web_linger() -> CheckResult:
+    """Without linger the user manager, and with it the unit, runs only
+    while the user is logged in: no web service after a reboot until then."""
+    if off := _web_off("web linger"):
+        return off
+    from ..web import service
+    if not service.UNIT_FILE.exists():
+        return CheckResult("web linger", Status.OK, "no unit to keep running")
+    state = service.linger()
+    if state is False:
+        return CheckResult("web linger", Status.WARN,
+                           "linger off: the web service runs only while you are logged in",
+                           fix="loginctl enable-linger")
+    if state is None:
+        return CheckResult("web linger", Status.INFO, "loginctl cannot report linger")
+    return CheckResult("web linger", Status.OK, "linger on: the web service starts at boot")
+
+
+def check_client_package() -> CheckResult:
+    """The Deck client package the web service hands out."""
+    if off := _web_off("client package"):
+        return off
+    from .. import resources
+    from ..web import clientpkg
+    pkg = clientpkg.locate()
+    if pkg is None:
+        return CheckResult(
+            "client package", Status.WARN,
+            "no client package: Deck clients cannot install or update from this host",
+            fix="tools/build_appimage.sh" if resources.IS_CHECKOUT
+            else "podstage web fetch-client")
+    return CheckResult("client package", Status.OK, f"{pkg.version} ({clientpkg.source(pkg)})")
+
+
 # (check, group) pairs, in host-first order. Group is stamped onto the
 # result in run_all() rather than repeated at every CheckResult call site.
 ALL_CHECKS: list[tuple[Callable[[], CheckResult], str]] = [
@@ -1254,6 +1428,11 @@ ALL_CHECKS: list[tuple[Callable[[], CheckResult], str]] = [
     (check_moonshine_sandbox, backends.MOONSHINE.name),
     (check_moonshine_cuse, backends.MOONSHINE.name),
     (check_moonshine_image, backends.MOONSHINE.name),
+    (check_web_port, GROUP_WEB),
+    (check_web_firewall, GROUP_WEB),
+    (check_web_unit, GROUP_WEB),
+    (check_web_linger, GROUP_WEB),
+    (check_client_package, GROUP_WEB),
 ]
 
 

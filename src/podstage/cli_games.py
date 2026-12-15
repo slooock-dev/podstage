@@ -4,16 +4,20 @@ the takeover of desktop shortcuts with their own copies."""
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import os
 import sys
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from typing import TypeVar
 
 from . import config
 from .config import AppConfig, GameEntry, SavePair, SessionConfig
-from .core import games, gamescan, hostshortcuts, sandbox, savesync, takeover
+from .core import games, gamescan, hostshortcuts, savesync, takeover
+from .core.actions import ActionError, FieldErrors
+from .core.actions import games as game_actions
 from .core.hostshortcuts import HostShortcut
-from .core.session import Session
 
 LIBRARY_RW_NEEDED = ("official Proton in an overlay sandbox: pass --library-rw "
                      "to switch the sandbox to library_rw")
@@ -40,17 +44,27 @@ def _game(sc: SessionConfig, game_id: str) -> GameEntry:
     return g
 
 
-def _save(cfg: AppConfig, sc: SessionConfig) -> int:
-    try:
+_T = TypeVar("_T")
+
+
+def _edit(change: Callable[[AppConfig], tuple[SessionConfig, _T]]) -> tuple[int, _T | None]:
+    """Run ``change`` on the config on disk under its lock and write the
+    result unless the game list of the sandbox it returns is invalid.
+    Returns ``(exit code, change's value)``."""
+    def mutate(cfg: AppConfig) -> _T:
+        sc, value = change(cfg)
         sc.validate_games()
         for g in sc.games:
             games.game_mount_rows(g)
+        return value
+
+    try:
+        value = config.update(mutate, config.CONFIG_FILE)
     except ValueError as e:
         print(f"not saved: {e}", file=sys.stderr)
-        return 1
-    cfg.save(config.CONFIG_FILE)
+        return 1, None
     print("Applied at the next session start.")
-    return 0
+    return 0, value
 
 
 def _pairs(values: list[str], what: str) -> dict[str, str]:
@@ -108,7 +122,7 @@ def _apply_own(g: GameEntry, add: list[str], remove: list[str]) -> list[str]:
     return dropped
 
 
-def _apply(g: GameEntry, args: argparse.Namespace, sc: SessionConfig) -> None:
+def _apply(g: GameEntry, args: argparse.Namespace) -> None:
     for field in ("name", "kind", "target", "args", "workdir", "compat_tool",
                   "prefix", "host_lock", "shared_prefix"):
         value = getattr(args, field, None)
@@ -131,94 +145,118 @@ def _apply(g: GameEntry, args: argparse.Namespace, sc: SessionConfig) -> None:
             g.art.pop(slot, None)
     if args.autostart is not None:
         g.autostart = args.autostart
-        if g.autostart:
-            for other in sc.games:
-                if other is not g and other.autostart:
-                    other.autostart = False
-                    print(f"'{other.id}' no longer starts with the session.")
+
+
+def _entry_data(g: GameEntry) -> dict:
+    """``g``'s fields as :func:`game_actions.save_game` takes them, no id."""
+    data = dataclasses.asdict(g)
+    data["saves"] = [p.to_dict() for p in g.saves]
+    data.pop("id")
+    return data
+
+
+def _save(sandbox_name: str, data: dict, original: str | None,
+          library_rw: bool) -> dict | None:
+    """Save through the action; the CLI answers its questions itself (the
+    notes follow), library_rw only with ``--library-rw``. None, with the
+    reason printed, when nothing was written."""
+    confirm = ["new_shortcut_id", "autostart_moves"] + (["library_rw"] if library_rw else [])
+    try:
+        result = game_actions.save_game(sandbox_name, data, original, confirm)
+    except FieldErrors as e:
+        print(f"not saved: {'; '.join(e.fields.values())}", file=sys.stderr)
+        return None
+    except ActionError as e:
+        reason = LIBRARY_RW_NEEDED if e.code == "confirm_needed" else e.detail or e.code
+        print(f"not saved: {reason}", file=sys.stderr)
+        return None
+    if result["autostart_from"]:
+        print(f"'{result['autostart_from']}' no longer starts with the session.")
+    if result["library_rw"]:
+        print(f"Switched '{sandbox_name}' to library_rw.")
+    print("Applied at the next session start.")
+    return result
 
 
 def cmd_list(args: argparse.Namespace) -> int:
-    sc = _sandbox(_load(), args.sandbox)
-    if not sc.games:
-        print(f"No non-Steam games in '{sc.name}'.")
+    _sandbox(_load(), args.sandbox)
+    items = game_actions.list_games(args.sandbox)
+    if not items:
+        print(f"No non-Steam games in '{args.sandbox}'.")
         return 0
-    logged_in = sandbox.steam_logged_in(sc.home_dir())
-    for g in sc.games:
-        status = games.entry_status(g, logged_in).replace("_", " ")
-        mark = " (desktop)" if games.takes_over(g) else ""
-        print(f"  {g.id:20} {g.kind:7} {status:13} {g.name}{mark}  ({g.target})")
-        for pair in g.saves:
-            print(f"      save: {pair.host} = {pair.sandbox or '(default)'}")
+    for g in items:
+        status = g["status"].replace("_", " ")
+        mark = " (desktop)" if g["takes_over"] else ""
+        print(f"  {g['id']:20} {g['kind']:7} {status:13} {g['name']}{mark}  ({g['target']})")
+        for pair in g["saves"]:
+            print(f"      save: {pair['host']} = {pair.get('sandbox') or '(default)'}")
     return 0
 
 
 def cmd_add(args: argparse.Namespace) -> int:
-    cfg = _load()
-    sc = _sandbox(cfg, args.sandbox)
-    gid = args.id or config.game_slug(args.name, {g.id for g in sc.games})
-    g = GameEntry(id=gid, name=args.name, kind=args.kind or "proton",
-                  target=args.target)
-    sc.games.append(g)
-    _apply(g, args, sc)
-    rc = _save(cfg, sc)
-    if rc == 0:
-        print(f"Added '{g.id}' to '{sc.name}'.")
-    return rc
+    _sandbox(_load(), args.sandbox)
+    g = GameEntry(id="", name=args.name, kind=args.kind or "proton", target=args.target)
+    _apply(g, args)
+    data = _entry_data(g)
+    if args.id:
+        data["id"] = args.id
+    result = _save(args.sandbox, data, None, args.library_rw)
+    if result is None:
+        return 1
+    print(f"Added '{result['game']['id']}' to '{args.sandbox}'.")
+    return 0
 
 
 def cmd_edit(args: argparse.Namespace) -> int:
-    cfg = _load()
-    sc = _sandbox(cfg, args.sandbox)
-    g = _game(sc, args.game)
-    old_id = games.shortcut_appid(g)
-    detach = args.shared_prefix == "" and bool(g.shared_prefix.strip())
-    _apply(g, args, sc)
-    dropped = _apply_own(g, args.own or [], args.unown or [])
-    if games.shortcut_appid(g) != old_id:
+    sc = _sandbox(_load(), args.sandbox)
+    old = _game(sc, args.game)
+    g = GameEntry.from_dict(old.to_dict())
+    detach = args.shared_prefix == "" and bool(old.shared_prefix.strip())
+    _apply(g, args)
+    _apply_own(g, args.own or [], args.unown or [])
+    before = _entry_data(old)
+    data = {k: v for k, v in _entry_data(g).items() if before[k] != v}
+    result = _save(args.sandbox, data, args.game, args.library_rw)
+    if result is None:
+        return 1
+    if result["new_shortcut_id"]:
         print("The shortcut id changes with this edit: play time and the "
               "Steam Input layout start over; the Proton prefix moves along "
               "at the next session start.")
     if detach:
         print("The sandbox then starts an empty prefix of its own.")
-    rc = _save(cfg, sc)
-    if rc == 0:
-        for f in dropped:
-            if config.own_copy_path(sc.name, g.id, f).exists():
-                games.drop_own_copy(sc.name, g, Path(f))
-                print(f"Removed the own copy of {f}.")
-    return rc
+    for f in result["dropped_own"]:
+        print(f"Removed the own copy of {f}.")
+    for msg in result["own_errors"]:
+        print(f"own copy not removed: {msg}", file=sys.stderr)
+    return 0
 
 
 def cmd_remove(args: argparse.Namespace) -> int:
-    cfg = _load()
-    sc = _sandbox(cfg, args.sandbox)
-    g = _game(sc, args.game)
-    sc.games.remove(g)
-    rc = _save(cfg, sc)
-    if rc == 0:
-        games.drop_own_copies(sc.name, g.id)
-    return rc
+    _game(_sandbox(_load(), args.sandbox), args.game)
+    result = game_actions.delete_game(args.sandbox, args.game)
+    print("Applied at the next session start.")
+    if result["own_error"]:
+        print(f"own copies not removed: {result['own_error']}", file=sys.stderr)
+    return 0
 
 
 def cmd_copy(args: argparse.Namespace) -> int:
     cfg = _load()
-    src = _game(_sandbox(cfg, args.sandbox), args.game)
-    dst = _sandbox(cfg, args.to)
-    if takeover.entry_needs_library_rw(dst, src):
-        print(f"not copied: {src.id!r} shares the desktop's official Proton "
-              f"prefix, which an overlay sandbox cannot share; switch "
-              f"'{dst.name}' to library_rw first", file=sys.stderr)
+    _game(_sandbox(cfg, args.sandbox), args.game)
+    _sandbox(cfg, args.to)
+    try:
+        result = game_actions.copy_games(args.sandbox, [args.game], args.to)
+    except FieldErrors as e:
+        print(f"not copied: {'; '.join(e.fields.values())}", file=sys.stderr)
         return 1
-    g = GameEntry.from_dict(src.to_dict())
-    g.id = config.game_slug(g.id, {x.id for x in dst.games})
-    # Only one game may start with a session; the copy never takes it over.
-    g.autostart = False
-    dst.games.append(g)
-    rc = _save(cfg, dst)
-    if rc == 0:
-        print(f"Copied '{src.id}' to '{dst.name}' as '{g.id}'.")
-    return rc
+    for x in result["skipped"]:
+        print(f"not copied: {x['id']!r}: {x['detail']}", file=sys.stderr)
+    if not result["copied"]:
+        return 1
+    print("Applied at the next session start.")
+    print(f"Copied '{args.game}' to '{args.to}' as '{result['copied'][0]['as']}'.")
+    return 0
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
@@ -229,7 +267,9 @@ def cmd_scan(args: argparse.Namespace) -> int:
               "'podstage game dirs add <dir>'.", file=sys.stderr)
         return 1
     sc = _sandbox(cfg, args.sandbox) if args.sandbox else None
-    found = [s for s in gamescan.scan(dirs, sc.games if sc else [])
+    # Sandbox HOMEs stay fenced as on the web: they hold Steam's own exes.
+    found = [s for s in gamescan.scan(dirs, sc.games if sc else [],
+                                      fence=game_actions.fenced(cfg))
              if args.show_ignored or not s.ignored]
     # Only with a sandbox: a takeover needs one to check against.
     shortcuts = hostshortcuts.read_host_shortcuts().items if sc else []
@@ -253,43 +293,50 @@ def cmd_scan(args: argparse.Namespace) -> int:
     if sc is None:
         print("--add needs --sandbox", file=sys.stderr)
         return 1
-    taken = {g.id for g in sc.games}
-    rc = 0
     for nr in args.add:
         if not 1 <= nr <= len(found):
             print(f"no suggestion {nr}", file=sys.stderr)
             return 1
-        s = found[nr - 1]
-        if s.present or s.ignored:
-            print(f"skipped {nr} ({s.name}): "
-                  + ("already added" if s.present else "nothing to start"))
-            continue
-        note = ""
-        sh = matches.get(nr - 1)
-        if sh is not None:
-            t = takeover.build(sc, sh)
-            if t.entry is not None and t.needs_library_rw:
-                # Switching library_rw changes every game of the sandbox:
-                # only the explicit takeover flag does it.
-                print(f"skipped {nr} ({s.name}): official Proton in an overlay "
-                      "sandbox; take it over with: podstage game takeover "
-                      f"{sc.name} {sh.appid} --library-rw", file=sys.stderr)
-                rc = 1
+
+    def change(cfg: AppConfig) -> tuple[SessionConfig, int]:
+        sc = _sandbox(cfg, args.sandbox)
+        taken = {g.id for g in sc.games}
+        rc = 0
+        for nr in args.add:
+            s = found[nr - 1]
+            if s.present or s.ignored:
+                print(f"skipped {nr} ({s.name}): "
+                      + ("already added" if s.present else "nothing to start"))
                 continue
-            if t.entry is not None:
-                taken.add(t.entry.id)
-                sc.games.append(t.entry)
-                print(f"took over {nr}: {t.entry.name} as '{t.entry.id}'")
-                for line in takeover.dry_run_lines(t)[1:]:
-                    print(f"       {line}")
-                continue
-            # The explicit pick of a refused match is the user's choice.
-            note = f" (plain entry, desktop shortcut not taken over: {t.notes[0]})"
-        g = s.to_entry(taken)
-        taken.add(g.id)
-        sc.games.append(g)
-        print(f"added {nr}: {g.name} as '{g.id}'{note}")
-    return _save(cfg, sc) or rc
+            note = ""
+            sh = matches.get(nr - 1)
+            if sh is not None:
+                t = takeover.build(sc, sh)
+                if t.entry is not None and t.needs_library_rw:
+                    # Switching library_rw changes every game of the sandbox:
+                    # only the explicit takeover flag does it.
+                    print(f"skipped {nr} ({s.name}): official Proton in an overlay "
+                          "sandbox; take it over with: podstage game takeover "
+                          f"{sc.name} {sh.appid} --library-rw", file=sys.stderr)
+                    rc = 1
+                    continue
+                if t.entry is not None:
+                    taken.add(t.entry.id)
+                    sc.games.append(t.entry)
+                    print(f"took over {nr}: {t.entry.name} as '{t.entry.id}'")
+                    for line in takeover.dry_run_lines(t)[1:]:
+                        print(f"       {line}")
+                    continue
+                # The explicit pick of a refused match is the user's choice.
+                note = f" (plain entry, desktop shortcut not taken over: {t.notes[0]})"
+            g = s.to_entry(taken)
+            taken.add(g.id)
+            sc.games.append(g)
+            print(f"added {nr}: {g.name} as '{g.id}'{note}")
+        return sc, rc
+
+    rc, skipped = _edit(change)
+    return rc or skipped or 0
 
 
 def _scan_state(sc: SessionConfig, sh: HostShortcut) -> str:
@@ -394,10 +441,15 @@ def cmd_takeover(args: argparse.Namespace) -> int:
         return 0
     for line in lines:
         print(line)
-    sc.games.append(g)
-    if switch:
-        sc.library_rw = True
-    rc = _save(cfg, sc)
+
+    def change(cfg: AppConfig) -> tuple[SessionConfig, None]:
+        dst = _sandbox(cfg, args.sandbox)
+        dst.games.append(g)
+        if switch:
+            dst.library_rw = True
+        return dst, None
+
+    rc = _edit(change)[0]
     if rc == 0:
         if switch:
             print(f"Switched '{sc.name}' to library_rw.")
@@ -445,15 +497,21 @@ def cmd_dirs(args: argparse.Namespace) -> int:
             print(f"  {d}")
         return 0
     d = gamescan.home_relative(Path(args.dir).expanduser().resolve())
-    if args.dirs_action == "add":
-        if d not in cfg.game_dirs:
-            cfg.game_dirs.append(d)
-    elif d in cfg.game_dirs:
-        cfg.game_dirs.remove(d)
-    else:
-        print(f"{d} is not in the list", file=sys.stderr)
+
+    def change(cfg: AppConfig) -> None:
+        if args.dirs_action == "add":
+            if d not in cfg.game_dirs:
+                cfg.game_dirs.append(d)
+        elif d in cfg.game_dirs:
+            cfg.game_dirs.remove(d)
+        else:
+            raise ValueError(f"{d} is not in the list")
+
+    try:
+        config.update(change, config.CONFIG_FILE)
+    except ValueError as e:
+        print(e, file=sys.stderr)
         return 1
-    cfg.save(config.CONFIG_FILE)
     return 0
 
 
@@ -503,9 +561,12 @@ def cmd_saves(args: argparse.Namespace) -> int:
     arg = {"resolve": getattr(args, "keep", ""),
            "restore": getattr(args, "snapshot", "")}.get(action, "")
     try:
-        out = Session(sc).save_command(g.id, action, arg)
-    except (RuntimeError, ValueError) as e:
-        print(f"{action} refused: {e}", file=sys.stderr)
+        out = game_actions.save_command(sc.name, g.id, action, arg)
+    except FieldErrors as e:
+        print(f"{action} refused: {'; '.join(e.fields.values())}", file=sys.stderr)
+        return 1
+    except ActionError as e:
+        print(f"{action} refused: {e.detail or e.code}", file=sys.stderr)
         return 1
     if out:
         print(out)
@@ -560,6 +621,9 @@ def _entry_options(p: argparse.ArgumentParser, adding: bool) -> None:
                        help="share this file again, its own copy is deleted")
     p.add_argument("--autostart", action=argparse.BooleanOptionalAction,
                    default=None, help="start this game with the session")
+    p.add_argument("--library-rw", dest="library_rw", action="store_true",
+                   help="switch the sandbox to library_rw when the game shares "
+                        "the desktop's official Proton prefix")
 
 
 def add_parser(sub: argparse._SubParsersAction) -> None:

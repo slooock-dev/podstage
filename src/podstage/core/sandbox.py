@@ -262,14 +262,20 @@ def clear_overlays(home: Path) -> None:
     if root.exists():
         # The kernel creates work/work owned by the container root's sub-UID;
         # deleting it needs the user namespace.
-        try:
-            subprocess.run(["podman", "unshare", "rm", "-rf", "--", str(root)],
-                           capture_output=True, text=True, timeout=120,
-                           check=False)
-        except (OSError, subprocess.SubprocessError):
-            pass  # reported by the exists() check below
+        _unshare_rm(root)
     if root.exists():
         raise RuntimeError(f"could not clear the overlay storage at {root}")
+
+
+def _unshare_rm(path: Path) -> None:
+    """``rm -rf`` inside the rootless user namespace, where the container's
+    sub-UID files belong to this user: no root step. Failures are left to
+    the caller's ``exists()`` check."""
+    try:
+        subprocess.run(["podman", "unshare", "rm", "-rf", "--", str(path)],
+                       capture_output=True, text=True, timeout=120, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def _guard(home: Path) -> Path:
@@ -281,9 +287,20 @@ def _guard(home: Path) -> Path:
     return resolved
 
 
-def delete(home: Path) -> None:
+def deletable(home: Path) -> Path:
+    """The resolved ``home`` when :func:`delete` may remove it; ValueError
+    otherwise (only directories directly under SESSIONS_HOME_ROOT). Lets a
+    caller refuse before it changes anything."""
+    return _guard(home)
+
+
+def delete(home: Path, *, root_ok: bool = True) -> None:
     """Remove a sandbox HOME. Raises RuntimeError with the reason on failure.
 
+    Files the container wrote under a sub-UID need root, or the rootless
+    user namespace. With ``root_ok`` the fallback is pkexec; without it (the
+    web service never runs a root step) ``podman unshare rm`` on the guarded
+    path, and the RuntimeError names the root command when that fails too.
     The caller is responsible for confirmation AND for ensuring no container
     is using the sandbox (runtime.status()).
     """
@@ -299,8 +316,14 @@ def delete(home: Path) -> None:
         pass  # foreign-owned files (container-written, sub-UID mapped) → elevated fallback
     except OSError as e:
         raise RuntimeError(f"deletion failed: {e}") from e
+    command = f"rm -rf -- {shlex.quote(str(target))}"
+    if not root_ok:
+        _unshare_rm(target)
+        if not target.exists():
+            return
+        raise RuntimeError(f"deletion needs root; run as root: {command}")
     if not elevate.available():
         raise RuntimeError("deletion needs root, but pkexec is missing")
-    rc, out = elevate.run_root(f"rm -rf -- {shlex.quote(str(target))}")
+    rc, out = elevate.run_root(command)
     if rc != 0:
         raise RuntimeError(f"elevated deletion failed: {out}")

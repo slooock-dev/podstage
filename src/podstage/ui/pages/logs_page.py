@@ -14,11 +14,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ...core import runtime
+from ...core.actions import play
 from ..i18n import tr
-
-_JOURNAL_ARGS = ["-f", "-n", "200", "-o", "short-precise",
-                 f"CONTAINER_NAME={runtime.CONTAINER_NAME}"]
 
 
 class LogsPage(QWidget):
@@ -34,7 +31,7 @@ class LogsPage(QWidget):
         root.setSpacing(12)
 
         header = QHBoxLayout()
-        title = QLabel(f"journald | CONTAINER_NAME={runtime.CONTAINER_NAME}")
+        title = QLabel(f"journald | {play.JOURNAL_MATCH}")
         title.setProperty("muted", True)
         self._pause_btn = QPushButton(tr("Pause"))
         self._pause_btn.setCheckable(True)
@@ -58,7 +55,7 @@ class LogsPage(QWidget):
         proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         proc.readyReadStandardOutput.connect(self._on_output)
         self._proc = proc
-        proc.start("journalctl", _JOURNAL_ARGS)
+        proc.start("journalctl", play.journal_tail_args())
 
     def _stop_tail(self) -> None:
         if self._proc is not None:

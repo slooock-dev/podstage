@@ -15,6 +15,9 @@ import time
 
 from .. import config
 from . import backends, games, provisioner, runtime, sandbox, savesync, steam, udev
+from . import log as _logmod
+
+_log = _logmod.get("session")
 
 # Upper bound for one engine run through podman exec (copies whole save
 # folders). Past it the stop goes on; the snapshot taken before every
@@ -137,13 +140,13 @@ class Session:
             return True
         if shutil.which("steam") is None:
             return False
-        print("Closing desktop Steam (games can only run from one Steam instance at a time)…")
+        _log.info("Closing desktop Steam (games can only run from one Steam instance at a time)…")
         _steam_shutdown()
         for _ in range(timeout):
             if not self._host_steam_running():
                 return True
             time.sleep(1)
-        print("  (desktop Steam still running: close it manually if login conflicts)")
+        _log.info("  (desktop Steam still running: close it manually if login conflicts)")
         return False
 
     def close_host_steam(self, timeout: int = 20) -> None:
@@ -188,16 +191,16 @@ class Session:
         """
         if not self.cfg.app_ids:
             res = provisioner.ensure_all(self.home)
-            print(f"  shared whole library: {len(res.games)} game(s), "
-                  f"{res.steam_tools} Steam + {len(res.custom_tools)} custom compat tool(s)")
+            _log.info(f"  shared whole library: {len(res.games)} game(s), "
+                      f"{res.steam_tools} Steam + {len(res.custom_tools)} custom compat tool(s)")
             return
         for app_id in self.cfg.app_ids:
             r = provisioner.ensure_app(app_id, self.home)
-            print(f"  provisioned {app_id} ({r.app.installdir}); "
-                  f"{len(r.shared_tools)} Steam compat tool(s) shared")
+            _log.info(f"  provisioned {app_id} ({r.app.installdir}); "
+                      f"{len(r.shared_tools)} Steam compat tool(s) shared")
         custom = provisioner.share_custom_compat_tools(self.home)
         if custom:
-            print(f"  shared {len(custom)} custom Proton tool(s)")
+            _log.info(f"  shared {len(custom)} custom Proton tool(s)")
 
     def _resolution_str(self, override: str | None) -> str:
         w, h, r = self.cfg.dimensions(override)  # raises if dynamic w/o override
@@ -215,7 +218,7 @@ class Session:
         self.cfg.validate_games()
         kept, left_out = games.session_games(self.cfg, locked, leave_out)
         for msg in left_out:
-            print(f"[podstage] {msg}")
+            _log.info(f"[podstage] {msg}")
         auto = games.autostart_app(self.cfg, kept)
         if app and auto:
             raise ValueError(
@@ -224,15 +227,15 @@ class Session:
         app = app or auto
         mounts, missing = games.session_mounts(self.cfg, kept)
         for path in missing:
-            print(f"[podstage] non-Steam game folder missing, not mounted: {path}")
+            _log.info(f"[podstage] non-Steam game folder missing, not mounted: {path}")
         save, pending = games.save_binds(
             self.cfg.name, dataclasses.replace(self.cfg, games=kept), locked)
         for msg in pending:
-            print(f"[podstage] save sync: {msg}")
+            _log.info(f"[podstage] save sync: {msg}")
         binds = [(str(host), dest) for host, dest in save]
         own, skipped = games.own_binds(self.cfg.name, kept)
         for msg in skipped:
-            print(f"[podstage] {msg}")
+            _log.info(f"[podstage] {msg}")
         binds += [(str(copy), dest) for copy, dest in own]
         link = games.home_link()
         if link is not None:
@@ -333,45 +336,28 @@ class Session:
         runs on the HOST with an isolated HOME and isolated XDG dirs (see
         :func:`sandbox.steam_env`), not in the container: the container's
         ``desktop`` mode is a debug path and nothing here uses it.
+
+        The gates and both halves around the spawn are
+        ``actions.sandboxes.host_login_prepare`` and ``host_login_finish``,
+        shared with the desktop app and the web service; the blocking spawn
+        is the CLI's own. Raises their refusals (``ActionError``).
         """
-        if runtime.is_running():
-            raise RuntimeError(
-                "a streaming session is running; stop it before opening the "
-                "sandbox Steam (Steam is single-instance per HOME)")
-        self.home.mkdir(parents=True, exist_ok=True)
-        dropped = sandbox.drop_foreign_steam_links(self.home)
-        if dropped:
-            print(f"Repaired {len(dropped)} sandbox Steam link(s) pointing "
-                  f"outside {self.home}")
-        self.close_host_steam()
-        env = sandbox.steam_env(self.home)
-
-        if self.is_bootstrapped():
-            # Already logged in once: make games appear now so Proton can be set.
-            print("Provisioning configured apps into the isolated library…")
-            try:
-                self.provision_apps()
-            except RuntimeError as e:
-                print(f"  (skipped) {e}")
-            print("In Steam: right-click each game → Properties → Compatibility →")
-            print("force a Proton version. Close Steam when done.")
-        else:
-            print("First run: Steam bootstraps its runtime and asks you to log in.")
-            print("Just log in and close Steam — games get provisioned automatically.")
-
-        print(f"Launching isolated Steam under HOME={self.home} …")
+        # Imported here: the actions import this module.
+        from .actions import sandboxes as _actions
+        launch = _actions.prepare_host_login(self)
+        _log.info(f"Launching isolated Steam under HOME={self.home} …")
         # Deliberately no timeout: this blocks for the whole visible Steam
         # session (login, settings) until the user closes it.
-        rc = subprocess.run(["steam"], env=env, check=False).returncode
+        rc = subprocess.run(launch["argv"], env=launch["env"], check=False).returncode
 
         # After first-run login the library dir now exists → provision for next time.
+        try:
+            _actions.finish_host_login(self)
+        except RuntimeError:
+            pass
         if self.is_bootstrapped():
-            try:
-                self.provision_apps()
-            except RuntimeError:
-                pass
-            print(f"\nDone. Games provisioned into '{self.cfg.name}'.")
-            print(f"Stream with: podstage session start {self.cfg.name}")
+            _log.info(f"\nDone. Games provisioned into '{self.cfg.name}'.")
+            _log.info(f"Stream with: podstage session start {self.cfg.name}")
         return rc
 
     def seat_rule_refusal(self) -> str | None:
@@ -416,7 +402,8 @@ class Session:
 
     def start(self, resolution: str | None = None, *, app: str = "",
               attach: bool = False, mode: str = "pipeline",
-              force: bool = False) -> runtime.RuntimeStatus:
+              force: bool = False,
+              leave_out_taken_over: bool | None = None) -> runtime.RuntimeStatus:
         """Start the runtime container for this profile.
 
         ``resolution`` (WxH@R) is required for an "ask" profile and overrides
@@ -428,7 +415,10 @@ class Session:
         ``shared_prefix`` game is left out (:func:`games.session_games`).
 
         Raises :class:`DesktopSteamError` on :meth:`desktop_steam_conflict`,
-        unless ``force``; forced, every ``shared_prefix`` game is left out.
+        unless ``leave_out_taken_over`` (default: ``force``); then every
+        ``shared_prefix`` game is left out. The actions pass it apart from
+        ``force``: they force the host lock they checked, and a desktop
+        Steam started since their check must refuse, not drop the games.
         With ``close_desktop_steam`` on the conflict means the close failed:
         refused even when forced.
         Desktop Steam with the sandbox's account and nothing taken over
@@ -461,7 +451,8 @@ class Session:
         conflict = self.desktop_steam_conflict()
         if conflict and self.app_config().close_desktop_steam:
             raise DesktopSteamError(DESKTOP_STEAM_CLOSE_FAILED)
-        if conflict and not force:
+        leave = force if leave_out_taken_over is None else leave_out_taken_over
+        if conflict and not leave:
             raise DesktopSteamError()
         taken = frozenset(g.id for g in self.cfg.games if games.takes_over(g))
         leave_out = taken if conflict else frozenset()
@@ -469,7 +460,7 @@ class Session:
         # Steam with the same account, or desktop Steam was closed.
         if conflict or (not taken and not self.app_config().close_desktop_steam
                         and self._desktop_same_account()):
-            print(f"[podstage] {DESKTOP_STEAM_WARNING}")
+            _log.info(f"[podstage] {DESKTOP_STEAM_WARNING}")
         # sunshine rejects a client whose certificate sits in more than one
         # paired record, so a sandbox that collected duplicates (any
         # re-pairing before podstage healed them) would refuse every client
@@ -478,7 +469,7 @@ class Session:
         # afterwards.
         if self.cfg.backend != backends.MOONSHINE.name:
             for name, uuid in sandbox.prune_duplicate_client_certs(self.home):
-                print(f"  dropped a duplicate pairing record: {name} ({uuid})")
+                _log.info(f"  dropped a duplicate pairing record: {name} ({uuid})")
         opts = self._options(resolution, app=app, attach=attach, mode=mode,
                              locked=locked, leave_out=leave_out)
         # Stale from the previous session until the entrypoint rewrites it.
@@ -504,9 +495,9 @@ class Session:
             try:
                 out = self.reconcile_saves(final=True)
                 if out:
-                    print(out)
+                    _log.info(out)
             except Exception as e:  # noqa: BLE001 - the stop must go on
-                print(f"[podstage] save sync before stop failed, stopping anyway: {e}")
+                _log.info(f"[podstage] save sync before stop failed, stopping anyway: {e}")
         return runtime.stop()
 
     # -- save sync (core.savesync, run in the container) -------------------

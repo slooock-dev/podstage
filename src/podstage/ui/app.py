@@ -21,7 +21,7 @@ import sys
 import traceback
 
 try:
-    from PyQt6.QtCore import QCoreApplication, QObject, pyqtSignal
+    from PyQt6.QtCore import QCoreApplication, QObject, QTimer, pyqtSignal
     from PyQt6.QtGui import QIcon
     from PyQt6.QtWidgets import (
         QApplication,
@@ -40,9 +40,9 @@ except ImportError:
           "pip install 'podstage[ui]'", file=sys.stderr)
     raise SystemExit(1)
 
-from .. import __version__
+from .. import __version__, config
 from ..config import AppConfig
-from ..core import monitor, runtime
+from ..core import locks, log, monitor, runtime
 from . import theme
 from .i18n import tr
 from .pages.games_page import GamesPage
@@ -54,21 +54,69 @@ from .workers import PollWorker, start_action
 
 
 class AppContext(QObject):
-    """Shared config + change notification for all pages."""
+    """Shared config + change notification for all pages.
+
+    Other processes (CLI, web service) write the same file. ``_base`` is the
+    file content this config was loaded from or last wrote: ``save`` merges
+    the local changes since then onto the file, ``reload_if_changed`` picks
+    up foreign writes while nothing local is pending.
+    """
 
     config_changed = pyqtSignal()
 
     def __init__(self) -> None:
         super().__init__()
+        # Revision first: a write between the two reads triggers one
+        # needless reload, never a missed one.
+        self._rev = config.revision()
         self.config = AppConfig.load_or_seed()
+        self._base = self.config.to_dict()
         # Apply the persisted language before any page builds its widgets, so
         # every tr() call below already resolves to the chosen language.
         from .i18n import set_language
         set_language(self.config.language)
 
     def save(self) -> None:
-        self.config.save()
+        """Write the local changes on top of the file. Raises
+        ``config.ConfigInvalid`` for an unreadable file, which stays as is;
+        the change stays pending in ``self.config``."""
+        base, mine = self._base, self.config.to_dict()
+
+        def merge(disk: AppConfig) -> AppConfig:
+            merged = AppConfig.from_dict(config.merge3(base, mine, disk.to_dict()))
+            vars(disk).update(vars(merged))
+            return disk
+
+        # Not advanced past this write: the next tick then loads once and
+        # finds either this content or a later foreign write.
+        self._rev = config.revision()
+        written = config.update(merge)
+        self._base = written.to_dict()
+        if self._base != mine:
+            # Foreign changes merged in. Unchanged, the live objects stay, so
+            # a page holding one of them keeps editing the current config.
+            self.config = written
+        config.follow_home_root(self.config)
         self.config_changed.emit()
+
+    def reload_if_changed(self) -> bool:
+        """Adopt the file when another process changed it and no local
+        change is pending. Keeps the current config and returns False while
+        the file is unreadable."""
+        rev = config.revision()
+        if rev == self._rev or self.config.to_dict() != self._base:
+            return False
+        try:
+            disk = AppConfig.load()
+        except config.ConfigInvalid:
+            return False
+        self._rev = rev
+        if disk.to_dict() == self._base:
+            return False          # this process's own write
+        self.config, self._base = disk, disk.to_dict()
+        config.follow_home_root(disk)
+        self.config_changed.emit()
+        return True
 
 
 class MainWindow(QMainWindow):
@@ -146,6 +194,10 @@ class MainWindow(QMainWindow):
         self._poll.start()
 
     def _on_snapshot(self, snap: monitor.Snapshot) -> None:
+        # Not under a modal dialog: the page that opened it holds config
+        # objects from before and writes into them when it returns.
+        if QApplication.activeModalWidget() is None:
+            self._ctx.reload_if_changed()
         self._session_page.on_snapshot(snap)
         self._sandbox_page.on_snapshot(snap)
         if snap.running:
@@ -181,7 +233,7 @@ class MainWindow(QMainWindow):
                 event.ignore()  # teardown in progress; the worker finalizes
             return
         st = runtime.status()
-        if st.running and not self._confirm_quit(st):
+        if not self._confirm_quit(st):
             event.ignore()
             return
         event.ignore()
@@ -199,14 +251,54 @@ class MainWindow(QMainWindow):
                      self._on_teardown_done)
 
     def _confirm_quit(self, st) -> bool:
-        owner = f" ({st.client})" if st.client else ""
+        """True when the window may close (and stop a running session).
+
+        Refused while a start or stop is in flight: the teardown stop gets
+        LockBusy and swallows it, so a container the start brings up keeps
+        running after the window closed, without a word.
+        """
+        if self._session_page.busy() or locks.session_busy():
+            QMessageBox.information(
+                self, tr("Quit podstage?"),
+                tr("A session is starting or stopping. Quit once it has "
+                   "finished."))
+            return False
+        if not st.running:
+            return True
+        if st.client:
+            text = tr("The session of sandbox '{name}' is running. Quitting "
+                      "stops the container and ends the stream for whoever "
+                      "plays there.\n\nStop it and quit?", name=st.client)
+        else:
+            text = tr("A streaming session is running. Quitting stops the "
+                      "container and ends the stream.\n\nStop it and quit?")
         answer = QMessageBox.warning(
-            self, tr("Quit podstage?"),
-            tr("A streaming session is running{owner}. Quitting stops the "
-               "container and ends the stream.\n\nStop it and quit?", owner=owner),
+            self, tr("Quit podstage?"), text,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel)
         return answer == QMessageBox.StandardButton.Yes
+
+    def ask_web_service(self) -> None:
+        """The one-time question for an install whose config predates the
+        web service. Escape counts as No: the answer is stored either way,
+        so the question does not come back."""
+        from ..web import service
+        answer = QMessageBox.question(
+            self, tr("Web service"),
+            tr("Enable the web service? Devices on your network can then "
+               "control podstage after signing in with a one-time code."),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes)
+        fn = service.enable if answer == QMessageBox.StandardButton.Yes else service.disable
+
+        def _done(ok: bool, msg: str) -> None:
+            self._ctx.reload_if_changed()
+            self._setup_page.refresh_web_card()
+            if not ok:
+                QMessageBox.warning(self, tr("Web service"),
+                                    tr("Web service: {e}", e=msg))
+
+        start_action(self._pool, fn, "Web service", _done)
 
     @staticmethod
     def _stop_container() -> str:
@@ -250,6 +342,7 @@ def _missing_runtime_deps() -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    log.attach_stdout()
     # Qt plugin dir from ui.sh — deliberately not QT_PLUGIN_PATH: children
     # (xdg-open → kde-open, a host Qt app) would inherit that and abort on
     # the ABI-foreign plugins.
@@ -269,15 +362,24 @@ def main(argv: list[str] | None = None) -> int:
             pkgs=", ".join(missing),
             cmd=f"{sys.executable} -m pip install --user {' '.join(missing)}"))
         return 1
-    from .. import config
     from ..core import desktop
+    from ..web import service
     try:
         config.pin_sessions_home_root()
         desktop.refresh_entries()
     except (OSError, RuntimeError) as exc:
         print(f"[podstage] startup housekeeping failed: {exc}", file=sys.stderr)
+    # Here and not in MainWindow: the offscreen smoke builds the window
+    # directly and must not create a unit on the developer's machine.
+    web = "off"
+    try:
+        web = service.ensure_default()
+    except (OSError, RuntimeError) as exc:
+        print(f"[podstage] web service not set up: {exc}", file=sys.stderr)
     win = MainWindow()
     win.show()
+    if web == "ask":
+        QTimer.singleShot(0, win.ask_web_service)
     return app.exec()
 
 

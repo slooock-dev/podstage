@@ -1,0 +1,17 @@
+# Control container: `podstage serve` plus podman-remote as `podman`.
+# Packaging only; see docs/container.md. Build context is the repo root.
+FROM docker.io/library/python:3.13-slim
+
+# iproute2: `ip` lists the host's addresses (--network host) for the web
+# service's Host allow list and sunshine's CSRF origins. Without it both
+# hold only localhost and every LAN request answers 421, silently.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends podman-remote iproute2 \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -s /usr/bin/podman-remote /usr/local/bin/podman
+
+COPY . /src
+RUN pip install --no-cache-dir /src && rm -rf /src
+
+# `lan` resolves to 0.0.0.0 (web.server.resolve_bind).
+ENTRYPOINT ["podstage", "serve", "--bind", "lan"]

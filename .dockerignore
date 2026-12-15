@@ -1,0 +1,12 @@
+.git
+.venv
+homes
+dist
+build
+.claude
+.superpowers
+**/__pycache__
+.env*
+.pytest_cache
+.ruff_cache
+*.egg-info

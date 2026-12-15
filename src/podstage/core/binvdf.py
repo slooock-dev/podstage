@@ -10,10 +10,34 @@ error, so foreign entries must come back byte-identical.
 from __future__ import annotations
 
 import struct
+import zlib
 from dataclasses import dataclass
+from types import MappingProxyType
 
 _MAP, _STR, _INT32, _FLOAT32, _UINT64, _END, _INT64 = (
     0x00, 0x01, 0x02, 0x03, 0x07, 0x08, 0x0A)
+
+
+# Fields Steam writes into every shortcut; a writer sets them where an entry
+# lacks them. Shared by the host's game shortcuts and the Deck client's.
+SHORTCUT_DEFAULTS = MappingProxyType({
+    "ShortcutPath": "", "IsHidden": 0, "AllowDesktopConfig": 1, "AllowOverlay": 1,
+    "openvr": 0, "Devkit": 0, "DevkitGameID": "", "DevkitOverrideAppID": 0,
+    "LastPlayTime": 0, "FlatpakAppID": "", "sortas": "",
+})
+
+
+def shortcut_id(exe: str, name: str) -> int:
+    """Steam's app id for a shortcut: crc32 over the quoted ``Exe`` and the
+    name, top bit set. Grid art, play time and Steam Input layout hang off
+    it, so a changed formula orphans them silently."""
+    return zlib.crc32((exe + name).encode()) | 0x80000000
+
+
+# Deepest map nesting loads() accepts. Steam's shortcuts.vdf nests three
+# deep; without a bound a crafted file exhausts Python's recursion limit,
+# a RecursionError no caller catches.
+MAX_DEPTH = 32
 
 
 @dataclass(frozen=True)
@@ -32,9 +56,10 @@ class Int64:
 
 
 def loads(data: bytes) -> dict:
-    """Parse binary KeyValues. Raises ``ValueError`` on a malformed file."""
+    """Parse binary KeyValues. Raises ``ValueError`` on a malformed file,
+    maps nested deeper than :data:`MAX_DEPTH` included."""
     try:
-        out, pos = _read_map(data, 0)
+        out, pos = _read_map(data, 0, 0)
     except struct.error as e:
         # A file cut inside a numeric field; callers catch ValueError only.
         raise ValueError(f"truncated field: {e}") from e
@@ -50,7 +75,9 @@ def _cstr(data: bytes, pos: int) -> tuple[str, int]:
     return data[pos:end].decode("utf-8", errors="surrogateescape"), end + 1
 
 
-def _read_map(data: bytes, pos: int) -> tuple[dict, int]:
+def _read_map(data: bytes, pos: int, depth: int) -> tuple[dict, int]:
+    if depth > MAX_DEPTH:
+        raise ValueError(f"maps nested deeper than {MAX_DEPTH} at offset {pos}")
     out: dict = {}
     while True:
         if pos >= len(data):
@@ -61,7 +88,7 @@ def _read_map(data: bytes, pos: int) -> tuple[dict, int]:
             return out, pos
         key, pos = _cstr(data, pos)
         if kind == _MAP:
-            out[key], pos = _read_map(data, pos)
+            out[key], pos = _read_map(data, pos, depth + 1)
         elif kind == _STR:
             out[key], pos = _cstr(data, pos)
         elif kind == _INT32:

@@ -2,14 +2,21 @@
 
 import ast
 import pathlib
+import re
 import string
 
 import pytest
 
-from podstage.ui import i18n
+from podstage import resources
+from podstage.ui import codes, i18n
 from podstage.ui.translations import de
 
 UI_DIR = pathlib.Path(i18n.__file__).parent
+CLIENT_UI_DIR = UI_DIR.parent / "client" / "ui"
+WEB_DIR = resources.ROOT / "assets" / "web"
+# First argument of t("...") or t('...') in the web front end. Escapes are
+# reduced to the escaped character; call sites pass plain literals.
+_WEB_T = re.compile(r"""\bt\(\s*(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)')""")
 LOCALE_VARS = ("PS_LANG", "LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE")
 
 
@@ -18,18 +25,37 @@ def _clear_locale(monkeypatch):
         monkeypatch.delenv(v, raising=False)
 
 
-def _source_keys() -> set[str]:
-    """Every literal string passed as the first arg to tr() across the UI."""
+def _tr_keys(path: pathlib.Path) -> set[str]:
     keys: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text())):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "tr" and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)):
+            keys.add(node.args[0].value)
+    return keys
+
+
+def _web_keys(path: pathlib.Path) -> set[str]:
+    return {re.sub(r"\\(.)", r"\1", dq or sq)
+            for dq, sq in _WEB_T.findall(path.read_text())}
+
+
+def _source_keys() -> set[str]:
+    """Every literal string passed as the first arg to tr() across the
+    desktop and Deck client UIs and to t() in the web front end, plus the
+    code texts that ui.codes passes to tr() by lookup."""
+    keys: set[str] = (set(codes.BLOCKER_TEXT.values()) | set(codes.GAME_STATUS_TEXT.values())
+                      | set(codes.GAME_KIND_TEXT.values()))
     for p in UI_DIR.rglob("*.py"):
         if p.name == "i18n.py" or "translations" in p.parts:
             continue
-        for node in ast.walk(ast.parse(p.read_text())):
-            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                    and node.func.id == "tr" and node.args
-                    and isinstance(node.args[0], ast.Constant)
-                    and isinstance(node.args[0].value, str)):
-                keys.add(node.args[0].value)
+        keys |= _tr_keys(p)
+    for p in CLIENT_UI_DIR.glob("*.py"):
+        keys |= _tr_keys(p)
+    for pattern in ("*.mjs", "*.html"):
+        for p in WEB_DIR.rglob(pattern):
+            keys |= _web_keys(p)
     return keys
 
 
@@ -115,6 +141,34 @@ def test_tr_formats_named_fields():
 
 
 # -- catalog integrity ------------------------------------------------------
+
+# Source strings without a German entry. Most read the same in German; the
+# rest are open. The set only shrinks: a new string needs its de.py entry
+# (identical text included), and a key leaving this state must leave here.
+MISSING_DE = {
+    "Autostart", "Autostart: {e}", "DualSense (PS5)", "DualShock 4 (PS4)", "Gamepad",
+    "Host", "Host | {path}", "Linux", "Login", "Logo", "Logs", "Name", "Overlay",
+    "Pairings", "Pause", "Performance", "Port", "Proton", "Sandbox",
+    "Sandbox {name} | {path}", "Session", "Setup", "Snapshots", "Start", "Stop",
+    "Switch Pro", "Updates", "Xbox 360", "Xbox One", "Xbox Series",
+}
+
+
+def test_every_source_string_has_a_german_entry():
+    missing = _source_keys() - set(de.TEXTS)
+    assert missing - MISSING_DE == set(), "add these to de.py"
+    assert MISSING_DE - missing == set(), "drop these from MISSING_DE"
+
+
+def test_web_scan_reads_both_quote_styles(tmp_path):
+    p = tmp_path / "x.mjs"
+    p.write_text('t("Sign in"); t(\'It\\\'s {n}\', { n }); split("no"); t(name);\n')
+    assert _web_keys(p) == {"Sign in", "It's {n}"}
+
+
+def test_web_front_end_strings_are_scanned():
+    assert "Sign in" in _source_keys()
+
 
 def test_no_orphan_translations():
     """Every German key must correspond to a real tr() call (catches typos)."""

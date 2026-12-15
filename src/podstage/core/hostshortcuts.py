@@ -21,6 +21,9 @@ from pathlib import Path
 from . import binvdf, games, gamescan, provisioner, steam
 
 COMMAND = "%command%"
+# Largest shortcuts.vdf read. Steam's runs to kilobytes; the cap keeps a
+# web request from reading an arbitrary file into memory.
+SHORTCUTS_MAX = 8 << 20
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _TOOL_NAME = re.compile(r'"name"\s+"([^"]*)"')
 _GRID_SLOTS = ("grid", "wide", "hero", "logo")
@@ -241,11 +244,15 @@ def read_host_shortcuts(steam_root: Path | None = None) -> HostShortcuts:
             return HostShortcuts(reason="several Steam accounts, none marked most recent")
         return HostShortcuts(reason="no user data for the host's Steam account")
     try:
-        data = (userdata / "config/shortcuts.vdf").read_bytes()
+        with (userdata / "config/shortcuts.vdf").open("rb") as f:
+            data = f.read(SHORTCUTS_MAX + 1)
     except FileNotFoundError:
         return HostShortcuts(reason="no non-Steam shortcuts on the host")
     except OSError as e:
         return HostShortcuts(reason=f"shortcuts.vdf unreadable: {e.strerror or e}")
+    if len(data) > SHORTCUTS_MAX:
+        return HostShortcuts(reason=f"shortcuts.vdf unreadable: larger than "
+                                    f"{SHORTCUTS_MAX >> 20} MiB")
     try:
         top = binvdf.loads(data)
     except ValueError as e:

@@ -1,0 +1,202 @@
+/* Play mode: tiles, session screen, PIN pad and overlays at sofa distance.
+   Sized for 1280x800 (the Deck shows the page fullscreen): text from
+   --sofa-text (24 px), targets from --sofa-target (64 px). Base sizes for
+   buttons and fields come from base.css under body[data-mode="play"]. */
+
+/* The page fills the screen so the legend sits at the bottom edge. */
+body[data-mode="play"] { display: flex; flex-direction: column; min-height: 100vh; }
+#play.play {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--grid) * 5);
+}
+
+.play .mono, .overlay .mono { font-family: var(--mono); }
+
+/* -- legend --------------------------------------------------------------- */
+.legend {
+  margin-top: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--grid) * 8);
+  color: var(--secondary);
+}
+.legend-item { display: inline-flex; align-items: center; gap: calc(var(--grid) * 2); }
+.glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.6em;
+  height: 1.6em;
+  padding: 0 calc(var(--grid) * 2);
+  border: 2px solid var(--faint);
+  border-radius: 999px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+/* -- tiles ---------------------------------------------------------------- */
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: calc(var(--grid) * 6);
+}
+body[data-mode="play"] .tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--grid);
+  min-height: 200px;
+  padding: calc(var(--grid) * 5);
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.tile-name { font-size: calc(var(--sofa-text) * 1.25); font-weight: 600; overflow-wrap: anywhere; }
+.tile-state.ok::before, .state-label.ok::before { content: "● "; }
+.tile-meta { color: var(--muted); }
+body[data-mode="play"] .tile-new { justify-content: center; align-items: center; color: var(--secondary); }
+.tile-plus { font-size: calc(var(--sofa-text) * 2); line-height: 1; }
+
+/* -- session screen ------------------------------------------------------- */
+.session-head {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--grid) * 6);
+}
+.session-head > * { white-space: nowrap; flex: none; }
+.session-head .back { font-weight: 600; }
+.session-head .run-time { margin-left: auto; color: var(--secondary); }
+.session-body { display: grid; gap: calc(var(--grid) * 3); }
+.session-body p { margin: 0; }
+.reasons { margin: 0; padding-left: 1.2em; display: grid; gap: calc(var(--grid) * 2); }
+
+.live {
+  display: grid;
+  grid-template-columns: minmax(0, 480px) 1fr;
+  gap: calc(var(--grid) * 8);
+  align-items: start;
+}
+/* A phone in portrait: preview above the numbers, else the second column
+   is a few characters wide and every word breaks. */
+@media (max-width: 640px) {
+  .live { grid-template-columns: minmax(0, 1fr); }
+  .session-head { flex-wrap: wrap; gap: calc(var(--grid) * 3); }
+}
+.preview {
+  aspect-ratio: 16 / 10;
+  background: var(--sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.preview-img { width: 100%; height: 100%; object-fit: contain; }
+.preview-msg { padding: calc(var(--grid) * 4); text-align: center; }
+.stats { display: grid; gap: calc(var(--grid) * 3); }
+.stats p { margin: 0; }
+.stats .game { font-size: calc(var(--sofa-text) * 1.25); font-weight: 600; overflow-wrap: anywhere; }
+.connect { font-size: calc(var(--sofa-text) * 1.1); overflow-wrap: anywhere; }
+.job-line { min-height: 1.4em; overflow-wrap: anywhere; }
+
+.play .actions, .overlay .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--grid) * 4);
+}
+.play .actions .main { min-width: 320px; }
+
+.presets { display: flex; flex-wrap: wrap; gap: calc(var(--grid) * 4); }
+.presets button { display: inline-flex; flex-direction: column; align-items: flex-start; gap: var(--grid); }
+
+.log summary { cursor: pointer; min-height: var(--sofa-target); display: inline-flex; align-items: center; }
+.log pre {
+  margin: calc(var(--grid) * 2) 0 0;
+  max-height: 240px;
+  overflow: auto;
+  padding: calc(var(--grid) * 3);
+  background: var(--sunken);
+  border-radius: var(--radius-s);
+  white-space: pre-wrap;
+}
+
+/* Stop: a hold button. The fill grows over --hold-ms while held and drops
+   back at once on release. */
+.stop-row { display: flex; }
+.hold { position: relative; overflow: hidden; }
+.hold .fill {
+  position: absolute;
+  inset: 0;
+  background: var(--err);
+  opacity: 0.35;
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: none;
+  pointer-events: none;
+}
+.hold.holding .fill { transform: scaleX(1); transition: transform var(--hold-ms, 1000ms) linear; }
+.hold .label { position: relative; }
+.note { margin: 0; }
+
+/* -- overlays ------------------------------------------------------------- */
+.overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgb(0 0 0 / 0.6);
+  font-size: var(--sofa-text);
+  z-index: 10;
+}
+.overlay-box { display: grid; gap: calc(var(--grid) * 4); max-width: min(1000px, 94vw); max-height: 94vh; overflow: auto; }
+.overlay-box h2 { font-size: calc(var(--sofa-text) * 1.25); margin: 0; }
+.overlay-box p { margin: 0; }
+.overlay button, .overlay input {
+  min-height: var(--sofa-target);
+  min-width: var(--sofa-target);
+  padding: calc(var(--grid) * 2) calc(var(--grid) * 6);
+  border-radius: var(--radius-l);
+}
+.overlay [data-focus]:focus { outline-width: 4px; outline-offset: 3px; }
+.new-sandbox { display: grid; gap: calc(var(--grid) * 4); }
+.new-sandbox label { display: grid; gap: var(--grid); color: var(--secondary); }
+.new-sandbox input { width: 100%; color: var(--fg); }
+
+/* -- PIN pad -------------------------------------------------------------- */
+.pin-requests { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--grid) * 3); }
+.pin-request { display: inline-flex; flex-direction: column; align-items: flex-start; }
+.pin-request[aria-pressed="true"] { border-color: var(--accent); border-width: 3px; }
+.pin-body { display: flex; gap: calc(var(--grid) * 8); align-items: flex-start; }
+.pin-pad {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 96px));
+  gap: calc(var(--grid) * 3);
+}
+.overlay .pin-key { height: 80px; font-size: calc(var(--sofa-text) * 1.25); padding: 0; }
+.overlay .pin-key.pin-wide { font-size: var(--sofa-text); }
+.pin-side { display: grid; gap: calc(var(--grid) * 4); max-width: 420px; }
+.pin-cells { display: flex; gap: calc(var(--grid) * 3); }
+.pin-cell {
+  flex: 0 1 72px;
+  min-width: 0;
+  height: 88px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: calc(var(--sofa-text) * 2);
+  background: var(--sunken);
+  border: 2px solid var(--border);
+  border-radius: var(--radius-l);
+}
+/* A phone in portrait: the cells under the pad; side by side the pad
+   alone is wider than the screen. */
+@media (max-width: 640px) {
+  .pin-body { flex-direction: column; gap: calc(var(--grid) * 4); }
+  .pin-pad, .pin-side { width: 100%; }
+}
+.hint { color: var(--warn); }
+.pin-status { min-height: 1.4em; }

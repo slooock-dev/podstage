@@ -22,9 +22,14 @@ _PATH_RE = re.compile(r'"path"\s+"([^"]+)"')
 
 
 def pgrep_steam() -> str:
-    """Command lines of all running steamwebhelper processes ("" on error)."""
+    """``pid command line`` of every running steamwebhelper ("" on error).
+
+    Matched on the process name (comm), not the command line: a shell or an
+    editor whose arguments hold the word would otherwise count as a running
+    Steam, and the start would ask to close a desktop Steam that is not
+    there."""
     try:
-        return subprocess.run(["pgrep", "-af", "steamwebhelper"],
+        return subprocess.run(["pgrep", "-a", "-x", "steamwebhelper"],
                               capture_output=True, text=True, check=False,
                               timeout=10).stdout
     except (OSError, subprocess.SubprocessError):

@@ -4,6 +4,58 @@ All notable changes to podstage are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-15
+
+### Added
+
+- **Web service.** `podstage serve` serves the web UI and an HTTP API on port
+  47800 as the user unit `podstage-web.service` (on for new installs,
+  `podstage web enable|disable|status`), announced over mDNS as
+  `_podstage._tcp`. Devices sign in once with a single-use invite code
+  (`podstage web invite`) and keep a token the host stores only as a hash;
+  `podstage web devices|revoke` manage them.
+- **Web UI.** Play is a sofa view for gamepad, touch and mouse: sandbox tiles,
+  start, stop, pairing PIN, preview. Manage mirrors the desktop app page for
+  page (Session, Sandboxes, Games with takeover, own copies and art upload,
+  Setup, Logs, Devices); root steps appear as commands to run on the host.
+- **Deck client.** The AppImage started on SteamOS without arguments is a
+  Gaming Mode client: a tile per sandbox, one press starts the session and
+  Moonlight, with a pointer mode per sandbox. The invite page installs it; its
+  assistant sets up Moonlight, the Steam shortcut and a trackpad layout, and
+  updates come from the host with a rollback to the previous version.
+- **Control container.** `containers/control` runs `podstage serve` in a
+  container against the host's podman socket ([guide](docs/container.md)).
+
+### Changed
+
+- **Session lock.** Session start and stop hold a file lock across processes,
+  so the desktop app, the CLI and the web service cannot start two sessions
+  or stop one mid-start. A second attempt is refused as busy.
+- **Locked config writes.** Every `config.toml` change is a locked
+  read-modify-write, so concurrent changes from several surfaces all survive.
+- **One action layer.** The CLI, the desktop app and the web call the same
+  actions in `core/actions`, so refusals and questions are the same on every
+  surface.
+- **The web service is on for new installs.** `podstage setup` or the first
+  start of the desktop app on a new install writes and starts the unit,
+  listening on port 47800 of every interface; an existing install is asked
+  once by the desktop app and told by `podstage setup`. `podstage web
+  disable` turns it off.
+- **`podstage uninstall` deletes sandboxes without pkexec.** Container-written
+  files go through `podman unshare`; what still needs root is printed as a
+  command, like the other root steps.
+- **Docs.** The README is an overview; installation, games, backends, the web
+  service, the Deck client, security, CLI, configuration and troubleshooting
+  each have a file under `docs/`. The screenshots are generated from demo
+  data by `tools/screenshots.py`.
+
+### Fixed
+
+- **Uninstall with kept sandboxes deleted them outside a checkout.** The homes
+  root and each sandbox's overlay storage now survive the removal of the data
+  dir they lie in, and a file that cannot be deleted is reported instead of
+  ignored.
+
 ## [0.8.1] - 2026-12-15
 
 Rerun `podstage setup` (new udev rules) and rebuild both images (`podstage

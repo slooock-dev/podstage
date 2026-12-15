@@ -50,6 +50,14 @@ def test_binvdf_round_trip_is_byte_identical():
     assert binvdf.dumps(binvdf.loads(STEAM_FILE)) == STEAM_FILE
 
 
+def test_binvdf_refuses_nesting_past_its_depth():
+    ok = binvdf.loads(b"\x00a\x00" * binvdf.MAX_DEPTH + b"\x08" * (binvdf.MAX_DEPTH + 1))
+    assert "a" in ok
+    deep = binvdf.MAX_DEPTH + 1
+    with pytest.raises(ValueError):
+        binvdf.loads(b"\x00a\x00" * deep + b"\x08" * (deep + 1))
+
+
 def test_binvdf_keeps_rare_types():
     root = {"m": {"f": binvdf.Float32(1.5), "u": binvdf.UInt64(2**40),
                   "n": binvdf.Int64(-3), "s": "ü"}}
@@ -84,6 +92,21 @@ def test_shortcut_ids_match_steam():
     assert games.shortcut_appid(n) == 0xE9EB07BA
     n.target = "/c/d.sh"
     assert games.shortcut_appid(n) == 0xE9EB07BA
+
+
+def test_shortcut_id_is_the_games_formula():
+    """binvdf.shortcut_id is shared with the Deck client and gives the id
+    pinned in test_shortcut_ids_match_steam: existing grid art and play
+    time stay attached."""
+    assert binvdf.shortcut_id('"/games/SomeGame/game.exe"', "Some Game") == 0xED45443C
+
+
+def test_game_shortcut_fills_the_shared_defaults():
+    g = GameEntry(id="some-game", name="Some Game", target="/games/SomeGame/game.exe")
+    e = games._shortcut(g, {"LastPlayTime": 1700000000}, "")
+    assert e["LastPlayTime"] == 1700000000
+    assert {k: e[k] for k in binvdf.SHORTCUT_DEFAULTS if k != "LastPlayTime"} == {
+        k: v for k, v in binvdf.SHORTCUT_DEFAULTS.items() if k != "LastPlayTime"}
 
 
 def test_expand_placeholders(monkeypatch, tmp_path):

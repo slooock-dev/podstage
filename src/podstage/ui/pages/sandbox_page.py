@@ -31,9 +31,17 @@ from PyQt6.QtWidgets import (
 )
 
 from ... import config
-from ...core import backends, provisioner, runtime, sandbox
-from ...core.session import Session
-from .. import tables
+from ...core import backends, runtime, sandbox
+from ...core.actions import (
+    ActionError,
+    Blocked,
+    Blocker,
+    FieldErrors,
+    StartRequest,
+    play,
+    sandboxes,
+)
+from .. import codes, tables
 from ..i18n import tr
 from ..widgets import ComboBox, SpinBox, card
 from ..workers import start_action
@@ -72,7 +80,8 @@ class ProfileDialog(QDialog):
         super().__init__(parent)
         self._cfg = cfg
         self._existing = existing
-        self.result_profile: config.SessionConfig | None = None
+        # The profile as save_sandbox wrote it, once accepted.
+        self.saved: dict | None = None
         self.setWindowTitle(tr("Edit profile") if existing else tr("New profile"))
         self.setMinimumWidth(480)
         # Translated combo labels that double as sentinels (compared by identity
@@ -115,8 +124,16 @@ class ProfileDialog(QDialog):
         self._sync_custom(self._resolution.currentText())
 
         self._port = SpinBox()
-        self._port.setRange(1024, 64000)
-        self._port.setValue(existing.sunshine_port_base if existing else 47989)
+        self._port.setRange(sandboxes.PORT_BASE_MIN, sandboxes.PORT_BASE_MAX)
+        # A new profile shows the base save_sandbox would pick and leaves the
+        # pick to it until the field is changed.
+        self._port_auto = existing is None
+        if existing:
+            self._port.setValue(existing.sunshine_port_base)
+        else:
+            self._port.setValue(sandboxes.free_port_base(cfg, backends.DEFAULT)
+                                or sandboxes.PORT_BASE_FIRST)
+        self._port.valueChanged.connect(self._on_port_changed)
         form.addRow(tr("moonlight port"), self._port)
 
         # Streaming backend. The labels carry the backend key in UserData so
@@ -206,6 +223,9 @@ class ProfileDialog(QDialog):
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
 
+    def _on_port_changed(self, _value: int) -> None:
+        self._port_auto = False
+
     def _on_browse_mount(self) -> None:
         """Append a picked host directory to the extra-mount list.
 
@@ -280,7 +300,7 @@ class ProfileDialog(QDialog):
         self._game_list = QListWidget()
         self._game_list.setMinimumHeight(200)
         try:
-            self._games = provisioner.installed_games()
+            self._games = [(g["appid"], g["name"]) for g in sandboxes.steam_library()]
         except Exception:  # noqa: BLE001 — dialog must open even if Steam is unreadable
             self._games = []
         selected = set(existing.app_ids) if existing else set()
@@ -346,67 +366,60 @@ class ProfileDialog(QDialog):
             self._game_count.setText(
                 tr("{n} of {total} games selected.", n=n, total=total))
 
+    def _field_label(self, key: str) -> str:
+        labels = {
+            "name": tr("Name"),
+            "resolution": tr("Resolution"),
+            "dynamic_resolution": tr("Follow the client's resolution"),
+            "sunshine_port_base": tr("moonlight port"),
+            "backend": tr("Backend"),
+            "moonshine_keyboard_layout": tr("Keyboard"),
+            "moonshine_keyboard_variant": tr("Keyboard"),
+            "app_ids": tr("Games in this sandbox"),
+            "extra_mounts": tr("Extra mounts"),
+            "library_rw": tr("Host library"),
+        }
+        return labels.get(key, key)
+
     def _on_accept(self) -> None:
-        name = self._name.text().strip()
-        try:
-            # Single source of truth — the same guard AppConfig.upsert enforces.
-            config.validate_client_name(name)
-        except ValueError:
-            QMessageBox.warning(self, tr("Invalid name"),
-                                tr("Only letters, digits, '-' and '_' are allowed "
-                                   "(must start with a letter or digit)."))
-            return
-        if self._existing is None and self._cfg.get(name) is not None:
-            QMessageBox.warning(self, tr("Name taken"),
-                                tr("A profile '{name}' already exists.", name=name))
-            return
+        """Save through ``sandboxes.save_sandbox``, which holds every rule;
+        a refusal lists its field messages and keeps the dialog open."""
         resolution = self._resolution.currentText()
         if resolution == self._pick_label:
             resolution = "ask"
         elif resolution == self._custom_label:
             resolution = self._custom.text().strip()
-            try:
-                config.parse_dimensions(resolution)
-            except (ValueError, TypeError):
-                QMessageBox.warning(self, tr("Invalid resolution"),
-                                    tr("Format: WidthxHeight@Hz, e.g. 1920x1080@60"))
-                return
         if self._all_games.isChecked() or not self._games:
             app_ids: list[int] = []
         else:
             app_ids = [self._game_list.item(i).data(Qt.ItemDataRole.UserRole)
                        for i in range(self._game_list.count())
                        if self._game_list.item(i).checkState() == Qt.CheckState.Checked]
-        port = self._port.value()
-        clash = next((s for s in self._cfg.sessions
-                      if s.sunshine_port_base == port and s.name != name), None)
-        if clash is not None:
-            QMessageBox.warning(self, tr("Port in use"),
-                                tr("Port {port} is already used by profile '{name}'.",
-                                   port=port, name=clash.name))
-            return
-        mounts = [ln.strip() for ln in self._mounts.toPlainText().splitlines()
-                  if ln.strip()]
+        data = {
+            "resolution": resolution,
+            "dynamic_resolution": self._dynamic.isChecked(),
+            "app_ids": app_ids,
+            "backend": self._backend.currentData() or backends.DEFAULT,
+            "extra_mounts": [ln.strip() for ln in self._mounts.toPlainText().splitlines()
+                             if ln.strip()],
+            "library_rw": self._library_rw.isChecked(),
+            "moonshine_keyboard_layout": self._kb_layout.text().strip(),
+            "moonshine_keyboard_variant": self._kb_variant.text().strip(),
+        }
+        if not self._port_auto:
+            data["sunshine_port_base"] = self._port.value()
+        original = self._existing.name if self._existing else None
+        if original is None:
+            data["name"] = self._name.text().strip()
         try:
-            for m in mounts:
-                config.parse_extra_mount(m)
-        except ValueError as e:
-            QMessageBox.warning(self, tr("Invalid extra mount"), str(e))
+            self.saved = sandboxes.save_sandbox(data, original)
+        except FieldErrors as e:
+            QMessageBox.warning(self, tr("Not saved"), "\n".join(
+                f"{self._field_label(k)}: {msg}" for k, msg in e.fields.items()))
             return
-        base = self._existing or config.SessionConfig(name=name)
-        self.result_profile = config.SessionConfig(
-            name=name, resolution=resolution,
-            dynamic_resolution=self._dynamic.isChecked(), app_ids=app_ids,
-            backend=self._backend.currentData() or backends.DEFAULT,
-            sunshine_port_base=port, home=base.home,
-            sunshine_extra=dict(base.sunshine_extra),
-            preview_interval_s=base.preview_interval_s,
-            extra_mounts=mounts,
-            library_rw=self._library_rw.isChecked(),
-            moonshine_fec_percent=base.moonshine_fec_percent,
-            moonshine_keyboard_layout=self._kb_layout.text().strip(),
-            moonshine_keyboard_variant=self._kb_variant.text().strip(),
-        )
+        except ActionError as e:
+            QMessageBox.warning(self, tr("Not saved"), e.detail or e.code)
+            return
         self.accept()
 
 
@@ -457,6 +470,30 @@ class DeleteDialog(QDialog):
         _update()
 
 
+def _sandbox_steam_open_text() -> str:
+    return tr("This sandbox's Steam is open on the host. Close it first.")
+
+
+def _blocker_text(b: Blocker) -> str:
+    return codes.blocker_text(b.code, b.detail)
+
+
+def blocker_errors(fn):
+    """Run ``fn`` on a worker; a :class:`Blocked` becomes the sentence of
+    its first gate, a failed desktop Steam close the Session page's (the
+    worker shows ``str`` of whatever is raised). The Games page's streamed
+    login uses it too."""
+    try:
+        return fn()
+    except Blocked as e:
+        raise RuntimeError(_blocker_text(e.blockers[0])) from e
+    except ActionError as e:
+        if e.code == "desktop_steam_close_failed":
+            raise RuntimeError(tr(
+                "Could not close desktop Steam. Close it manually.")) from e
+        raise
+
+
 class SandboxPage(QWidget):
     def __init__(self, ctx) -> None:
         super().__init__()
@@ -464,6 +501,8 @@ class SandboxPage(QWidget):
         self._pool: list = []
         self._steam_proc: QProcess | None = None
         self._bootstrap_profile: str | None = None
+        # The host login's {argv, env}, set by its preparation worker.
+        self._launch: dict | None = None
         self._sizes: dict[str, int | None] = {}
         self._overlay_sizes: dict[str, int | None] = {}
         self._was_running = False
@@ -665,14 +704,15 @@ class SandboxPage(QWidget):
                         item.set_key(values.get(name) or -1)
 
     # -- profile CRUD ----------------------------------------------------
+    # The dialogs and actions write the file; the page adopts it (it never
+    # edits ctx.config itself, which would stop it adopting foreign writes).
     def _on_new(self) -> None:
         dlg = ProfileDialog(self, self._ctx.config)
-        if dlg.exec() and dlg.result_profile:
-            self._ctx.config.upsert(dlg.result_profile)
-            self._ctx.save()
+        if dlg.exec() and dlg.saved:
+            self._ctx.reload_if_changed()
             self._status.setText(tr(
                 "Profile '{name}' created. Now use 'Start Steam login' to set "
-                "it up.", name=dlg.result_profile.name))
+                "it up.", name=dlg.saved["name"]))
 
     def _on_edit(self) -> None:
         sc = self._selected()
@@ -680,45 +720,61 @@ class SandboxPage(QWidget):
             self._status.setText(tr("No profile selected."))
             return
         dlg = ProfileDialog(self, self._ctx.config, existing=sc)
-        if dlg.exec() and dlg.result_profile:
-            self._ctx.config.upsert(dlg.result_profile)
-            self._ctx.save()
+        if dlg.exec() and dlg.saved:
+            self._ctx.reload_if_changed()
             self._status.setText(tr("Profile '{name}' saved.", name=sc.name))
+
+    def _stopped(self, name: str) -> bool:
+        """The delete and overlay guard (``sandboxes.ensure_stopped``),
+        asked before a dialog; the action asks again."""
+        try:
+            sandboxes.ensure_stopped(name)
+        except ActionError:
+            self._status.setText(tr("Stop the running session first."))
+            return False
+        return True
 
     def _on_delete(self) -> None:
         sc = self._selected()
         if sc is None:
             self._status.setText(tr("No profile selected."))
             return
-        st = runtime.status()
-        if st.running and st.client in (None, "", sc.name):
-            self._status.setText(tr("Stop the running session first."))
+        if not self._stopped(sc.name):
             return
-        home = sc.home_dir()
-        dlg = DeleteDialog(self, sc.name, home, self._sizes.get(sc.name))
+        name, home = sc.name, sc.home_dir()
+        dlg = DeleteDialog(self, name, home, self._sizes.get(name))
         if not dlg.exec():
             return
-        self._ctx.config.remove(sc.name)
-        self._ctx.save()
-        self._sizes.pop(sc.name, None)
-        self._overlay_sizes.pop(sc.name, None)
-        if dlg.delete_data and home.exists():
-            self._status.setText(tr("Deleting {home} …", home=home))
-            self._delete_btn.setEnabled(False)
-
-            def _delete() -> str:
-                sandbox.delete(home)
-                return tr("Deleted profile and sandbox data of '{name}'.", name=sc.name)
-
-            start_action(self._pool, _delete, "Delete", self._on_delete_done)
-        else:
+        self._sizes.pop(name, None)
+        self._overlay_sizes.pop(name, None)
+        if not dlg.delete_data:
+            try:
+                sandboxes.delete_sandbox(name)
+            except ActionError as e:
+                self._status.setText(
+                    tr("Stop the running session first.") if e.code == "session_running"
+                    else _sandbox_steam_open_text() if e.code == "sandbox_steam_open"
+                    else tr("Error: {msg}", msg=e.detail or e.code))
+                return
+            self._ctx.reload_if_changed()
             self._status.setText(tr(
                 "Profile '{name}' removed (sandbox data kept at {home}).",
-                name=sc.name, home=home))
+                name=name, home=home))
+            return
+        self._status.setText(tr("Deleting {home} …", home=home))
+        self._delete_btn.setEnabled(False)
+
+        def _delete() -> str:
+            # A failed deletion raises with the profile kept (delete_failed).
+            sandboxes.delete_sandbox(name, True)
+            return tr("Deleted profile and sandbox data of '{name}'.", name=name)
+
+        start_action(self._pool, _delete, "Delete", self._on_delete_done)
 
     def _on_delete_done(self, ok: bool, msg: str) -> None:
         self._delete_btn.setEnabled(True)
         self._status.setText(msg if ok else tr("Error: {msg}", msg=msg))
+        self._ctx.reload_if_changed()
         self.refresh()
 
     # -- overlay cleanup -------------------------------------------------
@@ -727,9 +783,7 @@ class SandboxPage(QWidget):
         if sc is None:
             self._status.setText(tr("No profile selected."))
             return
-        st = runtime.status()
-        if st.running and st.client in (None, "", sc.name):
-            self._status.setText(tr("Stop the running session first."))
+        if not self._stopped(sc.name):
             return
         size = self._overlay_sizes.get(sc.name)
         answer = QMessageBox.question(
@@ -742,12 +796,12 @@ class SandboxPage(QWidget):
             QMessageBox.StandardButton.Cancel)
         if answer != QMessageBox.StandardButton.Yes:
             return
-        home = sc.home_dir()
+        name = sc.name
         self._clear_overlay_btn.setEnabled(False)
 
         def _clear() -> str:
-            sandbox.clear_overlays(home)
-            return tr("Overlay of '{name}' cleared.", name=sc.name)
+            sandboxes.clear_overlay(name)
+            return tr("Overlay of '{name}' cleared.", name=name)
 
         # Force a re-measure of both sizes on the next refresh.
         self._sizes.pop(sc.name, None)
@@ -780,12 +834,12 @@ class SandboxPage(QWidget):
         answer = QMessageBox.question(self, tr("Streamed login"), body)
         if answer != QMessageBox.StandardButton.Yes:
             return
-        session = Session(sc)
+        req, cfg = StartRequest(sc.name), self._ctx.config
         self._stream_login_btn.setEnabled(False)
         self._status.setText(tr("Starting login session …"))
 
         def _launch() -> str:
-            session.login()
+            blocker_errors(lambda: play.login(req, cfg))
             return "started"
 
         start_action(self._pool, _launch, f"Streamed login {sc.name}",
@@ -810,11 +864,22 @@ class SandboxPage(QWidget):
         if self._steam_proc is not None:
             self._status.setText(tr("A Steam login is already running."))
             return
-        if runtime.status().running:
+        cfg = self._ctx.config
+        # A gate no dialog answers ends the login before the question, so
+        # nothing closes for a login that is refused anyway.
+        try:
+            blockers = sandboxes.host_login_check(sc.name, cfg=cfg)
+        except ActionError as e:
             self._status.setText(tr("Stop the running streaming session first. "
-                                    "Steam can only run once."))
+                                    "Steam can only run once.")
+                                 if e.code == "session_running" else str(e))
             return
-        if self._ctx.config.close_desktop_steam:
+        if blockers:
+            # The catalog's sandbox_steam_open sentence speaks of a stream.
+            self._status.setText(_sandbox_steam_open_text() if blockers[0].code == "sandbox_steam_open"
+                                 else _blocker_text(blockers[0]))
+            return
+        if cfg.close_desktop_steam:
             body = tr("Steam will now start visibly with the isolated sandbox\n{home}\n"
                       "Any running desktop Steam will be closed.\n\n"
                       "Log in there (confirm Steam Guard), then close Steam.\n"
@@ -827,38 +892,36 @@ class SandboxPage(QWidget):
         if answer != QMessageBox.StandardButton.Yes:
             return
         self._bootstrap_profile = sc.name
+        self._launch = None
         self._login_btn.setEnabled(False)
         self._status.setText(tr("Closing desktop Steam …")
-                             if self._ctx.config.close_desktop_steam
+                             if cfg.close_desktop_steam
                              else tr("Preparing sandbox …"))
-        session = Session(sc)
 
         def _prepare() -> str:
-            session.home.mkdir(parents=True, exist_ok=True)
-            # The launcher resolves .steam/steam before anything else, so a
-            # link escaping the sandbox would launch the desktop install.
-            sandbox.drop_foreign_steam_links(session.home)
-            session.close_host_steam()
+            self._launch = blocker_errors(
+                lambda: sandboxes.host_login_prepare(sc.name, cfg=cfg))
             return "prepared"
 
         start_action(self._pool, _prepare, "Prepare", self._on_prepared)
 
     def _on_prepared(self, ok: bool, msg: str) -> None:
         sc = self._ctx.config.get(self._bootstrap_profile or "")
-        if not ok or sc is None:
+        launch, self._launch = self._launch, None
+        if not ok or sc is None or launch is None:
             self._finish_bootstrap(tr("Preparation failed: {msg}", msg=msg))
             return
         # Not systemEnvironment()+HOME: Steam prefers XDG over HOME, so the
         # sandbox env has to repoint both (see sandbox.steam_env).
         env = QProcessEnvironment()
-        for key, val in sandbox.steam_env(sc.home_dir()).items():
+        for key, val in launch["env"].items():
             env.insert(key, val)
         proc = QProcess(self)
         proc.setProcessEnvironment(env)
         proc.finished.connect(self._on_steam_finished)
         proc.errorOccurred.connect(self._on_steam_error)
         self._steam_proc = proc
-        proc.start("steam", [])
+        proc.start(launch["argv"][0], launch["argv"][1:])
         self._status.setText(tr(
             "Steam is running isolated for '{name}'. Log in, then close "
             "Steam (Steam → Exit).", name=sc.name))
@@ -875,15 +938,15 @@ class SandboxPage(QWidget):
         if sc is None:
             self._finish_bootstrap(tr("Profile vanished. Nothing was provisioned."))
             return
-        session = Session(sc)
-        if not session.is_bootstrapped():
+        if not sandbox.is_bootstrapped(sc.home_dir()):
             self._finish_bootstrap(tr("Steam exited but no login was found. Try "
                                       "'Start Steam login' again."))
             return
         self._status.setText(tr("Login detected, provisioning the game library …"))
+        cfg = self._ctx.config
 
         def _provision() -> str:
-            session.provision_apps()
+            sandboxes.host_login_finish(sc.name, cfg=cfg)
             return tr("'{name}' is set up. Start the session on the "
                       "'Session' page.", name=sc.name)
 

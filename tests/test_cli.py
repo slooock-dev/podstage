@@ -120,6 +120,17 @@ def test_prune_images_runs_when_idle(monkeypatch, capsys):
     assert "2" in out and "7.7 GB" in out
 
 
+def test_a_busy_lock_is_one_line_not_a_traceback(monkeypatch, capsys):
+    def busy(_args):
+        raise cli.locks.LockBusy("config.toml is locked by another process")
+    monkeypatch.setattr(cli.config, "pin_sessions_home_root", lambda: None)
+    monkeypatch.setattr(cli, "cmd_runtime_prune_images", busy)
+
+    assert cli.main(["runtime", "prune-images"]) == 1
+    assert capsys.readouterr().err == (
+        "podstage: config.toml is locked by another process; try again in a moment\n")
+
+
 def test_setup_applied_records_the_ufw_fixes(monkeypatch, tmp_path):
     """The CLI never elevates, so `--applied` is the user saying the printed
     commands ran; without it a root-only ufw rule file warns forever."""
@@ -143,6 +154,31 @@ def test_setup_applied_records_the_ufw_fixes(monkeypatch, tmp_path):
     assert "47989/tcp" in state["stream firewall"]
 
 
+def test_uninstall_prints_the_root_steps_and_never_elevates(monkeypatch, capsys):
+    """The CLI has no root runner: the removal is user-level only and the
+    root steps come out as sudo lines."""
+    from podstage.core import elevate, teardown
+
+    udev_art = teardown.Artifact("udev", "udev rules", True, "rules", root=True)
+    monkeypatch.setattr(teardown, "inventory", lambda: [
+        udev_art, teardown.Artifact("ports", "ports", False, root=True),
+        teardown.Artifact("mdns", "mdns", False, root=True, shared=True),
+        teardown.Artifact("cdi", "cdi", False, root=True, shared=True)])
+    monkeypatch.setattr(teardown, "_firewall_kind", lambda: None)
+    monkeypatch.setattr(teardown, "leftovers", lambda include_shared=False: [])
+    monkeypatch.setattr(elevate, "run_root", lambda *a, **kw: pytest.fail("elevated"))
+    removed = []
+    monkeypatch.setattr(teardown, "remove_user_artifacts",
+                        lambda keep_sandboxes=False, *, root_ok=True:
+                        removed.append((keep_sandboxes, root_ok)) or [("image", "removed")])
+
+    args = argparse.Namespace(all=False, dry_run=False, yes=True, keep_sandboxes=True)
+    assert cli.cmd_uninstall(args) == 0
+    assert removed == [(True, False)]
+    out = capsys.readouterr().out
+    assert "image: removed" in out and "\n  sudo rm -f " in out
+
+
 def test_session_start_force_help_names_left_out_games(capsys):
     with pytest.raises(SystemExit):
         cli.build_parser().parse_args(["session", "start", "x", "--help"])
@@ -156,6 +192,8 @@ MO2_INI = (
     "[General]\nselected_profile=@ByteArray(Default)\n"
     "[customExecutables]\nsize=1\n"
     "1\\title=Play Game\n1\\binary=Z:\\\\games\\\\Some Game\\\\game.exe\n")
+
+
 INI = "~/mods/ExampleList/profiles/Default/gameprefs.ini"
 PREFIX = f"~/.local/share/Steam/steamapps/compatdata/{APPID}"
 LIBRARY_RW = ("official Proton in an overlay sandbox: pass --library-rw to "
@@ -415,6 +453,18 @@ def test_cli_own_list_path_reset(fake_host, tmp_path, monkeypatch, capsys):
     desktop.rmdir()
     assert run("own", "deck", "some-game", "path", "1") == 1
     assert "path failed" in capsys.readouterr().err
+
+
+def test_cli_scan_never_walks_into_a_sandbox_home(fake_host, tmp_path, monkeypatch, capsys):
+    _exe(fake_host, "Games/Example/game.exe")
+    _exe(fake_host, "Games/SandboxHome/Inner/inner.exe")
+    path, run, _ = _cli(fake_host, tmp_path, monkeypatch)
+    c = AppConfig.load(path)
+    c.sessions.append(SessionConfig(name="tv", home=str(fake_host.home / "Games/SandboxHome")))
+    c.save(path)
+    assert run("scan", str(fake_host.home / "Games")) == 0
+    out = capsys.readouterr().out
+    assert "game.exe" in out and "inner.exe" not in out
 
 
 def test_cli_scan_marks_and_takes_over(fake_host, tmp_path, monkeypatch, capsys):

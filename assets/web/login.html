@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>podstage: sign in</title>
+<link rel="stylesheet" href="/static/tokens.css">
+<link rel="stylesheet" href="/static/css/base.css">
+<script type="module" src="/static/js/login.mjs"></script>
+</head>
+<body class="form-page">
+<main>
+<h1 data-role="title">podstage</h1>
+<form id="login-form" method="post" autocomplete="off">
+  <label><span data-text="code">Code</span> <input name="code" required autocapitalize="characters" spellcheck="false" data-focus></label>
+  <label><span data-text="device">Device name</span> <input name="device" required maxlength="40" data-focus></label>
+  <button type="submit" data-text="sign-in" data-focus>Sign in</button>
+  <p data-role="error" role="alert"></p>
+</form>
+<p><span data-text="get-code">Get a code:</span> <code>podstage web invite</code></p>
+</main>
+</body>
+</html>

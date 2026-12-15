@@ -6,9 +6,8 @@ worker threads; telemetry snapshots arrive from the app-owned PollWorker.
 """
 
 import os
-import time
 
-from PyQt6.QtCore import Qt, QUrl
+from PyQt6.QtCore import QPoint, Qt, QUrl
 from PyQt6.QtGui import QDesktopServices, QGuiApplication, QPixmap
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -23,22 +22,15 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
 from ... import config
-from ...core import (
-    backends,
-    games,
-    monitor,
-    moonshine_api,
-    runtime,
-    sandbox,
-    sunshine_api,
-)
-from ...core.session import Session
-from .. import theme
+from ...core import backends, games, monitor, runtime
+from ...core.actions import ActionError, Blocked, FieldErrors, StartRequest, play
+from .. import codes, theme
 from ..i18n import tr
 from ..widgets import (
     AspectPixmapLabel,
@@ -103,7 +95,32 @@ _GAMEPAD_LABELS = {
 }
 
 
-THUMB_MAX_AGE_S = 45  # strict mode only: older previews count as stale
+# Start gates the page answers with a dialog; any other blocker is shown.
+_ASKED = ("sandbox_steam_open", "resolution_needed", "host_lock",
+          "desktop_steam_account")
+
+
+def _ui_errors(fn):
+    """Run ``fn`` on a worker; a refusal with a code becomes its UI sentence
+    (the worker shows ``str`` of whatever is raised). Blocker texts apply to
+    ``Blocked`` only: a stop refused with ``other_session`` names the owner."""
+    try:
+        return fn()
+    except Blocked as e:
+        b = e.blockers[0]
+        raise RuntimeError(codes.blocker_text(b.code, b.detail)) from e
+    except ActionError as e:
+        if e.code == "sandbox_steam_close_failed":
+            raise RuntimeError(tr(
+                "Could not close the sandbox Steam. Close it manually.")) from e
+        if e.code == "desktop_steam_close_failed":
+            raise RuntimeError(tr(
+                "Could not close desktop Steam. Close it manually.")) from e
+        if e.code == "other_session" and e.extra.get("owner"):
+            raise RuntimeError(tr(
+                "The running session belongs to sandbox '{name}'. Select it "
+                "to stop it.", name=e.extra["owner"])) from e
+        raise
 
 
 class PairDialog(QDialog):
@@ -174,6 +191,7 @@ class SessionPage(QWidget):
         self._ctx = ctx
         self._pool: list = []
         self._pending: str | None = None  # "start" | "stop" while a worker runs
+        self._running = False  # a session streams, per the last snapshot
         self._last_error = ""
         # GPU vendor decides which encoder-tuning panel and telemetry rows the
         # page shows (NVENC vs VAAPI). Resolved once; PS_GPU_VENDOR overrides.
@@ -292,6 +310,7 @@ class SessionPage(QWidget):
                 tr("Server name")) + 4))
         self._stream_name_row.caption_label = name_caption
         self._stream_name = QLineEdit()
+        self._stream_name.setMaxLength(play.STREAM_NAME_MAX)
         self._stream_name.setToolTip(tr(
             "Name moonlight lists and the server announces. Leave it empty to "
             "derive one from the sandbox and backend. Applies at the next "
@@ -464,13 +483,9 @@ class SessionPage(QWidget):
         return panel
 
     def _persist_moonshine(self) -> None:
-        sc = self._profile()
-        if sc is None:
-            return
-        sc.moonshine_fec_percent = self._fec.value()
-        sc.moonshine_disconnect_grace_min = self._grace.value()
-        self._ctx.save()
-        self._quality_hint.setText(tr("Saved. Applies at the next session start."))
+        if self._patch({"moonshine_fec_percent": self._fec.value(),
+                        "moonshine_disconnect_grace_min": self._grace.value()}):
+            self._quality_hint.setText(tr("Saved. Applies at the next session start."))
 
     def _build_nvenc_row(self, row: QHBoxLayout) -> None:
         self._preset = ComboBox()
@@ -530,6 +545,17 @@ class SessionPage(QWidget):
     def _profile(self) -> config.SessionConfig | None:
         return self._ctx.config.get(self._client.currentText())
 
+    def _patch(self, patch: dict) -> bool:
+        """Write ``patch`` to the selected sandbox and adopt the file. The
+        page never edits ``ctx.config`` itself: a config changed in memory
+        stops adopting foreign writes, silently. FieldErrors propagate."""
+        sc = self._profile()
+        if sc is None:
+            return False
+        play.update_sandbox(sc.name, patch, self._ctx.config)
+        self._ctx.reload_if_changed()
+        return True
+
     def _reload_profiles(self) -> None:
         current = self._client.currentText()
         self._client.blockSignals(True)
@@ -561,17 +587,25 @@ class SessionPage(QWidget):
         """Write the picked backend to the profile.
 
         It cannot apply to a running session (different server, different
-        pairings), so the box is disabled while one runs and this only ever
-        fires from the stopped state.
+        pairings): the box is disabled while one runs, and
+        ``play.update_sandbox`` refuses the change then.
         """
         sc = self._profile()
         chosen = self._backend.currentData()
         if sc is None or not chosen or chosen == sc.backend:
             return
-        sc.backend = chosen
-        self._ctx.save()
-        self._load_backend(sc)     # swap the quality panel with it
-        self._load_preview(sc)
+        # The reload swaps the quality panel with it (_on_profile_selected).
+        try:
+            self._patch({"backend": chosen})
+        except ActionError as e:
+            # The box follows the last snapshot; a session that started
+            # or is starting since then refuses the change.
+            self._set_backend_combo(sc.backend)
+            QToolTip.showText(
+                self._backend.mapToGlobal(QPoint(0, self._backend.height())),
+                tr("Stop the session to switch the backend.")
+                if e.code == "session_running" else codes.blocker_text(e.code, str(e)),
+                self._backend)
 
     def _load_backend(self, sc: config.SessionConfig) -> None:
         """Show the panel that belongs to this profile's backend.
@@ -615,11 +649,7 @@ class SessionPage(QWidget):
     def _persist_preview(self) -> None:
         """Save the preview interval to the profile; takes effect next start."""
         self._sec_label.setVisible(self._preview_interval.value() > 0)
-        sc = self._profile()
-        if sc is None:
-            return
-        sc.preview_interval_s = self._preview_interval.value()
-        self._ctx.save()
+        self._patch({"preview_interval_s": self._preview_interval.value()})
 
     def _load_quality(self, sc: config.SessionConfig) -> None:
         if self._nvidia:
@@ -645,11 +675,15 @@ class SessionPage(QWidget):
 
     def _persist_stream_name(self) -> None:
         """Save the announced name to the profile; applies at the next start."""
-        sc = self._profile()
-        if sc is None:
-            return
-        sc.stream_name = self._stream_name.text().strip()
-        self._ctx.save()
+        try:
+            self._patch({"stream_name": self._stream_name.text().strip()})
+        except FieldErrors:
+            # Not modal: a dialog takes the focus and fires editingFinished
+            # a second time.
+            QToolTip.showText(
+                self._stream_name.mapToGlobal(QPoint(0, self._stream_name.height())),
+                tr("Not saved: at most {n} characters, no control characters.",
+                   n=play.STREAM_NAME_MAX), self._stream_name)
 
     def _load_nvenc_quality(self, sc: config.SessionConfig) -> None:
         preset = sc.sunshine_extra.get("nvenc_preset", "1")
@@ -708,12 +742,13 @@ class SessionPage(QWidget):
         sc = self._profile()
         if sc is None:
             return
+        extra = dict(sc.sunshine_extra)
         pin = self._gamepad_pin()
         if pin is None:
-            sc.sunshine_extra.pop("gamepad", None)
+            extra.pop("gamepad", None)
         else:
-            sc.sunshine_extra["gamepad"] = pin
-        self._ctx.save()
+            extra["gamepad"] = pin
+        self._patch({"sunshine_extra": extra})
         self._quality_hint.setText(tr(
             "Saved. The pad applies from the next stream start: the device bind "
             "is fixed when the container starts."))
@@ -724,14 +759,15 @@ class SessionPage(QWidget):
         sc = self._profile()
         if sc is None:
             return
-        sc.sunshine_extra.update(self._quality_changes())
-        self._ctx.save()
+        self._patch({"sunshine_extra": {**sc.sunshine_extra,
+                                        **self._quality_changes()}})
         self._quality_hint.setText(tr(
             "Saved. Applies from the next stream start. Use 'Apply live' for a "
             "running session."))
 
     # -- snapshot rendering ---------------------------------------------
     def on_snapshot(self, snap: monitor.Snapshot) -> None:
+        self._running = snap.running
         busy = self._pending is not None
         if busy:
             self._set_state("busy", tr("starting …") if self._pending == "start"
@@ -804,42 +840,29 @@ class SessionPage(QWidget):
                 "{w}x{h}@{r} | follows the connected client", w=w, h=h, r=r))
 
     def _update_thumbnail(self, running: bool) -> None:
-        """Show the preview frame the in-container loop drops into the mounted
-        sandbox HOME (<homes root>/<client>/.cache/podstage/thumb.png). The card is
-        always visible; the image area shows a frame or a muted placeholder."""
+        """Show the preview frame of the selected sandbox (play.preview).
+        The card is always visible; the image area shows a frame or a muted
+        placeholder."""
         sc = self._profile()
-        if sc is None or not running:
+        try:
+            p = play.preview(sc.name, self._ctx.config) if sc and running else None
+        except ActionError:
+            p = None
+        if p is None or p.reason == "stopped":
             self._show_thumb_placeholder(tr("Preview appears here while streaming."))
             return
-        interval = sc.preview_interval_s
-        if interval <= 0:
+        if p.reason == "off":
             self._show_thumb_placeholder(tr("Preview is off"))
             return
-        path = sc.home_dir() / ".cache/podstage/thumb.png"
-        try:
-            mtime = path.stat().st_mtime
-        except OSError:
+        if p.reason or p.path is None:
             self._show_thumb_placeholder(tr("waiting for preview …"))
             return
-        if self._ctx.config.preview_keep_last:
-            # Neither capture path delivers continuously: wlr-screencopy hands
-            # out no frame while the picture is static, and under moonshine
-            # gamescope exists only while a client is connected. Keep the last
-            # frame, but never one from a previous session.
-            stale = mtime < (runtime.load_state() or {}).get("started", 0)
-        else:
-            # Strict mode (Setup toggle): hide a frame once it is older than a
-            # few capture cycles.
-            stale = time.time() - mtime >= max(THUMB_MAX_AGE_S, interval * 3)
-        if stale:
-            self._show_thumb_placeholder(tr("waiting for preview …"))
-            return
-        if self._thumb_pix is not None and mtime == self._thumb_mtime:
-            return  # unchanged since last poll — skip the reload + relayout
+        if self._thumb_pix is not None and p.mtime == self._thumb_mtime:
+            return  # unchanged since last poll: skip the reload + relayout
         pix = QPixmap()
-        if pix.load(str(path)):
+        if pix.load(str(p.path)):
             self._thumb_pix = pix
-            self._thumb_mtime = mtime
+            self._thumb_mtime = p.mtime
             self._thumb.set_source(pix)
         else:
             self._show_thumb_placeholder(tr("waiting for preview …"))
@@ -900,78 +923,37 @@ class SessionPage(QWidget):
                             if g and g.encoder_sessions is not None else None)
 
     # -- start / stop ----------------------------------------------------
+    def busy(self) -> bool:
+        """True from the start or stop click until its worker finished."""
+        return self._pending is not None
+
     def _on_start(self) -> None:
+        # The file as written now: a web or CLI edit within the last poll
+        # interval would otherwise start from the config before it.
+        self._ctx.reload_if_changed()
         sc = self._profile()
         if sc is None:
             return
-        session = Session(sc, app_config=self._ctx.config)
-        if not sandbox.is_bootstrapped(session.home):
-            self._last_error = tr("'{name}' is not set up. Start the Steam "
-                                  "login on the 'Sandboxes' page.", name=sc.name)
-            return
-        if not sandbox.steam_logged_in(session.home):
-            self._last_error = tr("'{name}' has no Steam login yet. Log in via "
-                                  "the 'Sandboxes' page first.", name=sc.name)
-            return
-        # Before the dialogs: the desktop Steam close below must not run for
-        # a start the seat rule refuses anyway (core text, like the worker's).
-        refusal = session.seat_rule_refusal()
-        if refusal:
-            self._last_error = refusal
-            return
-        close_sandbox_steam = False
-        if session.sandbox_steam_running():
-            answer = QMessageBox.question(
-                self, tr("Close sandbox Steam?"),
-                tr("The sandbox Steam is open on the desktop. Close it and "
-                   "start the stream?"),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Yes)
-            if answer != QMessageBox.StandardButton.Yes:
+        cfg = self._ctx.config
+        req = StartRequest(sc.name)
+        # On the GUI thread: the dialogs need the answers. The probes are
+        # pgrep, a /proc scan and two podman queries. A gate no dialog
+        # answers (the seat rule first) ends the start before any dialog,
+        # so nothing closes for a start that is refused anyway.
+        while True:
+            try:
+                blockers = play.start_check(req, cfg)
+            except ActionError as e:
+                self._last_error = str(e)
                 return
-            close_sandbox_steam = True
-        resolution = None
-        if sc.is_ask():
-            resolution = self._ask_resolution(sc.name)
-            if resolution is None:
+            if not blockers:
+                break
+            other = [b for b in blockers if b.code not in _ASKED]
+            if other:
+                self._last_error = codes.blocker_text(other[0].code, other[0].detail)
                 return
-        # Checked here, not in the worker: the answer needs a dialog. /proc
-        # holds a few hundred entries, the scan is milliseconds.
-        hits = games.host_lock_hits(sc.games)
-        if hits:
-            dlg = HostLockDialog(self, hits, lambda: games.host_lock_hits(sc.games))
-            if not dlg.exec():
+            if not self._answer(blockers[0].code, sc, req):
                 return
-        # Only with close_desktop_steam off: with it on, start() closes
-        # desktop Steam itself and refuses when that fails. force=True below
-        # leaves the taken-over games out, so without this question they
-        # would be dropped silently.
-        close_desktop_steam = leave_out = False
-        if session.desktop_steam_conflict(close=False):
-            steam_dlg = DesktopSteamDialog(self)
-            steam_dlg.exec()
-            if not steam_dlg.choice:
-                return
-            close_desktop_steam = steam_dlg.choice == "close"
-            leave_out = steam_dlg.choice == "force"
-
-        def _launch() -> runtime.RuntimeStatus:
-            if close_sandbox_steam and not session.close_sandbox_steam():
-                raise RuntimeError(tr(
-                    "Could not close the sandbox Steam. Close it manually."))
-            if close_desktop_steam and not session.close_desktop_steam():
-                raise RuntimeError(tr(
-                    "Could not close desktop Steam. Close it manually."))
-            # force=True also overrides the desktop Steam refusal: unless the
-            # user chose to leave the games out, a desktop Steam started since
-            # the click must stop the start, not drop them silently.
-            if not leave_out and session.desktop_steam_conflict(close=False):
-                raise RuntimeError(tr(
-                    "Desktop Steam is running with the same account. "
-                    "Taken-over games fail on both sides while both run."))
-            # The lock was answered above; a game started since is the
-            # documented gap (core.games.host_lock_hits).
-            return session.start(resolution=resolution, force=True)
 
         self._last_error = ""
         self._pending = "start"
@@ -979,19 +961,52 @@ class SessionPage(QWidget):
         self._stop_btn.setEnabled(False)
         self._set_state("busy", tr("starting …"))
         self._detail.setText(tr("Starting container (provisioning + podman) …"))
-        start_action(self._pool, _launch, f"Start {sc.name}", self._on_action_done)
+        start_action(self._pool, lambda: _ui_errors(lambda: play.start(req, cfg)),
+                     f"Start {sc.name}", self._on_action_done)
+
+    def _answer(self, code: str, sc: config.SessionConfig,
+                req: StartRequest) -> bool:
+        """Ask the dialog for one overridable gate and set the answer on
+        ``req``. False when the user cancels."""
+        if code == "sandbox_steam_open":
+            answer = QMessageBox.question(
+                self, tr("Close sandbox Steam?"),
+                tr("The sandbox Steam is open on the desktop. Close it and "
+                   "start the stream?"),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Yes)
+            req.close_sandbox_steam = answer == QMessageBox.StandardButton.Yes
+            return req.close_sandbox_steam
+        if code == "resolution_needed":
+            req.resolution = self._ask_resolution(sc.name)
+            return req.resolution is not None
+        if code == "desktop_steam_account":
+            # Only with close_desktop_steam off: with it on, the start closes
+            # desktop Steam itself and refuses when that fails.
+            dlg = DesktopSteamDialog(self)
+            dlg.exec()
+            req.confirm_desktop_steam = dlg.choice == "close"
+            req.leave_out_taken_over = dlg.choice == "force"
+            return bool(dlg.choice)
+        # host_lock: "Start anyway" and a clean "Check again" both accept.
+        def rescan() -> list[games.LockHit]:
+            return games.host_lock_hits(sc.games)
+        req.force = bool(HostLockDialog(self, rescan(), rescan).exec())
+        return req.force
 
     def _on_stop(self) -> None:
+        self._ctx.reload_if_changed()
         sc = self._profile()
         if sc is None:
             return
+        cfg = self._ctx.config
         self._last_error = ""
         self._pending = "stop"
         self._start_btn.setEnabled(False)
         self._stop_btn.setEnabled(False)
         self._set_state("busy", tr("stopping …"))
         self._detail.setText("")
-        start_action(self._pool, lambda: Session(sc).stop(),
+        start_action(self._pool, lambda: _ui_errors(lambda: play.stop(sc.name, cfg)),
                      f"Stop {sc.name}", self._on_action_done)
 
     def _ask_resolution(self, name: str) -> str | None:
@@ -1015,28 +1030,26 @@ class SessionPage(QWidget):
         sc = self._profile()
         if sc is None:
             return
-        spec = backends.get_or_default(sc.backend)
-        dlg = PairDialog(self, sc.name, spec.advertised_name(sc.name))
+        cfg = self._ctx.config
+        moonshine = backends.get_or_default(sc.backend).name == backends.MOONSHINE.name
+        dlg = PairDialog(self, sc.name, play.connect_info(sc.name, cfg)["name"])
         # moonshine records no client names, so asking for one would suggest
         # a label that is never stored anywhere.
-        dlg.name.setEnabled(spec.name == backends.SUNSHINE.name)
+        dlg.name.setEnabled(not moonshine)
         if not dlg.exec():
             return
         pin = dlg.pin.text().strip()
         name = dlg.name.text().strip() or sc.name
-        base = sc.sunshine_port_base
-        home = sc.home_dir()
+        sandbox = sc.name
         self._pair_btn.setEnabled(False)
         failed = tr("PIN submitted but no pairing completed. Restart the "
                     "pairing in moonlight.")
 
         def _pair() -> str:
-            if spec.name == backends.MOONSHINE.name:
-                if not moonshine_api.pair_verified(pin, home, port=base):
-                    raise RuntimeError(failed)
-                return tr("Paired. moonlight can stream now.")
-            if not sunshine_api.pair_verified(pin, name, home, base + 1):
+            if not play.pair(sandbox, pin, name=name, cfg=cfg):
                 raise RuntimeError(failed)
+            if moonshine:
+                return tr("Paired. moonlight can stream now.")
             return tr("Client '{name}' paired. moonlight can stream now.", name=name)
 
         start_action(self._pool, _pair, "Pairing", self._on_pair_done)
@@ -1050,36 +1063,33 @@ class SessionPage(QWidget):
         sc = self._profile()
         if sc is None:
             return
-        if not backends.get_or_default(sc.backend).live_config:
+        spec = backends.get_or_default(sc.backend)
+        if not spec.live_config:
             self._quality_hint.setText(tr(
                 "The {backend} backend has no live quality settings. These "
-                "apply to sunshine profiles only.",
-                backend=backends.get_or_default(sc.backend).label))
+                "apply to sunshine profiles only.", backend=spec.label))
             return
+        # The pad is absent from `changes`; play.apply_quality never pushes
+        # it live either.
         changes = self._quality_changes()
-        sc.sunshine_extra.update(changes)  # already persisted on change; idempotent
-        self._ctx.save()
-        # The pad is deliberately absent from `changes`: a pinned ds4/ds5 needs
-        # the host /dev bound at container start, so pushing it live would
-        # claim a pad the running session cannot create.
-        st = runtime.status()
-        if st.running and st.client in (None, "", sc.name):
-            web_port = sc.sunshine_port_base + 1
+        sandbox, cfg = sc.name, self._ctx.config
+        if self._running:
             self._quality_hint.setText(tr("Applying live … (stream briefly interrupts)"))
 
-            def _apply() -> str:
-                sunshine_api.set_options(changes, web_port)
-                sunshine_api.restart(web_port)
+        def _apply() -> str:
+            out = play.apply_quality(sandbox, changes, cfg)
+            if out["applied"]:
                 return tr("Applied live. The stream is reconnecting.")
+            if out["error"]:
+                return tr("Saved. Live apply failed: {msg}", msg=out["error"])
+            return tr("No running session. The setting is saved and applies "
+                      "from the next start.")
 
-            start_action(self._pool, _apply, "Quality", self._on_quality_done)
-        else:
-            self._quality_hint.setText(tr("No running session. The setting is "
-                                          "saved and applies from the next start."))
+        start_action(self._pool, _apply, "Quality", self._on_quality_done)
 
     def _on_quality_done(self, ok: bool, msg: str) -> None:
-        self._quality_hint.setText(msg if ok else
-                                   tr("Saved. Live apply failed: {msg}", msg=msg))
+        self._ctx.reload_if_changed()
+        self._quality_hint.setText(msg if ok else tr("Not saved: {msg}", msg=msg))
 
     def _open_web_ui(self) -> None:
         sc = self._profile()

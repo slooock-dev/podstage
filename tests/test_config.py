@@ -1,3 +1,4 @@
+import copy
 from pathlib import Path
 
 import pytest
@@ -189,9 +190,15 @@ def test_validate_client_name_rejects_unsafe():
     # A bad name would poison the systemd instance (podstage-runtime@<name>)
     # and the bind-mounted homes/<name> path — the polkit grant covers the
     # whole podstage-runtime@* family, so this is the guard that matters.
-    for bad in ("../etc", "a/b", "a b", "", ".", "-x", "a;b", "a$b"):
+    for bad in ("../etc", "a/b", "a b", "", ".", "-x", "a;b", "a$b", "tv\n"):
         with pytest.raises(ValueError):
             validate_client_name(bad)
+
+
+def test_game_id_with_a_trailing_newline_is_invalid():
+    config.GameEntry(id="tomb", name="Tomb", target="/opt/games/tomb").validate()
+    with pytest.raises(ValueError, match="invalid game id"):
+        config.GameEntry(id="tomb\n", name="Tomb", target="/opt/games/tomb").validate()
 
 
 def test_upsert_rejects_unsafe_name():
@@ -440,6 +447,172 @@ def test_malformed_save_entries_do_not_crash_the_load(tmp_path: Path):
         sc.validate_games()
     from podstage.config import GameEntry
     assert GameEntry.from_dict({"id": "g", "name": "G", "saves": 5}).saves == []
+
+
+# -- locked read-modify-write -------------------------------------------------
+
+def test_update_applies_on_top_of_the_file_not_of_memory(tmp_path):
+    p = tmp_path / "c.toml"
+    AppConfig(sessions=[SessionConfig(name="deck")]).save(p)
+    stale = AppConfig.load(p)                                   # second process, old view
+    config.update(lambda c: c.upsert(SessionConfig(name="tv")), p)
+    config.update(lambda c: setattr(c, "guide_hold_ms", 500), p)
+    assert stale.get("tv") is None
+    now = AppConfig.load(p)
+    assert [s.name for s in now.sessions] == ["deck", "tv"] and now.guide_hold_ms == 500
+
+
+def test_update_returns_the_mutators_value_and_leaves_no_tmp(tmp_path):
+    p = tmp_path / "c.toml"
+    assert config.update(lambda c: 7, p) == 7
+    assert sorted(x.name for x in tmp_path.iterdir()) == ["c.toml", "c.toml.lock"]
+
+
+def test_update_refuses_an_invalid_file_and_keeps_it(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text("sessions = [[[\n")
+    with pytest.raises(config.ConfigInvalid):
+        config.update(lambda c: None, p)
+    assert p.read_text() == "sessions = [[[\n"
+
+
+def test_update_refuses_an_unknown_shape_and_keeps_it(tmp_path):
+    p = tmp_path / "c.toml"
+    for text in ("sessions = 5\n", "sessions = [5]\n", "experimental = 5\n",
+                 "[[sessions]]\nresolution = \"deck\"\n", "[web]\nport = \"x\"\n"):
+        p.write_text(text)
+        with pytest.raises(config.ConfigInvalid):
+            config.update(lambda c: None, p)
+        assert p.read_text() == text
+
+
+def test_update_writes_nothing_when_the_mutator_raises(tmp_path):
+    p = tmp_path / "c.toml"
+    AppConfig(sessions=[SessionConfig(name="deck")]).save(p)
+    before = p.read_text()
+
+    def boom(c):
+        c.upsert(SessionConfig(name="tv"))
+        raise ValueError("refused")
+
+    with pytest.raises(ValueError):
+        config.update(boom, p)
+    assert p.read_text() == before
+    assert not (tmp_path / "c.toml.tmp").exists()
+
+
+def test_load_reads_the_config_file_at_call_time(tmp_path, monkeypatch):
+    p = tmp_path / "late.toml"
+    AppConfig(guide_hold_ms=0).save(p)
+    monkeypatch.setattr(config, "CONFIG_FILE", p)
+    assert AppConfig.load().guide_hold_ms == 0
+    config.update(lambda c: setattr(c, "guide_hold_ms", 700))
+    assert AppConfig.load(p).guide_hold_ms == 700
+
+
+def test_web_table_round_trips_and_defaults_stay_out_of_the_file(tmp_path):
+    p = tmp_path / "c.toml"
+    AppConfig().save(p)
+    assert "[web]" not in p.read_text()
+    config.update(lambda c: setattr(c.web, "enabled", False), p)
+    w = AppConfig.load(p).web
+    assert (w.enabled, w.bind, w.port) == (False, "lan", 47800)
+
+
+@pytest.mark.parametrize("value", ['"false"', "0", '""'])
+def test_a_non_bool_web_switch_is_refused(tmp_path, value):
+    """bool("false") is True: a string must not turn the LAN listener on."""
+    p = tmp_path / "c.toml"
+    p.write_text(f"[web]\nenabled = {value}\n")
+    with pytest.raises(config.ConfigInvalid, match="web.enabled"):
+        AppConfig.load(p)
+
+
+def test_seeding_a_new_install_enables_the_web_service(tmp_path):
+    p = tmp_path / "c.toml"
+    cfg = AppConfig.load_or_seed(p)
+    assert cfg.web.enabled is True
+    assert AppConfig.load(p).web.enabled is True
+
+
+def test_an_existing_config_without_sandboxes_is_not_a_new_install(tmp_path):
+    p = tmp_path / "c.toml"
+    AppConfig().save(p)
+    cfg = AppConfig.load_or_seed(p)
+    assert [s.name for s in cfg.sessions] == ["sandbox-steam"]
+    assert cfg.web.enabled is None
+    assert AppConfig.load(p).web.enabled is None
+
+
+def test_load_or_seed_keeps_an_existing_file_untouched(tmp_path):
+    p = tmp_path / "c.toml"
+    AppConfig(sessions=[SessionConfig(name="deck")]).save(p)
+    rev = config.revision(p)
+    assert [s.name for s in AppConfig.load_or_seed(p).sessions] == ["deck"]
+    assert config.revision(p) == rev
+
+
+def test_revision_tracks_writes(tmp_path):
+    p = tmp_path / "c.toml"
+    assert config.revision(p) == ""
+    AppConfig().save(p)
+    st = p.stat()
+    assert config.revision(p) == f"{st.st_mtime_ns}:{st.st_size}"
+    first = config.revision(p)
+    config.update(lambda c: c.upsert(SessionConfig(name="deck")), p)
+    assert config.revision(p) != first
+
+
+def test_follow_home_root_tracks_the_config(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SESSIONS_HOME_ROOT", tmp_path / "old")
+    config.follow_home_root(AppConfig(sessions_home_root=str(tmp_path / "new")))
+    assert config.SESSIONS_HOME_ROOT == tmp_path / "new"
+    assert SessionConfig(name="deck").home_dir() == tmp_path / "new" / "deck"
+    config.follow_home_root(AppConfig())
+    assert config.SESSIONS_HOME_ROOT == config._default_sessions_home_root()
+
+
+def test_merge3_keeps_both_sides():
+    base = AppConfig(sessions=[SessionConfig(name="deck"), SessionConfig(name="tv")]).to_dict()
+    mine = copy.deepcopy(base)
+    mine["sessions"][0]["stream_name"] = "sofa"
+    mine["language"] = "de"
+    theirs = copy.deepcopy(base)
+    theirs["sessions"][0]["backend"] = "moonshine"
+    theirs["sessions"].append(AppConfig(sessions=[SessionConfig(name="guest")]).to_dict()["sessions"][0])
+    del theirs["sessions"][1]                                   # theirs removed "tv", added "guest"
+    out = config.merge3(base, mine, theirs)
+    deck = out["sessions"][0]
+    assert (deck["stream_name"], deck["backend"], out["language"]) == ("sofa", "moonshine", "de")
+    assert [s["name"] for s in out["sessions"]] == ["deck", "guest"]
+
+
+def test_merge3_merges_games_by_id():
+    ga = {"id": "a", "name": "A", "kind": "native", "target": "/opt/games/a/run"}
+    gb = {"id": "b", "name": "B", "kind": "native", "target": "/opt/games/b/run"}
+    base = {"language": "auto", "sessions": [{"name": "deck", "games": [ga]}]}
+    mine = {"language": "auto", "sessions": [{"name": "deck", "games": [ga | {"name": "A2"}]}]}
+    theirs = {"language": "auto", "sessions": [{"name": "deck", "games": [ga, gb]}]}
+    games = config.merge3(base, mine, theirs)["sessions"][0]["games"]
+    assert [(g["id"], g["name"]) for g in games] == [("a", "A2"), ("b", "B")]
+
+
+def test_merge3_removal_against_change():
+    deck = {"name": "deck", "resolution": "deck"}
+    tv = {"name": "tv", "resolution": "deck"}
+    base = {"guide_hold_ms": 500, "sessions": [deck, tv]}
+    # mine removed tv and dropped guide_hold_ms back to its default (key
+    # left out); theirs changed tv and removed deck untouched by mine
+    mine = {"sessions": [deck]}
+    theirs = {"guide_hold_ms": 500, "sessions": [tv | {"resolution": "4k60"}]}
+    out = config.merge3(base, mine, theirs)
+    assert "guide_hold_ms" not in out
+    assert out["sessions"] == [tv | {"resolution": "4k60"}]
+    # an entry only mine added comes after theirs' order
+    mine = {"sessions": [deck, tv, {"name": "guest"}]}
+    theirs = {"sessions": [tv, deck]}
+    assert [s["name"] for s in config.merge3(base, mine, theirs)["sessions"]] == [
+        "tv", "deck", "guest"]
 
 
 # -- desktop takeover ---------------------------------------------------------

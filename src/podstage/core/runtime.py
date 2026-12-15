@@ -21,13 +21,18 @@ import re
 import shutil
 import subprocess
 import time
+import uuid
 from collections import deque
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import config, resources
-from . import backends, games, provisioner, steam, udev
+from . import backends, games, locks, provisioner, steam, udev
+from . import log as _logmod
+
+_log = _logmod.get("runtime")
 
 CONTAINER_NAME = "podstage-runtime"
 DEFAULT_IMAGE = backends.SUNSHINE.image
@@ -366,7 +371,7 @@ def shared_library_paths(home_dir: Path, provision: bool = True,
     if provision:
         try:
             res = provisioner.ensure_all(home_dir, app_ids=app_ids)
-            print(
+            _log.info(
                 f"[podstage] provisioned: {len(res.games)} games, "
                 f"{res.steam_tools} steam tools, {len(res.custom_tools)} custom compat tools"
                 + (", compat default set" if res.compat_default_set else "")
@@ -377,18 +382,18 @@ def shared_library_paths(home_dir: Path, provision: bool = True,
                    if res.orphan_downloads_purged else "")
             )
             if res.retracted:
-                print("[podstage] removed from the sandbox, uninstalled on the "
-                      "host: " + ", ".join(res.retracted))
+                _log.info("[podstage] removed from the sandbox, uninstalled on the "
+                          "host: " + ", ".join(res.retracted))
             if res.dropped_compat_tools:
                 # Silence here would look like a game behaving oddly.
-                print("[podstage] host compat mappings skipped, not installed: "
-                      + ", ".join(res.dropped_compat_tools)
-                      + "; those games run on the default Proton")
+                _log.info("[podstage] host compat mappings skipped, not installed: "
+                          + ", ".join(res.dropped_compat_tools)
+                          + "; those games run on the default Proton")
             if res.kept_compat_mappings:
-                print(f"[podstage] {res.kept_compat_mappings} compat mapping(s) "
-                      "kept from the streamed session, host value not applied")
+                _log.info(f"[podstage] {res.kept_compat_mappings} compat mapping(s) "
+                          "kept from the streamed session, host value not applied")
         except RuntimeError as exc:
-            print(f"[podstage] provisioning skipped: {exc}")
+            _log.info(f"[podstage] provisioning skipped: {exc}")
     paths = [lib.steamapps for lib in steam.library_folders() if lib.steamapps.is_dir()]
     root = steam.find_steam_root()
     if root is not None and (root / "compatibilitytools.d").is_dir():
@@ -1077,7 +1082,7 @@ def build_image(image: str = "", backend: str = backends.DEFAULT, *,
     base = backends.base_of(spec)
     if base is not None and (not image_exists(base.image)
                              or image_is_stale(backend=base.name)):
-        print(f"[podstage] {base.image} is missing or stale, building it first")
+        _log.info(f"[podstage] {base.image} is missing or stale, building it first")
         build_image(backend=base.name, quiet=quiet, on_progress=on_progress)
     cmd = ["podman", "build", "-t", image]
     src_hash = runtime_src_hash(backend)
@@ -1107,6 +1112,23 @@ def build_image(image: str = "", backend: str = backends.DEFAULT, *,
 STREAM_HOSTNAME = "podstage-stream.local"
 
 
+def _own_scope(argv: list[str]) -> list[str]:
+    """``argv`` in its own transient user scope when this process runs in a
+    systemd unit (``INVOCATION_ID``), else unchanged. The web service starts
+    sessions: a stop or restart of its unit kills every process in the
+    unit's cgroup, and ``start_new_session`` does not leave the cgroup.
+    Without a scope, conmon stays in the cgroup of the process that ran
+    ``podman run`` and a SIGTERM to it stops the container (the session
+    ends), and the publishers die while the container streams on (the
+    session silently drops out of discovery). ``systemd-run --scope`` execs
+    the command, so the pid stays the spawned process's; ``--collect`` drops
+    the scope once its last process (conmon, after the container exited) is
+    gone."""
+    if os.environ.get("INVOCATION_ID") and shutil.which("systemd-run"):
+        return ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--", *argv]
+    return argv
+
+
 def start_publisher(name: str = "podstage",
                     port: int = DEFAULT_STREAM_PORT) -> tuple[int | None, int | None]:
     """Announce the sunshine instance via the HOST's avahi (the container has
@@ -1130,13 +1152,14 @@ def start_publisher(name: str = "podstage",
         # -R: no reverse record. The machine's own name already owns the PTR
         # for this address, and a second one is refused as a name collision.
         host_pid = subprocess.Popen(
-            ["avahi-publish-address", "-R", STREAM_HOSTNAME, ips[0]],
+            _own_scope(["avahi-publish-address", "-R", STREAM_HOSTNAME, ips[0]]),
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
         ).pid
         host_args = ["-H", STREAM_HOSTNAME]
     proc = subprocess.Popen(
-        ["avahi-publish-service", *host_args, name, "_nvstream._tcp", str(port)],
+        _own_scope(["avahi-publish-service", *host_args, name, "_nvstream._tcp",
+                    str(port)]),
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
@@ -1183,9 +1206,11 @@ def _run(cmd: list[str], timeout: int = 15) -> tuple[int, str]:
 
 
 def save_state(opts: RuntimeOptions, publisher_pid: int | None,
-               host_pid: int | None = None) -> None:
+               host_pid: int | None = None, owner: str = "") -> None:
+    """``owner`` names the start that wrote the file, see clear_state."""
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     STATE_FILE.write_text(json.dumps({
+        "owner": owner,
         "client": opts.client,
         "home_dir": str(opts.home_dir),
         "resolution": opts.resolution,
@@ -1204,8 +1229,14 @@ def load_state() -> dict | None:
         return None
 
 
-def clear_state() -> None:
+def clear_state(owner: str | None = None) -> None:
+    """Kill the publishers the state names and delete it. With ``owner``
+    given, a file written by another start is left alone: a failing start
+    would otherwise delete the running session's state and kill its
+    publishers, silently."""
     state = load_state()
+    if owner is not None and (state or {}).get("owner", "") != owner:
+        return
     if state:
         _kill_pid(state.get("publisher_pid"))
         # Absent in older state files.
@@ -1249,77 +1280,116 @@ def start(opts: RuntimeOptions) -> RuntimeStatus:
     time), and for a ``seat_rules`` backend while the installed udev seat
     rule misses a device match (:func:`udev.seat_rule_refusal`). No caller
     passes a force past the latter: the cost is the desktop receiving the
-    client's keyboard."""
+    client's keyboard.
+
+    The session lock is held from the running check through ``podman run``,
+    so two starters cannot both pass the check; a second one gets
+    :class:`locks.LockBusy`. An attached run releases it once the container
+    is seen running (see _run_attached): the container runs for the whole
+    session and ``stop`` from another process must get through. The state
+    carries a per-start owner, so a failing start never clears the state of
+    a session that won the race.
+    """
     if opts.client:
         config.validate_client_name(opts.client)
-    st = status()
-    if st.running:
-        who = f" (client '{st.client}')" if st.client else ""
-        raise RuntimeError(f"a podstage session is already running{who} — stop it first")
+    owner = uuid.uuid4().hex
+    with ExitStack() as held:
+        held.enter_context(locks.session_lock(wait=locks.SESSION_WAIT))
+        st = status()
+        if st.running:
+            who = f" (client '{st.client}')" if st.client else ""
+            raise RuntimeError(f"a podstage session is already running{who}; stop it first")
 
-    spec = opts.spec
-    if not image_exists(opts.image_name):
-        raise RuntimeError(
-            f"the {spec.label} image ({opts.image_name}) is not built. Run: "
-            f"podstage runtime build --backend {spec.name}")
-    if spec.seat_rules and (refusal := udev.seat_rule_refusal()):
-        raise RuntimeError(refusal)
-    if image_is_stale(opts.image, backend=opts.backend):
-        print(f"[podstage] the {spec.label} image is stale, {spec.src_subdir}/ "
-              "changed since it was built; rebuild with: "
-              f"podstage runtime build --backend {spec.name}")
+        spec = opts.spec
+        if not image_exists(opts.image_name):
+            raise RuntimeError(
+                f"the {spec.label} image ({opts.image_name}) is not built. Run: "
+                f"podstage runtime build --backend {spec.name}")
+        if spec.seat_rules and (refusal := udev.seat_rule_refusal()):
+            raise RuntimeError(refusal)
+        if image_is_stale(opts.image, backend=opts.backend):
+            _log.info(f"[podstage] the {spec.label} image is stale, {spec.src_subdir}/ "
+                      "changed since it was built; rebuild with: "
+                      f"podstage runtime build --backend {spec.name}")
 
-    # Written on the run path, the args builder only names it. Without it
-    # moonshine's import cache falls back to comparing inodes.
-    if spec.needs_kcmp and ensure_seccomp_profile() is None:
-        raise RuntimeError(
-            f"the {spec.label} backend needs a seccomp profile derived from "
-            "podman's default, and that default could not be read (`podman "
-            "info`, host.security.seccompProfilePath)")
+        # Written on the run path, the args builder only names it. Without it
+        # moonshine's import cache falls back to comparing inodes.
+        if spec.needs_kcmp and ensure_seccomp_profile() is None:
+            raise RuntimeError(
+                f"the {spec.label} backend needs a seccomp profile derived from "
+                "podman's default, and that default could not be read (`podman "
+                "info`, host.security.seccompProfilePath)")
 
-    if spec.nested_procfs and gpu_vendor() not in MESA_VENDORS \
-            and ensure_cdi_spec() is None:
-        print("[podstage] could not generate a CDI spec without the "
-              f"{CDI_DROPPED_HOOK} hook (nvidia-ctk); the {spec.label} "
-              "sandbox will not start on the system spec")
+        if spec.nested_procfs and gpu_vendor() not in MESA_VENDORS \
+                and ensure_cdi_spec() is None:
+            _log.info("[podstage] could not generate a CDI spec without the "
+                      f"{CDI_DROPPED_HOOK} hook (nvidia-ctk); the {spec.label} "
+                      "sandbox will not start on the system spec")
 
-    # Provision here (the one place with the side effect), then hand the
-    # discovered libraries to the pure args builder.
-    library_paths = shared_library_paths(opts.home_dir, provision=opts.provision,
-                                         app_ids=opts.app_ids)
-    if opts.provision:
-        _sync_games(opts)
-    # Extra mounts fail fast on a bad or vanished source: a missing bind
-    # source would make podman create it, and a typo would surface only as a
-    # broken non-Steam shortcut inside Big Picture.
-    overlay_extra, rw_extra = extra_mount_paths(opts.extra_mounts)  # raises on garbage
-    missing = [p for p in overlay_extra + rw_extra if not p.is_dir()]
-    if missing:
-        raise RuntimeError("extra mount source missing: "
-                           + ", ".join(str(p) for p in missing))
-    ensure_overlay_dirs(opts.home_dir,
-                        ([] if opts.library_rw else library_paths) + overlay_extra)
-    # Bind source must exist, or podman creates it root-owned in the tmpfs.
-    config.RUNTIME_SHARE_DIR.mkdir(parents=True, exist_ok=True)
-    argv = ["podman"] + podman_run_args(opts, library_paths=library_paths)
-    publisher_pid = host_pid = None
-    if spec.host_mdns and opts.mode in ("pipeline", "desktop"):
-        publisher_pid, host_pid = start_publisher(advertised_name(opts),
-                                                  port=opts.stream_port)
-    save_state(opts, publisher_pid, host_pid)
-    try:
-        if opts.attach:
-            rc = subprocess.call(argv)
-            clear_state()
+        # Provision here (the one place with the side effect), then hand the
+        # discovered libraries to the pure args builder.
+        library_paths = shared_library_paths(opts.home_dir, provision=opts.provision,
+                                             app_ids=opts.app_ids)
+        if opts.provision:
+            _sync_games(opts)
+        # Extra mounts fail fast on a bad or vanished source: a missing bind
+        # source would make podman create it, and a typo would surface only as a
+        # broken non-Steam shortcut inside Big Picture.
+        overlay_extra, rw_extra = extra_mount_paths(opts.extra_mounts)  # raises on garbage
+        missing = [p for p in overlay_extra + rw_extra if not p.is_dir()]
+        if missing:
+            raise RuntimeError("extra mount source missing: "
+                               + ", ".join(str(p) for p in missing))
+        ensure_overlay_dirs(opts.home_dir,
+                            ([] if opts.library_rw else library_paths) + overlay_extra)
+        # Bind source must exist, or podman creates it root-owned in the tmpfs.
+        config.RUNTIME_SHARE_DIR.mkdir(parents=True, exist_ok=True)
+        # In its own scope under the web unit: see _own_scope. A deliberate
+        # stop goes through ``podman stop`` and is unaffected.
+        argv = _own_scope(["podman"] + podman_run_args(opts, library_paths=library_paths))
+        publisher_pid = host_pid = None
+        if spec.host_mdns and opts.mode in ("pipeline", "desktop"):
+            publisher_pid, host_pid = start_publisher(advertised_name(opts),
+                                                      port=opts.stream_port)
+        save_state(opts, publisher_pid, host_pid, owner=owner)
+        try:
+            if opts.attach:
+                rc = _run_attached(argv, held)
+                clear_state(owner)
+                if rc != 0:
+                    raise RuntimeError(f"container exited with status {rc}")
+                return RuntimeStatus(False, detail="attached run finished")
+            rc, out = _run(argv, timeout=300)
             if rc != 0:
-                raise RuntimeError(f"container exited with status {rc}")
-            return RuntimeStatus(False, detail="attached run finished")
-        rc, out = _run(argv, timeout=300)
-        if rc != 0:
-            raise RuntimeError(f"podman run failed: {out}")
-        return status()
+                raise RuntimeError(f"podman run failed: {out}")
+            return status()
+        except BaseException:
+            clear_state(owner)
+            raise
+
+
+_ATTACH_POLL = 0.1
+_ATTACH_SETTLE = 60.0
+
+
+def _run_attached(argv: list[str], held: ExitStack) -> int:
+    """Run ``argv`` in the foreground and return its exit status. ``held``
+    (the session lock) is released once the container runs, the process
+    exited, or ``_ATTACH_SETTLE`` passed. Released earlier, a second start
+    could pass the running check before the container exists and overwrite
+    this run's state: its publisher pids would be lost and the publishers
+    leak, silently."""
+    proc = subprocess.Popen(argv)
+    try:
+        deadline = time.monotonic() + _ATTACH_SETTLE
+        while proc.poll() is None and not _container_running() \
+                and time.monotonic() < deadline:
+            time.sleep(_ATTACH_POLL)
+        held.close()
+        return proc.wait()
     except BaseException:
-        clear_state()
+        proc.kill()
+        proc.wait()
         raise
 
 
@@ -1329,14 +1399,14 @@ def _sync_games(opts: RuntimeOptions) -> None:
     res = games.sync(opts.home_dir, opts.games, sandbox=opts.client)
     games.write_save_plans(opts.home_dir, opts.client, opts.games)
     if res.skipped and opts.games:
-        print(f"[podstage] non-Steam games not written: {res.skipped}")
+        _log.info(f"[podstage] non-Steam games not written: {res.skipped}")
     for verb, names in (("added", res.added), ("updated", res.updated),
                         ("removed", res.removed),
                         ("prefix moved", res.moved)):
         if names:
-            print(f"[podstage] non-Steam games {verb}: {', '.join(names)}")
+            _log.info(f"[podstage] non-Steam games {verb}: {', '.join(names)}")
     for problem in res.problems:
-        print(f"[podstage] non-Steam game: {problem}")
+        _log.info(f"[podstage] non-Steam game: {problem}")
 
 
 def exec_in(cmd: list[str], timeout: int = 15) -> tuple[int, str]:
@@ -1369,13 +1439,15 @@ def gamepad_reconnect(hold_ms: int = 3000) -> None:
 
 
 def stop(timeout: int = 20) -> bool:
-    """Stop the runtime container if it is running."""
+    """Stop the runtime container if it is running. Raises
+    :class:`locks.LockBusy` while another process starts or stops it."""
     stopped = False
-    if status().running:
-        rc, out = _run(["podman", "stop", "-t", str(timeout), CONTAINER_NAME],
-                       timeout=timeout + 40)
-        if rc != 0:
-            raise RuntimeError(f"podman stop failed: {out}")
-        stopped = True
-    clear_state()
+    with locks.session_lock(wait=locks.SESSION_WAIT):
+        if status().running:
+            rc, out = _run(["podman", "stop", "-t", str(timeout), CONTAINER_NAME],
+                           timeout=timeout + 40)
+            if rc != 0:
+                raise RuntimeError(f"podman stop failed: {out}")
+            stopped = True
+        clear_state()
     return stopped

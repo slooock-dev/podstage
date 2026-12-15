@@ -23,6 +23,7 @@ from .doctor import (
     ufw_enabled,
     ufw_mdns_applied,
     ufw_open_ranges,
+    web_port,
 )
 
 
@@ -54,8 +55,11 @@ def _firewall_kind() -> str | None:
     return "ufw" if ufw_enabled() else None
 
 
-def _open_stream_ports() -> list[str]:
-    """podstage's moonlight stream ports to remove from the host firewall.
+def _open_ports() -> list[str]:
+    """podstage's moonlight stream ports and web service port to remove from
+    the host firewall. The web port's rule comes from the doctor fix like
+    the stream ports'; left out, uninstall reports a clean host while the
+    port stays open.
 
     Ownership comes from podstage's own fix record, never from the rules: an
     allow that matches a stream port may be the user's (or another package's),
@@ -65,6 +69,9 @@ def _open_stream_ports() -> list[str]:
     """
     tcp, udp = stream_ports()
     ports = [f"{p}/tcp" for p in tcp] + [f"{p}/udp" for p in udp]
+    web = f"{web_port()}/tcp"
+    if web not in ports:
+        ports.append(web)
     kind = _firewall_kind()
     if kind == "firewalld":
         _, out = _run(["firewall-cmd", "--list-ports"])
@@ -125,6 +132,71 @@ def sandbox_dirs() -> list[Path]:
     return sorted(d for d in root.iterdir() if d.is_dir())
 
 
+def _sandbox_storage() -> list[Path]:
+    """What a kept sandbox consists of: the homes root and each sandbox's
+    overlay storage. Both may lie inside DATA_DIR (the homes root does
+    outside a checkout, the overlays always)."""
+    return [config.SESSIONS_HOME_ROOT] + [config.overlay_root(b) for b in sandbox_dirs()]
+
+
+def _doomed(top: Path, keep: list[Path]) -> list[Path]:
+    """The entries to delete so that ``top`` goes but every ``keep`` path
+    survives: ``[top]`` when no kept path lies inside it, ``[]`` when ``top``
+    is itself kept. Paths compare resolved, a symlink is never descended."""
+    if not top.exists():
+        return []
+    kept = [k.resolve() for k in keep]
+    real = top.resolve()
+    if any(real.is_relative_to(k) for k in kept):
+        return []
+    if not any(k.is_relative_to(real) for k in kept):
+        return [top]
+    out: list[Path] = []
+
+    def walk(d: Path) -> None:
+        for child in sorted(d.iterdir()):
+            target = child.resolve()
+            if any(k.is_relative_to(target) for k in kept):
+                if child.is_symlink() or target in kept:
+                    continue
+                walk(child)
+            else:
+                out.append(child)
+
+    walk(real)
+    return out
+
+
+def _remove_keeping(top: Path, keep: list[Path]
+                    ) -> tuple[list[Path], list[Path], list[Path]]:
+    """Delete ``top`` except the ``keep`` paths. Returns ``(doomed, kept,
+    left)``: the entries meant to go, the kept paths inside (or around)
+    ``top``, and the entries that could not be deleted. Container-written
+    files (sub-UID) need the user namespace; what fails there too is
+    reported, never dropped: an ignored error reads as a clean uninstall
+    while files stay behind."""
+    real = top.resolve()
+    kept = [k for k in keep if k.exists() and (k.resolve().is_relative_to(real)
+                                               or real.is_relative_to(k.resolve()))]
+    left: list[Path] = []
+    doomed = _doomed(top, keep)
+    for path in doomed:
+        if path.is_symlink() or not path.is_dir():
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                left.append(path)
+            continue
+        shutil.rmtree(path, ignore_errors=True)
+        if path.exists():
+            _run(["podman", "unshare", "rm", "-rf", "--", str(path)], timeout=120)
+        if path.exists():
+            left.append(path)
+    return doomed, kept, left
+
+
 def _data_detail() -> str:
     held = [what for root, what in ((config.SAVES_ROOT, "save sync snapshots"),
                                     (config.OWN_ROOT, "own copies of game files"))
@@ -133,7 +205,9 @@ def _data_detail() -> str:
 
 
 def inventory() -> list[Artifact]:
-    ports = _open_stream_ports()
+    # Imported here: core must import without web, and web.server imports core.
+    from ..web import service
+    ports = _open_ports()
     boxes = sandbox_dirs()
     integration = desktop.installed_paths()
     return [
@@ -141,7 +215,7 @@ def inventory() -> list[Artifact]:
                  udev.STATIC_DEST.exists() or udev.OWNER_DEST.exists()
                  or udev.MODULES_DEST.exists(),
                  f"{udev.STATIC_DEST.name}, {udev.OWNER_DEST.name}", root=True),
-        Artifact("ports", "firewall stream ports", bool(ports),
+        Artifact("ports", "firewall stream and web ports", bool(ports),
                  " ".join(ports), root=True),
         Artifact("mdns", "firewall mDNS service", _mdns_allowed(),
                  "printers/Chromecast use it too", root=True, shared=True),
@@ -152,12 +226,16 @@ def inventory() -> list[Artifact]:
                  ", ".join(b.name for b in boxes)),
         # Also under --keep-sandboxes: the save sync vaults and own copies
         # live here, not in the sandbox homes.
-        Artifact("data", "runtime data", config.DATA_DIR.exists(),
+        # Kept sandbox storage inside DATA_DIR is the sandboxes artifact.
+        Artifact("data", "runtime data",
+                 bool(_doomed(config.DATA_DIR, _sandbox_storage())),
                  _data_detail()),
         Artifact("config", "configuration", config.CONFIG_DIR.exists(),
                  str(config.CONFIG_DIR)),
         Artifact("desktop", "desktop integration", bool(integration),
                  ", ".join(str(p) for p in integration)),
+        Artifact("web", "web service unit", service.UNIT_FILE.exists(),
+                 str(service.UNIT_FILE)),
     ]
 
 
@@ -191,10 +269,21 @@ def root_steps(arts: list[Artifact], include_shared: bool = False) -> list[str]:
     return steps
 
 
-def remove_user_artifacts(keep_sandboxes: bool = False) -> list[tuple[str, str]]:
+def remove_user_artifacts(keep_sandboxes: bool = False, *,
+                          root_ok: bool = True) -> list[tuple[str, str]]:
     """User-level removal: session, sandboxes, image, data, config.
-    Returns (label, outcome) pairs; never raises."""
+    Returns (label, outcome) pairs; never raises. The web service unit
+    goes first: it could start a session or write the config while the
+    rest is removed. ``root_ok`` False: a sandbox with container-written
+    files is removed without pkexec (:func:`sandbox.delete`)."""
+    from ..web import service
     results: list[tuple[str, str]] = []
+    if service.UNIT_FILE.exists():
+        try:
+            service.remove_unit()
+            results.append(("web service unit", "removed"))
+        except (OSError, RuntimeError) as e:
+            results.append(("web service unit", str(e)))
     try:
         if runtime.stop():
             results.append(("session", "stopped"))
@@ -203,7 +292,7 @@ def remove_user_artifacts(keep_sandboxes: bool = False) -> list[tuple[str, str]]
     if not keep_sandboxes:
         for box in sandbox_dirs():
             try:
-                sandbox.delete(box)
+                sandbox.delete(box, root_ok=root_ok)
                 results.append((f"sandbox {box.name}", "removed"))
             except (RuntimeError, ValueError) as e:
                 results.append((f"sandbox {box.name}", str(e)))
@@ -214,11 +303,23 @@ def remove_user_artifacts(keep_sandboxes: bool = False) -> list[tuple[str, str]]
     if _image_present():
         rc, out = _run(["podman", "rmi", runtime.DEFAULT_IMAGE], timeout=120)
         results.append(("image", "removed" if rc == 0 else out))
+    # With keep_sandboxes the homes root and the overlay storage survive
+    # even inside DATA_DIR: a plain rmtree of DATA_DIR deletes the sandboxes
+    # the user chose to keep.
+    keep = _sandbox_storage() if keep_sandboxes else []
     for label, path in (("runtime data", config.DATA_DIR),
                         ("configuration", config.CONFIG_DIR)):
-        if path.exists():
-            shutil.rmtree(path, ignore_errors=True)
-            results.append((label, "removed"))
+        if not path.exists():
+            continue
+        doomed, kept, left = _remove_keeping(path, keep)
+        if left:
+            outcome = ("could not delete " + ", ".join(map(str, left))
+                       + "; container-written files, remove them as root")
+        else:
+            outcome = "; ".join(
+                ["removed"] * bool(doomed)
+                + ["kept the sandboxes in " + ", ".join(map(str, kept))] * bool(kept))
+        results.append((label, outcome))
     try:
         gone = desktop.remove_all()
     except OSError as e:
@@ -232,6 +333,7 @@ def remove_user_artifacts(keep_sandboxes: bool = False) -> list[tuple[str, str]]
 def uninstall(include_shared: bool = False,
               keep_sandboxes: bool = False,
               guard: Callable[[list[str]], None] | None = None,
+              *, root_ok: bool = True,
               ) -> tuple[list[str], list[tuple[str, str]]]:
     """Plan the root steps, then remove the user-level artifacts.
 
@@ -242,12 +344,14 @@ def uninstall(include_shared: bool = False,
 
     ``guard`` sees the plan and may raise to abort the uninstall: a removal that
     cannot be finished must not start, or it destroys the data and config the
-    root steps were going to clean up (the GUI aborts when pkexec is missing).
+    root steps were going to clean up. The desktop app runs the root steps
+    in the guard: a dismissed or missing pkexec aborts before anything is
+    deleted. ``root_ok`` goes to :func:`remove_user_artifacts`.
     """
     steps = root_steps(inventory(), include_shared=include_shared)
     if guard is not None:
         guard(steps)
-    return steps, remove_user_artifacts(keep_sandboxes=keep_sandboxes)
+    return steps, remove_user_artifacts(keep_sandboxes=keep_sandboxes, root_ok=root_ok)
 
 
 def leftovers(include_shared: bool = False) -> list[Artifact]:

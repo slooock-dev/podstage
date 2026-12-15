@@ -6,6 +6,7 @@ Runtime state (overlay storage, web credentials, container state) lives under
 ``doctor`` does not require any of it to exist.
 """
 
+import copy
 import hashlib
 import json
 import os
@@ -13,9 +14,11 @@ import re
 import secrets
 import shutil
 import tomllib
+from collections.abc import Callable
 from collections.abc import Set as AbstractSet
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
+from typing import Any, TypeVar
 
 # Safe at module level: core.backends is a pure registry and imports nothing
 # from podstage (core.runtime imports THIS module, not the other way round),
@@ -128,6 +131,11 @@ def own_game_dir(sandbox: str, game_id: str) -> Path:
     return OWN_ROOT / sandbox / game_id
 
 
+# Artwork uploaded through the web service (core.actions.games.store_art):
+# ``<sandbox>/<game id>-<slot>.<png|jpg>``, referenced from GameEntry.art.
+ART_DIR = DATA_DIR / "art"
+
+
 def own_copy_path(sandbox: str, game_id: str, host_path: str) -> Path:
     """The sandbox's own copy of the desktop file ``host_path`` (expanded,
     absolute). The hash keeps two files of the same name apart."""
@@ -196,7 +204,8 @@ def parse_dimensions(spec: str) -> tuple[int, int, int]:
     return int(w), int(h), int(r or 60)
 
 
-_VALID_CLIENT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+# fullmatch, not match: "$" also matches before a final newline.
+_VALID_CLIENT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 
 def validate_client_name(name: str) -> str:
@@ -205,7 +214,7 @@ def validate_client_name(name: str) -> str:
     so it must not contain path separators, ``..`` or systemd-escape
     characters. Returns the name unchanged; raises ``ValueError`` otherwise.
     """
-    if not _VALID_CLIENT_NAME.match(name):
+    if not _VALID_CLIENT_NAME.fullmatch(name):
         raise ValueError(
             f"invalid client name {name!r} — use letters, digits, '-' and '_' "
             "only (must start with a letter or digit)")
@@ -214,7 +223,7 @@ def validate_client_name(name: str) -> str:
 
 GAME_KINDS = ("proton", "native", "umu")
 ART_SLOTS = ("grid", "wide", "hero", "logo", "icon")
-_GAME_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+_GAME_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")  # used with fullmatch
 
 
 @dataclass
@@ -310,7 +319,7 @@ class GameEntry:
 
     def validate(self) -> None:
         """Raise ``ValueError`` for an entry podstage cannot write."""
-        if not _GAME_ID.match(self.id):
+        if not _GAME_ID.fullmatch(self.id):
             raise ValueError(f"invalid game id {self.id!r}: lower-case letters, "
                              "digits and '-' only")
         if not self.name.strip():
@@ -529,6 +538,47 @@ class SessionConfig:
         return SESSIONS_HOME_ROOT / (self.home or self.name)
 
 
+class ConfigInvalid(RuntimeError):
+    """config.toml is not TOML or not in a shape podstage can read. Every
+    writer refuses it; replacing it with defaults would drop the sandboxes."""
+
+
+WEB_PORT = 47800
+
+
+@dataclass
+class WebConfig:
+    """The LAN web service. ``enabled`` None: not decided yet. ``bind`` is
+    ``"lan"`` or ``"127.0.0.1"``."""
+
+    enabled: bool | None = None
+    bind: str = "lan"
+    port: int = WEB_PORT
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "WebConfig":
+        """A non-bool ``enabled`` raises TypeError (ConfigInvalid through
+        :meth:`AppConfig.from_dict`): ``bool("false")`` is True and would
+        turn the LAN listener on."""
+        enabled = data.get("enabled")
+        if enabled is not None and not isinstance(enabled, bool):
+            raise TypeError(f"web.enabled must be true or false, not {enabled!r}")
+        return cls(enabled=enabled,
+                   bind=str(data.get("bind", "lan")),
+                   port=int(data.get("port", WEB_PORT)))
+
+    def to_dict(self) -> dict:
+        """TOML form: keys at their default left out."""
+        out: dict = {}
+        if self.enabled is not None:
+            out["enabled"] = self.enabled
+        if self.bind != "lan":
+            out["bind"] = self.bind
+        if self.port != WEB_PORT:
+            out["port"] = self.port
+        return out
+
+
 @dataclass
 class AppConfig:
     """Top-level podstage configuration."""
@@ -564,6 +614,8 @@ class AppConfig:
     # Enabled experimental features (keys from EXPERIMENTAL_FEATURES),
     # toggled on the Setup page, applied at the next session start.
     experimental: dict[str, bool] = field(default_factory=dict)
+    # [web] in TOML; the table is left out while every key is at its default.
+    web: WebConfig = field(default_factory=WebConfig)
 
     def experimental_env(self) -> dict[str, str]:
         """Container env for the enabled experimental features."""
@@ -572,13 +624,32 @@ class AppConfig:
                 if on and key in EXPERIMENTAL_FEATURES}
 
     @classmethod
-    def load(cls, path: Path = CONFIG_FILE) -> "AppConfig":
+    def load(cls, path: Path | None = None) -> "AppConfig":
+        """The config at ``path`` (default ``CONFIG_FILE``, read at call
+        time); defaults when the file is missing. Raises
+        :class:`ConfigInvalid` for a file that is not TOML or has an
+        unknown shape."""
+        path = path or CONFIG_FILE
         if not path.exists():
             return cls()
-        data = tomllib.loads(path.read_text())
-        # Ignore unknown keys so a config written by a newer/older podstage
-        # (e.g. a since-removed field like `hdr`) still loads instead of
-        # crashing the whole app at startup.
+        try:
+            data = tomllib.loads(path.read_text())
+        except tomllib.TOMLDecodeError as e:
+            raise ConfigInvalid(str(e)) from e
+        return cls.from_dict(data)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "AppConfig":
+        """Parse the TOML form. Unknown keys are ignored, so a config written
+        by a newer or older podstage still loads; a known key of the wrong
+        type raises :class:`ConfigInvalid`."""
+        try:
+            return cls._from_dict(data)
+        except (TypeError, ValueError, AttributeError, KeyError) as e:
+            raise ConfigInvalid(f"unexpected config shape: {e}") from e
+
+    @classmethod
+    def _from_dict(cls, data: dict) -> "AppConfig":
         known = {f.name for f in fields(SessionConfig)}
         sessions = [SessionConfig(**{k: v for k, v in s.items() if k in known})
                     for s in data.get("sessions", [])]
@@ -599,37 +670,37 @@ class AppConfig:
                        data.get("experimental", {}).get("perf_metrics", True))),
                    guide_hold_ms=int(data.get("guide_hold_ms", 2000)),
                    game_dirs=[str(d) for d in data.get("game_dirs", [])],
-                   experimental=experimental)
+                   experimental=experimental,
+                   web=WebConfig.from_dict(data.get("web", {})))
 
     @classmethod
-    def load_or_seed(cls, path: Path = CONFIG_FILE) -> "AppConfig":
-        """Load the config, seeding one generic bring-up profile on first use
-        (the session renders at whatever client connects first)."""
+    def load_or_seed(cls, path: Path | None = None) -> "AppConfig":
+        """Load the config, seeding one generic bring-up profile when it has
+        none (the session renders at whatever client connects first). A new
+        install (no config file) also enables the web service."""
+        path = path or CONFIG_FILE
         cfg = cls.load(path)
-        if not cfg.sessions:
-            cfg = cls(sessions=[
+        if cfg.sessions:
+            return cfg
+
+        def seed(cfg: AppConfig) -> AppConfig:
+            # Decided under the lock: another process may have seeded first.
+            if not path.exists():
+                cfg.web.enabled = True
+            if not cfg.sessions:
                 # No underscore: the name reaches the announced mDNS service
                 # name, and one there makes moonlight-qt drop the session
-                # without a word (see backends.safe_name). safe_name catches it
-                # anyway, but a seed that needs rewriting is a poor default.
-                SessionConfig(name="sandbox-steam", resolution="1080p60",
-                              sunshine_port_base=47989),
-            ])
-            cfg.save(path)
-        return cfg
+                # without a word (see backends.safe_name). safe_name catches
+                # it anyway, but a seed that needs rewriting is a poor default.
+                cfg.sessions.append(SessionConfig(
+                    name="sandbox-steam", resolution="1080p60",
+                    sunshine_port_base=47989))
+            return cfg
 
-    def save(self, path: Path = CONFIG_FILE) -> None:
-        # Imported lazily so read-only commands (e.g. `podstage doctor`) still
-        # run when only the write dependency is missing — with a clear message
-        # instead of a bare ModuleNotFoundError.
-        try:
-            import tomli_w
-        except ModuleNotFoundError as e:
-            raise RuntimeError(
-                "Saving the config needs the 'tomli-w' package — install "
-                "podstage with 'pip install -e .' (or 'pip install tomli-w')."
-            ) from e
-        path.parent.mkdir(parents=True, exist_ok=True)
+        return update(seed, path)
+
+    def to_dict(self) -> dict:
+        """TOML form: optional keys at their default left out."""
         data: dict = {"language": self.language}
         if self.sessions_home_root:
             data["sessions_home_root"] = self.sessions_home_root
@@ -648,6 +719,9 @@ class AppConfig:
             data["experimental"] = enabled
         if self.game_dirs:
             data["game_dirs"] = list(self.game_dirs)
+        web = self.web.to_dict()
+        if web:
+            data["web"] = web
         data["sessions"] = []
         for s in self.sessions:
             entry = asdict(s)
@@ -655,7 +729,13 @@ class AppConfig:
             if not entry["games"]:
                 del entry["games"]
             data["sessions"].append(entry)
-        path.write_text(tomli_w.dumps(data))
+        return data
+
+    def save(self, path: Path | None = None) -> None:
+        """Write the whole file from memory, atomically. Drops what another
+        process wrote since this config was loaded: writers outside tests
+        use :func:`update`."""
+        _write(path or CONFIG_FILE, self.to_dict())
 
     def get(self, name: str) -> SessionConfig | None:
         return next((s for s in self.sessions if s.name == name), None)
@@ -688,11 +768,18 @@ def pin_sessions_home_root() -> bool:
     if not resources.IS_CHECKOUT or not CONFIG_FILE.exists():
         return False
     cfg = AppConfig.load(CONFIG_FILE)
+    # Checked once without the lock: every start of the CLI and the GUI runs
+    # this, and a write each time would look like a change to every reader.
     if cfg.sessions_home_root or not cfg.sessions:
         return False
-    cfg.sessions_home_root = str(SESSIONS_HOME_ROOT)
-    cfg.save(CONFIG_FILE)
-    return True
+
+    def pin(cfg: AppConfig) -> bool:
+        if cfg.sessions_home_root or not cfg.sessions:
+            return False
+        cfg.sessions_home_root = str(SESSIONS_HOME_ROOT)
+        return True
+
+    return update(pin, CONFIG_FILE)
 
 
 def set_sessions_home_root(new_root: Path | str, *, move: bool = True) -> Path:
@@ -725,7 +812,127 @@ def set_sessions_home_root(new_root: Path | str, *, move: bool = True) -> Path:
                 pass
     new_root.mkdir(parents=True, exist_ok=True)
     SESSIONS_HOME_ROOT = new_root
-    cfg = AppConfig.load(CONFIG_FILE)
-    cfg.sessions_home_root = str(new_root)
-    cfg.save(CONFIG_FILE)
+    update(lambda cfg: setattr(cfg, "sessions_home_root", str(new_root)), CONFIG_FILE)
     return new_root
+
+
+def follow_home_root(cfg: AppConfig) -> None:
+    """Point ``SESSIONS_HOME_ROOT`` at ``cfg``'s sandbox root. A process that
+    keeps running while another one moves the sandboxes calls this after
+    reading the config; otherwise its home_dir() keeps resolving to the old
+    root, and a login there creates an empty sandbox."""
+    global SESSIONS_HOME_ROOT
+    raw = cfg.sessions_home_root
+    SESSIONS_HOME_ROOT = Path(raw).expanduser() if raw else _default_sessions_home_root()
+
+
+# -- cross-process writes ------------------------------------------------------
+
+_T = TypeVar("_T")
+
+
+def _write(path: Path, data: dict) -> None:
+    """Write ``data`` as TOML through ``<path>.tmp`` and a rename: a reader
+    sees the old file or the new one, never a half-written one."""
+    # Imported lazily so read-only commands (e.g. `podstage doctor`) still
+    # run when only the write dependency is missing, with a clear message
+    # instead of a bare ModuleNotFoundError.
+    try:
+        import tomli_w
+    except ModuleNotFoundError as e:
+        raise RuntimeError(
+            "Saving the config needs the 'tomli-w' package; install "
+            "podstage with 'pip install -e .' (or 'pip install tomli-w')."
+        ) from e
+    text = tomli_w.dumps(data)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        with open(tmp, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def update(mutator: Callable[[AppConfig], _T], path: Path | None = None) -> _T:
+    """Apply ``mutator`` to the config on disk and write the result.
+
+    Holds ``<path>.lock`` (up to 5 s, then :class:`locks.LockBusy`) from the
+    read to the rename, so a concurrent writer's change survives. A missing
+    file starts from defaults. :class:`ConfigInvalid` and any exception from
+    ``mutator`` propagate with nothing written. Returns the mutator's value.
+    """
+    # Imported here: core.locks imports this module.
+    from .core import locks
+    path = path or CONFIG_FILE
+    with locks.file_lock(path.with_name(path.name + ".lock"), wait=5.0):
+        cfg = AppConfig.load(path)
+        result = mutator(cfg)
+        _write(path, cfg.to_dict())
+    return result
+
+
+def revision(path: Path | None = None) -> str:
+    """Change marker of the config file: ``"<mtime_ns>:<size>"``, ``""``
+    when it is missing."""
+    try:
+        st = (path or CONFIG_FILE).stat()
+    except FileNotFoundError:
+        return ""
+    return f"{st.st_mtime_ns}:{st.st_size}"
+
+
+_MISSING: Any = object()
+# Lists merged entry by entry: field -> (id key, nested spec for an entry).
+_KEYED: dict = {"sessions": ("name", {"games": ("id", {})})}
+
+
+def merge3(base: dict, mine: dict, theirs: dict) -> dict:
+    """Three-way merge of :meth:`AppConfig.to_dict` shapes.
+
+    Per key ``mine`` wins where it differs from ``base``, else ``theirs``; a
+    key left out counts as a value (its default). ``sessions`` merge by
+    ``name`` and their ``games`` by ``id``, field by field. An entry removed
+    on one side and unchanged on the other is removed; removed on one side
+    and changed on the other, it is kept with the change. Order: ``theirs``,
+    then entries only in ``mine``. Shares no objects with the inputs.
+    """
+    return copy.deepcopy(_merge_fields(base, mine, theirs, _KEYED))
+
+
+def _merge_fields(base: dict, mine: dict, theirs: dict, keyed: dict) -> dict:
+    out: dict = {}
+    for k in [*theirs, *(k for k in mine if k not in theirs)]:
+        b, m, t = base.get(k, _MISSING), mine.get(k, _MISSING), theirs.get(k, _MISSING)
+        if k in keyed:
+            id_key, nested = keyed[k]
+            lb, lm, lt = (x if isinstance(x, list) else [] for x in (b, m, t))
+            merged = _merge_entries(lb, lm, lt, id_key, nested)
+            if m is not _MISSING or t is not _MISSING:
+                out[k] = merged
+            continue
+        v = m if m != b else t
+        if v is not _MISSING:
+            out[k] = v
+    return out
+
+
+def _merge_entries(base: list, mine: list, theirs: list, id_key: str,
+                   nested: dict) -> list:
+    b = {e[id_key]: e for e in base}
+    m = {e[id_key]: e for e in mine}
+    t = {e[id_key]: e for e in theirs}
+    out = []
+    for k in [*t, *(k for k in m if k not in t)]:
+        be, me, te = b.get(k), m.get(k), t.get(k)
+        if me is None or te is None:
+            kept = te if me is None else me
+            if be is None or kept != be:      # added, or changed against a removal
+                out.append(kept)
+            continue
+        out.append(_merge_fields(be or {}, me, te, nested))
+    return out

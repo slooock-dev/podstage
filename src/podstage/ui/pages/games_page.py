@@ -16,7 +16,7 @@ import html
 import os
 import zlib
 from datetime import UTC, datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from PyQt6.QtCore import QEvent, QRect, QSettings, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
@@ -62,12 +62,14 @@ from ...core import (
     savesync,
     takeover,
 )
+from ...core.actions import ActionError, FieldErrors, StartRequest, app_config, play
+from ...core.actions import games as game_actions
 from ...core.hostshortcuts import HostShortcut
-from ...core.session import Session
-from .. import tables, theme
+from .. import codes, tables, theme
 from ..i18n import tr
 from ..widgets import ComboBox, ElideLabel, card
 from ..workers import start_action
+from .sandbox_page import blocker_errors
 from .takeover import OwnCopiesCard, TakeoverDialog, TakeoverSummaryDialog, state_text
 
 COVER = QSize(120, 180)
@@ -84,8 +86,7 @@ _TILE_COLOURS = ("#2b3a55", "#3a2b55", "#2b5546", "#553a2b", "#4a2b3f",
 
 
 def kind_label(kind: str) -> str:
-    return {"proton": tr("Windows | Proton"), "umu": tr("Windows | umu-run"),
-            "native": tr("Linux")}.get(kind, kind)
+    return codes.game_kind_text(kind)
 
 
 def short_kind_label(kind: str) -> str:
@@ -93,9 +94,7 @@ def short_kind_label(kind: str) -> str:
 
 
 def status_label(status: str) -> str:
-    return {"ready": tr("Ready"), "autostart": tr("Autostart"),
-            "path_missing": tr("Path missing"),
-            "needs_login": tr("Needs login")}.get(status, status)
+    return codes.game_status_text(status)
 
 
 def _art_path(g: GameEntry, slot: str) -> Path | None:
@@ -1463,9 +1462,11 @@ class ScanDialog(QDialog):
         box: list = []
         games_now = list(self._sc.games)
         steam_root = self._steam_root
+        # Sandbox HOMEs stay fenced as on the web: they hold Steam's own exes.
+        fence = game_actions.fenced(app_config())
 
         def _scan() -> str:
-            found = gamescan.scan(dirs, games_now)
+            found = gamescan.scan(dirs, games_now, fence=fence)
             # Host reads stay on this worker (shortcuts.vdf, resolving every
             # shortcut's paths). A host without Steam or with an unreadable
             # file yields a reason, never an exception: the scan still shows.
@@ -1781,25 +1782,10 @@ def own_prefixes(g: GameEntry, home: Path, sandbox_name: str) -> list[tuple[str,
     """``(label, folder on the host, side)`` of the game's own Wine prefix
     when it exists: in the sandbox (proton, umu without a host prefix) at
     ``home``, or the entry's umu prefix on the host."""
-    root = games.prefix_root(g)
-    if not root:
-        return []
-    ch = PurePosixPath(games.CONTAINER_HOME)
-    r = PurePosixPath(root)
-    if r.is_relative_to(ch):
-        path = home / r.relative_to(ch)
-        apps = ch / games.STEAM_DIR / "steamapps"
-        shown = (str(r.relative_to(apps)) if r.is_relative_to(apps)
-                 else "${SANDBOX_HOME}/" + str(r.relative_to(ch)))
-        if (path / "drive_c").is_dir():
-            return [(tr("Sandbox {name} | {path}", name=sandbox_name, path=shown),
-                     path, "sandbox")]
-        return []
-    path = Path(root)
-    if (path / "drive_c").is_dir():
-        return [(tr("Host | {path} (the entry's prefix)",
-                    path=gamescan.home_relative(path)), path, "host")]
-    return []
+    return [(tr("Sandbox {name} | {path}", name=sandbox_name, path=shown)
+             if side == "sandbox" else
+             tr("Host | {path} (the entry's prefix)", path=shown), path, side)
+            for path, side, shown in game_actions.own_prefixes(g, home)]
 
 
 class SaveScanDialog(QDialog):
@@ -2370,7 +2356,28 @@ class GamesPage(QWidget):
         self._grid.clearSelection()
         self._open_editor(GameEntry(id="", name=""), is_new=True)
 
+    def _ask_confirm(self, code: str, g: GameEntry, other: str) -> bool:
+        """The question for one ``confirm_needed`` code of the save."""
+        if code == "new_shortcut_id":
+            title, text = tr("New shortcut id"), tr(
+                "With this change Steam sees a new game: play time and the "
+                "Steam Input layout start over, the Proton prefix with the "
+                "saves moves along. Save anyway?")
+        elif code == "autostart_moves":
+            title, text = tr("Start with the session"), tr(
+                "'{other}' starts with the session now. Start '{name}' "
+                "instead?", other=other, name=g.name)
+        elif code == "library_rw":
+            title, text = tr("Take over from the desktop"), tr(
+                "This game uses an official Proton. Switch this sandbox to "
+                "library_rw?")
+        else:
+            return False
+        return QMessageBox.question(self, title, text) == QMessageBox.StandardButton.Yes
+
     def _on_saved(self, g: GameEntry, orig: GameEntry | None) -> None:
+        """Save through ``games.save_game``, which holds every rule; each
+        condition it asks about is one question here."""
         sc = self._current()
         if sc is None:
             return
@@ -2378,54 +2385,44 @@ class GamesPage(QWidget):
             QMessageBox.warning(self, tr("Not saved"),
                                 tr("A game needs a name and a start file."))
             return
-        if orig is None:
-            g.id = config.game_slug(g.name, {x.id for x in sc.games})
-        elif games.shortcut_appid(g) != games.shortcut_appid(orig):
-            answer = QMessageBox.question(self, tr("New shortcut id"), tr(
-                "With this change Steam sees a new game: play time and the "
-                "Steam Input layout start over, the Proton prefix with the "
-                "saves moves along. Save anyway?"))
-            if answer != QMessageBox.StandardButton.Yes:
-                return
-        if g.autostart:
-            other = next((x for x in sc.games if x.autostart and x is not orig), None)
-            if other is not None:
-                answer = QMessageBox.question(self, tr("Start with the session"), tr(
-                    "'{other}' starts with the session now. Start '{name}' "
-                    "instead?", other=other.name, name=g.name))
-                if answer != QMessageBox.StandardButton.Yes:
-                    return
-                other.autostart = False
-        new_list = [g if x is orig else x for x in sc.games]
-        if orig is None:
-            new_list.append(g)
-        probe = config.SessionConfig(name=sc.name, games=new_list)
-        try:
-            probe.validate_games()
-            for x in new_list:
-                games.game_mount_rows(x)
-        except ValueError as e:
-            QMessageBox.warning(self, tr("Not saved"), str(e))
-            return
-        sc.games = new_list
-        # Only while the entry still shares the desktop prefix: a kind
-        # change or Detach after the question leaves nothing to switch for.
-        if self._editor.library_rw_pending and games.takes_over(g):
-            sc.library_rw = True
-        self._editing_id = g.id
-        self._ctx.save()
+        data = dataclasses.asdict(g)
+        data["saves"] = [p.to_dict() for p in g.saves]
+        data.pop("id")
         if orig is not None:
-            # Lines gone from the list (x or a takeover refill): a copy left
-            # behind would come back stale when the file is listed again.
-            kept = {games.own_file_path(x) for x in g.own_files}
-            for f in sorted({games.own_file_path(x) for x in orig.own_files} - kept):
-                if not f:
-                    continue
-                try:
-                    games.drop_own_copy(sc.name, g, Path(f))
-                except OSError as e:
-                    QMessageBox.warning(self, tr("Own copies in this sandbox"), str(e))
-        self._open_editor(g, is_new=False)
+            # The file as written now: a web Save meanwhile may have replaced
+            # a picture and deleted the one this form still names.
+            stored = app_config().get(sc.name)
+            now = stored.game(orig.id) if stored is not None else None
+            data["art"] = game_actions.merged_art(
+                g.art, orig.art, now.art if now is not None else orig.art)
+        # The takeover's library_rw question was asked when it filled the form.
+        confirm = ["library_rw"] if self._editor.library_rw_pending else []
+        while True:
+            try:
+                result = game_actions.save_game(sc.name, data,
+                                                orig.id if orig is not None else None,
+                                                confirm)
+                break
+            except FieldErrors as e:
+                QMessageBox.warning(self, tr("Not saved"), "\n".join(e.fields.values()))
+                return
+            except ActionError as e:
+                if e.code != "confirm_needed":
+                    QMessageBox.warning(self, tr("Not saved"), e.detail or e.code)
+                    return
+                for code in e.extra.get("confirm", []):
+                    if not self._ask_confirm(code, g, e.extra.get("autostart_from", "")):
+                        return
+                    confirm.append(code)
+        game_id: str = result["game"]["id"]
+        self._editing_id = game_id
+        self._ctx.reload_if_changed()
+        for msg in result["own_errors"]:
+            QMessageBox.warning(self, tr("Own copies in this sandbox"), msg)
+        sc = self._current()
+        saved = sc.game(game_id) if sc is not None else None
+        if saved is not None:
+            self._open_editor(saved, is_new=False)
 
     def _on_saves_action(self, action: str, arg: str) -> None:
         """Resolve, restore or sync the edited game's saves off the GUI
@@ -2435,10 +2432,10 @@ class GamesPage(QWidget):
         if sc is None or g is None:
             return
         self._editor.set_saves_busy(True)
-        session = Session(sc)
+        sandbox_name = sc.name
 
         def _run() -> str:
-            return session.save_command(g.id, action, arg)
+            return game_actions.save_command(sandbox_name, g.id, action, arg)
 
         def _done(ok: bool, msg: str) -> None:
             same = self._editing_id == g.id
@@ -2454,36 +2451,40 @@ class GamesPage(QWidget):
         sc = self._current()
         if sc is None:
             return
-        sc.games = [x for x in sc.games if x is not orig]
+        try:
+            result = game_actions.delete_game(sc.name, orig.id)
+        except ActionError as e:
+            QMessageBox.warning(self, tr("Remove game"), e.detail or e.code)
+            return
         self._editing_id = None
         self._editor_scroll.hide()
-        self._ctx.save()
-        try:
-            games.drop_own_copies(sc.name, orig.id)
-        except (OSError, ValueError) as e:
-            QMessageBox.warning(self, tr("Own copies in this sandbox"), str(e))
+        self._ctx.reload_if_changed()
+        if result["own_error"]:
+            QMessageBox.warning(self, tr("Own copies in this sandbox"), result["own_error"])
 
-    def _copy_entries(self, entries: list[GameEntry], dst: config.SessionConfig) -> None:
-        """Copy ``entries`` into ``dst``. A taken-over game on Steam's own
-        Proton is left out while ``dst`` is an overlay sandbox: its Proton
-        build there would upgrade the desktop's prefix."""
-        refused = [g for g in entries if takeover.entry_needs_library_rw(dst, g)]
+    def _copy_entries(self, src: config.SessionConfig, ids: list[str],
+                      dst: config.SessionConfig) -> None:
+        """Copy games ``ids`` of ``src`` into ``dst`` (``games.copy_games``).
+        A taken-over game on Steam's own Proton is left out while ``dst`` is
+        an overlay sandbox: its Proton build there would upgrade the
+        desktop's prefix."""
+        try:
+            result = game_actions.copy_games(src.name, ids, dst.name)
+        except ActionError as e:
+            QMessageBox.warning(self, tr("Copy to sandbox"), e.detail or e.code)
+            return
+        self._ctx.reload_if_changed()
+        names = {g.id: g.name for g in src.games}
+        refused = [str(names.get(x["id"]) or x["id"]) for x in result["skipped"]
+                   if x["code"] == "library_rw"]
         if refused:
             QMessageBox.information(self, tr("Copy to sandbox"), tr(
                 "Not copied: {names}. An overlay sandbox cannot share an "
                 "official Proton prefix; switch {sandbox} to library_rw first.",
-                names=", ".join(g.name for g in refused), sandbox=dst.name))
-            entries = [g for g in entries if g not in refused]
-            if not entries:
-                return
-        taken = {x.id for x in dst.games}
-        for src in entries:
-            g = GameEntry.from_dict(src.to_dict())
-            g.id = config.game_slug(g.id, taken)
-            g.autostart = False   # only one game may start with a session
-            taken.add(g.id)
-            dst.games.append(g)
-        self._ctx.save()
+                names=", ".join(refused), sandbox=dst.name))
+        others = [x["detail"] for x in result["skipped"] if x["code"] != "library_rw"]
+        if others:
+            QMessageBox.warning(self, tr("Copy to sandbox"), "\n".join(others))
 
     def _on_copy(self, orig: GameEntry | None) -> None:
         sc = self._current()
@@ -2497,8 +2498,9 @@ class GamesPage(QWidget):
         name, ok = QInputDialog.getItem(self, tr("Copy to sandbox"),
                                         tr("Copy '{name}' to:", name=orig.name),
                                         others, 0, False)
-        if ok:
-            self._copy_entries([orig], self._ctx.config.get(name))
+        dst = self._ctx.config.get(name) if ok else None
+        if dst is not None:
+            self._copy_entries(sc, [orig.id], dst)
 
     def _on_copy_from(self) -> None:
         sc = self._current()
@@ -2514,7 +2516,9 @@ class GamesPage(QWidget):
             if not ok:
                 return
             src = self._ctx.config.get(name)
-        self._copy_entries(src.games, sc)
+            if src is None:
+                return
+        self._copy_entries(src, [g.id for g in src.games], sc)
 
     def _on_scan(self) -> None:
         sc = self._current()
@@ -2526,14 +2530,29 @@ class GamesPage(QWidget):
 
     def add_scanned(self, sc: config.SessionConfig, added: list[GameEntry],
                     library_rw: bool) -> None:
-        """Store the scan's entries; ``library_rw`` switches the sandbox with
-        them (the takeovers asked for it)."""
-        if not added:
-            return
-        sc.games.extend(added)
-        if library_rw:
-            sc.library_rw = True
-        self._ctx.save()
+        """Store the scan's entries through ``games.add_game``, the editor's
+        save path, in order; ``library_rw`` answers the question the scan
+        asked for its takeovers. A refusal stops the rest and is shown with
+        the game's name; the entries before it stay added."""
+        confirm = ["library_rw"] if library_rw else []
+        try:
+            for g in added:
+                data = dataclasses.asdict(g)
+                data["saves"] = [p.to_dict() for p in g.saves]
+                data.pop("id")
+                try:
+                    game_actions.add_game(sc.name, data, confirm)
+                except FieldErrors as e:
+                    QMessageBox.warning(self, tr("Not added"),
+                                        f"{g.name}: " + "\n".join(e.fields.values()))
+                    return
+                except ActionError as e:
+                    QMessageBox.warning(self, tr("Not added"),
+                                        f"{g.name}: {e.detail or e.code}")
+                    return
+        finally:
+            if added:
+                self._ctx.reload_if_changed()
 
     def _on_stream_login(self) -> None:
         sc = self._current()
@@ -2550,10 +2569,11 @@ class GamesPage(QWidget):
             home=sc.home_dir())
         if QMessageBox.question(self, tr("Streamed login"), body) != QMessageBox.StandardButton.Yes:
             return
-        session = Session(sc)
+        req, cfg = StartRequest(sc.name), self._ctx.config
 
         def _launch() -> str:
-            session.login()
+            # The Sandboxes page's login: play.login's gates and sentences.
+            blocker_errors(lambda: play.login(req, cfg))
             return "started"
 
         def _done(ok: bool, msg: str) -> None:

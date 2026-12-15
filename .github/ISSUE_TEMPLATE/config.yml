@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Troubleshooting
+    url: https://github.com/slooock-dev/podstage/blob/main/docs/troubleshooting.md
+    about: Known symptoms with cause and fix. Check here first; post `podstage doctor` output without your user name or host name.

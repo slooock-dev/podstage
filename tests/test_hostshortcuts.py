@@ -292,6 +292,12 @@ def test_read_without_steam_login_or_valid_vdf(fake_host, monkeypatch):
         empty("shortcuts.vdf unreadable")
     sc.write_bytes(binvdf.dumps({"other": {}}))
     empty("shortcuts.vdf unreadable")
+    # Nested maps past the parser's depth, and a file far past Steam's size.
+    deep = 5000
+    sc.write_bytes(b"".join(b"\x00k\x00" for _ in range(deep)) + b"\x08" * (deep + 1))
+    empty("shortcuts.vdf unreadable")
+    sc.write_bytes(good + b"\x00" * hostshortcuts.SHORTCUTS_MAX)
+    empty("shortcuts.vdf unreadable")
     sc.unlink()
     empty("no non-Steam shortcuts")
 

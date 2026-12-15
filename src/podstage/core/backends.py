@@ -32,6 +32,20 @@ def ports(base: int) -> dict[str, int]:
     return {name: base + off for name, off in PORT_OFFSETS.items()}
 
 
+# Every port a stream uses, as offsets from the base: TCP https/http/rtsp,
+# UDP video/control/audio plus two more (+111, +211) that PORT_OFFSETS does
+# not name. The firewall check opens these and the sandbox port rule keeps
+# two profiles' sets apart; a set without the UDP extras lets an automatic
+# base share the audio port of the profile below it.
+STREAM_TCP_OFFSETS = (-5, 0, 21)
+STREAM_UDP_OFFSETS = (9, 10, 11, 111, 211)
+
+
+def stream_ports(base: int) -> set[int]:
+    """Every TCP and UDP port a stream on ``base`` uses."""
+    return {base + off for off in STREAM_TCP_OFFSETS + STREAM_UDP_OFFSETS}
+
+
 # Moonlight-qt drops a session whose mDNS name contains an underscore,
 # without logging anything; moonlight-android accepts it, so a phone
 # test proves nothing. safe_name keeps only alphanumerics (unicode

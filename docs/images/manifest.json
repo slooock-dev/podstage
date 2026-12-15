@@ -1,0 +1,178 @@
+{
+  "surfaces": {
+    "app": "f550878ebca337ea1e6d41c3b5d5a2d8088f6abb5dd87b15197c80a7c1f75fb5",
+    "composite": "1ce0f5eeab214af3ee351f988199bbfc49b2355ec51db68e5fdbc1902e28cbfd",
+    "deck": "cf49f1437d93a4089660995c08a2449b9468c50e8ecad429f5c590652f26d8c3",
+    "web": "049c64dc18b842ecf21981950038f539af13c9c883b8a0cd7f9dc0fd6afb6982"
+  },
+  "images": {
+    "app-game-editor.png": {
+      "surface": "app",
+      "size": [
+        1280,
+        800
+      ]
+    },
+    "app-games.png": {
+      "surface": "app",
+      "size": [
+        1280,
+        800
+      ]
+    },
+    "app-sandboxes.png": {
+      "surface": "app",
+      "size": [
+        1280,
+        800
+      ]
+    },
+    "app-save-conflict.png": {
+      "surface": "app",
+      "size": [
+        1280,
+        800
+      ]
+    },
+    "app-session.png": {
+      "surface": "app",
+      "size": [
+        1280,
+        800
+      ]
+    },
+    "app-setup-fix.png": {
+      "surface": "app",
+      "size": [
+        1280,
+        800
+      ]
+    },
+    "app-setup.png": {
+      "surface": "app",
+      "size": [
+        1280,
+        800
+      ]
+    },
+    "app-takeover.png": {
+      "surface": "app",
+      "size": [
+        900,
+        520
+      ]
+    },
+    "deck-assistant.png": {
+      "surface": "deck",
+      "size": [
+        1280,
+        800
+      ]
+    },
+    "deck-session.png": {
+      "surface": "deck",
+      "size": [
+        1280,
+        800
+      ]
+    },
+    "deck-tiles.png": {
+      "surface": "deck",
+      "size": [
+        1280,
+        800
+      ]
+    },
+    "deck-unreachable.png": {
+      "surface": "deck",
+      "size": [
+        1280,
+        800
+      ]
+    },
+    "deck-update.png": {
+      "surface": "deck",
+      "size": [
+        1280,
+        800
+      ]
+    },
+    "hero.png": {
+      "surface": "composite",
+      "size": [
+        1280,
+        653
+      ]
+    },
+    "social-preview.png": {
+      "surface": "composite",
+      "size": [
+        1280,
+        640
+      ]
+    },
+    "web-invite.png": {
+      "surface": "web",
+      "size": [
+        1280,
+        800
+      ]
+    },
+    "web-login.png": {
+      "surface": "web",
+      "size": [
+        1280,
+        800
+      ]
+    },
+    "web-manage-devices.png": {
+      "surface": "web",
+      "size": [
+        1280,
+        800
+      ]
+    },
+    "web-manage-games.png": {
+      "surface": "web",
+      "size": [
+        1280,
+        800
+      ]
+    },
+    "web-manage-session.png": {
+      "surface": "web",
+      "size": [
+        1280,
+        800
+      ]
+    },
+    "web-manage-setup.png": {
+      "surface": "web",
+      "size": [
+        1280,
+        800
+      ]
+    },
+    "web-play-phone.png": {
+      "surface": "web",
+      "size": [
+        390,
+        1005
+      ]
+    },
+    "web-play-session.png": {
+      "surface": "web",
+      "size": [
+        1280,
+        800
+      ]
+    },
+    "web-play-tiles.png": {
+      "surface": "web",
+      "size": [
+        1280,
+        800
+      ]
+    }
+  }
+}

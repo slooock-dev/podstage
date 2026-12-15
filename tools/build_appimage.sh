@@ -58,13 +58,19 @@ PY="$APPDIR/opt/$PY_TAG/bin/$PY_TAG"
 rm -f "$APPDIR"/AppRun "$APPDIR"/*.desktop "$APPDIR"/*.png "$APPDIR"/.DirIcon
 cat > "$APPDIR/AppRun" <<EOF
 #!/bin/sh
-# No argument starts the GUI, any argument the CLI ("<AppImage> doctor").
+# No argument starts the GUI, on SteamOS the Deck client (a downloaded
+# AppImage opened in Desktop Mode); "client" the Deck client, any other
+# argument the CLI ("<AppImage> doctor").
 # Nothing is exported: podman, pkexec and xdg-open are host programs and must
 # see the host environment. -I keeps the user's site-packages and PYTHON*
 # variables out, which would otherwise shadow the bundled PyQt6 or podstage.
 here=\$(dirname "\$(readlink -f "\$0")")
 py="\$here/opt/$PY_TAG/bin/$PY_TAG"
-[ \$# -eq 0 ] && exec "\$py" -I -m podstage.ui.app
+if [ \$# -eq 0 ]; then
+    grep -Eqx 'ID="?steamos"?' /etc/os-release 2>/dev/null && exec "\$py" -I -m podstage.client
+    exec "\$py" -I -m podstage.ui.app
+fi
+[ "\$1" = client ] && { shift; exec "\$py" -I -m podstage.client "\$@"; }
 exec "\$py" -I -m podstage.cli "\$@"
 EOF
 chmod +x "$APPDIR/AppRun"

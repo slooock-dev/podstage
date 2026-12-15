@@ -330,7 +330,7 @@ def test_every_backend_group_is_reported_whatever_the_profiles_use(
     monkeypatch.setattr(doctor, "_run", lambda cmd, timeout=10: (0, "x"))
     groups = {r.group for r in doctor.run_all()}
     assert groups == {doctor.GROUP_HOST, doctor.GROUP_STREAMING,
-                      "sunshine", "moonshine"}
+                      "sunshine", "moonshine", doctor.GROUP_WEB}
 
 
 def test_an_unused_backend_never_produces_a_blocker(tmp_path, monkeypatch):
@@ -846,6 +846,149 @@ def test_moonshine_cuse_check(tmp_path, monkeypatch):
     assert doctor.check_moonshine_cuse().status is doctor.Status.INFO
     monkeypatch.setattr(doctor.os, "access", lambda p, m: True)
     assert doctor.check_moonshine_cuse().status is doctor.Status.OK
+
+
+# -- web service ---------------------------------------------------------------
+
+_WEB_CHECKS = ("check_web_port", "check_web_firewall", "check_web_unit",
+               "check_web_linger", "check_client_package")
+
+
+def _web_on(tmp_path, monkeypatch, extra=""):
+    _cfg_with(tmp_path, monkeypatch,
+              '[[sessions]]\nname = "deck"\n' + extra + "[web]\nenabled = true\n")
+
+
+def test_web_checks_are_info_while_the_service_is_off(tmp_path, monkeypatch):
+    for body in ('[[sessions]]\nname = "deck"\n',
+                 '[[sessions]]\nname = "deck"\n[web]\nenabled = false\n'):
+        _cfg_with(tmp_path, monkeypatch, body)
+        for name in _WEB_CHECKS:
+            res = getattr(doctor, name)()
+            assert res.status is doctor.Status.INFO, (name, res)
+            assert res.detail == "web service off"
+            assert not res.fix
+
+
+def test_web_checks_run_in_their_own_group_last(tmp_path, monkeypatch):
+    _cfg_with(tmp_path, monkeypatch, '[[sessions]]\nname = "a"\n')
+    monkeypatch.setattr(doctor, "_run", lambda cmd, timeout=10: (0, "x"))
+    results = doctor.run_all()
+    assert doctor.GROUP_ORDER[-1] == doctor.GROUP_WEB == "web"
+    assert {r.name for r in results if r.group == doctor.GROUP_WEB} == {
+        "web port", "web firewall", "web unit", "web linger", "client package"}
+
+
+def test_web_port_fails_inside_a_sandbox_port_block(tmp_path, monkeypatch):
+    # base 47779: its rtsp port (+21) is 47800, the web service port
+    _cfg_with(tmp_path, monkeypatch,
+              '[[sessions]]\nname = "deck"\nsunshine_port_base = 47779\n'
+              "[web]\nenabled = true\n")
+    monkeypatch.setattr(doctor, "_port_free", lambda bind, port: True)
+    res = doctor.check_web_port()
+    assert res.status is doctor.Status.FAIL
+    assert "deck" in res.detail and "47800" in res.detail
+
+
+def test_web_port_free_or_held_by_our_unit(tmp_path, monkeypatch, web_service_calls):
+    from podstage.web import service
+    _web_on(tmp_path, monkeypatch)
+    monkeypatch.setattr(doctor, "_port_free", lambda bind, port: True)
+    assert doctor.check_web_port().status is doctor.Status.OK
+    monkeypatch.setattr(doctor, "_port_free", lambda bind, port: False)
+    # In use, no unit of ours: another program holds it.
+    assert doctor.check_web_port().status is doctor.Status.WARN
+    service.UNIT_FILE.parent.mkdir(parents=True)
+    service.UNIT_FILE.write_text("[Service]\n")
+    res = doctor.check_web_port()   # is-active answers 0: our unit runs
+    assert res.status is doctor.Status.OK and service.UNIT_NAME in res.detail
+
+
+def test_web_firewall_firewalld(tmp_path, monkeypatch):
+    _web_on(tmp_path, monkeypatch)
+    listed = {"ports": "47989/tcp"}
+    monkeypatch.setattr(doctor, "_run", lambda cmd, timeout=10:
+                        (0, "running") if "--state" in cmd else (0, listed["ports"]))
+    res = doctor.check_web_firewall()
+    assert res.status is doctor.Status.WARN and "47800/tcp" in res.detail
+    assert res.fix == ("sudo firewall-cmd --permanent --add-port=47800/tcp"
+                       " && sudo firewall-cmd --reload")
+    listed["ports"] = "1025-65535/tcp"
+    assert doctor.check_web_firewall().status is doctor.Status.OK
+
+
+def test_web_firewall_ufw_and_loopback(tmp_path, monkeypatch):
+    _web_on(tmp_path, monkeypatch)
+    _ufw_machine(monkeypatch, tmp_path, "### RULES ###\n")
+    res = doctor.check_web_firewall()
+    assert res.status is doctor.Status.WARN and res.fix == "sudo ufw allow 47800/tcp"
+    _ufw_machine(monkeypatch, tmp_path,
+                 "-A ufw-user-input -p tcp -m tcp --dport 47800 -j ACCEPT\n")
+    assert doctor.check_web_firewall().status is doctor.Status.OK
+    # Root-only rule file: the record of podstage's own fix decides.
+    (tmp_path / "user.rules").unlink()
+    _ufw_machine(monkeypatch, tmp_path, None)
+    assert doctor.check_web_firewall().status is doctor.Status.WARN
+    doctor.record_ufw_fix("web firewall")
+    assert doctor.check_web_firewall().status is doctor.Status.OK
+    _cfg_with(tmp_path, monkeypatch,
+              '[[sessions]]\nname = "deck"\n[web]\nenabled = true\nbind = "127.0.0.1"\n')
+    res = doctor.check_web_firewall()
+    assert res.status is doctor.Status.OK and "loopback" in res.detail
+
+
+def test_web_unit_missing_stale_or_stopped(tmp_path, monkeypatch, web_service_calls):
+    from podstage.web import service
+    _web_on(tmp_path, monkeypatch)
+    monkeypatch.setenv("APPIMAGE", "/opt/apps/podstage.AppImage")
+    res = doctor.check_web_unit()
+    assert res.status is doctor.Status.WARN and res.fix == "podstage web enable"
+    service.enable()
+    assert doctor.check_web_unit().status is doctor.Status.OK
+    web_service_calls.reply = lambda argv: (3, "") if "is-active" in argv else (0, "")
+    res = doctor.check_web_unit()
+    assert res.status is doctor.Status.WARN and res.fix == "podstage web enable"
+    web_service_calls.reply = lambda argv: (0, "")
+    monkeypatch.setenv("APPIMAGE", "/opt/apps/podstage-new.AppImage")
+    res = doctor.check_web_unit()
+    assert res.status is doctor.Status.WARN and "another" in res.detail
+
+
+def test_web_linger_warns_for_an_enabled_unit(tmp_path, monkeypatch, web_service_calls):
+    from podstage.web import service
+    _web_on(tmp_path, monkeypatch)
+    web_service_calls.reply = lambda argv: (0, "Linger=no")
+    # No unit yet: the unit check reports that, linger has nothing to keep.
+    assert doctor.check_web_linger().status is doctor.Status.OK
+    service.UNIT_FILE.parent.mkdir(parents=True)
+    service.UNIT_FILE.write_text("[Service]\n")
+    res = doctor.check_web_linger()
+    assert res.status is doctor.Status.WARN and res.fix == "loginctl enable-linger"
+    web_service_calls.reply = lambda argv: (0, "Linger=yes")
+    assert doctor.check_web_linger().status is doctor.Status.OK
+
+
+def test_client_package(tmp_path, monkeypatch):
+    from podstage import __version__, resources
+    from podstage.web import clientpkg
+    _web_on(tmp_path, monkeypatch)
+    for checkout, fix in ((True, "tools/build_appimage.sh"), (False, "podstage web fetch-client")):
+        monkeypatch.setattr(resources, "IS_CHECKOUT", checkout)
+        res = doctor.check_client_package()
+        assert res.status is doctor.Status.WARN and res.fix == fix
+        assert res.detail == "no client package: Deck clients cannot install or update from this host"
+    clientpkg.FETCH_DIR.mkdir(parents=True)
+    (clientpkg.FETCH_DIR / clientpkg.asset_name(__version__)).write_bytes(b"pkg")
+    res = doctor.check_client_package()
+    assert res.status is doctor.Status.OK and not res.fix
+    assert res.detail == f"{__version__} (fetched release)"
+
+
+def test_config_signature_tracks_the_web_settings():
+    from podstage.config import AppConfig, WebConfig
+    base = AppConfig()
+    for web in (WebConfig(enabled=True), WebConfig(bind="127.0.0.1"), WebConfig(port=47801)):
+        assert doctor.config_signature(base) != doctor.config_signature(AppConfig(web=web))
 
 
 # -- taken-over games ---------------------------------------------------------

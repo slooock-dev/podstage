@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="3840" height="1240" viewBox="0 0 3840 1240">
+<defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#20242c"/><stop offset="1" stop-color="#111318"/>
+  </linearGradient>
+  <linearGradient id="play" x1="112" y1="104" x2="160" y2="166" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#7aa6ff"/><stop offset="1" stop-color="#2b6cff"/>
+  </linearGradient>
+  <linearGradient id="beam" x1="128" y1="48" x2="128" y2="186" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#9cc0ff" stop-opacity="0.85"/>
+    <stop offset="1" stop-color="#9cc0ff" stop-opacity="0"/>
+  </linearGradient>
+  <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+    <stop offset="0" stop-color="#2b6cff" stop-opacity="0.28"/>
+    <stop offset="1" stop-color="#2b6cff" stop-opacity="0"/>
+  </radialGradient>
+</defs>
+<rect width="3840" height="1240" fill="url(#bg)"/>
+<g transform="translate(1940 20) scale(4.84375)"><circle cx="128" cy="150" r="150" fill="url(#glow)"/><path d="M128 50 L196 184 L60 184 Z" fill="url(#beam)"/>
+<circle cx="128" cy="44" r="8" fill="#dce8ff"/>
+<ellipse cx="128" cy="184" rx="76" ry="20" fill="#25459a"/>
+<ellipse cx="128" cy="182" rx="76" ry="20" fill="#2b6cff"/>
+<ellipse cx="128" cy="181" rx="50" ry="12" fill="#bcd6ff" fill-opacity="0.92"/>
+<path d="M115 108 Q115 101 121 104 L160 129 Q166 133 160 137 L121 162 Q115 165 115 158 Z" fill="url(#play)"/></g>
+</svg>

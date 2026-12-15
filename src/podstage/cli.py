@@ -1,21 +1,40 @@
 """podstage command-line interface.
 
-Everything the GUI does is reachable here too: ``doctor`` validates the
-machine, ``setup``/``uninstall`` cover the one-time host steps, ``runtime``
-builds and drives the container directly (by HOME dir), ``session`` manages
-the client profiles (add/setup/start/stop/pair/remove), plus ``provision``,
-``experimental``, ``config`` and ``desktop`` for the smaller knobs. Only the
-first Steam login opens a window; the rest runs headless.
+Everything the desktop app does is reachable here too: ``doctor`` validates
+the machine, ``setup``/``uninstall`` cover the one-time host steps,
+``runtime`` builds and drives the container directly (by HOME dir),
+``sandbox`` manages the profiles, ``session`` starts, stops and pairs them,
+``game`` the non-Steam games, ``serve`` runs the web service and ``web``
+manages its unit and devices, plus ``provision``, ``experimental``,
+``config`` and ``desktop`` for the smaller knobs. Only the first Steam login
+on the desktop (``sandbox setup``) opens a window; the rest runs headless.
 """
 
 import argparse
 import os
 import sys
+import time
 from pathlib import Path
 
 from . import __version__, cli_games, config
-from .config import AppConfig, SessionConfig
-from .core import backends, doctor, moonshine_api, provisioner, runtime, sunshine_api
+from .config import AppConfig
+from .core import (
+    backends,
+    doctor,
+    locks,
+    log,
+    provisioner,
+    runtime,
+)
+from .core.actions import (
+    ActionError,
+    Blocked,
+    FieldErrors,
+    StartRequest,
+    play,
+    sandboxes,
+    setup,
+)
 from .core.session import Session
 
 # ANSI colours; disabled when stdout is not a TTY.
@@ -40,24 +59,26 @@ _STATUS_GLYPH = {
 }
 
 
-def _render_checks(results: list[doctor.CheckResult], title: str) -> None:
-    width = max(len(r.name) for r in results)
+def _render_checks(checks: list[dict], title: str) -> None:
+    """``checks`` as :func:`setup.doctor` gives them."""
+    width = max(len(c["name"]) for c in checks)
     print(_c(title, "1"))
-    for r in results:
-        glyph = _c(_STATUS_GLYPH[r.status], _STATUS_COLOR[r.status])
-        label = _c(r.status.value.ljust(4), _STATUS_COLOR[r.status])
-        print(f"  {glyph} {label} {r.name.ljust(width)}  {r.detail}")
+    for c in checks:
+        status = doctor.Status(c["status"])
+        glyph = _c(_STATUS_GLYPH[status], _STATUS_COLOR[status])
+        label = _c(status.value.ljust(4), _STATUS_COLOR[status])
+        print(f"  {glyph} {label} {c['name'].ljust(width)}  {c['detail']}")
 
 
 def cmd_doctor(_args: argparse.Namespace) -> int:
-    results = doctor.run_all()
-    _render_checks(results, "podstage doctor")
+    checks = [c for group in setup.doctor() for c in group["checks"]]
+    _render_checks(checks, "podstage doctor")
 
-    fails = [r for r in results if r.status is doctor.Status.FAIL]
-    warns = [r for r in results if r.status is doctor.Status.WARN]
+    fails = [c for c in checks if c["status"] == doctor.Status.FAIL.value]
+    warns = [c for c in checks if c["status"] == doctor.Status.WARN.value]
     print()
     if fails:
-        print(_c(f"{len(fails)} blocking issue(s) — streaming will not work until fixed.", "31"))
+        print(_c(f"{len(fails)} blocking issue(s); streaming will not work until fixed.", "31"))
         print("Guided fixes: podstage setup")
         return 1
     if warns:
@@ -68,58 +89,63 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_web_default(web: dict) -> None:
+    """The web service part of ``setup``: a new install's unit was created,
+    an existing one is named as undecided and left alone."""
+    from .web import service
+    if "error" in web:
+        print(f"Web service not set up: {web['error']}", file=sys.stderr)
+        print()
+        return
+    decision = web["decision"]
+    if decision == "ask":
+        print("Web service not decided: podstage web enable | podstage web disable")
+        print()
+    elif decision == "enabled":
+        print(f"Web service enabled ({service.UNIT_NAME}).")
+        print()
+    elif decision == "updated":
+        print(f"Web service unit now starts this install ({service.UNIT_NAME}).")
+        print()
+
+
 def cmd_setup(args: argparse.Namespace) -> int:
     """Guided setup: run the checks, stage the host udev rules (the one
     root-gated piece of podstage), and print ready-made commands for
-    everything sudo-gated. Nothing is executed with elevated rights —
+    everything sudo-gated. Nothing is executed with elevated rights:
     copy/paste and review."""
-    from .core import udev
-
-    results = doctor.run_all()
-    _render_checks(results, "podstage setup — preflight")
+    plan = setup.setup_plan()
+    _print_web_default(plan["web"])
+    _render_checks(plan["checks"], "podstage setup: preflight")
     print()
 
-    staged = udev.stage()
+    staged = plan["staged"]
     print("Host udev rules (review them, then install):")
     print(f"  seat rule (static):     {staged['static']}")
     print(f"  owner rule (generated): {staged['owner']}")
     print(f"  modules-load (cuse):    {staged['modules']}")
     print()
 
-    fixes: list[str] = []
-    udev_needed = False
-    for r in results:
-        if r.status is doctor.Status.OK or not r.fix:
-            continue
-        if r.fix == doctor.UDEV_FIX:
-            udev_needed = True  # replaced by the staged install commands below
-            continue
-        fixes.append(r.fix)
-    if udev_needed:
-        fixes = udev.install_commands(staged) + fixes
-
     # ufw keeps its rule list root-only, so these are the fixes podstage cannot
     # verify later. ``--applied`` is the user telling us they ran them.
-    ufw_fixes = [r for r in results
-                 if r.status is not doctor.Status.OK and r.fix
-                 and r.fix.startswith("sudo ufw")]
-    if getattr(args, "applied", False) and ufw_fixes:
-        for r in ufw_fixes:
-            doctor.record_ufw_fix(r.name)
-        print(_c("Recorded as applied: "
-                 + ", ".join(r.name for r in ufw_fixes) + ".", "32"))
+    ufw_checks = plan["ufw_checks"]
+    if getattr(args, "applied", False) and ufw_checks:
+        for name in ufw_checks:
+            setup.mark_applied(name)
+        print(_c("Recorded as applied: " + ", ".join(ufw_checks) + ".", "32"))
         print()
         return 0
 
+    fixes = plan["commands"]
     if not fixes:
-        print(_c("Everything is set up — nothing to do.", "32"))
+        print(_c("Everything is set up; nothing to do.", "32"))
         return 0
     print(_c("Run these commands to finish setup:", "1"))
     for f in fixes:
         print(f"  {f}")
     print()
     print("Then verify with: podstage doctor")
-    if ufw_fixes:
+    if ufw_checks:
         print("ufw keeps its rule list root-only: after running them, "
               "`podstage setup --applied` records them so the doctor stops "
               "asking for root.")
@@ -158,48 +184,26 @@ def cmd_sandbox_list(_args: argparse.Namespace) -> int:
 
 def cmd_sandbox_add(args: argparse.Namespace) -> int:
     """Create a client profile headlessly (CLI counterpart of the Sandboxes
-    page dialog)."""
-    cfg = _load_or_seed_config()
-    try:
-        config.validate_client_name(args.name)
-        if args.resolution != "ask":
-            config.parse_dimensions(args.resolution)  # raises on garbage
-        backends.get(args.backend)  # raises on an unknown backend
-    except ValueError as e:
-        print(e, file=sys.stderr)
-        return 1
-    if cfg.get(args.name) is not None:
-        print(f"sandbox '{args.name}' already exists", file=sys.stderr)
-        return 1
-    used = {s.sunshine_port_base for s in cfg.sessions}
-    port = args.port
-    if port is None:
-        port = 47989
-        while port in used:  # each instance needs its own port block
-            port += 1000
-    elif port in used:
-        print(f"port {port} is already used by another profile", file=sys.stderr)
-        return 1
+    page dialog). The checks are ``sandboxes.save_sandbox``'s."""
+    _load_or_seed_config()
     try:
         app_ids = [int(a) for a in args.apps.split(",") if a.strip()] if args.apps else []
     except ValueError:
         print(f"invalid --apps value {args.apps!r}; expected comma-separated "
               "Steam AppIDs", file=sys.stderr)
         return 1
-    mounts = args.mount or []
+    data = {"name": args.name, "resolution": args.resolution,
+            "dynamic_resolution": not args.fixed_resolution, "backend": args.backend,
+            "app_ids": app_ids, "extra_mounts": args.mount or [],
+            "library_rw": args.library_rw}
+    if args.port is not None:
+        data["sunshine_port_base"] = args.port
     try:
-        for m in mounts:
-            config.parse_extra_mount(m)  # raises on relative paths/garbage
-    except ValueError as e:
-        print(e, file=sys.stderr)
+        port = sandboxes.save_sandbox(data)["sunshine_port_base"]
+    except FieldErrors as e:
+        for field_name, msg in e.fields.items():
+            print(f"{field_name}: {msg}", file=sys.stderr)
         return 1
-    cfg.upsert(SessionConfig(name=args.name, resolution=args.resolution,
-                             dynamic_resolution=not args.fixed_resolution,
-                             backend=args.backend,
-                             sunshine_port_base=port, app_ids=app_ids,
-                             extra_mounts=mounts,
-                             library_rw=args.library_rw))
-    cfg.save()
     if args.resolution == "ask":
         res_note = "chosen at start (dynamic resolution off)"
     elif args.fixed_resolution:
@@ -218,56 +222,49 @@ def cmd_sandbox_add(args: argparse.Namespace) -> int:
 
 
 def cmd_sandbox_remove(args: argparse.Namespace) -> int:
-    from .core import sandbox
-
-    cfg = _load_or_seed_config()
-    sc = cfg.get(args.name)
-    if sc is None:
+    """Remove a profile, with ``--data`` its sandbox HOME too. The guards are
+    ``sandboxes.delete_sandbox``'s; asked once before the confirmation so a
+    refused removal does not ask first."""
+    if _load_or_seed_config().get(args.name) is None:
         print(f"No sandbox '{args.name}'.", file=sys.stderr)
         return 1
-    st = runtime.status()
-    # Also block on a running container without profile attribution (started
-    # via run.sh / runtime start without --client): it may mount this HOME.
-    if st.running and st.client in (None, "", args.name):
-        print(f"a session is running (client: {st.client or 'unknown'}); "
-              "stop it first", file=sys.stderr)
+    try:
+        sandboxes.check_delete(args.name, bool(args.data))
+    except FieldErrors as e:
+        print("; ".join(e.fields.values()), file=sys.stderr)
         return 1
-    if args.data:
-        if not args.yes:
-            answer = input(f"Delete the sandbox HOME of '{args.name}' "
-                           f"(Steam login, saves, overlays)? Type the name to confirm: ")
-            if answer.strip() != args.name:
-                print("aborted")
-                return 1
-        try:
-            sandbox.delete(sc.home_dir())
-        except (RuntimeError, ValueError) as e:
-            print(f"data deletion failed: {e}", file=sys.stderr)
+    except ActionError as e:
+        print(e.detail or e.code, file=sys.stderr)
+        return 1
+    if args.data and not args.yes:
+        answer = input(f"Delete the sandbox HOME of '{args.name}' "
+                       f"(Steam login, saves, overlays)? Type the name to confirm: ")
+        if answer.strip() != args.name:
+            print("aborted")
             return 1
-    cfg.remove(args.name)
-    cfg.save()
+    try:
+        sandboxes.delete_sandbox(args.name, bool(args.data))
+    except FieldErrors as e:
+        print("; ".join(e.fields.values()), file=sys.stderr)
+        return 1
+    except ActionError as e:
+        # delete_failed keeps the profile; its detail names the directory.
+        print(e.detail or e.code, file=sys.stderr)
+        return 1
     print(f"Sandbox '{args.name}' removed" + (" (including data)." if args.data else
                                               " (sandbox HOME kept)."))
     return 0
 
 
 def cmd_sandbox_clear_overlay(args: argparse.Namespace) -> int:
-    from .core import sandbox
-
-    cfg = _load_or_seed_config()
-    sc = cfg.get(args.name)
-    if sc is None:
+    if _load_or_seed_config().get(args.name) is None:
         print(f"No sandbox '{args.name}'.", file=sys.stderr)
         return 1
-    st = runtime.status()
-    # Also block on a running container without profile attribution (started
-    # via run.sh / runtime start without --client): it may mount this HOME.
-    if st.running and st.client in (None, "", args.name):
-        print(f"a session is running (client: {st.client or 'unknown'}); "
-              "stop it first", file=sys.stderr)
-        return 1
     try:
-        sandbox.clear_overlays(sc.home_dir())
+        sandboxes.clear_overlay(args.name)
+    except ActionError as e:
+        print(e.detail or e.code, file=sys.stderr)
+        return 1
     except RuntimeError as e:
         print(e, file=sys.stderr)
         return 1
@@ -278,39 +275,54 @@ def cmd_sandbox_clear_overlay(args: argparse.Namespace) -> int:
 
 def cmd_sandbox_setup(args: argparse.Namespace) -> int:
     s = _resolve_session(args.name)
-    return s.setup() if s else 1
+    if s is None:
+        return 1
+    try:
+        return s.setup()
+    except Blocked as e:
+        print(f"setup failed: {e.blockers[0].detail}", file=sys.stderr)
+        return 1
+    except ActionError as e:
+        print(f"setup failed: {e.detail or e.code}", file=sys.stderr)
+        return 1
 
 
 def cmd_session_start(args: argparse.Namespace) -> int:
     s = _resolve_session(args.name)
     if s is None:
         return 1
+    # --force answers both overridable gates a CLI start meets: the host
+    # lock and the desktop Steam with the sandbox's account (left out).
+    req = StartRequest(args.name, resolution=args.resolution, force=args.force,
+                       leave_out_taken_over=args.force, app=args.app or "",
+                       attach=args.attach, mode=args.mode)
     try:
-        s.start(resolution=args.resolution, app=args.app or "",
-                attach=args.attach, mode=args.mode, force=args.force)
+        play.start(req, s.app_config())
+    except Blocked as e:
+        print(f"start failed: {e.blockers[0].detail}", file=sys.stderr)
+        return 1
     except (RuntimeError, ValueError) as e:
         print(f"start failed: {e}", file=sys.stderr)
         return 1
     if not args.attach:
         print(f"Session '{args.name}' started (container podstage-runtime).")
-        for line in _pair_hints(s.cfg):
+        for line in _pair_hints(args.name, s.app_config()):
             print(line)
         print("  Logs: journalctl -f CONTAINER_NAME=podstage-runtime")
     return 0
 
 
-def _pair_hints(sc: SessionConfig) -> list[str]:
+def _pair_hints(name: str, cfg: AppConfig) -> list[str]:
     """How to pair with this profile's backend. Only sunshine has a web UI."""
-    spec = backends.get_or_default(sc.backend)
-    web = spec.web_port(sc.sunshine_port_base)
+    info = play.connect_info(name, cfg)
     # The name carries the backend, so a profile's two backends are two hosts
     # in the client with two pairings; say which one to pick.
-    lines = [f"  moonlight lists it as: {spec.advertised_name(sc.name)}"]
-    if web is not None:
-        lines.append(f"  Pair once at https://localhost:{web}  (sunshine web UI)")
-        lines.append(f"  or: podstage session pair {sc.name} <PIN>  (PIN shown by moonlight)")
+    lines = [f"  moonlight lists it as: {info['name']}"]
+    if info["web_port"] is not None:
+        lines.append(f"  Pair once at https://localhost:{info['web_port']}  (sunshine web UI)")
+        lines.append(f"  or: podstage session pair {name} <PIN>  (PIN shown by moonlight)")
     else:
-        lines.append(f"  Pair once: podstage session pair {sc.name} <PIN>  "
+        lines.append(f"  Pair once: podstage session pair {name} <PIN>  "
                      "(PIN shown by moonlight)")
     return lines
 
@@ -323,14 +335,18 @@ def cmd_sandbox_login(args: argparse.Namespace) -> int:
     if s is None:
         return 1
     try:
-        s.login(resolution=args.resolution)
+        play.login(StartRequest(args.name, resolution=args.resolution),
+                   s.app_config())
+    except Blocked as e:
+        print(f"login start failed: {e.blockers[0].detail}", file=sys.stderr)
+        return 1
     except (RuntimeError, ValueError) as e:
         print(f"login start failed: {e}", file=sys.stderr)
         return 1
     print(f"Login session for '{args.name}' started (container podstage-runtime).")
     print("  Connect with moonlight; Big Picture shows the Steam sign-in")
     print("  (QR code via the Steam Mobile App, or the on-screen keyboard).")
-    for line in _pair_hints(s.cfg):
+    for line in _pair_hints(args.name, s.app_config()):
         print(line)
     print(f"  Afterwards: podstage session stop {args.name}  (the next regular "
           "start provisions the library)")
@@ -345,15 +361,12 @@ def cmd_session_pair(args: argparse.Namespace) -> int:
     if s is None:
         return 1
     device = args.device or args.name
-    base = s.cfg.sunshine_port_base
-    moonshine = s.cfg.backend == backends.MOONSHINE.name
     try:
-        if moonshine:
-            ok = moonshine_api.pair_verified(args.pin, s.home, port=base)
-        else:
-            ok = sunshine_api.pair_verified(args.pin, device, s.home,
-                                            web_port=base + 1)
-    except (sunshine_api.SunshineApiError, moonshine_api.MoonshineApiError) as e:
+        ok = play.pair(args.name, args.pin, name=device, cfg=s.app_config())
+    except FieldErrors as e:
+        print(f"pair failed: {e}", file=sys.stderr)
+        return 1
+    except ActionError as e:
         print(f"pair failed: {e} (is the session running?)", file=sys.stderr)
         return 1
     if not ok:
@@ -362,7 +375,7 @@ def cmd_session_pair(args: argparse.Namespace) -> int:
               "oldest one). Restart pairing in moonlight and retry; if it "
               "keeps failing, restart the session.", file=sys.stderr)
         return 1
-    if moonshine:
+    if s.cfg.backend == backends.MOONSHINE.name:
         print(f"Paired with session '{args.name}'.")
     else:
         print(f"Paired '{device}' with session '{args.name}'.")
@@ -374,10 +387,11 @@ def cmd_session_stop(args: argparse.Namespace) -> int:
     if s is None:
         return 1
     try:
-        print(f"Session '{args.name}' {'stopped' if s.stop() else 'was not running'}.")
-    except RuntimeError as e:
+        stopped = play.stop(args.name, s.app_config())
+    except RuntimeError as e:   # ActionError and Blocked carry the sentence
         print(f"stop failed: {e}", file=sys.stderr)
         return 1
+    print(f"Session '{args.name}' {'stopped' if stopped else 'was not running'}.")
     return 0
 
 
@@ -412,16 +426,17 @@ def cmd_experimental(args: argparse.Namespace) -> int:
     start."""
     cfg = _load_or_seed_config()
     if args.action in ("enable", "disable"):
-        if not args.feature or args.feature not in config.EXPERIMENTAL_FEATURES:
+        try:
+            setup.update_settings({"experimental": {args.feature: args.action == "enable"}})
+        except FieldErrors:
             print(f"unknown feature {args.feature!r}, known: "
                   f"{', '.join(config.EXPERIMENTAL_FEATURES)}", file=sys.stderr)
             return 1
-        cfg.experimental[args.feature] = args.action == "enable"
-        cfg.save()
         print(f"{args.feature} {args.action}d (applies at the next session start)")
         return 0
+    enabled = setup.settings(cfg)["experimental"]
     for key, env_var in config.EXPERIMENTAL_FEATURES.items():
-        state = "enabled " if cfg.experimental.get(key) else "disabled"
+        state = "enabled " if enabled[key] else "disabled"
         print(f"  {key:20} {state}  ({env_var})")
     return 0
 
@@ -432,10 +447,9 @@ def cmd_config(args: argparse.Namespace) -> int:
     attr = args.key.replace("-", "_")  # mouse-keyboard | perf-metrics
     cfg = _load_or_seed_config()
     if args.value is None:
-        print("on" if getattr(cfg, attr) else "off")
+        print("on" if setup.settings(cfg)[attr] else "off")
         return 0
-    setattr(cfg, attr, args.value == "on")
-    cfg.save()
+    setup.update_settings({attr: args.value == "on"})
     print(f"{args.key} {args.value} (applies at the next session start)")
     return 0
 
@@ -466,6 +480,116 @@ def cmd_desktop(args: argparse.Namespace) -> int:
         print(f"{args.target} {args.value} failed: {e}", file=sys.stderr)
         return 1
     print(f"{args.target} {args.value} ({path})")
+    return 0
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    from .web import server
+    return server.serve(args.bind, args.port)
+
+
+def cmd_web_enable(_args: argparse.Namespace) -> int:
+    from .web import service
+    try:
+        service.enable()
+    except config.ConfigInvalid:
+        raise
+    except (OSError, RuntimeError) as exc:
+        print(f"podstage web enable: {exc}", file=sys.stderr)
+        return 1
+    print(f"Web service enabled ({service.UNIT_NAME}).")
+    for url in service.base_urls(AppConfig.load(config.CONFIG_FILE).web):
+        print(f"  {url}")
+    print("Add a device: podstage web invite")
+    return 0
+
+
+def cmd_web_disable(_args: argparse.Namespace) -> int:
+    from .web import service
+    try:
+        service.disable()
+    except config.ConfigInvalid:
+        raise
+    except (OSError, RuntimeError) as exc:
+        print(f"podstage web disable: {exc}", file=sys.stderr)
+        return 1
+    print("Web service disabled.")
+    return 0
+
+
+def cmd_web_status(_args: argparse.Namespace) -> int:
+    from .web import service
+    st = service.status()
+    decided = {True: "on", False: "off", None: "not decided"}[st["enabled"]]
+    unit = ("running" if st["active"] else "stopped") if st["unit"] else "none"
+    print(f"Web service: {decided}")
+    print(f"  unit:   {service.UNIT_NAME} ({unit})")
+    print(f"  listen: {st['bind']} port {st['port']}")
+    if st["url"]:
+        print(f"  url:    {st['url']}")
+    return 0
+
+
+def cmd_web_invite(_args: argparse.Namespace) -> int:
+    """One URL per address, from ``[web]``: the settings the unit's
+    ``serve`` reads at start."""
+    from .web import auth, service
+    web = AppConfig.load(config.CONFIG_FILE).web
+    try:
+        inv = auth.create_invite()
+    except locks.LockBusy as exc:
+        print(f"podstage web invite: {exc}", file=sys.stderr)
+        return 1
+    print(f"Invite code: {inv['code']} (valid {auth.INVITE_TTL // 60} minutes, single use)")
+    print("Open on the new device:")
+    for url in service.base_urls(web):
+        print(f"  {url}/i/{inv['code']}")
+    return 0
+
+
+def cmd_web_devices(_args: argparse.Namespace) -> int:
+    from .web import auth
+    try:
+        devices = auth.devices()
+    except auth.AuthError as exc:
+        print(f"podstage web devices: {exc}", file=sys.stderr)
+        return 1
+    if not devices:
+        print("No devices signed in.")
+    for d in devices:
+        created = time.strftime("%Y-%m-%d %H:%M", time.localtime(d["created"]))
+        print(f"  {d['id']}  {created}  {d['name']}")
+    return 0
+
+
+def cmd_web_revoke(args: argparse.Namespace) -> int:
+    from .web import auth
+    try:
+        found = auth.revoke(args.device)
+    except (locks.LockBusy, auth.AuthError) as exc:
+        print(f"podstage web revoke: {exc}", file=sys.stderr)
+        return 1
+    if not found:
+        print(f"No device with the id or name {args.device!r}.", file=sys.stderr)
+        return 1
+    print(f"Revoked {args.device}.")
+    return 0
+
+
+def cmd_web_fetch_client(_args: argparse.Namespace) -> int:
+    """The only command that downloads the client package; nothing else in
+    podstage requests the release."""
+    import http.client
+
+    from .web import clientpkg
+    print(f"Downloading {clientpkg.asset_name(__version__)} from the GitHub release...")
+    try:
+        pkg = clientpkg.fetch()
+    except (OSError, RuntimeError, http.client.HTTPException) as exc:
+        print(f"podstage web fetch-client: {exc}", file=sys.stderr)
+        return 1
+    print(f"Client package {pkg.version} verified: {pkg.path}")
+    print(f"  {pkg.size} bytes, sha256 {pkg.sha256}")
     return 0
 
 
@@ -501,22 +625,21 @@ def cmd_runtime_start(args: argparse.Namespace) -> int:
 def cmd_runtime_build(args: argparse.Namespace) -> int:
     """Build a backend's image with the source-hash label doctor checks."""
     try:
-        backends.get(args.backend)  # raises on an unknown backend
-        print(runtime.build_image(backend=args.backend, quiet=False))
-    except (RuntimeError, ValueError) as e:
-        print(f"build failed: {e}", file=sys.stderr)
+        print(setup.build_image(args.backend, quiet=False))
+    except ActionError as e:
+        print(f"build failed: {e.detail}", file=sys.stderr)
         return 1
     return 0
 
 
 def cmd_runtime_prune_images(_args: argparse.Namespace) -> int:
     """Remove images left over from earlier builds of the runtime images."""
-    st = runtime.status()
-    if st.running:
-        print(f"a session is running (client: {st.client or 'unknown'}); "
-              "stop it first", file=sys.stderr)
+    try:
+        pruned = setup.prune_images()
+    except ActionError as e:
+        print(e.detail, file=sys.stderr)
         return 1
-    count, freed = runtime.prune_stale_images()
+    count, freed = pruned["count"], pruned["freed"]
     if not count:
         print("No superseded podstage images.")
         return 0
@@ -559,48 +682,47 @@ def cmd_provision(args: argparse.Namespace) -> int:
 def cmd_uninstall(args: argparse.Namespace) -> int:
     """Detection-based teardown: list what podstage set up, remove it on
     confirmation. Shared artifacts (mDNS, CDI) stay unless --all."""
-    from .core import teardown
-
-    arts = teardown.inventory()
-    print("podstage uninstall — detected artifacts:")
+    arts = setup.uninstall_inventory()
+    print("podstage uninstall: detected artifacts")
     for a in arts:
-        mark = _c("•", "33") if a.present else "–"
+        mark = _c("•", "33") if a["present"] else "–"
         note = ""
-        if a.shared and a.present:
-            note = "  [shared — kept]" if not args.all else "  [shared — removing (--all)]"
-        detail = f"  {a.detail}" if a.present and a.detail else ""
-        print(f"  {mark} {a.label:22}{detail}{note}")
-    steps = teardown.root_steps(arts, include_shared=args.all)
+        if a["shared"] and a["present"]:
+            note = "  [shared, kept]" if not args.all else "  [shared, removing (--all)]"
+        detail = f"  {a['detail']}" if a["present"] and a["detail"] else ""
+        print(f"  {mark} {a['label']:22}{detail}{note}")
 
     if args.dry_run:
+        steps = setup.uninstall_steps(args.all, arts)
         if steps:
             print("\nRoot steps that would run:")
             for s in steps:
                 print(f"  sudo {s}")
-        print("\nDry run — nothing removed.")
+        print("\nDry run: nothing removed.")
         return 0
 
     if not args.yes:
         prompt = "Remove the artifacts above"
-        if not args.keep_sandboxes and any(a.key == "sandboxes" and a.present for a in arts):
+        if not args.keep_sandboxes and any(a["key"] == "sandboxes" and a["present"] for a in arts):
             prompt += " INCLUDING all sandboxes (Steam logins, saves)"
         if input(f"{prompt}? Type 'yes': ").strip().lower() != "yes":
             print("Aborted.")
             return 1
 
-    for label, outcome in teardown.remove_user_artifacts(keep_sandboxes=args.keep_sandboxes):
-        print(f"  {label}: {outcome}")
+    done = setup.uninstall(not args.keep_sandboxes, args.all)
+    for r in done["results"]:
+        print(f"  {r['label']}: {r['outcome']}")
+    steps = done["commands"]
     if steps:
         print("\nRoot steps (run these to finish):")
         for s in steps:
             print(f"  sudo {s}")
 
-    left = [a for a in teardown.leftovers(include_shared=args.all)
-            if not a.root]  # root-side pieces are pending the sudo lines above
-    if left:
-        print("\nStill present: " + ", ".join(a.label for a in left))
+    # Root-side pieces are pending the sudo lines above.
+    if done["leftovers"]:
+        print("\nStill present: " + ", ".join(done["leftovers"]))
         return 1
-    print(_c("\nUser-level removal complete." if steps else "\npodstage removed — no residues found.", "32"))
+    print(_c("\nUser-level removal complete." if steps else "\npodstage removed; no residues found.", "32"))
     return 0
 
 
@@ -677,6 +799,31 @@ def build_parser() -> argparse.ArgumentParser:
     dt.add_argument("value", nargs="?", choices=["on", "off"],
                     help="omit to print the current state")
     dt.set_defaults(func=cmd_desktop)
+
+    sv = sub.add_parser("serve", help="run the LAN web service in the foreground")
+    sv.add_argument("--bind", choices=["lan", "127.0.0.1"],
+                    help="listen on every interface or loopback only (default: [web] bind)")
+    sv.add_argument("--port", type=int, help="TCP port (default: [web] port, 47800)")
+    sv.set_defaults(func=cmd_serve)
+
+    wb = sub.add_parser("web", help="the web service: user unit and signed-in devices")
+    wb_sub = wb.add_subparsers(dest="action", required=True)
+    wb_sub.add_parser("enable", help="install and start the user unit (no root)") \
+        .set_defaults(func=cmd_web_enable)
+    wb_sub.add_parser("disable", help="stop and remove the user unit") \
+        .set_defaults(func=cmd_web_disable)
+    wb_sub.add_parser("status", help="show whether the web service is on and where") \
+        .set_defaults(func=cmd_web_status)
+    wb_sub.add_parser("invite", help="create a one-time code for a new device") \
+        .set_defaults(func=cmd_web_invite)
+    wb_sub.add_parser("devices", help="list signed-in devices") \
+        .set_defaults(func=cmd_web_devices)
+    wr = wb_sub.add_parser("revoke", help="sign a device out for good")
+    wr.add_argument("device", help="id or name from 'podstage web devices'")
+    wr.set_defaults(func=cmd_web_revoke)
+    wb_sub.add_parser("fetch-client",
+                      help="download this version's AppImage for Deck clients (needs internet)") \
+        .set_defaults(func=cmd_web_fetch_client)
 
     prov = sub.add_parser("provision", help="make a Steam app available in a streaming session")
     prov.add_argument("app_id", type=int)
@@ -777,12 +924,23 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    log.attach_stdout()
     args = build_parser().parse_args(argv)
     try:
         config.pin_sessions_home_root()
     except (OSError, RuntimeError) as exc:
         print(f"[podstage] sandbox location not pinned: {exc}", file=sys.stderr)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except config.ConfigInvalid as exc:
+        print(f"{config.CONFIG_FILE}: {exc}; fix or move the file, podstage "
+              "does not overwrite it", file=sys.stderr)
+        return 1
+    except locks.LockBusy as exc:
+        # A config write or session step while another podstage process
+        # (the desktop app, the web service) holds the lock.
+        print(f"podstage: {exc}; try again in a moment", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

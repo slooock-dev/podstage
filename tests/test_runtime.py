@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from podstage import config, resources
-from podstage.core import backends, provisioner, runtime
+from podstage.core import backends, locks, provisioner, runtime
 
 LIBS = [Path("/tmp/lib-a/steamapps"), Path("/tmp/lib-b/steamapps")]
 
@@ -406,6 +406,19 @@ def test_runtime_src_hash_ignores_documentation(tmp_path, monkeypatch):
     assert runtime.runtime_src_hash() != before
 
 
+def test_runtime_src_hash_ignores_control_container(tmp_path, monkeypatch):
+    """containers/control/ is the serve guide's image, not a runtime input:
+    editing it must not flag the runtime images stale."""
+    src = _fake_src(tmp_path, monkeypatch)
+    before = runtime.runtime_src_hash("sunshine")
+    control = src.parent / "control"
+    control.mkdir()
+    (control / "Containerfile").write_text("FROM y\n")
+    assert runtime.runtime_src_hash("sunshine") == before
+    (control / "Containerfile").write_text("FROM y\nRUN true\n")
+    assert runtime.runtime_src_hash("sunshine") == before
+
+
 def test_runtime_src_hash_none_without_checkout(tmp_path, monkeypatch):
     monkeypatch.setattr(resources, "ROOT", tmp_path / "not-a-checkout")
     assert runtime.runtime_src_hash() is None
@@ -743,7 +756,7 @@ def test_start_skips_the_host_publisher_for_moonshine(tmp_path, monkeypatch, sea
                         lambda home, provision=True, app_ids=None: [])
     monkeypatch.setattr(runtime, "start_publisher",
                         lambda *a, **kw: started.append((a, kw)) or (4242, 4243))
-    monkeypatch.setattr(runtime, "save_state", lambda *a: None)
+    monkeypatch.setattr(runtime, "save_state", lambda *a, **kw: None)
     monkeypatch.setattr(runtime, "_run", lambda argv, timeout=15: (0, ""))
     monkeypatch.setattr(config, "RUNTIME_SHARE_DIR", tmp_path / "share")
     # moonshine's start derives its seccomp profile from podman's default.
@@ -783,6 +796,7 @@ def test_publisher_points_the_service_at_its_own_host_name(monkeypatch):
             calls.append(argv)
             self.pid = 100 + len(calls)
 
+    monkeypatch.delenv("INVOCATION_ID", raising=False)
     monkeypatch.setattr(runtime.shutil, "which", lambda exe: f"/usr/bin/{exe}")
     monkeypatch.setattr(runtime.subprocess, "Popen", _P)
     monkeypatch.setattr(runtime, "lan_ips", lambda: ["192.168.1.5", "10.0.0.9"])
@@ -805,6 +819,7 @@ def test_publisher_falls_back_without_a_lan_address(monkeypatch):
             calls.append(argv)
             self.pid = 7
 
+    monkeypatch.delenv("INVOCATION_ID", raising=False)
     monkeypatch.setattr(runtime.shutil, "which", lambda exe: f"/usr/bin/{exe}")
     monkeypatch.setattr(runtime.subprocess, "Popen", _P)
     monkeypatch.setattr(runtime, "lan_ips", list)
@@ -812,6 +827,35 @@ def test_publisher_falls_back_without_a_lan_address(monkeypatch):
     assert runtime.start_publisher("deck-sunshine", port=47989) == (7, None)
     assert calls == [["avahi-publish-service", "deck-sunshine",
                       "_nvstream._tcp", "47989"]]
+
+
+def test_publishers_leave_the_cgroup_of_a_unit(monkeypatch):
+    """Started from the web unit, the publishers run in their own scope: a
+    restart of the unit must not end the session's announcement."""
+    calls: list[list[str]] = []
+
+    class _P:
+        def __init__(self, argv, **kw):
+            calls.append(argv)
+            self.pid = 100 + len(calls)
+
+    monkeypatch.setenv("INVOCATION_ID", "0123456789abcdef")
+    monkeypatch.setattr(runtime.shutil, "which", lambda exe: f"/usr/bin/{exe}")
+    monkeypatch.setattr(runtime.subprocess, "Popen", _P)
+    monkeypatch.setattr(runtime, "lan_ips", lambda: ["192.0.2.10"])
+
+    assert runtime.start_publisher("deck-sunshine", port=47989) == (102, 101)
+    scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"]
+    assert calls == [
+        [*scope, "avahi-publish-address", "-R", runtime.STREAM_HOSTNAME, "192.0.2.10"],
+        [*scope, "avahi-publish-service", "-H", runtime.STREAM_HOSTNAME,
+         "deck-sunshine", "_nvstream._tcp", "47989"]]
+
+    calls.clear()
+    monkeypatch.setattr(runtime.shutil, "which",
+                        lambda exe: None if exe == "systemd-run" else f"/usr/bin/{exe}")
+    runtime.start_publisher("deck-sunshine", port=47989)
+    assert calls[1][0] == "avahi-publish-service"  # no systemd-run: plain spawn
 
 
 def test_killing_a_publisher_leaves_no_zombie():
@@ -1332,6 +1376,224 @@ def test_xbox_pad_keeps_the_narrow_device_set():
     joined = " ".join(runtime.podman_run_args(_opts(), library_paths=LIBS))
     assert "-v /dev:/dev" not in joined
     assert "--device /dev/uinput" in joined
+
+
+# -- session lock ------------------------------------------------------------
+
+def _start_opts(tmp_path, **kw):
+    defaults = {"home_dir": tmp_path / "home", "provision": False}
+    defaults.update(kw)
+    return runtime.RuntimeOptions(**defaults)
+
+
+@pytest.fixture
+def _stub_start(tmp_path, monkeypatch, seat_rule):
+    """A start that reaches no podman, avahi or user data dir. A test that
+    scripts ``_run`` replaces the stub after this fixture."""
+    monkeypatch.setattr(runtime, "image_exists", lambda image: True)
+    monkeypatch.setattr(runtime, "image_is_stale",
+                        lambda image=None, backend=None: False)
+    monkeypatch.setattr(runtime, "shared_library_paths",
+                        lambda home, provision=True, app_ids=None: [])
+    monkeypatch.setattr(runtime, "start_publisher", lambda *a, **kw: (None, None))
+    monkeypatch.setattr(runtime, "ensure_seccomp_profile",
+                        lambda: tmp_path / "seccomp.json")
+    monkeypatch.setattr(runtime, "_container_running", lambda: False)
+    monkeypatch.setattr(runtime, "_run", lambda cmd, timeout=15: (0, ""))
+    monkeypatch.setattr(config, "RUNTIME_SHARE_DIR", tmp_path / "share")
+
+
+def test_save_state_records_the_owner_and_clear_state_respects_it():
+    runtime.save_state(_opts(client="tv"), None, owner="w")
+    assert json.loads(runtime.STATE_FILE.read_text())["owner"] == "w"
+    runtime.clear_state("someone-else")
+    assert runtime.STATE_FILE.exists()
+    runtime.clear_state("w")
+    assert not runtime.STATE_FILE.exists()
+    runtime.save_state(_opts(client="tv"), None, owner="w")
+    runtime.clear_state()                       # no owner: unconditional
+    assert not runtime.STATE_FILE.exists()
+
+
+@pytest.mark.usefixtures("_stub_start")
+def test_start_while_locked_is_busy_and_leaves_state(tmp_path):
+    runtime.STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    runtime.STATE_FILE.write_text(json.dumps(
+        {"client": "tv", "owner": "w", "publisher_pid": 4242}))
+    with locks.session_lock(), pytest.raises(
+            locks.LockBusy,
+            match="another podstage process is starting or stopping the session"):
+        runtime.start(_start_opts(tmp_path, client="deck"))
+    assert json.loads(runtime.STATE_FILE.read_text())["client"] == "tv"
+
+
+@pytest.mark.usefixtures("_stub_start")
+def test_failed_start_clears_only_its_own_state(tmp_path, monkeypatch):
+    def podman_run(cmd, timeout=15):
+        if cmd[:2] == ["podman", "run"]:
+            runtime.STATE_FILE.write_text(json.dumps({"client": "tv", "owner": "other"}))
+            return 125, "name already in use"
+        return 1, ""
+    monkeypatch.setattr(runtime, "_run", podman_run)
+    with pytest.raises(RuntimeError, match="name already in use"):
+        runtime.start(_start_opts(tmp_path, client="deck"))
+    assert json.loads(runtime.STATE_FILE.read_text())["owner"] == "other"
+
+
+@pytest.mark.usefixtures("_stub_start")
+def test_failed_start_clears_its_own_state(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtime, "_run", lambda cmd, timeout=15: (125, "boom"))
+    with pytest.raises(RuntimeError, match="boom"):
+        runtime.start(_start_opts(tmp_path, client="deck"))
+    assert not runtime.STATE_FILE.exists()
+
+
+@pytest.mark.usefixtures("_stub_start")
+def test_detached_start_holds_the_lock_through_podman_run(tmp_path, monkeypatch):
+    seen = []
+
+    def podman_run(cmd, timeout=15):
+        if cmd[:2] == ["podman", "run"]:
+            seen.append(locks.session_busy())
+        return 0, ""
+    monkeypatch.setattr(runtime, "_run", podman_run)
+    runtime.start(_start_opts(tmp_path, client="deck"))
+    assert seen == [True]
+    assert locks.session_busy() is False
+    assert json.loads(runtime.STATE_FILE.read_text())["client"] == "deck"
+
+
+_SCOPE = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"]
+
+
+@pytest.mark.usefixtures("_stub_start")
+def test_a_start_from_a_unit_runs_podman_in_its_own_scope(tmp_path, monkeypatch):
+    """conmon stays in the cgroup of the process that ran ``podman run``. A
+    stop or restart of the web unit SIGTERMs it, and the container ends with
+    it. In a scope of its own the session outlives the unit."""
+    seen: list[list[str]] = []
+
+    def podman_run(cmd, timeout=15):
+        if "run" in cmd:
+            seen.append(cmd)
+        return 0, ""
+    monkeypatch.setenv("INVOCATION_ID", "0123456789abcdef")
+    monkeypatch.setattr(runtime.shutil, "which", lambda exe: f"/usr/bin/{exe}")
+    monkeypatch.setattr(runtime, "_run", podman_run)
+    runtime.start(_start_opts(tmp_path, client="deck"))
+    assert seen[0][:len(_SCOPE) + 3] == [*_SCOPE, "podman", "run", "--rm"]
+
+    proc = _FakeAttached(exit_after=0)
+    argvs: list[list[str]] = []
+    monkeypatch.setattr(runtime.subprocess, "Popen",
+                        lambda argv: argvs.append(argv) or proc)
+    runtime.start(_start_opts(tmp_path, client="deck", attach=True))
+    assert argvs[0][:len(_SCOPE) + 2] == [*_SCOPE, "podman", "run"]
+
+
+@pytest.mark.usefixtures("_stub_start")
+def test_a_start_outside_a_unit_runs_podman_directly(tmp_path, monkeypatch):
+    seen: list[list[str]] = []
+
+    def podman_run(cmd, timeout=15):
+        if "run" in cmd:
+            seen.append(cmd)
+        return 0, ""
+    monkeypatch.setattr(runtime, "_run", podman_run)
+    runtime.start(_start_opts(tmp_path, client="deck"))
+    assert seen[0][:2] == ["podman", "run"]
+
+
+class _FakeAttached:
+    """Popen stand-in: running until ``exit_after`` polls, then ``rc``.
+    Records whether the session lock is held at each wait."""
+
+    def __init__(self, rc=0, exit_after=None):
+        self.rc, self.exit_after, self.polls = rc, exit_after, 0
+        self.waits: list[bool] = []
+
+    def __call__(self, argv):
+        return self
+
+    def poll(self):
+        self.polls += 1
+        if self.exit_after is not None and self.polls > self.exit_after:
+            return self.rc
+        return None
+
+    def wait(self):
+        self.waits.append(locks.session_busy())
+        return self.rc
+
+    def kill(self):
+        pass
+
+
+@pytest.mark.usefixtures("_stub_start")
+def test_attached_start_holds_the_lock_until_the_container_runs(tmp_path, monkeypatch):
+    proc = _FakeAttached()
+    checks: list[bool] = []
+
+    def running():
+        checks.append(locks.session_busy())
+        return len(checks) >= 3
+    monkeypatch.setattr(runtime.subprocess, "Popen", proc)
+    monkeypatch.setattr(runtime, "_container_running", running)
+    monkeypatch.setattr(runtime, "_ATTACH_POLL", 0.01)
+    runtime.start(_start_opts(tmp_path, client="deck", attach=True))
+    assert checks == [True, True, True]   # held until the container is seen
+    assert proc.waits == [False]          # released while it runs: stop gets through
+    assert not runtime.STATE_FILE.exists()
+
+
+@pytest.mark.usefixtures("_stub_start")
+def test_attached_start_releases_the_lock_when_the_process_exits_early(tmp_path, monkeypatch):
+    proc = _FakeAttached(rc=125, exit_after=2)
+    monkeypatch.setattr(runtime.subprocess, "Popen", proc)
+    monkeypatch.setattr(runtime, "_ATTACH_POLL", 0.01)
+    with pytest.raises(RuntimeError, match="status 125"):
+        runtime.start(_start_opts(tmp_path, client="deck", attach=True))
+    assert proc.waits == [False]
+    assert not runtime.STATE_FILE.exists()
+
+
+@pytest.mark.usefixtures("_stub_start")
+def test_attached_start_releases_the_lock_after_the_bound(tmp_path, monkeypatch):
+    proc = _FakeAttached()                # never exits, container never seen
+    monkeypatch.setattr(runtime.subprocess, "Popen", proc)
+    monkeypatch.setattr(runtime, "_ATTACH_POLL", 0.01)
+    monkeypatch.setattr(runtime, "_ATTACH_SETTLE", 0.05)
+    runtime.start(_start_opts(tmp_path, client="deck", attach=True))
+    assert proc.waits == [False]
+
+
+@pytest.mark.usefixtures("_stub_start")
+def test_stop_while_locked_is_busy():
+    with locks.session_lock(), pytest.raises(locks.LockBusy):
+        runtime.stop()
+
+
+@pytest.mark.usefixtures("_stub_start")
+def test_a_state_probe_does_not_refuse_a_start_or_stop(tmp_path):
+    """session_busy() holds the lock for a moment; a start or stop that
+    meets it waits instead of answering busy."""
+    import threading
+    held, release = threading.Event(), threading.Event()
+
+    def probe() -> None:
+        with locks.session_lock():
+            held.set()
+            release.wait(5)
+
+    for call in (runtime.stop, lambda: runtime.start(_start_opts(tmp_path, client="deck"))):
+        t = threading.Thread(target=probe)
+        t.start()
+        held.wait(5)
+        threading.Timer(0.1, release.set).start()
+        call()
+        t.join()
+        held.clear()
+        release.clear()
 
 
 def test_home_root_volume(tmp_path):

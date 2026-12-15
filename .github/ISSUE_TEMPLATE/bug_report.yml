@@ -14,11 +14,33 @@ body:
       description: What did you do, what did you expect, what happened instead?
     validations:
       required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where does it happen?
+      multiple: true
+      options:
+        - Desktop app
+        - Web UI
+        - Deck client
+        - CLI
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Streaming backend
+      options:
+        - sunshine
+        - moonshine
+        - not streaming related
+    validations:
+      required: true
   - type: textarea
     id: doctor
     attributes:
       label: "`podstage doctor` output"
-      description: Paste the full output.
+      description: Paste the full output. Replace your user name and host name in paths first.
       render: text
     validations:
       required: true

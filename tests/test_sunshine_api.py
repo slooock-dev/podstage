@@ -60,6 +60,33 @@ def test_pair_refuses_to_guess_between_two_pending(monkeypatch):
     assert calls == [("/api/pin", None)]          # nothing posted
 
 
+TWO = {"pairings": [{"id": "b" * 32, "name": "phone", "address": "192.0.2.2"},
+                    {"id": "c" * 32, "name": "laptop", "address": "192.0.2.3"}]}
+
+
+def test_pair_answers_the_picked_request_when_several_wait(monkeypatch):
+    calls = _record(monkeypatch, TWO, {"status": "true"})
+    assert sunshine_api.pair("1234", "deck", pairing_id="c" * 32) is True
+    assert calls[1][1] == {"pin": "1234", "name": "deck", "pairing_id": "c" * 32}
+
+
+def test_pair_with_an_id_that_is_not_pending_raises(monkeypatch):
+    calls = _record(monkeypatch, TWO, {"status": "true"})
+    with pytest.raises(sunshine_api.SunshineApiError, match="not pending"):
+        sunshine_api.pair("1234", "deck", pairing_id="d" * 32)
+    assert calls == [("/api/pin", None)]          # nothing posted
+
+
+def test_pair_verified_passes_the_picked_request_on(monkeypatch, tmp_path):
+    calls = _record(monkeypatch, TWO, {"status": "true"})
+    monkeypatch.setattr(sunshine_api.sandbox, "paired_device_ids",
+                        lambda home, backend=None: {"new"} if len(calls) > 1 else set())
+    monkeypatch.setattr(sunshine_api.sandbox, "sunshine_devices", lambda home: [])
+    assert sunshine_api.pair_verified("1234", "deck", tmp_path,
+                                      pairing_id="b" * 32) is True
+    assert calls[1][1]["pairing_id"] == "b" * 32
+
+
 def test_pair_gives_the_pin_post_its_own_timeout(monkeypatch):
     seen: list[float] = []
 

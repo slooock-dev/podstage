@@ -27,7 +27,7 @@ def _fake_system(monkeypatch, tmp_path: Path, *, udev_present=True, ports=None,
         cdi_spec.write_text("x")
     monkeypatch.setattr(teardown, "CDI_SPEC", cdi_spec)
     monkeypatch.setattr(teardown, "_firewall_kind", lambda: "firewalld")
-    monkeypatch.setattr(teardown, "_open_stream_ports", lambda: ports or [])
+    monkeypatch.setattr(teardown, "_open_ports", lambda: ports or [])
     monkeypatch.setattr(teardown, "_mdns_allowed", lambda: mdns)
     monkeypatch.setattr(teardown, "_image_present", lambda: image)
     monkeypatch.setattr(config, "SESSIONS_HOME_ROOT", tmp_path / "homes")
@@ -117,6 +117,101 @@ def test_remove_keeps_sandboxes_on_request(monkeypatch, tmp_path):
     assert box.exists()
     left = teardown.leftovers()
     assert [a.key for a in left] == ["sandboxes"]
+
+
+def _data_dir_with_homes(monkeypatch, tmp_path) -> tuple[Path, Path, Path]:
+    """The non-checkout layout: homes/ and the overlays inside DATA_DIR,
+    next to other runtime state. Returns (data, box, overlay upper)."""
+    _fake_system(monkeypatch, tmp_path, udev_present=False)
+    data = tmp_path / "data"
+    monkeypatch.setattr(config, "SESSIONS_HOME_ROOT", data / "homes")
+    monkeypatch.setattr(teardown.runtime, "stop", lambda: False)
+    box = data / "homes/deck"
+    (box / ".local/share/Steam").mkdir(parents=True)
+    (box / ".local/share/Steam/config.vdf").write_text("login")
+    upper, _ = config.overlay_dirs(box, Path("/srv/library/steamapps"))
+    upper.mkdir(parents=True)
+    (upper / "patched.bin").write_text("x")
+    orphan = data / "overlays/0123456789ab/lib-x/upper"
+    orphan.mkdir(parents=True)
+    for d in ("saves/deck/g1", "own/deck/g1", "art/deck", "runtime"):
+        (data / d).mkdir(parents=True)
+        (data / d / "f").write_text("x")
+    (data / "ufw-fix.json").write_text("{}")
+    return data, box, upper
+
+
+def test_keep_sandboxes_survive_inside_data_dir(monkeypatch, tmp_path):
+    data, box, upper = _data_dir_with_homes(monkeypatch, tmp_path)
+    assert {a.key: a for a in teardown.inventory()}["data"].present
+
+    results = dict(teardown.remove_user_artifacts(keep_sandboxes=True))
+
+    assert (box / ".local/share/Steam/config.vdf").read_text() == "login"
+    assert (upper / "patched.bin").exists()
+    assert sorted(p.name for p in data.iterdir()) == ["homes", "overlays"]
+    assert [p.name for p in (data / "overlays").iterdir()] == [
+        config.overlay_root(box).name]  # an orphaned overlay goes
+    assert results["runtime data"].startswith("removed; kept the sandboxes in ")
+    assert str(data / "homes") in results["runtime data"]
+    assert [a.key for a in teardown.leftovers()] == ["sandboxes"]
+
+
+def test_keep_sandboxes_survive_a_symlinked_data_path(monkeypatch, tmp_path):
+    data, box, _ = _data_dir_with_homes(monkeypatch, tmp_path)
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path)
+    monkeypatch.setattr(config, "SESSIONS_HOME_ROOT", link / "data/homes")
+
+    teardown.remove_user_artifacts(keep_sandboxes=True)
+
+    assert (box / ".local/share/Steam/config.vdf").exists()
+    assert not (data / "saves").exists()
+
+
+def test_uninstall_without_keep_still_removes_the_data_dir(monkeypatch, tmp_path):
+    data, _, _ = _data_dir_with_homes(monkeypatch, tmp_path)
+
+    results = dict(teardown.remove_user_artifacts())
+
+    assert results["sandbox deck"] == "removed"
+    assert results["runtime data"] == "removed"
+    assert not data.exists()
+
+
+def test_undeletable_data_is_reported(monkeypatch, tmp_path):
+    data, box, _ = _data_dir_with_homes(monkeypatch, tmp_path)
+    tries = []
+
+    def run(cmd, timeout=15):
+        tries.append(cmd[-1])
+        return 1, ""
+    monkeypatch.setattr(teardown, "_run", run)
+    real_rmtree = teardown.shutil.rmtree
+
+    def rmtree(path, ignore_errors=False):
+        if Path(path).name != "saves":  # stands in for sub-UID owned files
+            real_rmtree(path, ignore_errors=ignore_errors)
+    monkeypatch.setattr(teardown.shutil, "rmtree", rmtree)
+
+    results = dict(teardown.remove_user_artifacts(keep_sandboxes=True))
+
+    assert tries == [str(data / "saves")]  # the user namespace was tried first
+    assert results["runtime data"].startswith(f"could not delete {data / 'saves'}")
+    assert box.exists()
+    assert "data" in {a.key for a in teardown.leftovers()}
+
+
+def test_homes_root_holding_the_data_dir_keeps_it(monkeypatch, tmp_path):
+    _fake_system(monkeypatch, tmp_path, udev_present=False)
+    monkeypatch.setattr(config, "SESSIONS_HOME_ROOT", tmp_path)
+    monkeypatch.setattr(teardown.runtime, "stop", lambda: False)
+    (tmp_path / "data/x").mkdir(parents=True)
+
+    results = dict(teardown.remove_user_artifacts(keep_sandboxes=True))
+
+    assert (tmp_path / "data/x").exists()
+    assert results["runtime data"] == f"kept the sandboxes in {tmp_path}"
 
 
 def test_desktop_integration_is_detected_and_removed(monkeypatch, tmp_path):
@@ -305,3 +400,69 @@ def test_ufw_uninstall_mdns_is_only_deleted_when_recorded(monkeypatch, tmp_path)
     unreadable = _ufw_steps(monkeypatch, tmp_path, rules_text=None,
                             state={"mdns firewall": True})
     assert "ufw delete allow 5353/udp" in unreadable
+
+
+def test_web_unit_is_inventoried_and_removed(monkeypatch, tmp_path, web_service_calls):
+    from podstage.web import service
+    _fake_system(monkeypatch, tmp_path, udev_present=False)
+    monkeypatch.setattr(teardown.runtime, "stop", lambda: False)
+    assert not {a.key: a for a in teardown.inventory()}["web"].present
+    service.UNIT_FILE.parent.mkdir(parents=True)
+    service.UNIT_FILE.write_text("[Service]\n")
+    art = {a.key: a for a in teardown.inventory()}["web"]
+    assert art.present and not art.root and not art.shared
+    assert service.UNIT_NAME in art.detail
+
+    results = dict(teardown.remove_user_artifacts())
+
+    assert results["web service unit"] == "removed"
+    assert ["systemctl", "--user", "disable", "--now", service.UNIT_NAME] \
+        in web_service_calls.calls
+    assert not service.UNIT_FILE.exists()
+    assert not teardown.leftovers()
+
+
+def test_web_unit_removal_failure_is_reported(monkeypatch, tmp_path, web_service_calls):
+    from podstage.web import service
+    _fake_system(monkeypatch, tmp_path, udev_present=False)
+    monkeypatch.setattr(teardown.runtime, "stop", lambda: False)
+    service.UNIT_FILE.parent.mkdir(parents=True)
+    service.UNIT_FILE.write_text("[Service]\n")
+    web_service_calls.reply = lambda argv: (1, "Failed to connect to bus")
+
+    results = dict(teardown.remove_user_artifacts())
+
+    assert "Failed to connect to bus" in results["web service unit"]
+
+
+def test_firewalld_uninstall_closes_the_web_port(monkeypatch, tmp_path):
+    """The web firewall fix opens it like the stream ports; uninstall closes
+    it the same way, from the exact token."""
+    real_open_ports = teardown._open_ports
+    _fake_system(monkeypatch, tmp_path, udev_present=False)
+    monkeypatch.setattr(teardown, "_open_ports", real_open_ports)
+    cfg = tmp_path / "config.toml"
+    cfg.write_text('[[sessions]]\nname = "a"\n[web]\nenabled = true\nport = 47801\n')
+    monkeypatch.setattr(config, "CONFIG_FILE", cfg)
+    monkeypatch.setattr(teardown, "_run", lambda cmd, timeout=15:
+                        (0, "47989/tcp 47801/tcp 47800/tcp"))
+
+    arts = {a.key: a for a in teardown.inventory()}
+    assert arts["ports"].detail.split() == ["47989/tcp", "47801/tcp"]
+    assert "--remove-port=47801/tcp" in " ".join(teardown.root_steps(list(arts.values())))
+
+
+def test_ufw_uninstall_closes_the_recorded_web_port(monkeypatch, tmp_path):
+    joined = _ufw_steps(monkeypatch, tmp_path, rules_text=None,
+                        state={"stream firewall": ["47989/tcp"],
+                               "web firewall": ["47800/tcp"]})
+    assert "ufw delete allow 47800/tcp" in joined and "ufw delete allow 47989/tcp" in joined
+    # Readable rule file: deleted only while the exact rule is still there.
+    readable = _ufw_steps(monkeypatch, tmp_path,
+                          rules_text="-A ufw-user-input -p tcp -m tcp --dport 47800 -j ACCEPT\n",
+                          state={"web firewall": ["47800/tcp"]})
+    assert "ufw delete allow 47800/tcp" in readable
+    # Never recorded: the user's own allow stays.
+    assert "47800" not in _ufw_steps(
+        monkeypatch, tmp_path,
+        rules_text="-A ufw-user-input -p tcp -m tcp --dport 47800 -j ACCEPT\n", state={})

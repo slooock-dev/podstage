@@ -92,7 +92,8 @@ def pending_pairings(web_port: int = DEFAULT_WEB_PORT) -> list[dict]:
     return [p for p in pairings if isinstance(p, dict)]
 
 
-def pair(pin: str, name: str, web_port: int = DEFAULT_WEB_PORT) -> bool:
+def pair(pin: str, name: str, web_port: int = DEFAULT_WEB_PORT,
+         pairing_id: str = "") -> bool:
     """Complete a moonlight pairing: the client shows a 4-digit PIN, this
     submits it (what the web UI's PIN form does). sunshine must be running.
 
@@ -102,11 +103,12 @@ def pair(pin: str, name: str, web_port: int = DEFAULT_WEB_PORT) -> bool:
     GET /api/pin is an older image than this code: fall back to the old
     pin + name payload.
 
-    Nothing pending means no POST at all. The endpoint answers 400 without a
-    pairing_id, and that error would replace the caller's "start it in
-    moonlight first" with an HTTP code. Several pending requests raise instead
-    of guessing: the PIN belongs to exactly one of them, and a miss costs that
-    client its attempt.
+    ``pairing_id`` picks one of the pending requests; an id that is not
+    pending raises. Without it, nothing pending means no POST at all: the
+    endpoint answers 400 without a pairing_id, and that error would replace
+    the caller's "start it in moonlight first" with an HTTP code. Several
+    pending requests raise instead of guessing: the PIN belongs to exactly one
+    of them, and a miss costs that client its attempt.
     """
     payload = {"pin": pin, "name": name}
     try:
@@ -114,19 +116,24 @@ def pair(pin: str, name: str, web_port: int = DEFAULT_WEB_PORT) -> bool:
     except SunshineApiError:
         resp = _request("/api/pin", web_port, payload=payload)
         return str(resp.get("status", "")).lower() == "true"
-    if not pending:
+    if pairing_id:
+        if not any(str(p.get("id", "")) == pairing_id for p in pending):
+            raise SunshineApiError("pairing request not pending")
+    elif not pending:
         return False
-    if len(pending) > 1:
+    elif len(pending) > 1:
         waiting = ", ".join(f"{p.get('name') or '?'} ({p.get('address') or '?'})"
                             for p in pending)
         raise SunshineApiError(
             f"{len(pending)} clients are waiting to pair ({waiting}); a PIN "
             "belongs to one of them and the API needs that request picked "
-            "explicitly — do it in sunshine's web UI, or retry with a single "
+            "explicitly: do it in sunshine's web UI, or retry with a single "
             "client waiting")
+    else:
+        pairing_id = str(pending[0].get("id", ""))
     try:
         resp = _request("/api/pin", web_port, timeout=PIN_TIMEOUT,
-                        payload={**payload, "pairing_id": str(pending[0].get("id", ""))})
+                        payload={**payload, "pairing_id": pairing_id})
     except SunshineApiError as e:
         if "timed out" not in str(e):
             raise
@@ -138,7 +145,8 @@ def pair(pin: str, name: str, web_port: int = DEFAULT_WEB_PORT) -> bool:
 
 
 def pair_verified(pin: str, name: str, home: Path,
-                  web_port: int = DEFAULT_WEB_PORT, timeout: float = 10.0) -> bool:
+                  web_port: int = DEFAULT_WEB_PORT, timeout: float = 10.0,
+                  pairing_id: str = "") -> bool:
     """Submit a PIN and wait for a new device in the sandbox pairing state.
 
     sunshine >= v2026.914 reports the real pairing result, so ``pair`` returning
@@ -146,9 +154,10 @@ def pair_verified(pin: str, name: str, home: Path,
     proves the device reached the sandbox's persistent state, which is what
     survives a session restart. False: never completed. Raises: unreachable /
     no attempt pending. Compared by device id (uuid/cert), so a re-pairing
-    under an existing name counts as success too."""
+    under an existing name counts as success too. ``pairing_id``: see
+    :func:`pair`."""
     before = sandbox.paired_device_ids(home)
-    if not pair(pin, name, web_port):
+    if not pair(pin, name, web_port, pairing_id):
         raise SunshineApiError("no pairing attempt pending; start it in "
                                "moonlight first")
     deadline = time.monotonic() + timeout

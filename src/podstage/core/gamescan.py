@@ -175,8 +175,20 @@ def _rank(c: Candidate) -> tuple:
     return (c.installer, not mo2, c.depth, c.kind != "proton", not script, -c.size)
 
 
-def scan_folder(folder: Path, max_depth: int = MAX_DEPTH) -> Suggestion:
-    """The suggestion for one game folder. Symlinks are not followed."""
+def fenced(path: Path, fence: Sequence[Path]) -> bool:
+    """Whether resolved ``path`` is or lies in one of the resolved ``fence``
+    folders."""
+    if not fence:
+        return False
+    real = Path(os.path.realpath(path))
+    return any(real.is_relative_to(f) for f in fence)
+
+
+def scan_folder(folder: Path, max_depth: int = MAX_DEPTH,
+                fence: Sequence[Path] = ()) -> Suggestion:
+    """The suggestion for one game folder. Symlinks are not followed, and
+    no folder inside a resolved ``fence`` folder (a sandbox HOME below a
+    game folder: its Steam install would list as candidates) is entered."""
     sug = Suggestion(folder=folder, name=folder.name.replace("_", " ").strip())
     seen: set[Path] = set()
     art_depth: dict[str, int] = {}
@@ -185,7 +197,8 @@ def scan_folder(folder: Path, max_depth: int = MAX_DEPTH) -> Suggestion:
         depth = 0 if str(rel) == "." else len(rel.parts)
         if depth >= max_depth:
             dirs[:] = []
-        dirs[:] = sorted(d for d in dirs if d.lower() not in _SKIP_DIRS)
+        dirs[:] = sorted(d for d in dirs if d.lower() not in _SKIP_DIRS
+                         and not fenced(Path(root) / d, fence))
         for f in sorted(files):
             p = Path(root) / f
             if p.is_symlink():
@@ -208,16 +221,17 @@ def scan_folder(folder: Path, max_depth: int = MAX_DEPTH) -> Suggestion:
 
 
 def scan(dirs: list[Path], existing: Sequence[config.GameEntry] = (),
-         max_depth: int = MAX_DEPTH) -> list[Suggestion]:
+         max_depth: int = MAX_DEPTH, fence: Sequence[Path] = ()) -> list[Suggestion]:
     """Suggestions for every game folder in ``dirs``, by name.
 
-    ``existing`` marks suggestions whose candidate is already a game.
+    ``existing`` marks suggestions whose candidate is already a game. No
+    folder inside a resolved ``fence`` folder is listed or walked.
     """
     taken = {Path(games.target(g)) for g in existing}
     out: list[Suggestion] = []
     for d in dirs:
         d = Path(games.expand(str(d)))
-        if not d.is_dir():
+        if not d.is_dir() or fenced(d, fence):
             continue
         own = scan_folder(d, max_depth=0)
         if own.candidates:
@@ -225,9 +239,9 @@ def scan(dirs: list[Path], existing: Sequence[config.GameEntry] = (),
         else:
             folders = sorted(p for p in d.iterdir()
                              if p.is_dir() and not p.is_symlink()
-                             and not p.name.startswith("."))
+                             and not p.name.startswith(".") and not fenced(p, fence))
         for f in folders:
-            sug = scan_folder(f, max_depth)
+            sug = scan_folder(f, max_depth, fence)
             sug.present = any(c.path in taken for c in sug.candidates)
             out.append(sug)
     out.sort(key=lambda s: s.name.lower())

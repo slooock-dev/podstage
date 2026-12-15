@@ -1,8 +1,9 @@
 """German (de) translation catalog. Keys are the English source strings.
 
-Only entries that actually differ from the English source are listed; where a
-term is identical in both languages (Session, Setup, Start, Stop, Client, Port,
-Login, Pause, Backend …) the English fallback already yields correct German.
+A new source string gets an entry, also when the German text is identical:
+tests/test_i18n.py fails on a string without one. Older identical terms
+(Session, Setup, Start, Stop, Port, Login, Pause …) are listed there in
+``MISSING_DE`` instead; the English fallback yields correct German for them.
 Referenced page/button names use »…« guillemets, matching the code style.
 """
 
@@ -13,10 +14,18 @@ TEXTS: dict[str, str] = {
     "● running": "● läuft",
     "Sandboxes": "Sandboxen",
     "Quit podstage?": "podstage beenden?",
-    "A streaming session is running{owner}. Quitting stops the container and "
-    "ends the stream.\n\nStop it and quit?":
-        "Eine Streaming-Session läuft{owner}. Beim Beenden wird der Container "
+    "The session of sandbox '{name}' is running. Quitting stops the "
+    "container and ends the stream for whoever plays there.\n\nStop it and "
+    "quit?":
+        "Die Session der Sandbox '{name}' läuft. Beim Beenden wird der "
+        "Container gestoppt und der Stream für alle beendet, die dort "
+        "spielen.\n\nStoppen und beenden?",
+    "A streaming session is running. Quitting stops the container and ends "
+    "the stream.\n\nStop it and quit?":
+        "Eine Streaming-Session läuft. Beim Beenden wird der Container "
         "gestoppt und der Stream beendet.\n\nStoppen und beenden?",
+    "A session is starting or stopping. Quit once it has finished.":
+        "Eine Session startet oder stoppt gerade. Erst danach beenden.",
 
     # -- logs page -------------------------------------------------------
     "Clear": "Leeren",
@@ -85,9 +94,6 @@ TEXTS: dict[str, str] = {
     "Error": "Fehler",
     "Big Picture / menu": "Big Picture / Menü",
     "{n} session(s)": "{n} Session(s)",
-    "'{name}' is not set up. Start the Steam login on the 'Sandboxes' page.":
-        "'{name}' ist nicht eingerichtet. Steam-Login auf der Seite "
-        "»Sandboxen« starten.",
     "Starting container (provisioning + podman) …":
         "Container wird gestartet (Provisionierung + podman) …",
     "'{name}' picks its resolution at startup.\nResolution for this session:":
@@ -111,6 +117,9 @@ TEXTS: dict[str, str] = {
         "dem nächsten Start.",
     "Saved. Live apply failed: {msg}":
         "Gespeichert. Live-Anwendung fehlgeschlagen: {msg}",
+    "Not saved: {msg}": "Nicht gespeichert: {msg}",
+    "Not saved: at most {n} characters, no control characters.":
+        "Nicht gespeichert: höchstens {n} Zeichen, keine Steuerzeichen.",
     "Server name": "Servername",
     "Name moonlight lists and the server announces. Leave it empty to derive "
     "one from the sandbox and backend. Applies at the next session start.":
@@ -215,7 +224,6 @@ TEXTS: dict[str, str] = {
         "Fällen wird die Spiele-Bibliothek danach provisioniert.",
     "Streamed login": "Gestreamter Login",
     "Extra mounts": "Zusätzliche Mounts",
-    "Invalid extra mount": "Ungültiger Mount",
     "One host directory per line, mounted at the same path in the "
     "session. Read-only overlay by default. Append ':rw' for "
     "launchers that update themselves in place.":
@@ -249,6 +257,7 @@ TEXTS: dict[str, str] = {
     "WidthxHeight@Hz, e.g. 1920x1080@60": "BreitexHöhe@Hz, z. B. 1920x1080@60",
     "moonlight port": "moonlight-Port",
     "Backend": "Backend",
+    "Backend: {name}": "Backend: {name}",
     "sunshine works on every supported GPU. moonshine encodes with Vulkan "
     "Video, which needs an NVIDIA RTX, AMD RDNA2+ or Intel Arc GPU. "
     "The Setup page checks this machine.":
@@ -275,19 +284,6 @@ TEXTS: dict[str, str] = {
         "der Sandbox ein.",
     "All {total} games included.": "Alle {total} Spiele einbezogen.",
     "{n} of {total} games selected.": "{n} von {total} Spielen ausgewählt.",
-    "Invalid name": "Ungültiger Name",
-    "Only letters, digits, '-' and '_' are allowed "
-    "(must start with a letter or digit).":
-        "Nur Buchstaben, Ziffern, '-' und '_' erlaubt "
-        "(muss mit Buchstabe oder Ziffer beginnen).",
-    "Name taken": "Name vergeben",
-    "A profile '{name}' already exists.": "Ein Profil '{name}' existiert bereits.",
-    "Invalid resolution": "Ungültige Auflösung",
-    "Format: WidthxHeight@Hz, e.g. 1920x1080@60":
-        "Format: BreitexHöhe@Hz, z. B. 1920x1080@60",
-    "Port in use": "Port belegt",
-    "Port {port} is already used by profile '{name}'.":
-        "Port {port} nutzt bereits das Profil '{name}'.",
 
     # -- sandbox page: delete dialog ------------------------------------
     "Delete '{name}'": "'{name}' löschen",
@@ -412,7 +408,6 @@ TEXTS: dict[str, str] = {
     "Removed from the application menu.": "Aus dem Anwendungsmenü entfernt.",
     "Application menu: {e}": "Anwendungsmenü: {e}",
     "{label} running …": "{label} läuft …",
-    "Exit code {rc}": "Exit-Code {rc}",
     "Image built.": "Image gebaut.",
     "Building {image} | step {n}/{total} | {what}":
         "Baue {image} | Schritt {n}/{total} | {what}",
@@ -524,6 +519,46 @@ TEXTS: dict[str, str] = {
     "podstage removed, no residues found. ({done})":
         "podstage entfernt, keine Rückstände gefunden. ({done})",
 
+    # -- start gates (ui.codes.BLOCKER_TEXT) -------------------------------
+    "This sandbox is not set up. Start the Steam login on the 'Sandboxes' "
+    "page.":
+        "Diese Sandbox ist nicht eingerichtet. Steam-Login auf der Seite "
+        "»Sandboxen« starten.",
+    "This sandbox has no Steam login yet. Log in via the 'Sandboxes' page "
+    "first.":
+        "Diese Sandbox hat noch keinen Steam-Login. Zuerst über die Seite "
+        "»Sandboxen« anmelden.",
+    "The sandbox Steam is open on the desktop. It has to close before the "
+    "stream starts.":
+        "Das Sandbox-Steam ist auf dem Desktop geöffnet. Es muss vor dem "
+        "Stream-Start geschlossen werden.",
+    "This sandbox picks its resolution at startup. Choose one.":
+        "Diese Sandbox wählt ihre Auflösung beim Start. Bitte eine wählen.",
+    "A game of this sandbox runs on the desktop. Its prefix or saves are "
+    "shared with the sandbox; quit it or start anyway.":
+        "Ein Spiel dieser Sandbox läuft auf dem Desktop. Prefix oder "
+        "Spielstände sind mit der Sandbox geteilt; Spiel beenden oder "
+        "trotzdem starten.",
+    "Steam is running on the host. It will be closed for the session.":
+        "Steam läuft auf dem Host. Es wird für die Sitzung geschlossen.",
+    "A session is already running. Stop it first.":
+        "Es läuft bereits eine Session. Zuerst stoppen.",
+    "The installed udev rules do not keep the client's input off the "
+    "desktop. Install the current rules on the Setup page.":
+        "Die installierten udev-Regeln halten die Eingaben des Clients nicht "
+        "vom Desktop fern. Die aktuellen Regeln auf der Setup-Seite "
+        "installieren.",
+    "The streaming image is not built. Build it on the Setup page.":
+        "Das Streaming-Image ist nicht gebaut. Auf der Setup-Seite bauen.",
+    "Another podstage process is starting or stopping the session. Try "
+    "again in a moment.":
+        "Ein anderer podstage-Prozess startet oder stoppt gerade die Session. "
+        "Gleich noch einmal versuchen.",
+
+    "The running session belongs to sandbox '{name}'. Select it to stop it.":
+        "Die laufende Session gehört der Sandbox '{name}'. Zum Stoppen diese "
+        "auswählen.",
+
     # -- login guards ------------------------------------------------------
     "Open sandbox Steam": "Sandbox-Steam öffnen",
     "Close sandbox Steam?": "Sandbox-Steam schließen?",
@@ -533,10 +568,6 @@ TEXTS: dict[str, str] = {
         "Stream starten?",
     "Could not close the sandbox Steam. Close it manually.":
         "Sandbox-Steam konnte nicht geschlossen werden. Bitte manuell schließen.",
-    "'{name}' has no Steam login yet. Log in via "
-    "the 'Sandboxes' page first.":
-        "»{name}« hat noch keinen Steam-Login. Zuerst über die Seite "
-        "»Sandboxen« anmelden.",
     "Follow the client's resolution":
         "Auflösung folgt dem Client",
     "Render at the connecting client's resolution. The one above is only "
@@ -820,6 +851,319 @@ TEXTS: dict[str, str] = {
     "not set: choose it with Browse … in the editor":
         "nicht gesetzt: im Editor mit »Durchsuchen …« wählen",
     "Use this folder": "Diesen Ordner verwenden",
+    # Web service (Setup page card, startup question)
+    "Web service": "Webdienst",
+    "Web service enabled.": "Webdienst eingeschaltet.",
+    "Web service disabled.": "Webdienst ausgeschaltet.",
+    "Web service: {e}": "Webdienst: {e}",
+    "Devices on your network control podstage in the browser after signing "
+    "in with a one-time code.":
+        "Geräte im Netzwerk steuern podstage im Browser, nachdem sie sich mit "
+        "einem Einmalcode angemeldet haben.",
+    "Run the web service": "Webdienst ausführen",
+    "Not decided.": "Nicht entschieden.",
+    "Off.": "Aus.",
+    "Running.": "Läuft.",
+    "On, but not running. The web checks above say why.":
+        "An, läuft aber nicht. Die Web-Prüfungen oben nennen den Grund.",
+    "Add device": "Gerät hinzufügen",
+    "Open this address on the new device. The code is valid until {time} "
+    "and works once.":
+        "Diese Adresse auf dem neuen Gerät öffnen. Der Code gilt bis {time} "
+        "und nur einmal.",
+    "Signed-in devices": "Angemeldete Geräte",
+    "No devices signed in.": "Keine Geräte angemeldet.",
+    "Revoke": "Abmelden",
+    "Enable the web service? Devices on your network can then control "
+    "podstage after signing in with a one-time code.":
+        "Webdienst einschalten? Geräte im Netzwerk können podstage dann "
+        "steuern, nachdem sie sich mit einem Einmalcode angemeldet haben.",
+    # Web UI shell and sign-in pages
+    "Back to Play": "Zurück zu Spielen",
+    "Manage": "Verwalten",
+    "The host does not answer.": "Der Host antwortet nicht.",
+    "Code": "Code",
+    "Sign in": "Anmelden",
+    "Get a code:": "Code erzeugen:",
+    "Add this device": "Dieses Gerät hinzufügen",
+    "podstage at {host}": "podstage auf {host}",
+    "podstage on {host}": "podstage auf {host}",
+    "Wrong code.": "Falscher Code.",
+    "No valid code. Create a new one with podstage web invite.":
+        "Kein gültiger Code. Einen neuen mit podstage web invite erzeugen.",
+    "Device name: 1 to 40 characters, no control characters.":
+        "Gerätename: 1 bis 40 Zeichen, keine Steuerzeichen.",
+    "Sign-in failed ({status}).": "Anmeldung fehlgeschlagen ({status}).",
+    # Web Play
+    "ready": "bereit",
+    "running": "läuft",
+    "starting": "startet",
+    "start failed": "Start fehlgeschlagen",
+    "not running": "läuft nicht",
+    "blocked": "blockiert",
+    "not set up": "nicht eingerichtet",
+    "no login": "kein Login",
+    "Steam open on the desktop": "Steam auf dem Desktop offen",
+    "game runs on the desktop": "Spiel läuft auf dem Desktop",
+    "udev rules outdated": "udev-Regeln veraltet",
+    "Start without the taken-over games": "Ohne die übernommenen Spiele starten",
+    "image missing": "Image fehlt",
+    "busy": "beschäftigt",
+    "chosen at start": "beim Start gewählt",
+    "Auto": "Auto",
+    "Open": "Öffnen",
+    "Select": "Auswählen",
+    "Back": "Zurück",
+    "hold: Stop session": "halten: Sitzung stoppen",
+    "New sandbox": "Neue Sandbox",
+    "Create": "Anlegen",
+    "Later": "Später",
+    "Sandbox {name} created. It needs a Steam login before it can stream.":
+        "Sandbox {name} angelegt. Sie braucht einen Steam-Login, bevor sie "
+        "streamen kann.",
+    "Steam login for {name}": "Steam-Login für {name}",
+    "Close Steam and start the login": "Steam schließen und Login starten",
+    "Host unreachable": "Host nicht erreichbar",
+    "Try now": "Jetzt versuchen",
+    "Trying …": "Versuche …",
+    "{host}, next try in {s} s": "{host}, nächster Versuch in {s} s",
+    "Try again": "Erneut versuchen",
+    "Another start or stop is running on the host. Try again when it ends.":
+        "Auf dem Host läuft schon ein Start oder Stopp. Danach erneut "
+        "versuchen.",
+    "Checked. The reasons above still apply.":
+        "Geprüft. Die Gründe oben gelten weiter.",
+    "Resolution: {value}": "Auflösung: {value}",
+    "Starting the session …": "Starte die Sitzung …",
+    "Starting the Steam login …": "Starte den Steam-Login …",
+    "B leaves this screen; the start goes on.":
+        "B verlässt diese Ansicht, der Start läuft weiter.",
+    "The session did not start.": "Die Sitzung ist nicht gestartet.",
+    "The Steam login did not start.": "Der Steam-Login ist nicht gestartet.",
+    "The session did not stop.": "Die Sitzung hat nicht gestoppt.",
+    "Last log lines": "Letzte Logzeilen",
+    "Stopping …": "Stoppe …",
+    "Hold to stop {name}": "Halten, um {name} zu stoppen",
+    "No game running": "Kein Spiel läuft",
+    "Choose in Moonlight: {name}": "In Moonlight wählen: {name}",
+    "A device waits for pairing: {names}":
+        "Ein Gerät wartet aufs Pairing: {names}",
+    "{name} is streaming right now.": "{name} streamt gerade.",
+    "Since {time}.": "Seit {time}.",
+    "View {name}": "{name} ansehen",
+    "Pair a device": "Gerät pairen",
+    "Pair this device": "Dieses Gerät pairen",
+    "Select {name} in Moonlight and enter the PIN it shows.":
+        "In Moonlight {name} wählen und die angezeigte PIN eingeben.",
+    "Pointer: {mode}": "Zeiger: {mode}",
+    "Desktop: taps and trackpad clicks hit windows; Moonlight warns about games at every connect.":
+        "Desktop: Tippen und Trackpad-Klicks treffen Fenster; Moonlight warnt bei jeder "
+        "Verbindung vor Problemen in Spielen.",
+    "Steam Input: set the right trackpad of the {name} shortcut to As mouse in its "
+    "controller settings.":
+        "Steam Input: in den Controller-Einstellungen der Verknüpfung {name} das rechte "
+        "Trackpad auf Als Maus stellen.",
+    "Steam Input: your own layout of the podstage shortcut was kept. "
+    "For trackpad clicks, set its right trackpad to As mouse.":
+        "Steam Input: das eigene Layout der podstage-Verknüpfung bleibt. Für Trackpad-Klicks "
+        "dort das rechte Trackpad auf Als Maus stellen.",
+    "Steam lists the shortcut as {name}.": "Steam führt die Verknüpfung als {name}.",
+    "Then confirm Moonlight's dialog with A.":
+        "Danach den Dialog in Moonlight mit A bestätigen.",
+    "Waiting requests": "Wartende Anfragen",
+    "Unnamed device": "Unbenanntes Gerät",
+    "Delete": "Löschen",
+    "Pairing …": "Pairing läuft …",
+    "Waiting for Moonlight's request …": "Warte auf die Anfrage von Moonlight …",
+    "Paired. Moonlight can stream now.": "Gepairt. Moonlight kann jetzt streamen.",
+    "Pairing did not complete. Start it again in Moonlight.":
+        "Pairing nicht abgeschlossen. In Moonlight neu starten.",
+    "No pairing request arrived. Select the host in Moonlight first.":
+        "Keine Pairing-Anfrage angekommen. Zuerst den Host in Moonlight wählen.",
+    "Enter the four digits Moonlight shows.":
+        "Die vier Ziffern eingeben, die Moonlight zeigt.",
+    # Web Manage: shell, Session page
+    "Devices": "Geräte",
+    "No sandbox yet.": "Noch keine Sandbox.",
+    "Reconnect gamepads": "Gamepads neu verbinden",
+    "Maximum bitrate": "Maximale Bitrate",
+    "0: as Moonlight requests": "0: wie Moonlight anfragt",
+    "Show web UI login": "Web-UI-Login zeigen",
+    "Hide web UI login": "Web-UI-Login verbergen",
+    "Keyboard variant": "Tastaturvariante",
+    "The start gates kept changing. Try again.":
+        "Die Startbedingungen haben sich laufend geändert. Erneut versuchen.",
+    "Moonlight picks bitrate and codec; the maximum bitrate only caps it. The "
+    "rest is the server-side quality.":
+        "Moonlight wählt Bitrate und Codec; die maximale Bitrate begrenzt sie nur. "
+        "Der Rest ist die serverseitige Qualität.",
+    # Deck client
+    "A name starts with a letter or digit and holds letters, digits, '-' and '_'.":
+        "Ein Name beginnt mit einem Buchstaben oder einer Ziffer und enthält "
+        "Buchstaben, Ziffern, '-' und '_'.",
+    "A start is running. Quit once it has ended.":
+        "Ein Start läuft. Erst nach seinem Ende beenden.",
+    "Connecting to the stream …": "Verbinde mit dem Stream …",
+    "Checking the session on the host …": "Prüfe die Session auf dem Host …",
+    "Choose a resolution": "Auflösung wählen",
+    "Connect": "Verbinden",
+    "Continue playing": "Weiterspielen",
+    "Device: {device}": "Gerät: {device}",
+    "Downloading the update …": "Lade das Update …",
+    "Downloading the update … {pct} %": "Lade das Update … {pct} %",
+    "Host has {host}, this client {own}.": "Der Host hat {host}, dieser Client {own}.",
+    "Host: {host}": "Host: {host}",
+    "Menu": "Menü",
+    "Moonlight gets no answer from the host's stream.":
+        "Moonlight bekommt keine Antwort vom Stream des Hosts.",
+    "Moonlight is not installed. Start podstage in Desktop Mode to set it up.":
+        "Moonlight ist nicht installiert. podstage im Desktop-Modus starten, um "
+        "es einzurichten.",
+    "Other host": "Anderer Host",
+    "PIN {pin}": "PIN {pin}",
+    "Pairing did not complete. Try again.":
+        "Pairing nicht abgeschlossen. Erneut versuchen.",
+    "Quit": "Beenden",
+    "Several devices wait for pairing. Enter the PIN {pin} at the host.":
+        "Mehrere Geräte warten aufs Pairing. Die PIN {pin} am Host eingeben.",
+    "Sign out": "Abmelden",
+    "The host named no network address for the stream.":
+        "Der Host hat keine Netzwerkadresse für den Stream genannt.",
+    "The host refused: {detail}": "Der Host hat abgelehnt: {detail}",
+    "The session keeps running.": "Die Sitzung läuft weiter.",
+    "The start takes longer than expected; it goes on on the host.":
+        "Der Start dauert länger als erwartet; er läuft auf dem Host weiter.",
+    "The session ended on the host.": "Die Sitzung wurde auf dem Host beendet.",
+    "The stream did not start.": "Der Stream ist nicht gestartet.",
+    "The stream ended with an error.": "Der Stream wurde mit einem Fehler beendet.",
+    "The update failed: {error}": "Das Update ist fehlgeschlagen: {error}",
+    "This sandbox has no Steam login yet.":
+        "Diese Sandbox hat noch keinen Steam-Login.",
+    "This sandbox is not set up yet. The Steam login sets it up.":
+        "Diese Sandbox ist noch nicht eingerichtet. Der Steam-Login richtet sie ein.",
+    "This client is not signed in to a host.":
+        "Dieser Client ist bei keinem Host angemeldet.",
+    "Update": "Update",
+    "Update now": "Jetzt aktualisieren",
+    "Version: {version}": "Version: {version}",
+    # Deck client: first-run assistant
+    "Address": "Adresse",
+    "Client placed in {dir}": "Client liegt in {dir}",
+    "Closing Steam and writing the shortcut …": "Beende Steam und schreibe die Verknüpfung …",
+    "Create the Steam shortcut": "Steam-Verknüpfung anlegen",
+    "Done": "Fertig",
+    "Enter a device name.": "Einen Gerätenamen eingeben.",
+    "Enter the code.": "Den Code eingeben.",
+    "Enter the host's address.": "Die Adresse des Hosts eingeben.",
+    "Find or install Moonlight": "Moonlight finden oder installieren",
+    "Find the host and sign in": "Host finden und anmelden",
+    "Host address": "Host-Adresse",
+    "Hosts found:": "Gefundene Hosts:",
+    "Install Moonlight": "Moonlight installieren",
+    "Installing Moonlight …": "Installiere Moonlight …",
+    "Looking for Moonlight …": "Suche Moonlight …",
+    "Moonlight could not be installed. Check the network and try again.":
+        "Moonlight ließ sich nicht installieren. Netzwerk prüfen und erneut versuchen.",
+    "Moonlight found": "Moonlight gefunden",
+    "Moonlight installed": "Moonlight installiert",
+    "Moonlight is not installed.": "Moonlight ist nicht installiert.",
+    "Moonlight is not installed. podstage installs it from Flathub for this user.":
+        "Moonlight ist nicht installiert. podstage installiert es von Flathub für "
+        "diesen Benutzer.",
+    "No Steam account found. Sign in to Steam once, then try again.":
+        "Kein Steam-Account gefunden. Einmal bei Steam anmelden, dann erneut versuchen.",
+    "No host found. Enter its address.": "Kein Host gefunden. Seine Adresse eingeben.",
+    "Not a host address: {address}": "Keine Host-Adresse: {address}",
+    "OK": "OK",
+    "Place the client in {dir}": "Client nach {dir} legen",
+    "Placing the client …": "Lege den Client ab …",
+    "Search again": "Erneut suchen",
+    "Searching for hosts …": "Suche Hosts …",
+    "Set up podstage": "podstage einrichten",
+    "Signed in to {host}": "Angemeldet bei {host}",
+    "Signing in …": "Melde an …",
+    "Start Steam again": "Steam wieder starten",
+    "Start podstage in Desktop Mode to set it up.":
+        "podstage im Desktop-Modus starten, um es einzurichten.",
+    "Steam did not close within a minute. Close it and try again.":
+        "Steam hat sich nicht innerhalb einer Minute beendet. Steam beenden und "
+        "erneut versuchen.",
+    "Steam is closed briefly for this.": "Dafür wird Steam kurz beendet.",
+    "Steam is starting.": "Steam startet.",
+    "Steam shortcut added through Steam, without artwork":
+        "Steam-Verknüpfung über Steam angelegt, ohne Bilder",
+    "Steam shortcut created": "Steam-Verknüpfung angelegt",
+    "Switch to Gaming Mode. The shortcut is in the library under Non-Steam.":
+        "In den Gaming-Modus wechseln. Die Verknüpfung steht in der Bibliothek unter "
+        "Nicht-Steam.",
+    "Switch to Gaming Mode. podstage is in the library under Non-Steam.":
+        "In den Gaming-Modus wechseln. podstage steht in der Bibliothek unter "
+        "Nicht-Steam.",
+    "The client could not be placed: {error}":
+        "Der Client ließ sich nicht ablegen: {error}",
+    "The code has 6 characters.": "Der Code hat 6 Zeichen.",
+    "Codes contain no 0, 1, I, L or O.": "Codes enthalten kein 0, 1, I, L oder O.",
+    "The install was cancelled.": "Die Installation wurde abgebrochen.",
+    "The shortcut was not written: {error}":
+        "Die Verknüpfung wurde nicht geschrieben: {error}",
+    "podstage was not started from an AppImage; there is nothing to place.":
+        "podstage wurde nicht als AppImage gestartet; es gibt nichts abzulegen.",
+    "podstage was not started through its Steam shortcut.":
+        "podstage wurde nicht über seine Steam-Verknüpfung gestartet.",
+    "{address} is not a podstage host.": "{address} ist kein podstage-Host.",
+    # Web Sandboxes page
+    "A renamed sandbox keeps its directory and pairings. Without a server name, "
+    "Moonlight lists it under the new name.":
+        "Eine umbenannte Sandbox behält Verzeichnis und Kopplungen. Ohne "
+        "Servernamen listet Moonlight sie unter dem neuen Namen.",
+    "Sandbox {name} discarded.": "Sandbox {name} verworfen.",
+    "Another maintenance job is running on the host. Try again when it ends.":
+        "Auf dem Host läuft gerade eine andere Wartungsaufgabe. Erneut versuchen, "
+        "wenn sie fertig ist.",
+    "Measure": "Messen",
+    "Steam login (streamed)": "Steam-Login (gestreamt)",
+    "automatic": "automatisch",
+    "clearing overlay …": "Overlay wird geleert …",
+    "deleting …": "wird gelöscht …",
+    "measuring …": "wird gemessen …",
+    # Web invite page: Deck install
+    "Install client": "Client installieren",
+    "Or in a console:": "Oder in einer Konsole:",
+    "Steam Deck (Desktop Mode)": "Steam Deck (Desktop-Modus)",
+    "This host serves no client for the Steam Deck.":
+        "Dieser Host bietet keinen Client für das Steam Deck an.",
+    # Web Setup page
+    "Applies to the desktop app after its restart and to this page after a reload.":
+        "Gilt für die Desktop-App nach ihrem Neustart und für diese Seite nach dem "
+        "Neuladen.",
+    "Copied.": "Kopiert.",
+    "Copy": "Kopieren",
+    "Listen on": "Erreichbar über",
+    "Mark as applied": "Als ausgeführt markieren",
+    "Mouse and keyboard input": "Maus- und Tastatureingabe",
+    "Move": "Verschieben",
+    "Move every sandbox to {path}?": "Alle Sandboxes nach {path} verschieben?",
+    "Move sandboxes?": "Sandboxes verschieben?",
+    "Move …": "Verschieben …",
+    "Network": "Netzwerk",
+    "New location (absolute path)": "Neuer Ort (absoluter Pfad)",
+    "Recorded as applied.": "Als ausgeführt vermerkt.",
+    "Run as root on the host:": "Auf dem Host als root ausführen:",
+    "Saved.": "Gespeichert.",
+    "Saved. Applies after a restart of the web service.":
+        "Gespeichert. Gilt nach einem Neustart des Webdienstes.",
+    "Selected. Copy with Ctrl+C.": "Markiert. Mit Strg+C kopieren.",
+    "Show commands": "Befehle zeigen",
+    "Switch the web service off in the desktop app or with: podstage web disable":
+        "Den Webdienst in der Desktop-App ausschalten oder mit: podstage web disable",
+    "The removal starts on the host in {s} s and ends this page. "
+    "Its log: journalctl --user -u {unit}":
+        "Das Entfernen beginnt auf dem Host in {s} s und beendet diese Seite. "
+        "Sein Log: journalctl --user -u {unit}",
+    "The uninstall is already scheduled.": "Die Deinstallation ist schon angesetzt.",
+    "Then run as root on the host:": "Danach auf dem Host als root ausführen:",
+    "This computer only": "Nur dieser Rechner",
+    "Uninstall": "Deinstallieren",
     # takeover from the desktop
     "Take over from the desktop": "Vom Desktop übernehmen",
     "Take over from the desktop …": "Vom Desktop übernehmen …",
@@ -831,7 +1175,6 @@ TEXTS: dict[str, str] = {
         "Stelle.",
     "State": "Status",
     "(none set)": "(keins gesetzt)",
-    "ready": "bereit",
     "ready, needs library_rw": "bereit, braucht library_rw",
     "never started on the desktop": "auf dem Desktop nie gestartet",
     "compat tool {tool} not installed": "Compat-Tool {tool} nicht installiert",
@@ -954,4 +1297,101 @@ TEXTS: dict[str, str] = {
     "side now.":
         "{name} läuft auf dem Desktop und ist in dieser Session verfügbar. "
         "Beende jetzt eine Seite.",
+    # web Games page: takeover and own copies
+    "{names} use the desktop's game folder and Wine prefix in place.":
+        "{names} nutzen Spielordner und Wine-Präfix des Desktops an Ort und "
+        "Stelle.",
+    "{name} is larger than {size}: edit it on the host.":
+        "{name} ist größer als {size}: auf dem Host bearbeiten.",
+    "{name} is no text file: edit it on the host.":
+        "{name} ist keine Textdatei: auf dem Host bearbeiten.",
+    "Not copied yet: Save makes this sandbox's copy from this text; the "
+    "desktop file stays.":
+        "Noch nicht kopiert: Speichern legt aus diesem Text die Kopie dieser "
+        "Sandbox an; die Datei des Desktops bleibt.",
+    "Up to {size}; edit a larger file on the host. Changes apply at the next "
+    "session start.":
+        "Bis {size}; eine größere Datei auf dem Host bearbeiten. Änderungen "
+        "gelten ab dem nächsten Session-Start.",
+    # web Games page
+    "'{name}' removed.": "'{name}' entfernt.",
+    "Add game": "Spiel hinzufügen",
+    "Copy from …": "Kopieren aus …",
+    "Folders the host shares": "Ordner, die der Host freigibt",
+    "Host folder": "Ordner auf dem Host",
+    "Icon": "Icon",
+    "Not allowed: {msg}": "Nicht erlaubt: {msg}",
+    "Nothing here.": "Hier ist nichts.",
+    "Only the first entries are shown.": "Nur die ersten Einträge werden gezeigt.",
+    "Path in the session": "Pfad in der Session",
+    "Pick …": "Auswählen …",
+    "Reset": "Zurücksetzen",
+    "Sandbox default": "Standard der Sandbox",
+    "Saved. Applied at the next session start.":
+        "Gespeichert. Gilt ab dem nächsten Session-Start.",
+    "Shared prefix: the saves are the desktop's, no sync.":
+        "Geteiltes Präfix: Die Spielstände gehören dem Desktop, kein Abgleich.",
+    "Taken over from the desktop": "Vom Desktop übernommen",
+    "The folders of the start file, working folder and prefix are mounted on "
+    "their own. One extra folder per line; append ':rw' for write access.":
+        "Die Ordner von Startdatei, Arbeitsordner und Präfix werden von selbst "
+        "eingebunden. Ein weiterer Ordner pro Zeile; ':rw' anhängen für "
+        "Schreibzugriff.",
+    "The host is busy with another check. Try again when it ends.":
+        "Auf dem Host läuft gerade eine andere Prüfung. Danach erneut versuchen.",
+    "This game's prefix": "Präfix dieses Spiels",
+    "This picture is larger than {size}.": "Dieses Bild ist größer als {size}.",
+    "This file is no PNG or JPEG picture.": "Diese Datei ist kein PNG- oder JPEG-Bild.",
+    "Uploaded, stored with Save": "Hochgeladen, wird mit Speichern übernommen",
+    "This sandbox now writes game updates to the host library (library_rw).":
+        "Diese Sandbox schreibt Spiel-Updates jetzt in die Host-Bibliothek "
+        "(library_rw).",
+    "Up": "Nach oben",
+    "Upload up to {size} per picture, or pick one on the host.":
+        "Hochladen bis {size} pro Bild, oder eines auf dem Host auswählen.",
+    "Upload …": "Hochladen …",
+    "Yes": "Ja",
+    "none": "keins",
+    "{n} game(s) added.": "{n} Spiel(e) hinzugefügt.",
+    "{n} game(s) copied to {sandbox}.": "{n} Spiel(e) nach {sandbox} kopiert.",
+    # Web Devices page
+    "this device": "dieses Gerät",
+    "Signed in {time}": "Angemeldet {time}",
+    "Revoke '{name}'?": "»{name}« abmelden?",
+    "'{name}' has to sign in again with a new code.":
+        "»{name}« muss sich mit einem neuen Code erneut anmelden.",
+    "This is the device you are using: this page signs out.":
+        "Das ist dieses Gerät: diese Seite meldet sich ab.",
+    "'{name}' revoked.": "»{name}« abgemeldet.",
+    # Web Sandboxes page: Steam login on the host
+    "Steam login (opens on the host's screen)":
+        "Steam-Login (öffnet sich am Bildschirm des Hosts)",
+    "Steam login on the host": "Steam-Login am Host",
+    "Steam opens on the host's screen with the sandbox {home}. Log in there "
+    "(confirm Steam Guard), then close Steam. The game library is "
+    "provisioned afterwards.":
+        "Steam öffnet sich am Bildschirm des Hosts mit der Sandbox {home}. "
+        "Dort einloggen (Steam Guard bestätigen), dann Steam schließen. Danach "
+        "wird die Spielebibliothek bereitgestellt.",
+    "Open Steam": "Steam öffnen",
+    "Close desktop Steam and open": "Desktop-Steam schließen und öffnen",
+    "Steam open on the host …": "Steam am Host offen …",
+    "Steam is open on the host's screen. Log in there, then close Steam.":
+        "Steam ist am Bildschirm des Hosts offen. Dort einloggen, dann Steam "
+        "schließen.",
+    "Steam closed, but no login was found.":
+        "Steam wurde geschlossen, aber kein Login gefunden.",
+    "The web service has no display to open Steam on. Use the streamed login.":
+        "Der Webdienst hat keinen Bildschirm, auf dem Steam sich öffnen kann. "
+        "Den gestreamten Login verwenden.",
+    "This sandbox's Steam is open on the host. Close it first.":
+        "Das Sandbox-Steam ist am Host offen. Zuerst schließen.",
+    "Steam is running on the host. It is closed before the sandbox's Steam "
+    "opens.":
+        "Steam läuft am Host. Es wird geschlossen, bevor sich das "
+        "Sandbox-Steam öffnet.",
+    "This Steam runs inside the web service: restarting or stopping the web "
+    "service closes it.":
+        "Dieses Steam läuft im Webdienst: ein Neustart oder Stopp des "
+        "Webdienstes schließt es.",
 }

@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>podstage: add this device</title>
+<link rel="stylesheet" href="/static/tokens.css">
+<link rel="stylesheet" href="/static/css/base.css">
+<script type="module" src="/static/js/invite.mjs"></script>
+</head>
+<body class="form-page">
+<main>
+<h1 data-text="add-device">Add this device</h1>
+<p data-text="host-line" data-host="{{host}}">podstage at {{host}}</p>
+<form id="invite-form" method="post" autocomplete="off">
+  <input type="hidden" name="code" value="{{code}}">
+  <label><span data-text="device">Device name</span> <input name="device" required maxlength="40" data-focus></label>
+  <button type="submit" data-text="sign-in" data-focus>Sign in</button>
+  <p data-role="error" role="alert"></p>
+</form>
+<section id="deck-install" class="deck-install" hidden>
+  <h2 data-text="deck-title">Steam Deck (Desktop Mode)</h2>
+  <p><a class="button primary" href="/client/podstage.AppImage" download="podstage.AppImage" data-text="install-client" data-focus>Install client</a></p>
+  <p class="muted" data-text="console">Or in a console:</p>
+  <pre><code>curl -fsSL http://{{host}}/i/{{code}}/install.sh | sh</code></pre>
+</section>
+<p id="deck-none" class="muted" data-text="no-package" hidden>This host serves no client for the Steam Deck.</p>
+</main>
+</body>
+</html>

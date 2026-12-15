@@ -1,7 +1,9 @@
 name: Release assets
 
-# Attaches the AppImage to a published GitHub release. The release itself is
-# created by hand (gh release create vX.Y.Z), after the tag is pushed.
+# Attaches the AppImage and its .sha256 to a published GitHub release. The
+# release itself is created by hand (gh release create vX.Y.Z), after the tag
+# is pushed. `podstage web fetch-client` downloads both and refuses an
+# AppImage without a matching checksum.
 on:
   release:
     types: [published]
@@ -24,8 +26,16 @@ jobs:
         run: test -f "dist/podstage-${TAG#v}-x86_64.AppImage"
         env:
           TAG: ${{ github.event.release.tag_name }}
+      - name: Checksum
+        run: |
+          f="dist/podstage-${TAG#v}-x86_64.AppImage"
+          sha256sum "$f" | cut -d' ' -f1 > "$f.sha256"
+        env:
+          TAG: ${{ github.event.release.tag_name }}
       - name: Upload
-        run: gh release upload "$TAG" dist/podstage-*-x86_64.AppImage --clobber
+        run: |
+          f="dist/podstage-${TAG#v}-x86_64.AppImage"
+          gh release upload "$TAG" "$f" "$f.sha256" --clobber
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}

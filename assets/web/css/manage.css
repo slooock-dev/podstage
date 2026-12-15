@@ -1,0 +1,261 @@
+/* Manage mode: the desktop window's density. Sidebar with the pages, a
+   content column of cards; base sizes from base.css. The dialog is
+   Manage's own (.m-dialog): Play's .overlay sizes text for the sofa. */
+
+#manage.m-root {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  gap: calc(var(--grid) * 6);
+  align-items: start;
+}
+
+/* -- sidebar -------------------------------------------------------------- */
+.m-side {
+  position: sticky;
+  top: calc(var(--grid) * 4);
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--grid) * 6);
+}
+.m-nav { display: grid; gap: var(--grid); }
+.m-nav button {
+  text-align: left;
+  background: none;
+  border-color: transparent;
+  color: var(--secondary);
+}
+.m-nav button[aria-current="page"] { background: var(--surface); border-color: var(--border); color: var(--fg); }
+#manage button.primary:disabled, #manage button.danger:disabled,
+.m-dialog button.primary:disabled, .m-dialog button.danger:disabled { opacity: 0.45; }
+.m-foot { margin: 0; }
+
+/* -- content -------------------------------------------------------------- */
+.m-content { min-width: 0; }
+.m-cards { display: grid; gap: calc(var(--grid) * 3); max-width: 1100px; }
+.m-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: calc(var(--grid) * 3); }
+.m-card { display: grid; gap: calc(var(--grid) * 3); align-content: start; }
+.m-card h2 { margin: 0; font-size: 14px; color: var(--secondary); }
+.m-row { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--grid) * 2); }
+.m-grow { flex: 1; margin: 0; }
+.m-panel { display: grid; gap: calc(var(--grid) * 3); }
+.m-grid { display: grid; gap: calc(var(--grid) * 2); }
+.m-field { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--grid) * 2); }
+.m-caption { color: var(--muted); min-width: 110px; }
+.m-grid .m-field input[type="text"] { flex: 1; min-width: 200px; }
+.m-check { display: inline-flex; align-items: center; gap: calc(var(--grid) * 2); }
+.m-state { margin: 0; font-weight: 600; }
+.m-detail, .m-hint { margin: 0; min-height: 1.4em; overflow-wrap: anywhere; }
+.m-hint { flex: 1; min-width: 240px; }
+.m-meter { display: inline-flex; align-items: center; gap: calc(var(--grid) * 2); }
+.m-meter meter { width: 140px; }
+#manage input[type="number"] { width: 96px; }
+
+.m-preview {
+  aspect-ratio: 16 / 10;
+  max-width: 480px;
+  background: var(--sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.m-preview-img { width: 100%; height: 100%; object-fit: contain; }
+.m-preview p { padding: calc(var(--grid) * 4); text-align: center; margin: 0; }
+
+.m-login { display: grid; gap: calc(var(--grid) * 2); }
+.m-login input { flex: 1; min-width: 240px; font-family: var(--mono); }
+
+/* -- devices -------------------------------------------------------------- */
+.m-code { margin: 0; font-size: 28px; letter-spacing: 4px; }
+
+/* -- sandboxes ------------------------------------------------------------ */
+.m-card h2.m-sb-name { font-size: 16px; color: var(--fg); overflow-wrap: anywhere; }
+.m-sb-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: var(--grid) calc(var(--grid) * 4); }
+.m-sb-facts .m-caption { min-width: 90px; }
+.m-sb-facts span:last-child { overflow-wrap: anywhere; }
+/* The library list scrolls inside the editor; filtered items are [hidden]. */
+.m-games {
+  display: grid;
+  gap: var(--grid);
+  max-height: 240px;
+  overflow: auto;
+  padding: var(--grid) calc(var(--grid) * 2);
+  background: var(--sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+}
+.m-form textarea { width: 100%; font-family: var(--mono); }
+.m-form input[type="checkbox"], .m-form input[type="radio"] { width: auto; margin: 0; }
+.m-form .m-check { justify-content: flex-start; text-align: left; overflow-wrap: anywhere; }
+
+/* -- games ---------------------------------------------------------------- */
+.m-banner { border-color: var(--warn); }
+.m-banner p { margin: 0; }
+.m-covers { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: calc(var(--grid) * 3); }
+.m-tile {
+  display: grid;
+  gap: var(--grid);
+  align-content: start;
+  padding: calc(var(--grid) * 2);
+  text-align: left;
+  background: var(--surface);
+}
+.m-tile.warn .m-tile-name { color: var(--warn); }
+.m-cover {
+  position: relative;
+  aspect-ratio: 2 / 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: var(--radius-s);
+  background: #2b3a55;
+}
+.m-cover-img { width: 100%; height: 100%; object-fit: cover; }
+.m-cover-name { padding: calc(var(--grid) * 2); text-align: center; font-weight: 600; overflow-wrap: anywhere; }
+.m-badge {
+  position: absolute;
+  left: var(--grid);
+  top: var(--grid);
+  padding: 0 calc(var(--grid) * 1.5);
+  border-radius: var(--radius-s);
+  background: rgb(0 0 0 / 0.7);
+  font-size: 12px;
+}
+.m-badge.warn { top: auto; bottom: var(--grid); }
+.m-tile-name { font-weight: 600; overflow-wrap: anywhere; }
+.m-tile-sub { font-size: 12px; }
+.m-dialog-box.m-dialog-wide { width: min(760px, 94vw); }
+.m-form h3 { margin: calc(var(--grid) * 2) 0 0; font-size: 13px; color: var(--secondary); }
+.m-sub-card { padding: calc(var(--grid) * 3); background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius-s); }
+.m-sub-card h3 { margin: 0; }
+.m-sub-card p { margin: 0; }
+.m-wrap { overflow-wrap: anywhere; }
+.m-form .m-row input[type="text"] { flex: 1; width: auto; min-width: 200px; }
+.m-own-row, .m-art-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: calc(var(--grid) * 2);
+}
+.m-own-row { grid-template-columns: minmax(0, 1fr) auto auto auto auto; }
+.m-art-row { grid-template-columns: 70px 32px minmax(0, 1fr) auto auto auto; }
+.m-own-text { width: 100%; font-size: 12px; resize: vertical; }
+.m-art-thumb { width: 32px; height: 32px; object-fit: cover; border-radius: var(--radius-s); background: var(--sunken); }
+.m-pair-row { display: grid; gap: var(--grid); padding: var(--grid); border: 1px solid transparent; border-radius: var(--radius-s); }
+.m-pair-row.m-selected { border-color: var(--border); }
+.m-snap-when { min-width: 120px; }
+.m-pick-path { margin: 0; overflow-wrap: anywhere; }
+.m-pick-list {
+  display: grid;
+  gap: var(--grid);
+  max-height: 50vh;
+  overflow: auto;
+  padding: var(--grid);
+  background: var(--sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+}
+.m-pick-item { text-align: left; overflow-wrap: anywhere; }
+.m-pick-item.m-selected { border-color: var(--accent); }
+.m-takeover-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto auto;
+  align-items: center;
+  gap: calc(var(--grid) * 2);
+}
+.m-takeover-name { font-weight: 600; }
+.m-scan { display: grid; gap: var(--grid); max-height: 50vh; overflow: auto; }
+.m-scan-row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: calc(var(--grid) * 2);
+}
+.m-scan-row input[type="text"], .m-scan-row select { width: 100%; min-width: 0; }
+.m-scan-hint { font-size: 12px; overflow-wrap: anywhere; }
+
+/* -- setup ---------------------------------------------------------------- */
+.m-group { display: grid; gap: var(--grid); }
+.m-group-title { margin: calc(var(--grid) * 2) 0 0; font-size: 13px; color: var(--secondary); }
+.m-check-row {
+  display: grid;
+  grid-template-columns: 16px 150px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: calc(var(--grid) * 2);
+  padding-left: calc(var(--grid) * 2);
+}
+.m-check-name { overflow-wrap: anywhere; }
+.m-check-detail { overflow-wrap: anywhere; }
+.m-commands { width: 100%; font-family: var(--mono); font-size: 12px; resize: vertical; }
+.m-commands-panel { padding: calc(var(--grid) * 3); background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius-s); }
+.m-ellipsis { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.m-card progress { width: 180px; }
+.m-card .m-row input[type="text"] { flex: 1; min-width: 240px; }
+
+/* -- logs ----------------------------------------------------------------- */
+.m-log {
+  height: calc(100vh - 200px);
+  min-height: 240px;
+  overflow: auto;
+  padding: calc(var(--grid) * 3);
+  background: var(--sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* -- dialog --------------------------------------------------------------- */
+.m-dialog {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgb(0 0 0 / 0.6);
+  z-index: 10;
+}
+.m-dialog-box { display: grid; gap: calc(var(--grid) * 3); width: min(520px, 94vw); max-height: 94vh; overflow: auto; }
+.m-dialog-box h2 { margin: 0; overflow-wrap: anywhere; }
+/* Paths in a dialog's lines (save folders, prefixes) break anywhere. */
+.m-dialog-box p { margin: 0; overflow-wrap: anywhere; }
+.m-form { display: grid; gap: calc(var(--grid) * 3); }
+.m-requests { display: grid; gap: var(--grid); }
+/* Full width, so arrows move straight down the dialog (focus.mjs scores
+   distance across the pressed axis twice). */
+.m-form .m-field { display: grid; gap: var(--grid); }
+.m-form input { width: 100%; }
+.m-request { display: flex; justify-content: space-between; gap: calc(var(--grid) * 3); text-align: left; }
+.m-request[aria-pressed="true"] { border-color: var(--accent); }
+.m-actions { display: flex; flex-wrap: wrap; gap: calc(var(--grid) * 2); }
+
+/* Narrow screens (a phone in Manage): the pages become a wrapping row
+   above the content. A 1fr track or an unwrapped row grows to its widest
+   child and the whole page scrolls sideways. */
+@media (max-width: 720px) {
+  #manage.m-root { grid-template-columns: minmax(0, 1fr); gap: calc(var(--grid) * 4); }
+  .m-side { position: static; gap: var(--grid); }
+  .m-nav { display: flex; flex-wrap: wrap; }
+}
+/* A phone below 480 px: rows with more columns than fit become two or
+   three lines; artwork and own-copy rows wrap their buttons behind the
+   path. */
+@media (max-width: 480px) {
+  .m-own-row, .m-art-row { display: flex; flex-wrap: wrap; }
+  /* The width caps what the unbroken path asks of the dialog. */
+  .m-own-row > .m-ellipsis, .m-art-row > .m-ellipsis { flex: 1 1 120px; width: 120px; }
+  /* Scan rows: name across, then start file and kind, then the hint. */
+  .m-scan-row { grid-template-columns: 20px minmax(0, 1fr) minmax(0, 1fr); }
+  .m-scan-row > :nth-child(2), .m-scan-row > :nth-child(5) { grid-column: 2 / -1; }
+  .m-scan-row > :nth-child(3) { grid-column: 2; }
+  .m-scan-row > :nth-child(4) { grid-column: 3; }
+  /* Takeover rows: name and tool, then start file and state. */
+  .m-takeover-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .m-takeover-row > :nth-child(2) { grid-area: 2 / 1; }
+  .m-takeover-row > :nth-child(3) { grid-area: 1 / 2; }
+  .m-takeover-row > :nth-child(4) { grid-area: 2 / 2; }
+}

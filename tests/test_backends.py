@@ -39,6 +39,12 @@ def test_moonlight_port_block_is_shared():
     assert shifted["http"] == 48989 and shifted["rtsp"] == 49010
 
 
+def test_stream_ports_hold_the_named_block_and_the_udp_extras():
+    ports = backends.stream_ports(47989)
+    assert set(backends.ports(47989).values()) <= ports
+    assert {48100, 48200} <= ports and len(ports) == 8
+
+
 def test_only_sunshine_has_a_web_ui():
     assert backends.SUNSHINE.web_port(47989) == 47990
     assert backends.MOONSHINE.web_port(47989) is None

@@ -12,20 +12,23 @@ from PyQt6.QtGui import QColor, QPainter, QPixmap, QPolygonF
 from PyQt6.QtWidgets import QWidget
 
 # -- palette ----------------------------------------------------------------
-BG = "#141619"        # window
-SURFACE = "#1a1d21"   # cards
-SUNKEN = "#101214"    # log wells
-BORDER = "#282c32"
-FG = "#e8eaed"
-SECONDARY = "#aab0ba"
-MUTED = "#7f858f"
-FAINT = "#565c66"
-ACCENT = "#3d7eff"
-OK = "#3fb968"
-WARN = "#d9a53f"
-ERR = "#e05263"
-
-MONO = "'JetBrains Mono', 'Fira Code', monospace"
+# Defined in tokens (shared with the web UI and the Deck client), re-exported
+# here so the pages keep importing them from theme.
+from .tokens import (
+    ACCENT,
+    BG,
+    BORDER,
+    ERR,
+    FAINT,
+    FG,
+    MONO,
+    MUTED,
+    OK,
+    SECONDARY,
+    SUNKEN,
+    SURFACE,
+    WARN,
+)
 
 
 def repolish(w: QWidget) -> None:

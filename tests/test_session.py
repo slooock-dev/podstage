@@ -650,6 +650,20 @@ def test_start_forced_leaves_shared_out(tmp_path, monkeypatch, capsys):
     assert WARNING in out
 
 
+def test_start_leave_out_apart_from_force(tmp_path, monkeypatch):
+    """The actions force the checked host lock but leave the taken-over
+    games out only on their own answer."""
+    import pytest
+
+    from podstage.core import session
+    s, seen = _same_account(tmp_path, monkeypatch)
+    with pytest.raises(session.DesktopSteamError):
+        s.start(force=True, leave_out_taken_over=False)
+    assert seen == {}
+    s.start(leave_out_taken_over=True)
+    assert [g.id for g in seen["opts"].games] == ["g"]
+
+
 def test_start_without_shared_prefix_only_warns(tmp_path, monkeypatch, capsys):
     from podstage.core import steam
     s, seen = _same_account(tmp_path, monkeypatch, shared=False)
@@ -767,3 +781,28 @@ def test_moonshine_session_start_skips_the_seat_rule(tmp_path, seat_rule):
     seat_rule.unlink()
     assert Session(SessionConfig(name="d", backend="moonshine")).seat_rule_refusal() is None
     assert Session(SessionConfig(name="d")).seat_rule_refusal()
+
+
+def test_setup_runs_the_two_halves_around_the_spawn(tmp_path, monkeypatch):
+    """The gates, preparation and provisioning are the actions'; the
+    blocking spawn is the CLI's own."""
+    import subprocess as sp
+
+    from podstage.core import session as session_mod
+    from podstage.core.actions import sandboxes as sandbox_actions
+
+    s = Session(SessionConfig(name="deck", home=str(tmp_path)))
+    calls: list = []
+    monkeypatch.setattr(sandbox_actions, "prepare_host_login",
+                        lambda sess: calls.append("prepare") or {
+                            "argv": ["steam"], "env": {"HOME": str(sess.home)}})
+    monkeypatch.setattr(sandbox_actions, "finish_host_login",
+                        lambda sess: calls.append("finish"))
+
+    def fake_run(cmd, env=None, **kwargs):
+        calls.append(("spawn", cmd, env["HOME"]))
+        return sp.CompletedProcess(cmd, 3)
+
+    monkeypatch.setattr(session_mod.subprocess, "run", fake_run)
+    assert s.setup() == 3
+    assert calls == ["prepare", ("spawn", ["steam"], str(tmp_path)), "finish"]

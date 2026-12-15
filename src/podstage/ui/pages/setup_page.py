@@ -10,17 +10,19 @@ Doctor check names and details are shown verbatim: they are English technical
 diagnostics shared with the CLI and are intentionally not translated.
 """
 
-import subprocess
 import time
 
 from PyQt6.QtCore import Qt, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -35,11 +37,13 @@ from ...core import (
     desktop,
     doctor,
     elevate,
+    locks,
     runtime,
     teardown,
-    udev,
     update,
 )
+from ...core.actions import ActionError, setup
+from ...web import auth, service
 from ..i18n import tr
 from ..widgets import ComboBox, ElideLabel, SpinBox, card
 from ..workers import start_action
@@ -77,21 +81,25 @@ _EXPERIMENTAL_DETAILS = {
 
 
 def _build_image(backend: str = backends.DEFAULT, emit=None) -> str:
-    # runtime.build_image stamps the source hash label doctor compares against.
     # In-process, not through the generic shell fix runner: `podstage` is not
     # on the GUI interpreter's PATH, and that runner's 10-minute cap is
     # shorter than a from-scratch moonshine build.
-    runtime.build_image(backend=backend, on_progress=emit)
+    setup.build_image(backend, emit)
     return tr("Image built.")
 
 
 def _prune_stale_images() -> str:
     """In-process, see _build_image."""
-    count, freed = runtime.prune_stale_images()
-    if not count:
+    try:
+        pruned = setup.prune_images()
+    except ActionError as e:
+        if e.code == "session_running":
+            raise RuntimeError(tr("Stop the running session first.")) from None
+        raise
+    if not pruned["count"]:
         return tr("No superseded images.")
     return tr("Removed {n} superseded image(s), {gb} GB.",
-              n=count, gb=f"{freed / 1e9:.1f}")
+              n=pruned["count"], gb=f"{pruned['freed'] / 1e9:.1f}")
 
 
 def _group_label(group: str) -> str:
@@ -99,55 +107,47 @@ def _group_label(group: str) -> str:
         return tr("Host")
     if group == doctor.GROUP_STREAMING:
         return tr("Streaming")
+    if group == doctor.GROUP_WEB:
+        return tr("Web service")
     return tr("{name} backend", name=backends.get_or_default(group).label)
 
 
-def _install_udev_rules() -> str:
-    staged = udev.stage()
-    rc, out = elevate.run_root(udev.install_shell(staged))
-    if rc != 0:
-        raise RuntimeError(out)
+def _install_udev_rules(check: str) -> str:
+    """The fix of ``check`` is the udev rule install: staged, then one
+    pkexec run."""
+    setup.run_fix(check, root_runner=elevate.run_root)
     return tr("udev rules installed. Input isolation and device access "
               "are set up.")
 
 
 def _move_home_root(new_root: str) -> str:
-    if runtime.is_running():
-        raise RuntimeError(tr("Stop the running session before moving sandboxes."))
     old = config.SESSIONS_HOME_ROOT.resolve()
-    new = config.set_sessions_home_root(new_root)
-    if new == old:
+    try:
+        new = setup.move_home_root(new_root)
+    except ActionError as e:
+        if e.code == "session_running":
+            raise RuntimeError(tr("Stop the running session before moving sandboxes.")) from None
+        raise
+    if new == str(old):
         return tr("Sandbox location unchanged.")
-    return tr("Sandboxes moved to {path}.", path=str(new))
+    return tr("Sandboxes moved to {path}.", path=new)
 
 
-def _require_pkexec(steps: list[str]) -> None:
-    """Abort the uninstall before it deletes anything it cannot finish.
-
-    The root steps are what pkexec is for; without it the removal would stop
-    half-way, with the data and config already gone and the rules still open.
-    """
-    if steps and not elevate.available():
-        raise RuntimeError(tr("pkexec is missing. Finish with the CLI: "
-                              "podstage uninstall"))
+def _pkexec(shell: str) -> tuple[int, str]:
+    """``elevate.run_root``, refused without pkexec. The uninstall runs its
+    root steps first through this, so a missing pkexec aborts it before
+    anything is deleted."""
+    if not elevate.available():
+        return 127, tr("pkexec is missing. Finish with the CLI: podstage uninstall")
+    return elevate.run_root(shell)
 
 
 def _uninstall(delete_sandboxes: bool, include_shared: bool) -> str:
-    # teardown.uninstall plans the root steps before touching DATA_DIR and
-    # CONFIG_DIR -- they hold the ufw fix record and the port bases those steps
-    # are built from -- and runs the guard while the plan is still only a plan.
-    steps, results = teardown.uninstall(include_shared=include_shared,
-                                        keep_sandboxes=not delete_sandboxes,
-                                        guard=_require_pkexec)
-    if steps:
-        rc, out = elevate.run_root(" && ".join(steps))
-        if rc != 0:
-            raise RuntimeError(out)
-    left = teardown.leftovers(include_shared=include_shared)
-    done = "; ".join(f"{label}: {outcome}" for label, outcome in results)
-    if left:
+    out = setup.uninstall(delete_sandboxes, include_shared, root_runner=_pkexec)
+    done = "; ".join(f"{r['label']}: {r['outcome']}" for r in out["results"])
+    if out["leftovers"]:
         return tr("Removed ({done}). Still present: {names}", done=done,
-                  names=", ".join(a.label for a in left))
+                  names=", ".join(out["leftovers"]))
     return tr("podstage removed, no residues found. ({done})", done=done)
 
 
@@ -157,21 +157,99 @@ def _gamepad_reconnect() -> str:
     return tr("Gamepads disconnected and reconnected.")
 
 
-def _run_fix(fix: str, check: str = "") -> str:
-    shell, needs_root = elevate.fix_shell(fix)
-    if needs_root:
-        rc, out = elevate.run_root(shell)
-    else:
-        p = subprocess.run(["/bin/sh", "-c", shell], capture_output=True,
-                           text=True, timeout=600, check=False)
-        rc, out = p.returncode, (p.stdout + p.stderr).strip()
-    if rc != 0:
-        raise RuntimeError(out or tr("Exit code {rc}", rc=rc))
-    # ufw's rule file is root-only, so the check that asked for this fix cannot
-    # verify it afterwards; remembering the fix keeps that state honest.
-    if check in ("mdns firewall", "stream firewall") and doctor.ufw_enabled():
-        doctor.record_ufw_fix(check)
+def _run_fix(check: str) -> str:
+    # A ufw fix that ran is recorded by the action: ufw's rule file is
+    # root-only, so the check cannot verify it afterwards.
+    res = setup.run_fix(check, root_runner=elevate.run_root)
+    # A mixed user/root pipeline is only shown, never run.
+    if res.get("needs_root"):
+        raise RuntimeError(tr("Run as root on the host:") + " " + "; ".join(res["commands"]))
     return tr("Done.")
+
+
+def _enable_web_service() -> str:
+    """In-process, see _build_image."""
+    service.enable()
+    return tr("Web service enabled.")
+
+
+class WebDevicesDialog(QDialog):
+    """A one-time code for a new device, and the devices signed in."""
+
+    def __init__(self, parent, invite: dict, urls: list[str]) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(tr("Add device"))
+        self.setMinimumWidth(440)
+        lay = QVBoxLayout(self)
+        lay.setSpacing(8)
+        code = QLabel(invite["code"])
+        code.setProperty("mono", True)
+        code.setStyleSheet("font-size: 28px; letter-spacing: 4px;")
+        code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        lay.addWidget(code)
+        until = time.strftime("%H:%M", time.localtime(invite["expires"]))
+        hint = QLabel(tr("Open this address on the new device. The code is "
+                         "valid until {time} and works once.", time=until))
+        hint.setProperty("muted", True)
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+        for url in urls:
+            field = QLineEdit(f"{url}/i/{invite['code']}")
+            field.setReadOnly(True)
+            field.setCursorPosition(0)
+            lay.addWidget(field)
+        title = QLabel(tr("Signed-in devices"))
+        title.setProperty("groupTitle", True)
+        title.setContentsMargins(0, 8, 0, 0)
+        lay.addWidget(title)
+        self._list = QVBoxLayout()
+        self._list.setSpacing(4)
+        lay.addLayout(self._list)
+        self._note = QLabel("")
+        self._note.setProperty("muted", True)
+        self._note.setWordWrap(True)
+        lay.addWidget(self._note)
+        buttons = QDialogButtonBox()
+        buttons.addButton(tr("Close"), QDialogButtonBox.ButtonRole.RejectRole)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+        self._fill()
+
+    def _fill(self) -> None:
+        while self._list.count():
+            item = self._list.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        try:
+            devices = auth.devices()
+        except auth.AuthError as e:
+            self._note.setText(str(e))
+            return
+        if not devices:
+            empty = QLabel(tr("No devices signed in."))
+            empty.setProperty("muted", True)
+            self._list.addWidget(empty)
+        for d in devices:
+            row = QWidget()
+            h = QHBoxLayout(row)
+            h.setContentsMargins(0, 0, 0, 0)
+            name = QLabel(d["name"])
+            name.setTextFormat(Qt.TextFormat.PlainText)  # typed on the device
+            since = QLabel(time.strftime("%Y-%m-%d", time.localtime(d["created"])))
+            since.setProperty("muted", True)
+            revoke = QPushButton(tr("Revoke"))
+            revoke.clicked.connect(lambda _=False, dev=d: self._revoke(dev))
+            h.addWidget(name, 1)
+            h.addWidget(since)
+            h.addWidget(revoke)
+            self._list.addWidget(row)
+
+    def _revoke(self, device: dict) -> None:
+        try:
+            auth.revoke(device["id"])
+        except (locks.LockBusy, auth.AuthError) as e:
+            self._note.setText(str(e))
+        self._fill()
 
 
 class SetupPage(QWidget):
@@ -189,6 +267,7 @@ class SetupPage(QWidget):
         self._config_signature = doctor.config_signature(ctx.config)
         ctx.config_changed.connect(self._on_config_changed)
         self.run_checks()
+        self.refresh_web_card()
 
     # -- layout ----------------------------------------------------------
     def _build(self) -> None:
@@ -288,6 +367,8 @@ class SetupPage(QWidget):
         alay.addWidget(self._autostart)
         alay.addWidget(self._menu)
         root.addWidget(aframe)
+
+        root.addWidget(self._build_web_card())
 
         sframe, slay = card(tr("Streaming"))
         self._close_steam = QCheckBox(tr("Close the desktop Steam when a session starts"))
@@ -460,6 +541,94 @@ class SetupPage(QWidget):
             root.addWidget(warn)
         root.addStretch(1)
 
+    def _build_web_card(self) -> QFrame:
+        wframe, wlay = card(tr("Web service"))
+        wframe.setObjectName("webServiceCard")
+        wexpl = QLabel(tr("Devices on your network control podstage in the "
+                          "browser after signing in with a one-time code."))
+        wexpl.setProperty("muted", True)
+        wexpl.setWordWrap(True)
+        wlay.addWidget(wexpl)
+        self._web_switch = QCheckBox(tr("Run the web service"))
+        self._web_switch.setChecked(self._ctx.config.web.enabled is True)
+        self._web_switch.toggled.connect(self._on_web_toggled)
+        wlay.addWidget(self._web_switch)
+        self._web_state = QLabel(tr("checking …"))
+        self._web_state.setProperty("muted", True)
+        self._web_state.setWordWrap(True)
+        wlay.addWidget(self._web_state)
+        wrow = QHBoxLayout()
+        self._web_url = QLabel("")
+        self._web_url.setProperty("mono", True)
+        self._web_url.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._web_add = QPushButton(tr("Add device"))
+        self._web_add.setEnabled(self._ctx.config.web.enabled is True)
+        self._web_add.clicked.connect(self._on_add_device)
+        wrow.addWidget(self._web_url, 1)
+        wrow.addWidget(self._web_add)
+        wlay.addLayout(wrow)
+        self._web_status: dict | None = None
+        return wframe
+
+    # -- web service -----------------------------------------------------
+    def refresh_web_card(self) -> None:
+        """Re-read the unit state on a worker: systemctl and ip are
+        subprocesses."""
+        def _status() -> str:
+            self._web_status = service.status()
+            return "status"
+
+        start_action(self._pool, _status, "Web status", self._on_web_status)
+
+    def _on_web_status(self, ok: bool, msg: str) -> None:
+        st = self._web_status
+        if not ok or st is None:
+            self._web_state.setText(tr("Web service: {e}", e=msg))
+            return
+        enabled = st["enabled"]
+        self._reset_check(self._web_switch, enabled is True)
+        self._web_add.setEnabled(enabled is True)
+        if enabled is None:
+            text = tr("Not decided.")
+        elif not enabled:
+            text = tr("Off.")
+        elif st["active"]:
+            text = tr("Running.")
+        else:
+            text = tr("On, but not running. The web checks above say why.")
+        self._web_state.setText(text)
+        self._web_url.setText(st["url"] or "")
+
+    def _on_web_toggled(self, enabled: bool) -> None:
+        self._web_switch.setEnabled(False)
+        self._web_state.setText(tr("{label} running …", label=tr("Web service")))
+
+        def _apply() -> str:
+            if enabled:
+                service.enable()
+                return tr("Web service enabled.")
+            service.disable()
+            return tr("Web service disabled.")
+
+        def _done(ok: bool, msg: str) -> None:
+            self._web_switch.setEnabled(True)
+            self._ctx.reload_if_changed()
+            self.refresh_web_card()
+            if not ok:
+                QMessageBox.warning(self, tr("Web service"),
+                                    tr("Web service: {e}", e=msg))
+
+        start_action(self._pool, _apply, "Web service", _done)
+
+    def _on_add_device(self) -> None:
+        try:
+            invite = auth.create_invite()
+        except (locks.LockBusy, OSError) as e:
+            QMessageBox.warning(self, tr("Add device"), str(e))
+            return
+        WebDevicesDialog(self, invite, service.base_urls(self._ctx.config.web)).exec()
+
     # -- checks ----------------------------------------------------------
     def _on_config_changed(self) -> None:
         """Re-check only when a config change can change a result, see
@@ -469,6 +638,7 @@ class SetupPage(QWidget):
             return
         self._config_signature = signature
         self.run_checks()
+        self.refresh_web_card()
 
     def run_checks(self) -> None:
         if self._busy:
@@ -561,6 +731,10 @@ class SetupPage(QWidget):
                 lambda: self._start("Images", _prune_stale_images))
         elif r.status is doctor.Status.INFO:
             return None  # a path this install does not take, nothing to press
+        elif r.fix == doctor.WEB_ENABLE_FIX:
+            # In-process: the fix names the CLI, see _build_image.
+            btn = QPushButton(tr("Fix"))
+            btn.clicked.connect(lambda: self._start("Web service", _enable_web_service))
         elif r.name == "udev rules" or r.fix == doctor.UDEV_FIX:
             # The generated per-user OWNER rule must be staged first — the
             # generic fix runner can't do that, so this button wraps
@@ -568,13 +742,13 @@ class SetupPage(QWidget):
             # the rule install (uhid, moonshine cuse) get the same button:
             # their UDEV_FIX text is a CLI hint the GUI cannot run.
             btn = QPushButton(tr("Install (pkexec)"))
-            btn.clicked.connect(lambda: self._start("udev", _install_udev_rules))
+            check = r.name
+            btn.clicked.connect(lambda: self._start("udev", lambda: _install_udev_rules(check)))
         elif r.fix:
             _, needs_root = elevate.fix_shell(r.fix)
             btn = QPushButton(tr("Fix (pkexec)") if needs_root else tr("Fix"))
-            fix = r.fix
-            btn.clicked.connect(
-                lambda: self._start(r.name, lambda: _run_fix(fix, r.name)))
+            check = r.name
+            btn.clicked.connect(lambda: self._start(check, lambda: _run_fix(check)))
         else:
             return None
         # The pkexec-availability gate keys off the literal "pkexec" tag, which
@@ -754,8 +928,9 @@ class SetupPage(QWidget):
                      on_progress=self._on_build_progress if progress else None)
 
     def _on_build_progress(self, step) -> None:
+        """``step``: a build step as setup.build_image hands it on (a dict)."""
         self._build_step = step
-        self._progress.setValue(int(step.fraction * 100))
+        self._progress.setValue(int(step["fraction"] * 100))
         self._render_progress()
 
     def _on_tick(self) -> None:
@@ -770,5 +945,5 @@ class SetupPage(QWidget):
         secs = int(time.monotonic() - self._build_started)
         self._progress_text.set_full_text(tr(
             "Building {image} | step {n}/{total} | {what}",
-            image=step.image, n=step.index, total=step.total, what=step.text))
+            image=step["image"], n=step["index"], total=step["total"], what=step["text"]))
         self._progress_time.setText(f"{secs // 60}:{secs % 60:02d}")

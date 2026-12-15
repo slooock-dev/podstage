@@ -40,7 +40,7 @@ from PyQt6.QtWidgets import (
 
 from podstage import config
 from podstage.core import backends, monitor
-from podstage.ui.app import MainWindow
+from podstage.ui.app import AppContext, MainWindow
 from podstage.ui.pages.sandbox_page import COL, SandboxPage
 
 
@@ -56,6 +56,56 @@ class _StubCtx(QObject):
 
     def save(self) -> None:
         pass
+
+    def reload_if_changed(self) -> bool:
+        return False
+
+
+class _FileCtx(_StubCtx):
+    """A :class:`_StubCtx` over the throwaway config.toml: pages whose writes
+    go through the actions (the Games page) read them back with
+    ``reload_if_changed``. The reload updates the held profiles in place,
+    so a check's reference to a profile sees the written games."""
+
+    def __init__(self, cfg: config.AppConfig) -> None:
+        super().__init__(cfg)
+        cfg.save(config.CONFIG_FILE)
+
+    def save(self) -> None:
+        self.config.save(config.CONFIG_FILE)
+
+    def reload_if_changed(self) -> bool:
+        disk = config.AppConfig.load(config.CONFIG_FILE)
+        held = {sc.name: sc for sc in self.config.sessions}
+        sessions = []
+        for sc in disk.sessions:
+            old = held.get(sc.name)
+            if old is not None:
+                vars(old).update(vars(sc))
+                sc = old
+            sessions.append(sc)
+        for key, value in vars(disk).items():
+            if key != "sessions":
+                setattr(self.config, key, value)
+        self.config.sessions = sessions
+        self.config_changed.emit()
+        return True
+
+
+def _seed_profiles(win, *profiles: config.SessionConfig) -> bool:
+    """Write ``profiles`` into the throwaway config.toml and let the window
+    adopt them. Page writes go through the actions, which look the sandbox
+    up in the file, so a profile that only exists in a page stub is refused."""
+    names = {sc.name for sc in profiles}
+
+    def put(c: config.AppConfig) -> None:
+        c.sessions = [sc for sc in c.sessions if sc.name not in names] + list(profiles)
+
+    config.update(put)
+    if not win._ctx.reload_if_changed():
+        print("gui smoke: FAILED (window did not adopt the seeded profiles)")
+        return False
+    return True
 
 
 def check_sandbox_columns() -> bool:
@@ -218,8 +268,10 @@ def check_session_card_per_backend(win) -> bool:
     the session restarts" is correct for both. A rendered frame only ever
     shows one profile, so assert the per-backend state directly.
     """
+    from podstage.core import runtime
+
     page = win._session_page
-    original = page._profile
+    original, original_state = page._profile, runtime.load_state
     ok = True
     with tempfile.TemporaryDirectory() as tmp:
         for backend, expected in (("sunshine", "locked until"),
@@ -227,17 +279,25 @@ def check_session_card_per_backend(win) -> bool:
             home = Path(tmp) / backend
             (home / ".cache/podstage").mkdir(parents=True)
             (home / ".cache/podstage/client-mode").write_text("1920 1080 60\n")
-            sc = config.SessionConfig(name=backend, backend=backend,
-                                      home=str(home), preview_interval_s=10)
+            if not _seed_profiles(win, config.SessionConfig(
+                    name=backend, backend=backend, home=str(home),
+                    preview_interval_s=10)):
+                return False
+            sc = win._ctx.config.get(backend)
             page._profile = lambda sc=sc: sc
 
             page._load_preview(sc)
             if not page._preview_interval.isEnabled():
                 print(f"gui smoke: FAILED ({backend}: preview interval disabled)")
                 ok = False
-            page._update_thumbnail(True)
-            # No thumb.png yet: the honest placeholder, not a refusal.
-            if "preview" not in page._thumb.text().lower():
+            # This sandbox streams (state file, read-only stub) and has no
+            # thumb.png yet: the honest placeholder, not a refusal.
+            runtime.load_state = lambda b=backend: {"client": b, "started": 0}
+            try:
+                page._update_thumbnail(True)
+            finally:
+                runtime.load_state = original_state
+            if page._thumb.text() != "waiting for preview …":
                 print(f"gui smoke: FAILED ({backend}: unexpected preview "
                       f"placeholder {page._thumb.text()!r})")
                 ok = False
@@ -261,28 +321,46 @@ def check_backend_switch(win) -> bool:
     """
     page = win._session_page
     original = page._profile
-    sc = config.SessionConfig(name="probe", backend="sunshine")
-    page._profile = lambda: sc
+    if not _seed_profiles(win, config.SessionConfig(name="probe", backend="sunshine")):
+        return False
+    page._profile = lambda: win._ctx.config.get("probe")
+    from podstage.core import runtime
+
+    # A backend change asks podman whether a session runs; none here.
+    original_status = runtime.status
+    runtime.status = lambda: runtime.RuntimeStatus(False)
     ok = True
     try:
-        page._load_backend(sc)
+        page._load_backend(page._profile())
         if page._backend.currentData() != "sunshine":
             print(f"gui smoke: FAILED (backend box shows "
                   f"{page._backend.currentData()!r}, expected 'sunshine')")
             ok = False
         idx = page._backend.findData("moonshine")
         page._backend.setCurrentIndex(idx)          # as a click would
-        if sc.backend != "moonshine":
+        disk = config.AppConfig.load().get("probe")
+        if disk is None or disk.backend != "moonshine":
             print(f"gui smoke: FAILED (picking moonshine left the profile at "
-                  f"{sc.backend!r})")
+                  f"{disk.backend if disk else None!r})")
+            ok = False
+        if page._profile().backend != "moonshine":
+            print("gui smoke: FAILED (the window did not adopt the backend write)")
             ok = False
         # isHidden(), not isVisible(): the page is not the current one in the
         # stack here, so every widget on it reports invisible regardless.
         if not page._sunshine_panel.isHidden() or page._moonshine_panel.isHidden():
             print("gui smoke: FAILED (quality panel did not follow the backend)")
             ok = False
+        # A session started since the last snapshot: refused, the box goes back.
+        runtime.status = lambda: runtime.RuntimeStatus(True, client="probe")
+        page._backend.setCurrentIndex(page._backend.findData("sunshine"))
+        disk = config.AppConfig.load().get("probe")
+        if disk is None or disk.backend != "moonshine" or page._backend.currentData() != "moonshine":
+            print("gui smoke: FAILED (a backend change went through while the session runs)")
+            ok = False
     finally:
         page._profile = original
+        runtime.status = original_status
     return ok
 
 
@@ -351,8 +429,10 @@ def check_pair_dialog_names_the_announced_host(win) -> bool:
         sp.PairDialog = _StubDialog
         for name, backend in (("sandbox_steam", "moonshine"),
                               ("Wohnzimmer (TV)", "sunshine")):
-            sc = config.SessionConfig(name=name, backend=backend)
-            page._profile = lambda sc=sc: sc
+            if not _seed_profiles(win, config.SessionConfig(name=name,
+                                                            backend=backend)):
+                return False
+            page._profile = lambda name=name: win._ctx.config.get(name)
             built.clear()
             page._on_pair()
             if not built:
@@ -393,8 +473,8 @@ def check_desktop_warnings(win) -> bool:
     dialog's prefix text.
 
     pytest cannot import the GUI, and a wrong routing drops taken-over games
-    without a sign. _on_start runs against a stub Session with no games, so
-    nothing here reads /proc, runs pgrep or starts a session.
+    without a sign. _on_start runs against stub actions, so nothing here
+    reads /proc, runs pgrep or starts a session.
     """
     from podstage.core import games
     from podstage.ui.pages import games_page
@@ -466,35 +546,24 @@ def check_desktop_warnings(win) -> bool:
 
 
 def _check_start_routing(page, sp) -> bool:
-    """_on_start asks DesktopSteamDialog when desktop_steam_conflict(close=
-    False) holds; "close" closes desktop Steam in the worker before the
-    forced start, a failed close stops the start. Unless the user chose to
-    leave the games out, the worker checks again: a desktop Steam started
-    since the click stops the start. A seat rule refusal stops the start
-    before any dialog or desktop Steam close."""
+    """_on_start answers the actions' desktop_steam_account with
+    DesktopSteamDialog: "close" sets confirm_desktop_steam, "force" sets
+    leave_out_taken_over, Cancel submits nothing. A gate no dialog answers
+    (the seat rule) ends the start before any dialog. The worker turns the
+    actions' desktop Steam refusals into their sentences."""
+    from podstage.core.actions import ActionError, Blocked, Blocker
+
     calls: list = []
-    state = {"conflict": [], "choice": "", "closed": True, "refusal": None}
+    state = {"codes": [], "choice": ""}
+    account = Blocker("desktop_steam_account", "x", True)
 
-    class _StubSession:
-        def __init__(self, sc, app_config=None):
-            self.home = Path(_CFG_HOME)
-
-        def sandbox_steam_running(self):
-            return False
-
-        def seat_rule_refusal(self):
-            return state["refusal"]
-
-        def desktop_steam_conflict(self, *, close=True):
-            calls.append(f"conflict close={close}")
-            return state["conflict"].pop(0) if state["conflict"] else False
-
-        def close_desktop_steam(self, timeout=20):
-            calls.append("close")
-            return state["closed"]
-
-        def start(self, resolution=None, force=False):
-            calls.append(f"start force={force}")
+    def start_check(req, cfg=None):
+        calls.append("check")
+        out = [Blocker("seat_rule", "seat rule probe")] if "seat_rule" in state["codes"] else []
+        if ("desktop_steam_account" in state["codes"]
+                and not (req.confirm_desktop_steam or req.leave_out_taken_over)):
+            out.append(account)
+        return out
 
     class _StubDialog(sp.DesktopSteamDialog):
         def exec(self):
@@ -503,71 +572,267 @@ def _check_start_routing(page, sp) -> bool:
             return 1 if self.choice else 0
 
     launched: list = []
+    started: list = []
     stubs = {
-        "Session": _StubSession, "DesktopSteamDialog": _StubDialog,
+        "DesktopSteamDialog": _StubDialog,
         "start_action": lambda pool, fn, label, done: launched.append(fn),
-        "sandbox": type("_Sandbox", (), {
-            "is_bootstrapped": staticmethod(lambda home: True),
-            "steam_logged_in": staticmethod(lambda home: True)}),
+        "play": type("_Play", (), {
+            "start_check": staticmethod(start_check),
+            "start": staticmethod(lambda req, cfg=None: started.append(req))}),
     }
     originals = {k: getattr(sp, k) for k in stubs}
     original_profile = page._profile
     sc = config.SessionConfig(name="probe")
     page._profile = lambda: sc
-    # (conflict at the click, then in the worker), choice, close result,
-    # expected calls, expected worker error.
-    ask = "conflict close=False"
+    # codes start_check reports, choice, expected calls, expected answers
+    # (confirm_desktop_steam, leave_out_taken_over) of the submitted start.
     cases = (
-        ([False, False], "", True, [ask, ask, "start force=True"], ""),
-        ([False, True], "", True, [ask, ask], "same account"),
-        ([True], "", True, [ask, "dialog"], None),
-        ([True], "force", True, [ask, "dialog", "start force=True"], ""),
-        ([True, False], "close", True,
-         [ask, "dialog", "close", ask, "start force=True"], ""),
-        ([True, True], "close", True,
-         [ask, "dialog", "close", ask], "same account"),
-        ([True], "close", False,
-         [ask, "dialog", "close"], "Could not close desktop Steam"),
+        ([], "", ["check"], (False, False)),
+        (["desktop_steam_account"], "close", ["check", "dialog", "check"], (True, False)),
+        (["desktop_steam_account"], "force", ["check", "dialog", "check"], (False, True)),
+        (["desktop_steam_account"], "", ["check", "dialog"], None),
+        (["seat_rule", "desktop_steam_account"], "close", ["check"], None),
     )
     ok = True
     try:
         for name, value in stubs.items():
             setattr(sp, name, value)
-        for conflict, choice, closed, expected, error in cases:
-            state.update(conflict=list(conflict), choice=choice, closed=closed)
+        for codes_, choice, expected, answers in cases:
+            state.update(codes=list(codes_), choice=choice)
             calls.clear()
             launched.clear()
+            started.clear()
+            page._last_error = ""
             page._on_start()
-            got_error = None
-            if launched:
-                try:
-                    launched[0]()
-                    got_error = ""
-                except RuntimeError as e:
-                    got_error = str(e)
-            # error None: no worker; "": the worker ran clean; else a part
-            # of the message the worker raised.
-            matched = (got_error == error if not error
-                       else got_error is not None and error in got_error)
-            if calls != expected or not matched:
-                print(f"gui smoke: FAILED (start routing conflict={conflict} "
-                      f"choice={choice!r} closed={closed}: calls {calls}, "
-                      f"error {got_error!r})")
+            for fn in launched:
+                fn()
+            got = ((started[0].confirm_desktop_steam, started[0].leave_out_taken_over)
+                   if started else None)
+            if calls != expected or got != answers:
+                print(f"gui smoke: FAILED (start routing {codes_} choice={choice!r}: "
+                      f"calls {calls}, answers {got})")
+                ok = False
+            if "seat_rule" in codes_ and "udev rules" not in page._last_error:
+                print(f"gui smoke: FAILED (seat rule refusal text {page._last_error!r})")
                 ok = False
             page._pending = None
-        state.update(conflict=[True], choice="close", refusal="seat rule probe")
-        calls.clear()
-        launched.clear()
-        page._on_start()
-        if calls or launched or page._last_error != "seat rule probe":
-            print(f"gui smoke: FAILED (seat rule refusal: calls {calls}, "
-                  f"worker {bool(launched)}, error {page._last_error!r})")
-            ok = False
+        for exc, part in ((ActionError("desktop_steam_close_failed", "x", 409),
+                           "Could not close desktop Steam"),
+                          (Blocked([account]), "same account")):
+            def fail(exc=exc):
+                raise exc
+            try:
+                sp._ui_errors(fail)
+                print(f"gui smoke: FAILED ({exc.code} passed the worker)")
+                ok = False
+            except RuntimeError as e:
+                if part not in str(e):
+                    print(f"gui smoke: FAILED (worker text for {exc.code}: {e})")
+                    ok = False
     finally:
         for name, value in originals.items():
             setattr(sp, name, value)
         page._profile = original_profile
         page._last_error = ""
+    return ok
+
+
+def check_sandbox_logins(win) -> bool:
+    """Both logins of the Sandboxes page run through the actions: the
+    streamed one through play.login, the host one through host_login_check,
+    host_login_prepare (its argv and env reach the process) and
+    host_login_finish after Steam exits. A gate (the desktop Steam account)
+    ends the host login before its question; a refused streamed login (the
+    seat rule) shows the gate's sentence.
+
+    Stub actions, dialogs and process: nothing starts, nothing closes.
+    """
+    from types import SimpleNamespace
+
+    from podstage.core import runtime
+    from podstage.core.actions import Blocked, Blocker
+    from podstage.ui.pages import sandbox_page as sbp
+
+    page = win._sandbox_page
+    sc = config.SessionConfig(name="probe")
+    calls: list = []
+    launched: list = []
+    gates: list = []
+
+    def blockers() -> list:
+        return [Blocker(code, "probe") for code in gates]
+
+    class _Signal:
+        def __init__(self) -> None:
+            self.slots: list = []
+
+        def connect(self, fn) -> None:
+            self.slots.append(fn)
+
+    class _Proc:
+        def __init__(self, _parent=None) -> None:
+            self.finished, self.errorOccurred = _Signal(), _Signal()
+            self.env = None
+
+        def setProcessEnvironment(self, env) -> None:
+            self.env = env
+
+        def start(self, program, args) -> None:
+            calls.append(("spawn", program, list(args), self.env.value("HOME")))
+
+    def login(req, cfg=None):
+        calls.append(("login", req.sandbox, req.remote))
+        if gates:
+            raise Blocked(blockers())
+        return {}
+
+    def check(name, **kw):
+        calls.append(("check", name, kw.get("remote", False)))
+        return blockers()
+
+    def prepare(name, **kw):
+        calls.append(("prepare", name, kw.get("remote", False)))
+        return {"argv": ["steam"], "env": {"HOME": "/opt/games/probe"}}
+
+    stubs = {
+        "start_action": lambda pool, fn, label, done: launched.append((fn, done)),
+        "play": SimpleNamespace(login=login),
+        "sandboxes": SimpleNamespace(
+            host_login_check=check, host_login_prepare=prepare,
+            host_login_finish=lambda name, **kw: calls.append(("finish", name))),
+        "QProcess": _Proc,
+        "runtime": SimpleNamespace(status=lambda: runtime.RuntimeStatus(False)),
+        "sandbox": SimpleNamespace(is_bootstrapped=lambda home: True),
+    }
+    originals = {k: getattr(sbp, k) for k in stubs}
+    question = sbp.QMessageBox.question
+    saved = {k: getattr(page, k) for k in ("_selected", "refresh", "_ctx")}
+
+    def run_workers() -> None:
+        while launched:
+            fn, done = launched.pop(0)
+            try:
+                done(True, fn())
+            except RuntimeError as e:
+                done(False, str(e))
+
+    ok = True
+    try:
+        for name, value in stubs.items():
+            setattr(sbp, name, value)
+        sbp.QMessageBox.question = staticmethod(
+            lambda *a, **k: sbp.QMessageBox.StandardButton.Yes)
+        page._selected = lambda: sc
+        page.refresh = lambda: None
+        page._ctx = SimpleNamespace(config=config.AppConfig(sessions=[sc]))
+
+        page._on_stream_login()
+        run_workers()
+        if calls != [("login", "probe", False)]:
+            print(f"gui smoke: FAILED (streamed login calls {calls})")
+            ok = False
+        calls.clear()
+        gates[:] = ["seat_rule"]
+        page._on_stream_login()
+        run_workers()
+        if "udev rules" not in page._status.text():
+            print(f"gui smoke: FAILED (streamed login refusal {page._status.text()!r})")
+            ok = False
+
+        # The host login has no seat rule gate; the account rule has no answer.
+        calls.clear()
+        gates[:] = ["desktop_steam_account"]
+        page._on_bootstrap()
+        if calls != [("check", "probe", False)] or launched or (
+                "same account" not in page._status.text()):
+            print(f"gui smoke: FAILED (host login gate: calls {calls}, "
+                  f"text {page._status.text()!r})")
+            ok = False
+        calls.clear()
+        gates.clear()
+        page._on_bootstrap()
+        run_workers()
+        page._on_steam_finished(0, None)
+        run_workers()
+        want = [("check", "probe", False), ("prepare", "probe", False),
+                ("spawn", "steam", [], "/opt/games/probe"), ("finish", "probe")]
+        if calls != want or page._steam_proc is not None:
+            print(f"gui smoke: FAILED (host login calls {calls})")
+            ok = False
+    finally:
+        for name, value in originals.items():
+            setattr(sbp, name, value)
+        sbp.QMessageBox.question = question
+        for name, value in saved.items():
+            setattr(page, name, value)
+        page._bootstrap_profile = None
+        page._steam_proc = None
+        page._login_btn.setEnabled(True)
+        page._stream_login_btn.setEnabled(True)
+        page._status.setText("")
+    return ok
+
+
+def check_games_stream_login(win) -> bool:
+    """The Games page's streamed login runs through play.login like the
+    Sandboxes page's: a gate (the seat rule) shows its sentence, not a
+    raw error. Stub action, worker and dialogs: nothing starts."""
+    from types import SimpleNamespace
+
+    from podstage.core import runtime
+    from podstage.core.actions import Blocked, Blocker
+    from podstage.ui.pages import games_page as gp
+
+    page = win._games_page
+    sc = config.SessionConfig(name="probe")
+    calls: list = []
+    gates: list = []
+    launched: list = []
+    warned: list = []
+
+    def login(req, cfg=None):
+        calls.append((req.sandbox, req.remote))
+        if gates:
+            raise Blocked([Blocker(code, "probe") for code in gates])
+        return {}
+
+    stubs = {
+        "start_action": lambda pool, fn, label, done: launched.append((fn, done)),
+        "play": SimpleNamespace(login=login),
+        "runtime": SimpleNamespace(status=lambda: runtime.RuntimeStatus(False)),
+    }
+    originals = {k: getattr(gp, k) for k in stubs}
+    question, warning = gp.QMessageBox.question, gp.QMessageBox.warning
+    current = page._current
+    ok = True
+    try:
+        for name, value in stubs.items():
+            setattr(gp, name, value)
+        gp.QMessageBox.question = staticmethod(
+            lambda *a, **k: gp.QMessageBox.StandardButton.Yes)
+        gp.QMessageBox.warning = staticmethod(
+            lambda _parent, _title, text, *a, **k: warned.append(text))
+        page._current = lambda: sc
+        for blocked in (False, True):
+            gates[:] = ["seat_rule"] if blocked else []
+            page._on_stream_login()
+            while launched:
+                fn, done = launched.pop(0)
+                try:
+                    done(True, fn())
+                except RuntimeError as e:
+                    done(False, str(e))
+        if calls != [("probe", False), ("probe", False)]:
+            print(f"gui smoke: FAILED (games page streamed login calls {calls})")
+            ok = False
+        if len(warned) != 1 or "udev rules" not in warned[0]:
+            print(f"gui smoke: FAILED (games page streamed login refusal {warned})")
+            ok = False
+    finally:
+        for name, value in originals.items():
+            setattr(gp, name, value)
+        gp.QMessageBox.question, gp.QMessageBox.warning = question, warning
+        page._current = current
     return ok
 
 
@@ -603,6 +868,41 @@ def check_extra_mount_picker() -> bool:
     return True
 
 
+def check_profile_dialog_saves_through_the_action() -> bool:
+    """The profile dialog saves through ``sandboxes.save_sandbox``: a refused
+    field keeps the dialog open with the field's message, a valid one
+    writes the profile with the base the dialog showed. Runs on the
+    throwaway XDG_CONFIG_HOME; the warning box is stubbed (modal)."""
+    from podstage.ui.pages import sandbox_page
+
+    config.update(lambda c: c.upsert(config.SessionConfig(name="smoke-a")))
+    cfg = config.AppConfig.load()
+    dlg = sandbox_page.ProfileDialog(None, cfg)
+    shown: list[str] = []
+    original = sandbox_page.QMessageBox.warning
+    sandbox_page.QMessageBox.warning = staticmethod(lambda _p, _t, text: shown.append(text))
+    try:
+        dlg._name.setText("smoke-b")
+        dlg._mounts.setPlainText("relative/path")
+        dlg._on_accept()
+        refused = dlg.saved is None and len(shown) == 1 and shown[0].startswith("Extra mounts:")
+        dlg._mounts.setPlainText("/srv/games")
+        shown_base = dlg._port.value()
+        dlg._on_accept()
+    finally:
+        sandbox_page.QMessageBox.warning = original
+    disk = config.AppConfig.load().get("smoke-b")
+    config.update(lambda c: [c.remove(n) for n in ("smoke-a", "smoke-b")])
+    if not refused:
+        print(f"gui smoke: FAILED (profile dialog accepted a bad mount: {shown})")
+        return False
+    if (dlg.saved is None or disk is None or disk.extra_mounts != ["/srv/games"]
+            or disk.sunshine_port_base != shown_base):
+        print(f"gui smoke: FAILED (profile dialog did not save: {dlg.saved}, {shown})")
+        return False
+    return True
+
+
 def games_fixture(root: Path) -> tuple[config.GameEntry, config.SessionConfig,
                                          config.AppConfig]:
     """A sandbox "deck" with one umu game (one save pair, open conflict in
@@ -628,7 +928,8 @@ def games_fixture(root: Path) -> tuple[config.GameEntry, config.SessionConfig,
     sc = config.SessionConfig(name="deck", home=str(root / "home"), games=[
         g, config.GameEntry(id="gone", name="Gone", target="/nowhere/x.exe")])
     cfg = config.AppConfig(sessions=[sc, config.SessionConfig(name="other")],
-                           game_dirs=[str(root / "Games")])
+                           game_dirs=[str(root / "Games")],
+                           sessions_home_root=str(root / "homes"))
 
     vault = config.saves_vault("deck", "free-game")
     now = time.time()
@@ -675,7 +976,7 @@ def _check_games_page(root: Path) -> bool:
     from podstage.ui.pages import games_page
 
     g, sc, cfg = games_fixture(root)
-    page = games_page.GamesPage(_StubCtx(cfg))
+    page = games_page.GamesPage(_FileCtx(cfg))
     page.setStyleSheet(theme.qss())
     page.resize(1200, 760)
     page.show()
@@ -1210,6 +1511,7 @@ def _check_scan_takeover(root: Path, page, games_page, steam: Path, shots) -> bo
     dirs = cfg.game_dirs
     cfg.sessions.append(sc)
     cfg.game_dirs = [str(root / "host/mods"), str(root / "host/Games")]
+    page._ctx.save()  # the scan add writes through the actions, on the file
     answers: list = []
     verdicts: list[int] = []
     shown: list[list] = []
@@ -1245,8 +1547,10 @@ def _check_scan_takeover(root: Path, page, games_page, steam: Path, shots) -> bo
         games_page.QMessageBox.question = real_question
         games_page.QMessageBox.warning = real_warn
         games_page.TakeoverSummaryDialog = TakeoverSummaryDialog
-        cfg.sessions.remove(sc)
+        cfg = page._ctx.config
+        cfg.sessions = [x for x in cfg.sessions if x.name != sc.name]
         cfg.game_dirs = dirs
+        page._ctx.save()
 
 
 def _scan_rows(dlg) -> dict[str, tuple[bool, str, str, bool]]:
@@ -1539,26 +1843,43 @@ def _check_prefix_row(editor, games_page, writable_line: bool) -> bool:
 def _check_copy_refusal(page, games_page, official) -> bool:
     """Copy to sandbox leaves out a taken-over game on Steam's own Proton
     while the target is an overlay sandbox, and copies it into a
-    library_rw one."""
+    library_rw one. The source is a library_rw sandbox in the throwaway
+    config: the copy action reads both from the file."""
     shown: list[str] = []
-    other = page._ctx.config.get("other")
+    entry = official.entry
+
+    def put(c: config.AppConfig) -> None:
+        c.sessions.append(config.SessionConfig(name="rw-source", library_rw=True,
+                                               games=[entry]))
+
+    def drop(c: config.AppConfig) -> None:
+        c.sessions = [x for x in c.sessions if x.name != "rw-source"]
+        other = c.get("other")
+        if other is not None:
+            other.games, other.library_rw = [], False
+
+    config.update(put)
+    page._ctx.reload_if_changed()
+    src, other = page._ctx.config.get("rw-source"), page._ctx.config.get("other")
     real_info = games_page.QMessageBox.information
     games_page.QMessageBox.information = staticmethod(
         lambda _parent, _title, text, *a, **k: shown.append(text))
     try:
-        page._copy_entries([official.entry], other)
+        page._copy_entries(src, [entry.id], other)
         if other.games or not any("Not copied: Some Game" in t for t in shown):
             print(f"gui smoke: FAILED (overlay copy of an official Proton takeover: "
                   f"{[x.id for x in other.games]}, {shown})")
             return False
-        other.library_rw = True
-        page._copy_entries([official.entry], other)
-        if [x.desktop_appid for x in other.games] != [official.entry.desktop_appid]:
+        config.update(lambda c: setattr(c.get("other"), "library_rw", True))
+        page._ctx.reload_if_changed()
+        page._copy_entries(src, [entry.id], other)
+        if [x.desktop_appid for x in other.games] != [entry.desktop_appid]:
             print("gui smoke: FAILED (copy into a library_rw sandbox refused)")
             return False
     finally:
         games_page.QMessageBox.information = real_info
-        other.games, other.library_rw = [], False
+        config.update(drop)
+        page._ctx.reload_if_changed()
     return True
 
 
@@ -1645,8 +1966,9 @@ def _check_save_refusal(page, games_page) -> bool:
         def save_command(self, game_id, action, arg=""):
             raise RuntimeError("the session is not running; start the session first")
 
-    real_session, real_warning = games_page.Session, games_page.QMessageBox.warning
-    games_page.Session = _RefusingSession
+    from podstage.core.actions import games as game_actions
+    real_session, real_warning = game_actions.Session, games_page.QMessageBox.warning
+    game_actions.Session = _RefusingSession
     games_page.QMessageBox.warning = staticmethod(
         lambda _parent, _title, text, *a, **k: shown.append(text))
     try:
@@ -1655,7 +1977,7 @@ def _check_save_refusal(page, games_page) -> bool:
             worker.wait(10000)
         QApplication.processEvents()
     finally:
-        games_page.Session = real_session
+        game_actions.Session = real_session
         games_page.QMessageBox.warning = real_warning
     if not any("session is not running" in t for t in shown):
         print(f"gui smoke: FAILED (refused sync showed {shown})")
@@ -1666,7 +1988,73 @@ def _check_save_refusal(page, games_page) -> bool:
     return True
 
 
+def check_config_reload() -> bool:
+    """Another process writes config.toml while the window runs. Its change
+    must reach the window, an unreadable file must not wipe the window's
+    config, and a page change saved after an outside write keeps both. Runs
+    on the throwaway XDG_CONFIG_HOME."""
+    ctx = AppContext()
+    config.update(lambda c: c.upsert(config.SessionConfig(name="tv")))
+    if not ctx.reload_if_changed() or ctx.config.get("tv") is None:
+        print("gui smoke: FAILED (outside config write not picked up)")
+        return False
+    names = [s.name for s in ctx.config.sessions]
+    good = config.CONFIG_FILE.read_text()
+    config.CONFIG_FILE.write_text("sessions = [[[\n")
+    if ctx.reload_if_changed() or [s.name for s in ctx.config.sessions] != names:
+        print("gui smoke: FAILED (invalid config replaced the loaded one)")
+        return False
+    config.CONFIG_FILE.write_text(good)
+    config.update(lambda c: c.upsert(config.SessionConfig(name="guest")))
+    ctx.config.guide_hold_ms = 500
+    ctx.save()
+    disk = config.AppConfig.load()
+    if (disk.get("guest") is None or disk.guide_hold_ms != 500
+            or ctx.config.get("guest") is None):
+        print("gui smoke: FAILED (page save dropped an outside write)")
+        return False
+    return True
+
+
+def check_web_service_card(win, app) -> bool:
+    """The Setup page carries the web service card, and the device dialog
+    shows a device name as text (it is typed on the device). The invite
+    and device stores go to a throwaway dir."""
+    from PyQt6.QtWidgets import QFrame
+
+    from podstage.ui.pages.setup_page import WebDevicesDialog
+    from podstage.web import auth
+
+    if win._setup_page.findChild(QFrame, "webServiceCard") is None:
+        print("gui smoke: FAILED (Setup page has no webServiceCard)")
+        return False
+    saved = auth.WEB_DIR
+    with tempfile.TemporaryDirectory(prefix="podstage-gui-smoke-web-") as tmp:
+        auth.WEB_DIR = Path(tmp) / "web"
+        try:
+            auth.redeem(auth.create_invite()["code"], "<b>phone</b>")
+            dlg = WebDevicesDialog(win, auth.create_invite(), ["http://192.0.2.10:47800"])
+            texts = [label.text() for label in dlg.findChildren(QLabel)]
+            if "<b>phone</b>" not in texts:
+                print("gui smoke: FAILED (device dialog does not list the device)")
+                return False
+            dlg._revoke(auth.devices()[0])
+            app.processEvents()
+            texts = [label.text() for label in dlg.findChildren(QLabel)]
+            if auth.devices() or "No devices signed in." not in texts:
+                print("gui smoke: FAILED (revoke left the device listed)")
+                return False
+            dlg.deleteLater()
+        finally:
+            auth.WEB_DIR = saved
+    return True
+
+
 def main() -> int:
+    from podstage.web import service
+
+    # The window must never create the user unit; only ui.app.main does.
+    unit_before = service.UNIT_FILE.exists()
     app = QApplication(sys.argv)
     if not check_sandbox_sorting():
         return 1
@@ -1694,11 +2082,19 @@ def main() -> int:
     ok = check_build_button_ignores_backend_choice(win) and ok
     ok = check_session_card_per_backend(win) and ok
     ok = check_extra_mount_picker() and ok
+    ok = check_profile_dialog_saves_through_the_action() and ok
     ok = check_backend_switch(win) and ok
     ok = check_load_card_is_host_wide(win) and ok
     ok = check_pair_dialog_names_the_announced_host(win) and ok
     ok = check_desktop_warnings(win) and ok
+    ok = check_sandbox_logins(win) and ok
+    ok = check_games_stream_login(win) and ok
     ok = check_games_page() and ok
+    ok = check_config_reload() and ok
+    ok = check_web_service_card(win, app) and ok
+    if service.UNIT_FILE.exists() and not unit_before:
+        print("gui smoke: FAILED (building the window created the web service unit)")
+        ok = False
     if win._poll is not None:
         win._poll.stop()
         win._poll.wait(5000)

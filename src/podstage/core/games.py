@@ -15,7 +15,6 @@ import re
 import shlex
 import shutil
 import stat
-import zlib
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -149,7 +148,7 @@ def shortcut_appid(g: config.GameEntry) -> int:
     Stable while the name and (for proton) the exe stay the same; play time,
     Steam Input layout and compat choice hang off it.
     """
-    return zlib.crc32((shortcut_exe(g) + g.name).encode()) | 0x80000000
+    return binvdf.shortcut_id(shortcut_exe(g), g.name)
 
 
 def game_id64(g: config.GameEntry) -> int:
@@ -1078,11 +1077,7 @@ def _shortcut(g: config.GameEntry, old: dict | None, icon: str) -> dict:
         "icon": icon,
         "LaunchOptions": launch_options(g),
     })
-    for key, default in (("ShortcutPath", ""), ("IsHidden", 0),
-                         ("AllowDesktopConfig", 1), ("AllowOverlay", 1),
-                         ("openvr", 0), ("Devkit", 0), ("DevkitGameID", ""),
-                         ("DevkitOverrideAppID", 0), ("LastPlayTime", 0),
-                         ("FlatpakAppID", ""), ("sortas", "")):
+    for key, default in binvdf.SHORTCUT_DEFAULTS.items():
         entry.setdefault(key, default)
     entry["tags"] = {"0": TAG}
     return entry
@@ -1530,8 +1525,11 @@ def target_missing(g: config.GameEntry) -> bool:
     return not p.exists()
 
 
+ENTRY_STATUSES = ("path_missing", "needs_login", "autostart", "ready")
+
+
 def entry_status(g: config.GameEntry, logged_in: bool) -> str:
-    """One of "path_missing", "needs_login", "autostart", "ready"."""
+    """One of :data:`ENTRY_STATUSES`."""
     if target_missing(g):
         return "path_missing"
     if not logged_in:

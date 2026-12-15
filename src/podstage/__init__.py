@@ -7,4 +7,7 @@ sunshine to moonlight clients (e.g. Steam Deck) — without disturbing the host
 desktop (its real monitors, audio, and running apps).
 """
 
-__version__ = "0.8.1"
+__version__ = "0.9.0"
+
+# Version of the web API under /api/v1; clients compare it from /api/v1/hello.
+API_LEVEL = 1

@@ -1,0 +1,116 @@
+/* Shell styles for every page. Colours and sizes come from tokens.css
+   (generated from podstage.ui.tokens, shared with the desktop window).
+   Manage is dense like the desktop; Play scales text and targets to sofa
+   distance (Deck at 1280x800, a TV). */
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { color-scheme: dark; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.4 system-ui, sans-serif;
+}
+
+[hidden] { display: none !important; }
+
+code, .mono { font-family: var(--mono); }
+
+h1, h2, h3 { font-weight: 600; letter-spacing: -0.3px; margin: 0 0 calc(var(--grid) * 3); }
+h1 { font-size: 20px; }
+h2 { font-size: 16px; }
+
+a { color: var(--accent); }
+
+button, input, select, textarea { font: inherit; color: inherit; }
+
+button {
+  background: #22262c;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  padding: calc(var(--grid) * 1.5) calc(var(--grid) * 3);
+  cursor: pointer;
+}
+button:hover:not(:disabled) { border-color: var(--faint); }
+button:disabled { color: var(--faint); cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+a.button {
+  display: inline-block;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  padding: calc(var(--grid) * 1.5) calc(var(--grid) * 3);
+  text-decoration: none;
+}
+a.button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.danger { color: var(--err); }
+
+input, select, textarea {
+  background: #1e2227;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  padding: var(--grid) calc(var(--grid) * 2);
+}
+
+/* Focus is the only cursor with a keyboard or gamepad: always drawn on
+   navigable controls, not only after a key press. */
+:focus { outline: none; }
+:focus-visible, [data-focus]:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  padding: calc(var(--grid) * 4);
+}
+
+.muted { color: var(--muted); }
+.placeholder { color: var(--muted); }
+.error { color: var(--err); }
+.ok { color: var(--ok); }
+.warn { color: var(--warn); }
+
+/* -- bar ------------------------------------------------------------------ */
+#bar {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--grid) * 3);
+  padding: calc(var(--grid) * 2) calc(var(--grid) * 4);
+  border-bottom: 1px solid var(--border);
+}
+#bar:empty { display: none; }
+#bar .brand { font-weight: 600; }
+#bar .host {
+  color: var(--muted); font-family: var(--mono); font-size: 12px;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#mode-switch { margin-left: auto; flex: none; }
+
+main { padding: calc(var(--grid) * 4); }
+
+/* -- Play: sofa distance -------------------------------------------------- */
+body[data-mode="play"] { font-size: var(--sofa-text); }
+body[data-mode="play"] h1 { font-size: calc(var(--sofa-text) * 1.5); }
+body[data-mode="play"] h2 { font-size: calc(var(--sofa-text) * 1.25); }
+body[data-mode="play"] button,
+body[data-mode="play"] input,
+body[data-mode="play"] select {
+  min-height: var(--sofa-target);
+  min-width: var(--sofa-target);
+  padding: calc(var(--grid) * 2) calc(var(--grid) * 6);
+  border-radius: var(--radius-l);
+}
+body[data-mode="play"] #bar .host { font-size: var(--sofa-text); }
+body[data-mode="play"] [data-focus]:focus { outline-width: 4px; outline-offset: 3px; }
+
+/* -- sign-in pages -------------------------------------------------------- */
+.form-page main { max-width: 420px; margin: 10vh auto; }
+.form-page form { display: grid; gap: calc(var(--grid) * 3); }
+.form-page label { display: grid; gap: var(--grid); color: var(--secondary); }
+.form-page [role="alert"] { color: var(--err); min-height: 1.4em; margin: 0; }
+.deck-install { margin-top: calc(var(--grid) * 6); }
+.deck-install pre { white-space: pre-wrap; word-break: break-all; }
