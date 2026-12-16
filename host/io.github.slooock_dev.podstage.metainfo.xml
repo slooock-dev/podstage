@@ -52,6 +52,11 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.9.4" date="2026-12-16">
+      <description>
+        <p>The AppImage starts on minimal systems that lack Qt's X11 libraries.</p>
+      </description>
+    </release>
     <release version="0.9.3" date="2026-12-16">
       <description>
         <p>Tray, single instance, a desktop Devices page, access requests without a code, and the same management in the web UI and the desktop app.</p>

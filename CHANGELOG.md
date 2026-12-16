@@ -4,10 +4,15 @@ All notable changes to podstage are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.9.4] - 2026-12-16
 
 ### Fixed
 
+- **AppImage on minimal systems.** The AppImage carries the X11 libraries
+  Qt's xcb plugin links beyond a minimal X11 system (libxkbcommon-x11,
+  libxcb-cursor and the xcb-util family, from Ubuntu 22.04) next to the
+  bundled Qt. Where one is missing on the host, Qt cannot load the plugin and
+  the desktop app exits without a window and without an error.
 - **Client question with three answers.** "Close desktop Steam and start", "Always close" and "Cancel" stack vertically, so no label is cut off with wider fonts.
 
 ## [0.9.3] - 2026-12-16

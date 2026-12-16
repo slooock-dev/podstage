@@ -8,8 +8,8 @@
 # podman, pkexec and the udev install still come from the host.
 #
 # Downloads are pinned by sha256; a mismatch stops the build. Needs curl,
-# sha256sum and network access. Runs without FUSE (both AppImages it uses are
-# extracted, not mounted), so it works in CI containers.
+# sha256sum, ar, xz, zstd and network access. Runs without FUSE (both
+# AppImages it uses are extracted, not mounted), so it works in CI containers.
 set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -53,6 +53,41 @@ PY="$APPDIR/opt/$PY_TAG/bin/$PY_TAG"
 "$PY" -I -m pip wheel --quiet --no-deps -w "$BUILD/wheel" .
 "$PY" -I -m pip install --quiet --no-cache-dir --no-warn-script-location \
     "$BUILD"/wheel/podstage-*.whl "$PYQT6"
+
+# X11 client libraries Qt's xcb platform plugin links and a minimal system
+# (Ubuntu 22.04 with Xvfb, glib, dbus, EGL, fontconfig and libxkbcommon)
+# lacks. If one is missing, the plugin fails to load and the GUI exits
+# without a window; the user sees no error. They come from Ubuntu 22.04
+# packages, which keeps the glibc floor at 2.34, and go into PyQt6/Qt6/lib,
+# where the Qt libraries' RUNPATH ($ORIGIN) finds them without
+# LD_LIBRARY_PATH, ahead of the host's copies. libc, libX11, libxcb, GL/EGL,
+# glib, fontconfig, freetype and dbus stay host libraries (AppImage
+# excludelist), and so does libxkbcommon: it reads the host's
+# xkeyboard-config and Compose data, and an older copy misparses newer data
+# (log floods with "unrecognized keysym"). Each package's copyright file
+# ships under usr/share/doc.
+QTLIB=$APPDIR/opt/$PY_TAG/lib/$PY_TAG/site-packages/PyQt6/Qt6/lib
+while read -r path sha; do
+    deb=${path##*/}
+    fetch "https://archive.ubuntu.com/ubuntu/pool/$path" "$deb" "$sha"
+    rm -rf "$BUILD/deb" && mkdir "$BUILD/deb"
+    (cd "$BUILD/deb" && ar x "$ROOT/$CACHE/$deb" && tar -xf data.tar.*)
+    cp -P "$BUILD"/deb/usr/lib/x86_64-linux-gnu/lib*.so.* "$QTLIB/"
+    install -Dm644 "$BUILD/deb/usr/share/doc/${deb%%_*}/copyright" \
+        "$APPDIR/usr/share/doc/${deb%%_*}/copyright"
+done <<'EOF'
+main/libx/libxcb/libxcb-render0_1.14-3ubuntu3_amd64.deb 26d331ed6e1219485dbd6a35b7c9cf552e1470f41bf2158b44a1331405f05250
+main/libx/libxcb/libxcb-shape0_1.14-3ubuntu3_amd64.deb 71666977d7aa11877d7af663231cabf4bde60b033947b83358522c6f43873b3d
+main/libx/libxcb/libxcb-xkb1_1.14-3ubuntu3_amd64.deb 4cf69af3ff6a60b63f9f6ea6e7d27471114c6bcbcf3f981f7b88f361029e5eb8
+main/libx/libxkbcommon/libxkbcommon-x11-0_1.4.0-1_amd64.deb e29c40fab6e0f055218aee4c7e60cd61ea82283229d7ac7ac02e226e92a5b0d5
+main/x/xcb-util/libxcb-util1_0.4.0-1build2_amd64.deb 237d51a378b93c1669ff193084ebeb6422fe1e2ea96c2e9a0099eac40992a345
+main/x/xcb-util-image/libxcb-image0_0.4.0-2_amd64.deb b52babc3b4f2aa5241cac3a7888ce3b37d25a7f18867cae180e8cd11ec945cb9
+main/x/xcb-util-keysyms/libxcb-keysyms1_0.4.0-1build3_amd64.deb 1d62f96a793cc1aa0df860de3f7d83edea2fa461d97e2b3d4d7f7e7a10e55f42
+main/x/xcb-util-renderutil/libxcb-render-util0_0.3.9-1build3_amd64.deb f87659a2369430ed2acb1cdae54a06fa9d60727a6545594e213173ddb4377727
+main/x/xcb-util-wm/libxcb-icccm4_0.4.1-1.1build2_amd64.deb 4dfe14a0ce681b823b740dabb3de84b3ce0958c9a404af61823b11f64047b0ef
+universe/x/xcb-util-cursor/libxcb-cursor0_0.1.1-4ubuntu1_amd64.deb c9b5d1ad4af57397b1bd77e0a92750e34419def134c0282a0836ae9efc07cf64
+EOF
+rm -rf "$BUILD/deb"
 
 # Replace python-appimage's entry and metadata with podstage's.
 rm -f "$APPDIR"/AppRun "$APPDIR"/*.desktop "$APPDIR"/*.png "$APPDIR"/.DirIcon
