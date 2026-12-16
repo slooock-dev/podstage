@@ -18,8 +18,8 @@ import { deliberate, focus, focusFirst, focusables } from "./focus.mjs";
 import { holdButton } from "./hold.mjs";
 import { blockerText, t } from "./i18n.mjs";
 import {
-  ANSWER_FOR, RESOLUTION_PRESETS, moonlightBridge, moonlightOffered, openBlockers, screenFor,
-  sessionJob, shownBlockers, startAnywayAnswers,
+  ANSWER_FOR, RESOLUTION_PRESETS, actionRow, gateAnswer, moonlightBridge, moonlightOffered,
+  openBlockers, screenFor, sessionJob, shownBlockers, startAnywayAnswers,
 } from "./play_state.mjs";
 
 const POLL_MS = 2000;
@@ -120,10 +120,10 @@ function lastLine(job) {
 function desktopWarning(s) {
   const lines = [];
   if (s.desktop_steam) {
-    lines.push(t("Desktop Steam is running with the same account. Desktop game starts fail until it is restarted after the session."));
+    lines.push(t("Desktop Steam uses the same account: restart it after the session."));
   }
   for (const name of s.desktop_games || []) {
-    lines.push(t("{name} runs on the desktop and is available in this session. Quit one side now.",
+    lines.push(t("{name} also runs on the desktop. Quit one side.",
       { name }));
   }
   return lines.join(" ");
@@ -386,12 +386,18 @@ async function submit(name, kind) {
   ui.note = "";
   let res;
   try {
-    res = await api.post(`session/${kind}`, body);
+    res = await api.post(`session/${kind === "finish_login" ? "finish-login" : kind}`, body);
   } catch (err) {
     loc.submitting = false;
     if (apiFailed(err)) return;
-    if (err.code === "blocked" && kind === "login") {
-      loginBlocked(name, err.blockers);
+    if (err.code === "blocked" && (kind === "login" || kind === "finish_login")) {
+      gatesBlocked(name, err.blockers, kind);
+      return;
+    }
+    // The state was older than the session: another front end continued
+    // first, or the login is not on disk yet. The next state says which.
+    if (kind === "finish_login" && (err.code === "not_login_session" || err.code === "no_login")) {
+      await refresh();
       return;
     }
     if (err.code === "busy") {
@@ -410,10 +416,20 @@ async function submit(name, kind) {
   follow(name);
 }
 
-// A streamed login refused by its own gates (they differ from a start's).
-// Answered here in steps: a resolution first, then one button that says it
-// closes Steam (desktop or sandbox); the answers go with that one request.
-function loginBlocked(name, blockers) {
+// A streamed login (or its continue into the library) refused by its own
+// gates: the state's blockers are a start's. Answered here in steps: a
+// resolution first, then one button that answers the rest (a login's close
+// Steam, desktop or sandbox); the answers go with that one request.
+function gateLabel(answer) {
+  switch (answer) {
+    case "close_and_login": return t("Close Steam and start the login");
+    case "close_and_continue": return t("Close desktop Steam and continue");
+    default: return t("Continue anyway");
+  }
+}
+
+function gatesBlocked(name, blockers, kind) {
+  const login = kind === "login";
   const overridable = blockers.every((b) => b.overridable);
   const needsResolution = blockers.some((b) => b.code === "resolution_needed");
   const closes = blockers.filter((b) => b.code !== "resolution_needed");
@@ -423,7 +439,7 @@ function loginBlocked(name, blockers) {
   const run = () => {
     closeOverlay(layer);
     local(name).answers = answers;
-    submit(name, "login");
+    submit(name, kind);
   };
   const step = () => {
     const picking = overridable && needsResolution && !answers.resolution;
@@ -440,14 +456,14 @@ function loginBlocked(name, blockers) {
         onclick: () => {
           Object.assign(answers, answersFor(closes));
           run();
-        } }, t("Close Steam and start the login"))));
+        } }, gateLabel(gateAnswer(kind, closes)))));
     }
     const cancel = el("button", { type: "button", "data-focus": true, "data-back": true,
       onclick: () => closeOverlay(layer) }, t("Cancel"));
     actions.push(cancel);
     safe = picking ? null : cancel;
     return [
-      el("h2", {}, t("Steam login for {name}", { name })),
+      el("h2", {}, login ? t("Steam login for {name}", { name }) : t("Continue with your library")),
       listed.map((b) => el("p", {}, blockerText(b.code, b.detail))),
       el("div", { class: "actions" }, actions),
     ];
@@ -502,6 +518,10 @@ function act(action, name) {
     case "confirm_start":
       loc.answers.confirm_desktop_steam = true;
       return submit(name, "start");
+    case "always_close":
+      loc.answers.confirm_desktop_steam = true;
+      loc.answers.always_close_desktop_steam = true;
+      return submit(name, "start");
     case "leave_out":
       loc.answers.leave_out_taken_over = true;
       return submit(name, "start");
@@ -513,6 +533,9 @@ function act(action, name) {
     case "login":
       loc.answers = {};
       return submit(name, "login");
+    case "continue_with_library":
+      loc.answers = {};
+      return submit(name, "finish_login");
     case "retry":
       return retry(name);
     case "pair":
@@ -537,7 +560,8 @@ function startIfReady(name) {
 }
 
 // Runs the gates again with no answers: whatever still applies is asked
-// anew. A login asks through its own prompt (loginBlocked).
+// anew. A login asks through its own prompt (gatesBlocked); a failed
+// continue left no login session, so it retries as a start.
 async function retry(name) {
   const loc = local(name);
   const kind = loc.job ? loc.job.kind : "start";
@@ -562,10 +586,12 @@ function actionLabel(action, screen) {
   switch (action) {
     case "start": return t("Start");
     case "confirm_start": return t("Close desktop Steam and start");
+    case "always_close": return t("Always close");
     case "start_anyway": return t("Start anyway");
     case "leave_out": return t("Start without the taken-over games");
     case "check_again": return t("Check again");
     case "login": return t("Steam login");
+    case "continue_with_library": return t("Continue with your library");
     case "retry": return t("Try again");
     case "pair": return screen.state === "running" ? t("Pair a device") : t("Pair this device");
     case "view_other": return t("View {name}", { name: session().sandbox || "" });
@@ -641,7 +667,7 @@ function openNewSandbox() {
   let layer = null;
   const created = (name) => setContent(layer, [
     el("h2", {}, t("New sandbox")),
-    el("p", {}, t("Sandbox {name} created. It needs a Steam login before it can stream.", { name })),
+    el("p", {}, t("Sandbox {name} created.", { name })),
     el("div", { class: "actions" },
       el("button", { type: "button", class: "primary", "data-focus": true, onclick: async () => {
         closeOverlay(layer);
@@ -868,15 +894,16 @@ function sessionModel(name) {
   return model;
 }
 
-// The answers that close a Steam (desktop or sandbox) take no activation
-// left over from the press that opened their screen (focus.deliberate).
-const DESTRUCTIVE = ["confirm_start", "start_anyway"];
+// The answers that close a Steam (desktop or sandbox) and the continue that
+// ends the login stream take no activation left over from the press that
+// opened their screen (focus.deliberate).
+const DESTRUCTIVE = ["confirm_start", "always_close", "start_anyway", "continue_with_library"];
 
 // Starts the stream in Moonlight for Android, which finds the host by name
 // among its paired computers.
-function moonlightButton(bridge, model) {
-  return el("button", { type: "button", class: "primary main", "data-focus": true,
-    "data-key": "moonlight", "data-main": "",
+function moonlightButton(bridge, model, cls) {
+  return el("button", { type: "button", class: cls, "data-focus": true,
+    "data-key": "moonlight", "data-main": cls.includes("primary") ? "" : null,
     onclick: () => bridge.postMessage(JSON.stringify({ name: model.stream, app: model.app })) },
   t("Open in Moonlight"));
 }
@@ -912,10 +939,12 @@ function previewBox(name) {
     p.sandbox = name;
     p.etag = "";
     p.canvas = el("canvas", { class: "preview-img", width: "1280", height: "800" });
-    p.message = el("p", { class: "preview-msg muted" }, t("Preview appears here while streaming."));
+    p.message = el("p", { class: "preview-msg muted", hidden: true });
     p.canvas.hidden = true;
   }
-  return el("div", { class: "preview" }, p.canvas, p.message);
+  // No empty box: shown with a frame or a message.
+  p.box = el("div", { class: "preview", hidden: p.canvas.hidden && p.message.hidden }, p.canvas, p.message);
+  return p.box;
 }
 
 function body(model) {
@@ -997,12 +1026,9 @@ function sessionView(model) {
   const actions = el("div", { class: "actions" });
   const bridge = moonlightBridge(globalThis);
   const moonlight = moonlightOffered(screen, { name: model.stream, app: model.app }, bridge);
-  if (moonlight) actions.append(moonlightButton(bridge, model));
-  // The presets are the main action of resolution_needed.
-  if (screen.main !== "none" && screen.main !== "pick_resolution") actions.append(mainButton(screen.main, screen, name, "primary main"));
-  if (screen.secondary) {
-    actions.append(mainButton(screen.secondary, screen, name,
-      screen.main === "none" && !moonlight ? "primary secondary" : "secondary"));
+  for (const [action, cls] of actionRow(screen, moonlight)) {
+    actions.append(action === "moonlight" ? moonlightButton(bridge, model, cls)
+      : mainButton(action, screen, name, cls));
   }
   const parts = [head, el("div", { class: "session-body" }, body(model)), actions];
   const items = [["A", t("Select")], ["B", t("Back")]];
@@ -1081,9 +1107,13 @@ async function loadPreview() {
     const reason = data && data.error && data.error.detail;
     p.etag = "";
     canvas.hidden = true;
-    p.message.hidden = false;
-    p.message.textContent = reason === "off" ? t("Preview is off")
-      : t("Preview appears here while streaming.");
+    const text = reason === "off" ? t("Preview is off")
+      : reason === "getting_ready"
+        ? t("Steam is getting ready. The first start can take several minutes.")
+        : "";
+    p.message.hidden = !text;
+    p.message.textContent = text;
+    if (p.box) p.box.hidden = !text;
     return;
   }
   let bitmap;
@@ -1103,6 +1133,7 @@ async function loadPreview() {
   p.etag = resp.headers.get("ETag") || "";
   canvas.hidden = false;
   p.message.hidden = true;
+  if (p.box) p.box.hidden = false;
 }
 
 // -- render --------------------------------------------------------------------

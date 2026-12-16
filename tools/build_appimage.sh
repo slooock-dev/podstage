@@ -64,6 +64,8 @@ cat > "$APPDIR/AppRun" <<EOF
 # Nothing is exported: podman, pkexec and xdg-open are host programs and must
 # see the host environment. -I keeps the user's site-packages and PYTHON*
 # variables out, which would otherwise shadow the bundled PyQt6 or podstage.
+# "--tray" starts the GUI: an older AppImage given a tray autostart entry would
+# hand it to the CLI and fail silently (only downgrades hit this).
 here=\$(dirname "\$(readlink -f "\$0")")
 py="\$here/opt/$PY_TAG/bin/$PY_TAG"
 if [ \$# -eq 0 ]; then
@@ -72,6 +74,7 @@ if [ \$# -eq 0 ]; then
     grep -Eqx 'ID="?steamos"?' /etc/os-release 2>/dev/null && exec "\$py" -I -m podstage.client
     exec "\$py" -I -m podstage.ui.app
 fi
+[ "\$1" = --tray ] && exec "\$py" -I -m podstage.ui.app "\$@"
 [ "\$1" = client ] && { shift; exec "\$py" -I -m podstage.client "\$@"; }
 exec "\$py" -I -m podstage.cli "\$@"
 EOF
@@ -88,6 +91,26 @@ Icon=podstage
 Terminal=false
 Categories=Game;Utility;
 EOF
+
+# AppStream metadata: podstage's component only, python-appimage ships its
+# own (appimagetool reads usr/share/metainfo/*.appdata.xml) and Python's
+# desktop entries, which a catalog would list beside podstage. Validated
+# here without network, so appimagetool runs with --no-appstream.
+METAINFO=io.github.slooock_dev.podstage
+rm -f "$APPDIR"/usr/share/metainfo/*.appdata.xml "$APPDIR"/usr/share/metainfo/*.metainfo.xml
+rm -f "$APPDIR"/usr/share/metainfo/*.desktop "$APPDIR"/usr/share/applications/*.desktop
+mkdir -p "$APPDIR/usr/share/metainfo"
+cp "host/$METAINFO.metainfo.xml" "$APPDIR/usr/share/metainfo/$METAINFO.appdata.xml"
+if command -v appstreamcli >/dev/null; then
+    appstreamcli validate --no-net "$APPDIR/usr/share/metainfo/$METAINFO.appdata.xml" >&2
+else
+    echo "appstreamcli not found: metainfo not validated" >&2
+fi
+
+# --appimage-extract leaves directories 0700. A FUSE mount by the owner
+# ignores modes, any mount that enforces them (firejail, loop mount)
+# fails with "AppRun: Permission denied".
+chmod -R u+rwX,go+rX,go-w "$APPDIR"
 
 rm -f "$OUT"
 ARCH=x86_64 "$CACHE/appimagetool.AppImage" --appimage-extract-and-run \

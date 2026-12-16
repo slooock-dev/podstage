@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import config
-from . import games, provisioner, runtime
+from . import games, provisioner, runtime, sandbox
 
 _APPID_RE = re.compile(r"SteamLaunch AppId=(\d+)")
 
@@ -334,6 +334,13 @@ class Snapshot:
     # games.desktop_conflicts of the owning profile, while running.
     desktop_steam: bool = False
     desktop_games: list[str] = field(default_factory=list)
+    # A streamed login session (state file) and whether its Steam login
+    # landed (sandbox.steam_logged_in); both False unless running.
+    login: bool = False
+    logged_in: bool = False
+    # runtime.first_frame of the running session; None while stopped or
+    # without a preview loop.
+    first_frame: bool | None = None
 
 
 def _desktop_conflicts(client: str | None) -> games.DesktopConflicts | None:
@@ -351,21 +358,41 @@ def _desktop_conflicts(client: str | None) -> games.DesktopConflicts | None:
         return None
 
 
-def snapshot() -> Snapshot:
-    """Full status for one GUI refresh. Blocks ~0.4s (CPU sampling)."""
+def snapshot(light: bool = False, conflicts: bool = True) -> Snapshot:
+    """Status for one refresh. Blocks ~0.4s (CPU sampling) unless ``light``.
+
+    ``light`` skips ``gpu_stats`` and ``host_stats`` (``gpu`` and ``host``
+    stay None; game and perf are read), ``conflicts=False`` skips the
+    desktop-conflict scan (the fields stay empty). ``login``,
+    ``logged_in`` and ``first_frame`` are file reads, filled in every mode.
+    A stopped session returns before any of them."""
     st = runtime.status()
     if not st.running:
         return Snapshot(False, detail=st.detail)
-    dc = _desktop_conflicts(st.client)
+    dc = _desktop_conflicts(st.client) if conflicts else None
+    login, logged_in = _login_state()
     return Snapshot(
         running=True,
         client_profile=st.client,
         detail=st.detail,
         backend=st.backend,
         game=active_game(),
-        gpu=gpu_stats(),
-        host=host_stats(),
+        gpu=None if light else gpu_stats(),
+        host=None if light else host_stats(),
         perf=game_perf(),
         desktop_steam=dc.steam_same_account if dc else False,
         desktop_games=dc.games if dc else [],
+        login=login,
+        logged_in=logged_in,
+        first_frame=runtime.first_frame(runtime.load_state()),
     )
+
+
+def _login_state() -> tuple[bool, bool]:
+    """``(login, logged_in)`` of the running session from its state file.
+    ``logged_in`` is read only for a login session: a regular start already
+    required the login."""
+    state = runtime.load_state() or {}
+    if state.get("login") is not True or not state.get("home_dir"):
+        return False, False
+    return True, sandbox.steam_logged_in(Path(state["home_dir"]))

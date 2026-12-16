@@ -13,8 +13,14 @@ A device record holds the hash of the token it signed in with in
 record without ``linked`` is a device with one token; a release that
 knows only ``hash`` still admits the first token.
 
-Codes and tokens are secrets: nothing here logs them, and the server
-never puts one into a ``Location`` header.
+``requests.json`` holds the access requests: a device without a code asks
+(:func:`request_access`), a signed-in device or the local user answers
+(:func:`allow_request`, :func:`deny_request`), and the requester picks the
+answer up with the poll secret (:func:`poll_access`). The token is minted
+at that pickup, never stored; the file holds the secret's hash only.
+
+Codes, poll secrets and tokens are secrets: nothing here logs them, and
+the server never puts one into a ``Location`` header.
 """
 
 import hashlib
@@ -40,13 +46,22 @@ INVITE_TTL = 900
 MAX_TRIES = 5
 COOKIE = "podstage_token"
 DEVICE_NAME_MAX = 40
+REQUEST_TTL = 300
+REQUEST_INTERVAL = 30
+# An allow keeps the request alive at least this long for the pickup: the
+# client polls every 2 s, so an allow in the last second would otherwise
+# end as "expired" on the device although the host said yes.
+PICKUP_GRACE = 15
 _COOKIE_MAX_AGE = 31536000
 _LOCK_WAIT = 5.0
+_ADDRESS_MAX = 64
 
 
 class AuthError(ActionError):
     """A refused pairing: ``bad_code``, ``no_invite`` or ``bad_device``
-    (403), or ``store_invalid`` (500) when ``devices.json`` is unreadable."""
+    (403), or ``store_invalid`` (500) when ``devices.json`` is unreadable.
+    A refused access request: ``bad_device`` (403), ``request_pending``
+    (409) or ``too_many`` (429)."""
 
     def __init__(self, code: str, detail: str = "", status: int = 403) -> None:
         super().__init__(code, detail, status)
@@ -170,13 +185,18 @@ def redeem(code: str, device: str, now: float | None = None) -> str:
             target["linked"] = _hashes(target)[1:] + [_hash(token)]
             _save_devices(devices)
             return token
-        ids = {d.get("id") for d in devices}
-        dev_id = secrets.token_hex(4)
-        while dev_id in ids:
-            dev_id = secrets.token_hex(4)
-        devices.append({"id": dev_id, "name": name, "created": int(now), "hash": _hash(token)})
-        _save_devices(devices)
+        _add_device(devices, name, token, now)
     return token
+
+
+def _add_device(devices: list[dict], name: str, token: str, now: float) -> None:
+    """Under the lock: store a new device holding ``token``."""
+    ids = {d.get("id") for d in devices}
+    dev_id = secrets.token_hex(4)
+    while dev_id in ids:
+        dev_id = secrets.token_hex(4)
+    devices.append({"id": dev_id, "name": name, "created": int(now), "hash": _hash(token)})
+    _save_devices(devices)
 
 
 def _match_invite(code: str, now: float) -> dict:
@@ -214,6 +234,220 @@ def invite_live(code: str, now: float | None = None) -> bool:
         except AuthError:
             return False
     return True
+
+
+# -- access requests -----------------------------------------------------------
+#
+# A record: id, name, address, created, expires, poll (sha256 of the poll
+# secret), check (shown on both ends), state pending|allowed|denied. "last"
+# maps an address to the time until which it may not ask again:
+# REQUEST_INTERVAL after an accepted request, REQUEST_TTL after a deny.
+
+def _load_requests(now: float) -> tuple[list[dict], dict[str, float]]:
+    """Live records and the addresses still refused, with their end. A missing,
+    corrupt or odd file reads as empty: it holds nothing a device needs, and
+    the next write replaces it."""
+    try:
+        data = _read("requests.json")
+    except (OSError, ValueError):
+        data = None
+    if not isinstance(data, dict):
+        return [], {}
+    found = data.get("requests")
+    records = [r for r in found if _live(r, now)] if isinstance(found, list) else []
+    last = data.get("last")
+    recent = {str(a): float(t) for a, t in last.items()
+              if isinstance(t, (int, float)) and now < t} \
+        if isinstance(last, dict) else {}
+    return records, recent
+
+
+def _live(r: object, now: float) -> bool:
+    return (isinstance(r, dict) and isinstance(r.get("id"), str)
+            and isinstance(r.get("poll"), str)
+            and isinstance(r.get("expires"), (int, float)) and now < r["expires"])
+
+
+def _save_requests(records: list[dict], last: dict[str, float]) -> None:
+    _write("requests.json", {"requests": records, "last": last})
+
+
+def request_access(device: str, address: str, now: float | None = None) -> dict:
+    """A new request by ``device`` from ``address``, live for
+    :data:`REQUEST_TTL` seconds: ``{"id", "poll", "check"}``. Only the
+    holder of ``poll`` picks up the answer; the host shows ``id`` and
+    ``check``, the requester shows ``check``. Refuses ``bad_device`` (as
+    :func:`clean_device_name`, nothing stored), ``too_many`` within
+    :data:`REQUEST_INTERVAL` of the last accepted request from ``address``
+    and within :data:`REQUEST_TTL` of a deny of one, and
+    ``request_pending`` while another request awaits an answer: one
+    slot, so the host never answers a request it cannot tell apart. An
+    answered request waiting for its pickup holds no slot. A refusal is
+    found without the lock first: a flood of requests cannot hold it from
+    the writers."""
+    now = time.time() if now is None else now
+    address = str(address)[:_ADDRESS_MAX]
+    clean_device_name(device)
+    _refuse_request(*_load_requests(now), address)
+    with _lock():
+        clean_device_name(device)
+        records, last = _load_requests(now)
+        _refuse_request(records, last, address)
+        ids = {r["id"] for r in records}
+        req_id = secrets.token_hex(4)
+        while req_id in ids:
+            req_id = secrets.token_hex(4)
+        poll = secrets.token_urlsafe(24)
+        check = secrets.randbelow(90) + 10
+        records.append({"id": req_id, "name": device.strip(), "address": address,
+                        "created": int(now), "expires": now + REQUEST_TTL,
+                        "poll": _hash(poll), "check": check, "state": "pending"})
+        last[address] = now + REQUEST_INTERVAL
+        _save_requests(records, last)
+    return {"id": req_id, "poll": poll, "check": check}
+
+
+def _refuse_request(records: list[dict], last: dict[str, float], address: str) -> None:
+    if address in last:
+        raise AuthError("too_many", "wait before asking again", 429)
+    if any(r.get("state") == "pending" for r in records):
+        raise AuthError("request_pending", "another device is waiting for an answer", 409)
+
+
+def pending_requests(now: float | None = None) -> list[dict]:
+    """``id``, ``name``, ``address``, ``created`` and ``check`` of every
+    live request awaiting an answer; never the poll hash. Takes no lock and
+    writes nothing (the desktop calls it from a file watcher): an expired
+    record is left out here and removed by the next write."""
+    now = time.time() if now is None else now
+    records, _ = _load_requests(now)
+    return [{k: r.get(k) for k in ("id", "name", "address", "created", "check")}
+            for r in records if r.get("state") == "pending"]
+
+
+def _answer(req_id: str, state: str, now: float | None) -> bool:
+    now = time.time() if now is None else now
+    with _lock():
+        records, last = _load_requests(now)
+        hit = next((r for r in records if r["id"] == req_id and r.get("state") == "pending"), None)
+        if hit is not None:
+            hit["state"] = state
+            if state == "allowed":
+                hit["expires"] = max(hit["expires"], now + PICKUP_GRACE)
+            elif isinstance(hit.get("address"), str):
+                # A denied device asking again at once would put the same
+                # question back in front of the user.
+                address = hit["address"]
+                last[address] = max(last.get(address, 0.0), now + REQUEST_TTL)
+        _save_requests(records, last)
+    return hit is not None
+
+
+def allow_request(req_id: str, now: float | None = None) -> bool:
+    """Allow the pending request ``req_id``; its poll then mints the token.
+    Callers are a signed-in device or the local user only. The request
+    stays live for at least :data:`PICKUP_GRACE` seconds after the allow.
+    False when no live request with this id awaits an answer."""
+    return _answer(req_id, "allowed", now)
+
+
+def deny_request(req_id: str, now: float | None = None) -> bool:
+    """Deny the pending request ``req_id``; its address may not ask again
+    for :data:`REQUEST_TTL` seconds. False when no live request with this id
+    awaits an answer."""
+    return _answer(req_id, "denied", now)
+
+
+def deny_all_requests(now: float | None = None) -> int:
+    """Deny every pending request; how many. Switching access requests off
+    calls it: a waiting device ends at its next poll instead of waiting
+    out the expiry."""
+    now = time.time() if now is None else now
+    with _lock():
+        records, last = _load_requests(now)
+        hits = [r for r in records if r.get("state") == "pending"]
+        for r in hits:
+            r["state"] = "denied"
+        _save_requests(records, last)
+    return len(hits)
+
+
+def cancel_request(req_id: str, poll: str, now: float | None = None) -> bool:
+    """The requester withdraws request ``req_id``: removed, so it frees the
+    pending slot and the host stops offering it. Only the holder of its
+    poll secret can (compared as :func:`poll_access` does); False for a
+    wrong secret or an unknown id alike, with nothing removed."""
+    now = time.time() if now is None else now
+    if not isinstance(req_id, str) or not isinstance(poll, str) or not poll:
+        return False
+    if _find_request(req_id, poll) is None:
+        return False
+    with _lock():
+        if _find_request(req_id, poll) is None:
+            return False
+        records, last = _load_requests(now)
+        _save_requests([r for r in records if r["id"] != req_id], last)
+    return True
+
+
+def _find_request(req_id: str, poll: str) -> dict | None:
+    """The stored record ``req_id``, expired ones included, when ``poll`` is
+    its secret; else None."""
+    try:
+        data = _read("requests.json")
+    except (OSError, ValueError):
+        return None
+    stored = data.get("requests") if isinstance(data, dict) else None
+    if not isinstance(stored, list):
+        return None
+    hit = next((r for r in stored if isinstance(r, dict) and r.get("id") == req_id
+                and isinstance(r.get("poll"), str)), None)
+    if hit is None or not hmac.compare_digest(_hash(poll).encode(), hit["poll"].encode()):
+        return None
+    return hit
+
+
+def poll_access(req_id: str, poll: str, now: float | None = None) -> dict:
+    """The answer to request ``req_id`` for the holder of its poll secret.
+    ``{"state": "unknown"}`` for a wrong secret, an unknown id and a request
+    already picked up or removed alike: the id is shown on the host and
+    proves nothing. ``pending`` while unanswered; ``denied`` and ``expired``
+    remove the request. ``allowed`` removes it, creates the device (name
+    through :func:`clean_device_name`) and carries its new token: once, as
+    the request is gone before the device is written. A wrong secret and a
+    pending request take no lock: polls cannot hold it from the writers."""
+    now = time.time() if now is None else now
+    unknown = {"state": "unknown"}
+    if not isinstance(req_id, str) or not isinstance(poll, str) or not poll:
+        return unknown
+    hit = _find_request(req_id, poll)
+    if hit is None:
+        return unknown
+    if _live(hit, now) and hit.get("state") == "pending":
+        return {"state": "pending"}
+    with _lock():
+        hit = _find_request(req_id, poll)
+        if hit is None:
+            return unknown
+        records, last = _load_requests(now)
+        if not _live(hit, now):
+            _save_requests(records, last)
+            return {"state": "expired"}
+        state = hit.get("state")
+        if state == "pending":
+            return {"state": "pending"}
+        rest = [r for r in records if r["id"] != req_id]
+        if state != "allowed":
+            _save_requests(rest, last)
+            return {"state": "denied"}
+        # Read before the request is removed: a corrupt device store raises
+        # store_invalid and leaves the allow for the next poll.
+        devices = _load_devices()
+        name = clean_device_name(str(hit.get("name", "")))
+        _save_requests(rest, last)
+        token = secrets.token_urlsafe(32)
+        _add_device(devices, name, token, now)
+    return {"state": "allowed", "token": token}
 
 
 # -- devices -------------------------------------------------------------------

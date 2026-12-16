@@ -87,6 +87,16 @@ def test_ready_sandbox_has_no_blockers(monkeypatch):
     assert play.start_check(StartRequest("deck"), _cfg()) == []
 
 
+@pytest.mark.parametrize("bootstrapped,logged_in,want", [
+    (True, True, False), (False, False, True), (True, False, True)])
+def test_needs_login_is_the_two_setup_gates(monkeypatch, bootstrapped, logged_in, want):
+    _world(monkeypatch, bootstrapped=bootstrapped, logged_in=logged_in)
+    sc = _cfg().sessions[0]
+    assert play.needs_login(sc) is want
+    found = {b.code for b in play.start_check(StartRequest(sc.name), _cfg())}
+    assert bool(found & {"not_set_up", "no_login"}) is want
+
+
 @pytest.mark.parametrize("close,absent", [(True, "desktop_steam_account"),
                                            (False, "desktop_steam")])
 def test_all_blockers_come_back_in_table_order(monkeypatch, close, absent):
@@ -138,6 +148,48 @@ def test_desktop_steam_is_asked_only_of_remote_callers_and_only_when_it_would_be
     _world(monkeypatch, host_steam=True)
     assert play.start_check(StartRequest("deck"), _cfg()) == []
     assert play.start_check(StartRequest("deck", remote=True), _cfg(close_desktop_steam=False)) == []
+
+
+def test_remote_close_setting_answers_desktop_steam(monkeypatch):
+    _world(monkeypatch, host_steam=True)
+    cfg = _cfg()
+    assert [b.code for b in play.start_check(StartRequest("deck", remote=True), cfg)] == [
+        "desktop_steam"]
+    cfg.close_desktop_steam_remote = True
+    assert play.start_check(StartRequest("deck", remote=True), cfg) == []
+    # the answer in the request settles the check too, without a write
+    assert play.start_check(
+        StartRequest("deck", remote=True, always_close_desktop_steam=True), _cfg()) == []
+
+
+def test_always_close_answer_persists_the_setting(monkeypatch, tmp_path):
+    _world(monkeypatch, host_steam=True)
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(config, "CONFIG_FILE", path)
+    cfg = _cfg()
+    cfg.save(path)
+    calls = []
+    _record_start(monkeypatch, calls)
+    play.start(StartRequest("deck", remote=True, always_close_desktop_steam=True), cfg)
+    assert calls == [("start", True, False)]
+    assert AppConfig.load(path).close_desktop_steam_remote is True
+    assert cfg.close_desktop_steam_remote is False
+    # no write while a gate refuses the start
+    path2 = tmp_path / "other.toml"
+    monkeypatch.setattr(config, "CONFIG_FILE", path2)
+    _cfg().save(path2)
+    _world(monkeypatch, host_steam=True, other="tv")
+    with pytest.raises(Blocked):
+        play.start(StartRequest("deck", remote=True, always_close_desktop_steam=True), _cfg())
+    assert AppConfig.load(path2).close_desktop_steam_remote is False
+
+
+def test_account_conflict_still_asked_with_remote_close(monkeypatch):
+    _world(monkeypatch, same_account=True)
+    cfg = _cfg(close_desktop_steam=False, taken=True)
+    cfg.close_desktop_steam_remote = True
+    req = StartRequest("deck", remote=True, always_close_desktop_steam=True)
+    assert [b.code for b in play.start_check(req, cfg)] == ["desktop_steam_account"]
 
 
 def test_unknown_sandbox_is_not_found():
@@ -366,6 +418,95 @@ def test_cli_force_leaves_the_taken_over_games_out(monkeypatch):
     assert not seen[1].force and not seen[1].leave_out_taken_over
 
 
+# -- a start that does not hold ------------------------------------------------
+
+def _started_by(monkeypatch, settles: bool, method: str = "start", lines: str = ""):
+    """``Session.<method>`` writes the state of its start, as runtime.start
+    does; ``settles``: runtime.settle's answer; ``lines``: the journal."""
+    seen = []
+
+    def fake(self, *a, **k):
+        runtime.save_state(runtime.RuntimeOptions(home_dir=self.home, client=self.cfg.name),
+                           None, owner="this-start")
+        return runtime.RuntimeStatus(True, client=self.cfg.name)
+
+    monkeypatch.setattr(Session, method, fake)
+    monkeypatch.setattr(runtime, "settle", lambda owner: seen.append(owner) or settles)
+    monkeypatch.setattr(play, "_run_journal", lambda args: seen.append(args) or lines)
+    return seen
+
+
+def test_start_watches_the_new_session_and_reports_it_running(monkeypatch):
+    _world(monkeypatch)
+    seen = _started_by(monkeypatch, settles=True)
+    assert play.start(StartRequest("deck"), _cfg())["running"] is True
+    assert seen == ["this-start"]
+
+
+MOONSHINE_BIND = ("ERROR moonshine::webserver: Failed to bind to address "
+                  "'0.0.0.0:48284': Address already in use")
+
+
+@pytest.mark.parametrize("method,call", [("start", play.start), ("login", play.login)])
+def test_a_session_that_died_after_its_start_fails_with_its_log_line(monkeypatch, method,
+                                                                      call):
+    _world(monkeypatch)
+    seen = _started_by(monkeypatch, settles=False, method=method, lines="\n".join([
+        "[podstage] starting moonshine on port 48289",
+        "\x1b[31m" + MOONSHINE_BIND + "\x1b[0m",
+        "INFO moonshine: ready"]))
+    with pytest.raises(ActionError) as e:
+        call(StartRequest("deck"), _cfg())
+    assert e.value.code == "session_died"
+    assert e.value.detail.endswith(MOONSHINE_BIND)
+    journal = seen[1]
+    assert play.JOURNAL_MATCH in journal
+    assert any(a.startswith("--since=@") for a in journal)
+
+
+def test_a_died_session_without_a_journal_still_says_so(monkeypatch):
+    _world(monkeypatch)
+    _started_by(monkeypatch, settles=False, lines=None)
+    with pytest.raises(ActionError) as e:
+        play.start(StartRequest("deck"), _cfg())
+    assert e.value.code == "session_died" and "exited right after its start" in e.value.detail
+
+
+def test_finish_login_reports_a_regular_session_that_died(monkeypatch):
+    _world(monkeypatch)
+    calls = _login_session(monkeypatch)
+    login_state = runtime.load_state
+    monkeypatch.setattr(runtime, "load_state", lambda: (
+        {"client": "deck", "owner": "regular", "started": 1800}
+        if calls and calls[-1] != "stop" else login_state()))
+    monkeypatch.setattr(runtime, "settle", lambda owner: owner != "regular")
+    monkeypatch.setattr(play, "_run_journal", lambda args: MOONSHINE_BIND)
+    with pytest.raises(ActionError) as e:
+        play.finish_login(StartRequest("deck", remote=True), _cfg())
+    assert e.value.code == "session_died"
+    assert [c if c == "stop" else c[0] for c in calls] == ["stop", "start"]
+
+
+def test_an_attached_start_is_not_watched(monkeypatch):
+    _world(monkeypatch)
+    monkeypatch.setattr(Session, "start", lambda self, *a, **k: runtime.RuntimeStatus(
+        False, detail="attached run finished"))
+    monkeypatch.setattr(runtime, "settle", lambda owner: pytest.fail("watched"))
+    assert play.start(StartRequest("deck", attach=True), _cfg())["running"] is False
+
+
+@pytest.mark.parametrize("method,call", [("start", play.start), ("login", play.login)])
+def test_a_held_stream_port_refuses_with_its_code(monkeypatch, method, call):
+    _world(monkeypatch)
+    monkeypatch.setattr(Session, method, lambda self, *a, **k: (_ for _ in ()).throw(
+        runtime.PortBusy("tcp", 48284)))
+    with pytest.raises(ActionError) as e:
+        call(StartRequest("deck"), _cfg())
+    assert (e.value.code, e.value.status) == ("port_busy", 409)
+    assert "tcp port 48284" in e.value.detail
+    assert e.value.extra == {"port": 48284, "proto": "tcp"}
+
+
 # -- login / stop ------------------------------------------------------------
 
 def test_login_ignores_the_setup_gates(monkeypatch):
@@ -375,6 +516,18 @@ def test_login_ignores_the_setup_gates(monkeypatch):
         seen.append(resolution) or runtime.RuntimeStatus(True, client="deck")))
     assert play.login(StartRequest("deck"), _cfg())["running"] is True
     assert seen == [None]
+
+
+def test_login_always_close_answer_persists_the_setting(monkeypatch, tmp_path):
+    """A login from the Deck is a remote start: the same answer, the same write."""
+    _world(monkeypatch, host_steam=True)
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(config, "CONFIG_FILE", path)
+    _cfg().save(path)
+    monkeypatch.setattr(Session, "login", lambda self, resolution=None: (
+        runtime.RuntimeStatus(True, client="deck")))
+    play.login(StartRequest("deck", remote=True, always_close_desktop_steam=True), _cfg())
+    assert AppConfig.load(path).close_desktop_steam_remote is True
 
 
 def test_login_keeps_the_session_gates(monkeypatch):
@@ -413,6 +566,130 @@ def test_stop_returns_whether_a_container_was_stopped(monkeypatch):
     assert play.stop("deck", _cfg()) is True
 
 
+# -- finish_login ------------------------------------------------------------
+
+def _login_session(monkeypatch, client="deck", login=True, resolution="1280x800@60"):
+    """A running session of ``client``; ``login``: the state file marks it a
+    streamed login. Returns the call log: ``stop`` ends the session and its
+    state file, ``runtime.start`` records its options."""
+    calls: list = []
+    running = [client]
+    monkeypatch.setattr(runtime, "status", lambda: (
+        runtime.RuntimeStatus(True, client=running[0]) if running[0]
+        else runtime.RuntimeStatus(False)))
+    # The stop clears the state file, as runtime.stop does.
+    monkeypatch.setattr(runtime, "load_state", lambda: {
+        "client": client, "login": login, "resolution": resolution,
+        "started": 1700} if running[0] else None)
+
+    def stop(timeout=20, started=None):
+        calls.append("stop")
+        running[0] = None
+        return True
+
+    monkeypatch.setattr(runtime, "stop", stop)
+    monkeypatch.setattr(runtime, "start", lambda opts: calls.append(("start", opts)) or (
+        runtime.RuntimeStatus(True, client=opts.client, backend=opts.backend)))
+    monkeypatch.setattr(sandbox, "prune_duplicate_client_certs", lambda home: [])
+    monkeypatch.setattr(Session, "is_bootstrapped", lambda self: True)
+    return calls
+
+
+@pytest.mark.parametrize("client,login", [("deck", False), ("tv", True), (None, True)])
+def test_finish_login_refuses_a_regular_session(monkeypatch, client, login):
+    _world(monkeypatch)
+    calls = _login_session(monkeypatch, client=client, login=login)
+    for call in (play.finish_login_check, play.finish_login):
+        with pytest.raises(ActionError) as e:
+            call(StartRequest("deck", remote=True), _cfg())
+        assert (e.value.code, e.value.status) == ("not_login_session", 409)
+    assert calls == []
+
+
+def test_finish_login_refuses_before_the_login_landed(monkeypatch):
+    _world(monkeypatch, logged_in=False)
+    calls = _login_session(monkeypatch)
+    for call in (play.finish_login_check, play.finish_login):
+        with pytest.raises(ActionError) as e:
+            call(StartRequest("deck", remote=True), _cfg())
+        assert (e.value.code, e.value.status) == ("no_login", 409)
+    assert calls == []
+
+
+def test_finish_login_checks_gates_before_stopping(monkeypatch):
+    """The start gates, without the running session itself and the lock."""
+    _world(monkeypatch, lock_hits=True, host_steam=True, busy=True)
+    calls = _login_session(monkeypatch)
+    req = StartRequest("deck", remote=True)
+    assert [b.code for b in play.finish_login_check(req, _cfg())] == [
+        "host_lock", "desktop_steam"]
+    with pytest.raises(Blocked) as e:
+        play.finish_login(req, _cfg())
+    assert [b.code for b in e.value.blockers] == ["host_lock", "desktop_steam"]
+    assert calls == []
+
+
+def test_finish_login_stops_and_starts_regular(monkeypatch):
+    _world(monkeypatch)
+    calls = _login_session(monkeypatch)
+    out = play.finish_login(StartRequest("deck", remote=True), _cfg())
+    assert out == {"running": True, "sandbox": "deck", "backend": "sunshine"}
+    assert [c if c == "stop" else c[0] for c in calls] == ["stop", "start"]
+    opts = calls[1][1]
+    assert opts.provision is True and opts.login is False and opts.client == "deck"
+
+
+def test_finish_login_stops_only_the_checked_login_session(monkeypatch):
+    """A continue from another front end replaced the login session between
+    this one's check and its stop: the new regular session keeps running."""
+    _world(monkeypatch)
+    calls = _login_session(monkeypatch)
+    seen = []
+
+    def replaced(timeout=20, started=None):
+        seen.append(started)
+        raise runtime.SessionChanged("replaced")
+
+    monkeypatch.setattr(runtime, "load_state", lambda: {
+        "client": "deck", "login": True, "started": 1700})
+    monkeypatch.setattr(runtime, "stop", replaced)
+    with pytest.raises(ActionError) as e:
+        play.finish_login(StartRequest("deck", remote=True), _cfg())
+    assert (e.value.code, e.value.status) == ("not_login_session", 409)
+    assert seen == [1700] and calls == []
+
+
+def test_finish_login_keeps_the_login_resolution(monkeypatch):
+    """A sandbox that asks for its resolution continues at the login's."""
+    _world(monkeypatch)
+    calls = _login_session(monkeypatch, client="ask-box", resolution="1920x1080@60")
+    assert play.finish_login_check(StartRequest("ask-box", remote=True),
+                                   _cfg(ask="ask-box")) == []
+    play.finish_login(StartRequest("ask-box", remote=True), _cfg(ask="ask-box"))
+    assert calls[1][1].resolution == "1920x1080@60"
+
+
+def test_state_marks_a_login_session_once_logged_in(monkeypatch):
+    _world(monkeypatch)
+    monkeypatch.setattr(runtime, "load_state", lambda: {"client": "deck", "started": 1700})
+    snap = monitor.Snapshot(True, client_profile="deck", backend="sunshine",
+                            login=True, logged_in=True)
+    s = play.state(snap, _cfg())["session"]
+    assert (s["login"], s["logged_in"]) == (True, True)
+    s = play.state(monitor.Snapshot(False, login=True, logged_in=True), _cfg())["session"]
+    assert (s["login"], s["logged_in"]) == (False, False)
+
+
+@pytest.mark.parametrize("first_frame", [True, False, None])
+def test_state_carries_the_first_frame(monkeypatch, first_frame):
+    _world(monkeypatch)
+    snap = monitor.Snapshot(True, client_profile="deck", backend="sunshine",
+                            first_frame=first_frame)
+    assert play.state(snap, _cfg())["session"]["first_frame"] is first_frame
+    s = play.state(monitor.Snapshot(False, first_frame=False), _cfg())["session"]
+    assert s["first_frame"] is None
+
+
 # -- registry, CLI, UI texts -------------------------------------------------
 
 def test_public_names_the_play_actions():
@@ -424,7 +701,8 @@ def test_public_names_the_play_actions():
         "play.apply_quality": play.apply_quality,
         "play.update_sandbox": play.update_sandbox, "play.logs": play.logs,
         "play.state": play.state, "play.gamepad_reconnect": play.gamepad_reconnect,
-        "play.web_credentials": play.web_credentials}
+        "play.web_credentials": play.web_credentials,
+        "play.finish_login": play.finish_login}
 
 
 def test_cli_start_prints_the_busy_sentence(monkeypatch, tmp_path, capsys):
@@ -524,6 +802,38 @@ def test_pair_passes_the_moonlight_id_to_moonshine(monkeypatch):
     assert seen == ["1a2b3c4d5e6f7a84", moonshine_api.MOONLIGHT_CLIENT_ID]
 
 
+LOG_ID = "0123456789abcdef"
+LOG_LINE = ("INFO moonshine::webserver::pairing: Waiting for pin to be sent at "
+            f"http://192.0.2.10:48089/pin?uniqueid={LOG_ID}")
+
+
+def _pair_ids(monkeypatch, journal, **kw):
+    seen, calls = [], []
+    monkeypatch.setattr(moonshine_api, "pair_verified",
+                        lambda pin, home, port, unique_id, timeout: seen.append(unique_id) or True)
+    monkeypatch.setattr(runtime, "load_state", lambda: {"client": "tv", "started": 1700000000})
+    monkeypatch.setattr(play, "_run_journal", lambda args: calls.append(args) or journal)
+    play.pair("tv", "1234", cfg=_two_backends(), **kw)
+    return seen, calls
+
+
+def test_pair_moonshine_takes_the_waiting_id_from_the_log(monkeypatch):
+    seen, calls = _pair_ids(monkeypatch, "other\n" + LOG_LINE + "\n")
+    assert seen == [LOG_ID]
+    assert calls == [[play.JOURNAL_MATCH, "--since", "@1700000000", "-o", "cat"]]
+
+
+def test_pair_moonshine_without_a_log_line_uses_the_fixed_id(monkeypatch):
+    assert _pair_ids(monkeypatch, "nothing\n")[0] == [moonshine_api.MOONLIGHT_CLIENT_ID]
+    assert _pair_ids(monkeypatch, None)[0] == [moonshine_api.MOONLIGHT_CLIENT_ID]
+
+
+def test_pair_moonshine_explicit_client_id_skips_the_log(monkeypatch):
+    seen, calls = _pair_ids(monkeypatch, LOG_LINE, client_id="1a2b3c4d5e6f7a84")
+    assert seen == ["1a2b3c4d5e6f7a84"]
+    assert calls == []
+
+
 @pytest.mark.parametrize("client_id", ["1a2b3c4d5e6f7a8", "1a2b3c4d5e6f7a84a",
                                        "1a2b3c4d5e6f7a8g", "../../etc/passwd", 7])
 def test_pair_rejects_a_malformed_moonlight_id(client_id):
@@ -592,6 +902,24 @@ def test_preview_states(monkeypatch):
 
     cfg.get("deck").preview_interval_s = 0
     assert play.preview("deck", cfg).reason == "off"
+
+
+def test_preview_says_getting_ready_once_a_client_launched_the_app(monkeypatch):
+    """The app runs (client-mode written this session) and drew nothing yet."""
+    cfg = _cfg()
+    now = time.time()
+    _running(monkeypatch, "deck", now - 60)
+    mode = cfg.get("deck").home_dir() / ".cache/podstage/client-mode"
+    mode.parent.mkdir(parents=True, exist_ok=True)
+    mode.write_text("1280 800 60\n")
+    os.utime(mode, (now - 120, now - 120))
+    assert play.preview("deck", cfg).reason == "waiting"     # the previous session's
+    os.utime(mode, (now - 30, now - 30))
+    assert play.preview("deck", cfg).reason == "getting_ready"
+    _thumb(cfg, "deck", now - 120)
+    assert play.preview("deck", cfg).reason == "getting_ready"
+    _thumb(cfg, "deck", now - 5)
+    assert play.preview("deck", cfg).reason == ""
 
 
 def test_preview_strict_mode_hides_an_old_frame(monkeypatch):
@@ -819,6 +1147,14 @@ def test_state_of_a_running_session(monkeypatch):
                       "tv": ("blocked", ["other_session", "busy"])}
 
 
+def test_state_carries_the_nvenc_session_count(monkeypatch):
+    _world(monkeypatch)
+    snap = monitor.Snapshot(True, client_profile="deck", backend="sunshine",
+                            gpu=monitor.GpuStats(name="GPU", encoder_sessions=2))
+    body = play.state(snap, _cfg())
+    assert body["session"]["gpu"]["encoder_sessions"] == 2
+
+
 def test_state_carries_the_desktop_warning(monkeypatch):
     _world(monkeypatch)
     monkeypatch.setattr(runtime, "load_state", lambda: {"client": "deck", "started": 1700})
@@ -851,12 +1187,12 @@ def test_state_names_sandboxes_whose_game_starts_the_mo2_window(monkeypatch):
 def test_cli_pair_hints_come_from_connect_info(monkeypatch):
     monkeypatch.setattr(runtime, "lan_ips", list)
     assert cli._pair_hints("deck", _two_backends()) == [
-        "  moonlight lists it as: deck-sunshine",
+        "  Moonlight lists it as: deck-sunshine",
         "  Pair once at https://localhost:47990  (sunshine web UI)",
-        "  or: podstage session pair deck <PIN>  (PIN shown by moonlight)"]
+        "  or: podstage session pair deck <PIN>  (PIN shown by Moonlight)"]
     assert cli._pair_hints("tv", _two_backends()) == [
-        "  moonlight lists it as: tv-moonshine",
-        "  Pair once: podstage session pair tv <PIN>  (PIN shown by moonlight)"]
+        "  Moonlight lists it as: tv-moonshine",
+        "  Pair once: podstage session pair tv <PIN>  (PIN shown by Moonlight)"]
 
 
 def _pair_args(name, pin, device=None):
@@ -875,12 +1211,12 @@ def test_cli_pair_goes_through_the_action(monkeypatch, capsys):
 
     def missing(*a, **k):
         raise moonshine_api.MoonshineApiError("no pairing attempt pending; "
-                                              "start it in moonlight first")
+                                              "start it in Moonlight first")
 
     monkeypatch.setattr(moonshine_api, "pair_verified", missing)
     assert cli.cmd_session_pair(_pair_args("tv", "1234")) == 1
     assert capsys.readouterr().err.strip() == (
-        "pair failed: no pairing attempt pending; start it in moonlight first "
+        "pair failed: no pairing attempt pending; start it in Moonlight first "
         "(is the session running?)")
     assert cli.cmd_session_pair(_pair_args("tv", "12")) == 1
     assert capsys.readouterr().err.strip() == "pair failed: pin: must be four digits"

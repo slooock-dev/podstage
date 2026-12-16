@@ -150,19 +150,53 @@ def test_ensure_moonlight_installs_then_finds(monkeypatch):
     def install(on_line=None, cancel=None):
         assert on_line is not None
         on_line("Installing 1/1")
-        return True
+        return moonlight.InstallResult(True, "", "Installing 1/1")
     monkeypatch.setattr(moonlight, "install", install)
     assert setup.ensure_moonlight(lines.append) == ["flatpak", "run", moonlight.FLATPAK_ID]
     assert lines == ["Installing 1/1"]
 
 
-@pytest.mark.parametrize("installed", [True, False])
-def test_ensure_moonlight_raises_when_still_missing(monkeypatch, installed):
+def test_ensure_moonlight_raises_when_still_missing(monkeypatch):
     monkeypatch.setattr(moonlight, "find", lambda: None)
-    monkeypatch.setattr(moonlight, "install", lambda on_line=None, cancel=None: installed)
+    monkeypatch.setattr(moonlight, "install",
+                        lambda on_line=None, cancel=None: moonlight.InstallResult(True, "", ""))
     with pytest.raises(setup.SetupError) as exc:
         setup.ensure_moonlight()
     assert exc.value.code == "no_moonlight"
+
+
+@pytest.mark.parametrize("reason, line", [("no_flatpak", ""), ("failed", "error: no network"),
+                                          ("cancelled", "Downloading 1/2")])
+def test_ensure_moonlight_raises_the_install_reason(monkeypatch, reason, line):
+    monkeypatch.setattr(moonlight, "find", lambda: None)
+    monkeypatch.setattr(moonlight, "install",
+                        lambda on_line=None, cancel=None: moonlight.InstallResult(False, reason, line))
+    with pytest.raises(setup.SetupError) as exc:
+        setup.ensure_moonlight()
+    assert (exc.value.code, exc.value.detail) == (reason, line)
+
+
+# -- paste ---------------------------------------------------------------------
+
+def test_clean_paste_keeps_only_entry_characters():
+    address = "1234567890.:-abcdefghijklmnopqrstuvwxyz"
+    assert setup.clean_paste(" 192.168.1.50\n", address, 64, upper=False) == "192.168.1.50"
+    assert setup.clean_paste("Steamdeck-Host", address, 64, upper=False) == "steamdeck-host"
+    code = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+    assert setup.clean_paste("abc-234", code, 6, upper=True) == "ABC234"
+    assert setup.clean_paste("ABCDEFGHJK", code, 6, upper=True) == "ABCDEF"
+    assert setup.clean_paste("", code, 6, upper=True) == ""
+
+
+@pytest.mark.parametrize("text, want", [
+    ("http://192.168.1.50:47800/client", "192.168.1.50:47800"),
+    (" https://steamdeck-host.local:47800/i/ABC234?x=1\n", "steamdeck-host.local:47800"),
+    ("192.168.1.50:47800", "192.168.1.50:47800"),
+    ("192.168.1.50", "192.168.1.50"),
+    ("192.168.1.50/", "192.168.1.50"),
+])
+def test_address_from_paste_drops_scheme_and_path(text, want):
+    assert setup.address_from_paste(text) == want
 
 
 # -- sign_in -------------------------------------------------------------------
@@ -198,6 +232,221 @@ def test_sign_in_with_a_wrong_code_raises_the_host_error(srv):
         setup.sign_in(f"127.0.0.1:{srv.port}", "ZZZZZZ", "steamdeck")
     assert exc.value.code in ("bad_code", "no_invite")
     assert state.ClientState.load().token == ""
+
+
+# -- request_access ------------------------------------------------------------
+
+class FakeRequestApi:
+    """``HostApi`` stand-in for :func:`setup.request_access`: ``polls`` are
+    answered in order; an exception in it is raised."""
+
+    def __init__(self, polls, hello=None) -> None:
+        self.base = "http://192.168.1.50:47800"
+        self.polls = list(polls)
+        self.hello_answer = {"product": "podstage", "access_requests": True} if hello is None else hello
+        self.calls: list[tuple] = []
+        self.cancel_error: Exception | None = None
+
+    def hello(self):
+        return self.hello_answer
+
+    def request_access(self, device):
+        self.calls.append(("request", device))
+        return {"id": "ab12cd34", "poll": "secret", "check": 42}
+
+    def cancel_access(self, req_id, poll):
+        self.calls.append(("cancel", req_id, poll))
+        if self.cancel_error is not None:
+            raise self.cancel_error
+
+    def poll_access(self, req_id, poll):
+        self.calls.append(("poll", req_id, poll))
+        answer = self.polls.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+@pytest.fixture
+def fake_host(monkeypatch):
+    def install(*polls, hello=None):
+        fake = FakeRequestApi(polls, hello)
+        monkeypatch.setattr(setup, "HostApi", lambda base: fake)
+        return fake
+    return install
+
+
+def test_request_access_polls_until_allowed(fake_host):
+    fake = fake_host({"state": "pending"}, {"state": "pending"},
+                     {"state": "allowed", "token": "tok-1"})
+    state.ClientState(host="http://192.0.2.10:47800", token="old", paired={"deck": True}).save()
+    sleeps: list[float] = []
+    st = setup.request_access("192.168.1.50", " steamdeck ", sleep=sleeps.append)
+    assert sleeps == [2, 2]
+    assert fake.calls[0] == ("request", "steamdeck")
+    assert fake.calls[1:] == [("poll", "ab12cd34", "secret")] * 3
+    loaded = state.ClientState.load()
+    assert (loaded.host, loaded.token, loaded.device, loaded.paired) == (
+        "http://192.168.1.50:47800", "tok-1", "steamdeck", {})
+    assert (st.host, st.token) == (loaded.host, loaded.token)
+
+
+def test_request_access_reports_the_check_number(fake_host):
+    fake = fake_host({"state": "allowed", "token": "tok-1"})
+    seen: list = []
+    setup.request_access("192.168.1.50", "steamdeck", sleep=lambda _s: None,
+                         on_check=lambda n: seen.append((n, len(fake.calls))))
+    assert seen == [(42, 1)]                  # after the request, before the first poll
+
+
+@pytest.mark.parametrize(("answer", "code"), [
+    ({"state": "denied"}, "denied"),
+    ({"state": "expired"}, "expired"),
+    ({"state": "unknown"}, "unknown"),
+    ({"state": "allowed"}, "unknown"),         # no token: nothing to keep
+    ({"state": "odd"}, "unknown"),
+])
+def test_request_access_denied_raises(fake_host, answer, code):
+    fake_host({"state": "pending"}, answer)
+    with pytest.raises(setup.SetupError) as exc:
+        setup.request_access("192.168.1.50", "steamdeck", sleep=lambda _s: None)
+    assert exc.value.code == code
+    assert state.ClientState.load().token == ""
+
+
+@pytest.mark.parametrize("hello", [
+    {"product": "podstage"},
+    {"product": "podstage", "access_requests": False},
+    {"product": "podstage", "access_requests": "yes"},
+])
+def test_request_access_needs_announcement(fake_host, hello):
+    fake = fake_host(hello=hello)
+    with pytest.raises(setup.SetupError) as exc:
+        setup.request_access("192.168.1.50", "steamdeck", sleep=lambda _s: None)
+    assert exc.value.code == "unsupported" and fake.calls == []
+
+
+def test_request_access_refuses_a_server_that_is_not_podstage(fake_host):
+    fake = fake_host(hello={"product": "other", "access_requests": True})
+    with pytest.raises(setup.SetupError) as exc:
+        setup.request_access("192.168.1.50", "steamdeck")
+    assert exc.value.code == "not_podstage" and fake.calls == []
+
+
+def test_request_access_cancelled(fake_host):
+    import threading
+    cancel = threading.Event()
+    fake = fake_host({"state": "pending"}, {"state": "allowed", "token": "tok-1"})
+    with pytest.raises(setup.SetupError) as exc:
+        setup.request_access("192.168.1.50", "steamdeck", cancel=cancel,
+                             sleep=lambda _s: cancel.set())
+    assert exc.value.code == "cancelled"
+    assert fake.calls[1:] == [("poll", "ab12cd34", "secret"), ("cancel", "ab12cd34", "secret")]
+    assert state.ClientState.load().token == ""
+
+
+def test_request_access_cancel_is_best_effort(fake_host):
+    import threading
+
+    from podstage.client.api import HostUnreachable
+    cancel = threading.Event()
+    fake = fake_host({"state": "pending"})
+    fake.cancel_error = HostUnreachable("gone")
+    with pytest.raises(setup.SetupError) as exc:
+        setup.request_access("192.168.1.50", "steamdeck", cancel=cancel,
+                             sleep=lambda _s: cancel.set())
+    assert exc.value.code == "cancelled"
+
+
+def test_cancelled_request_leaves_the_host_listing(srv):
+    """The real routes: Cancel removes the request on the host."""
+    import threading
+    cancel = threading.Event()
+    seen: list = []
+
+    def pause(_s):
+        seen.append([r["name"] for r in auth.pending_requests()])
+        cancel.set()
+    with pytest.raises(setup.SetupError):
+        setup.request_access(f"127.0.0.1:{srv.port}", "steamdeck", cancel=cancel, sleep=pause)
+    assert seen == [["steamdeck"]] and auth.pending_requests() == []
+
+
+def test_request_access_waits_out_a_dropped_poll(fake_host):
+    from podstage.client.api import HostUnreachable
+    fake_host(HostUnreachable("timed out"), {"state": "allowed", "token": "tok-1"})
+    st = setup.request_access("192.168.1.50", "steamdeck", sleep=lambda _s: None)
+    assert st.token == "tok-1"
+
+
+class FakeClock:
+    """A monotonic clock that ``sleep`` and ``spend`` move forward."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.sleeps: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def test_request_access_gives_up_after_the_wait(fake_host):
+    fake = fake_host(*[{"state": "pending"}] * 10)
+    clock = FakeClock()
+    with pytest.raises(setup.SetupError) as exc:
+        setup.request_access("192.168.1.50", "steamdeck", wait=6, interval=2,
+                             sleep=clock.sleep, clock=clock)
+    assert exc.value.code == "expired" and clock.sleeps == [2, 2, 2] and len(fake.calls) == 5
+
+
+def test_request_access_wait_counts_slow_polls(fake_host):
+    """A poll that hangs until its timeout spends wall time: the wait ends
+    by the clock, not after a number of polls."""
+    from podstage.client.api import HostUnreachable
+    clock = FakeClock()
+    fake = fake_host(*[{"state": "pending"}] * 20)
+
+    def slow_poll(req_id, poll):
+        fake.calls.append(("poll", req_id, poll))
+        clock.now += 10                     # the request timeout
+        raise HostUnreachable("timed out")
+    fake.poll_access = slow_poll
+    with pytest.raises(setup.SetupError) as exc:
+        setup.request_access("192.168.1.50", "steamdeck", wait=30, interval=2,
+                             sleep=clock.sleep, clock=clock)
+    assert exc.value.code == "expired"
+    assert len(fake.calls) - 1 == 3                # 3 x (10 s poll + 2 s) passes 30 s
+
+
+def test_takes_requests_follows_hello(srv, web_server):
+    from podstage import config
+    assert setup.takes_requests(f"127.0.0.1:{srv.port}") is True
+    config.CONFIG_FILE.write_text("[web]\naccess_requests = false\n")
+    assert setup.takes_requests(f"127.0.0.1:{srv.port}") is False
+    other = web_server([router.Route(
+        "GET", "/api/v1/hello",
+        lambda _req: router.json_response({"product": "other", "access_requests": True}),
+        auth=False)])
+    assert setup.takes_requests(f"127.0.0.1:{other.port}") is False
+    assert setup.takes_requests("not a host/") is False
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    assert setup.takes_requests(f"127.0.0.1:{port}") is False
+
+
+def test_request_access_against_the_host(srv, monkeypatch):
+    """The real routes: the host allows while the client polls."""
+    def allow(_s):
+        for r in auth.pending_requests():
+            auth.allow_request(r["id"])
+    st = setup.request_access(f"127.0.0.1:{srv.port}", "steamdeck", sleep=allow)
+    assert st.token and isinstance(HostApi(st.host, st.token).hello(), dict)
+    assert [d["name"] for d in auth.devices()] == ["steamdeck"]
 
 
 # -- device name ---------------------------------------------------------------
@@ -312,6 +561,14 @@ def test_create_shortcut_closes_steam_after_the_yes(account, monkeypatch):
     assert setup.create_shortcut(lambda: True)[str(account)] == "added"
 
 
+def test_steam_present(tmp_path, monkeypatch):
+    monkeypatch.setattr(shortcut, "steam_roots", list)
+    assert setup.steam_present(which=lambda name: None) is False
+    assert setup.steam_present(which=lambda name: "/usr/bin/steam" if name == "steam" else None)
+    monkeypatch.setattr(shortcut, "steam_roots", lambda: [tmp_path / "Steam"])
+    assert setup.steam_present(which=lambda name: None) is True
+
+
 def test_start_steam_is_detached():
     seen = {}
 
@@ -403,3 +660,65 @@ def test_start_mode_by_hand_off_steamos_shows_the_tiles_once_placed(appimage, tm
 
 def test_start_mode_in_gaming_mode_names_a_missing_moonlight():
     assert setup.start_mode(SIGNED, find=lambda: None, env=GAMING) == ("missing", ["moonlight"])
+
+
+# -- prefill from the download's name -------------------------------------------
+
+_PREFILLED = ("192.168.1.50:47800", "ABC234")
+
+
+@pytest.mark.parametrize("name,want", [
+    ("podstage-client_192.168.1.50_47800_ABC234.AppImage", _PREFILLED),
+    # Browser suffixes for a second download of the same name.
+    ("podstage-client_192.168.1.50_47800_ABC234 (1).AppImage", _PREFILLED),
+    ("podstage-client_192.168.1.50_47800_ABC234(2).AppImage", _PREFILLED),
+    ("podstage-client_192.168.1.50_47800_ABC234-1.AppImage", _PREFILLED),
+    ("podstage-client_host.local_8080_ABC234.AppImage", ("host.local:8080", "ABC234")),
+    # Lower case is not a code the host names a download with.
+    ("podstage-client_192.168.1.50_47800_abc234.AppImage", ("", "")),
+    # 0, 1, I, L and O are outside the invite alphabet.
+    ("podstage-client_192.168.1.50_47800_ABC230.AppImage", ("", "")),
+    ("podstage-client_192.168.1.50_47800_ABC231.AppImage", ("", "")),
+    ("podstage-client_192.168.1.50_47800_ABC23I.AppImage", ("", "")),
+    ("podstage-client_192.168.1.50_47800_ABC23L.AppImage", ("", "")),
+    ("podstage-client_192.168.1.50_47800_ABC23O.AppImage", ("", "")),
+    ("podstage-client_my_host_47800_ABC234.AppImage", ("", "")),
+    ("podstage-client_192.168.1.50_123456_ABC234.AppImage", ("", "")),
+    ("podstage-client_192.168.1.50_0_ABC234.AppImage", ("", "")),
+    ("podstage-client_192.168.1.50_70000_ABC234.AppImage", ("", "")),
+    ("podstage-client.AppImage", ("", "")),
+    ("podstage.AppImage", ("", "")),
+    ("podstage-0.9.3-x86_64.AppImage", ("", "")),
+    ("podstage-client_192.168.1.50_47800_ABC234.AppImage.part", ("", "")),
+    ("", ("", "")),
+])
+def test_prefill_from_file_name(name, want):
+    assert setup.prefill_from_name(f"/home/deck/Downloads/{name}" if name else "") == want
+
+
+def test_prefill_reads_what_the_host_names_the_download():
+    from podstage.web import clientpkg
+    name = clientpkg.invite_name("192.168.1.50", 47800, "ABC234")
+    assert setup.prefill_from_name(f"/home/deck/Downloads/{name}") == _PREFILLED
+
+
+def test_prefill_ignored_when_signed_in():
+    """The downloaded file keeps its name: once signed in at that host, a
+    later start of it must not open the assistant with a spent code."""
+    path = "/home/deck/Downloads/podstage-client_192.168.1.50_47800_ABC234.AppImage"
+    signed = state.ClientState(host="http://192.168.1.50:47800", token="t", device="steamdeck")
+    assert setup.prefill(signed, path) == ("", "")
+    other = state.ClientState(host="http://192.168.1.60:47800", token="t", device="steamdeck")
+    assert setup.prefill(other, path) == _PREFILLED
+    assert setup.prefill(state.ClientState(host="http://192.168.1.50:47800"), path) == _PREFILLED
+    assert setup.prefill(state.ClientState(), path) == _PREFILLED
+    assert setup.prefill(signed, "/home/deck/Downloads/podstage-client.AppImage") == ("", "")
+
+
+def test_assistant_step_order():
+    """Sign-in comes before Moonlight: the code must be spent before the
+    flatpak download, which can outlast its 15 minutes. The wizard walking
+    these steps in this order is checked by tools/client_smoke.py
+    (check_assistant), where PyQt6 exists."""
+    assert setup.STEPS == ("place", "host", "moonlight", "shortcut", "done")
+

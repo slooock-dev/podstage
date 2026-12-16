@@ -93,3 +93,23 @@ def test_pair_verified_reports_a_missing_attempt(monkeypatch, tmp_path):
         moonshine_api.pair_verified("1234", tmp_path, port=47989)
 
 
+
+
+# -- waiting client id ------------------------------------------------------
+
+def _waiting(addr: str, uid: str) -> str:
+    return ("INFO moonshine::webserver::pairing: Waiting for pin to be sent at "
+            f"http://{addr}/pin?uniqueid={uid}")
+
+
+def test_waiting_client_id_takes_the_newest():
+    lines = [_waiting("127.0.0.1:48089", "aaaaaaaaaaaaaaaa"), "noise",
+             _waiting("192.0.2.10:48089", "0123456789abcdef")]
+    assert moonshine_api.waiting_client_id(lines) == "0123456789abcdef"
+
+
+def test_waiting_client_id_ignores_other_lines():
+    lines = ["PIN registered successfully", "uniqueid=0123456789abcdef",
+             "Waiting for pin to be sent at http://x/pin?uniqueid=short"]
+    assert moonshine_api.waiting_client_id(lines) == ""
+    assert moonshine_api.waiting_client_id([]) == ""

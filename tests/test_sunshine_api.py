@@ -34,7 +34,7 @@ def test_pair_sends_the_pending_pairing_id(monkeypatch):
 
 def test_pair_without_a_pending_request_does_not_post(monkeypatch):
     # A POST without pairing_id answers 400, which would surface as an HTTP
-    # error instead of pair_verified's "start it in moonlight first".
+    # error instead of pair_verified's "start it in Moonlight first".
     calls = _record(monkeypatch, {"pairings": []}, {"status": "false"})
     assert sunshine_api.pair("1234", "deck") is False
     assert calls == [("/api/pin", None)]

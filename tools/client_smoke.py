@@ -17,7 +17,9 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 # Before the podstage imports: the client dirs derive from XDG_* at import.
@@ -27,8 +29,8 @@ os.environ["XDG_CONFIG_HOME"] = f"{_HOME}/config"
 os.environ["XDG_DATA_HOME"] = f"{_HOME}/data"
 os.environ["PS_LANG"] = "en"
 
-from PyQt6.QtCore import QEvent, QRect, Qt
-from PyQt6.QtGui import QFont, QFontMetrics, QKeyEvent
+from PyQt6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QRect, Qt
+from PyQt6.QtGui import QFont, QFontMetrics, QImage, QKeyEvent
 from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QWidget
 
 from podstage import __version__
@@ -47,6 +49,7 @@ from podstage.client.ui.overlays import (
 )
 from podstage.client.ui.tiles import NAME_W, TextEntry, wrap_name
 from podstage.client.ui.wizard import Assistant, MissingScreen, short_path
+from podstage.ui import codes
 from podstage.ui.i18n import set_language, tr
 
 SINCE = time.time() - 2520
@@ -83,6 +86,8 @@ class FakeApi:
         self.backends: list[tuple[str, str]] = []
         self.refuse = ""
         self.version = __version__         # another one offers its client package
+        self.during_stop = None            # runs while a stop job is waited for
+        self.stop_error: Exception | None = None
 
     def hello(self) -> dict:
         if self.down:
@@ -108,11 +113,34 @@ class FakeApi:
                 s["backend"] = backend
         return {"name": sandbox, "backend": backend}
 
+    def stop(self, sandbox: str) -> str:
+        return "stop-job"
+
+    def wait_job(self, job: str, timeout: float | None = None, on_update=None) -> dict:
+        if self.during_stop is not None:
+            self.during_stop()
+        if self.stop_error is not None:
+            raise self.stop_error
+        return {"state": "done"}
+
     def __getattr__(self, name):
         raise AssertionError(f"smoke called the host's {name}")
 
 
 LAYOUT = "/opt/steam/steamapps/common/Steam Controller Configs/12345/config/" + steaminput.CONFIGSET
+INSTALL_ERROR = "error: Unable to load summary from remote flathub"
+# A session that died right after its start (actions.play._death_detail),
+# and a 100-character last log line: four rows in German at 1280 px.
+DIED = ("the session container exited right after its start: 2026-12-15T22:01:02.123456Z ERROR "
+        "moonshine::webserver: Failed to bind to address '0.0.0.0:48284': Address already in use")
+DIED_LOG = ("[podstage] starting podstage-runtime with backend moonshine on ports 48284-48309 "
+            "(sandbox stream-a)")[:100]
+# A start job's log as the host writes it (core.runtime): English, long.
+JOB_LOG = [("[podstage] provisioned: 71 games, 10 steam tools, 18 custom compat tools, "
+            "compat default set"),
+           ("[podstage] host compat mappings skipped, not installed: Proton-A-10-10, "
+            "Proton-A-9-27, Proton-B-10"),
+           "[podstage] 8 compat mapping(s) kept, host value not applied"]
 
 
 class FakeOps:
@@ -125,9 +153,15 @@ class FakeOps:
         self.calls: list[str] = []
         self.signed: tuple[str, str, str] | None = None
         self.delay = 0.0
+        self.requests = False            # the host's hello announces access requests
+        self.request_answer: str | None = None   # a SetupError code, None: allowed
+        self.during = None               # runs while a request waits, with the cancel event
 
     def menu_entry(self):
         return "menu" in self.fail
+
+    def steamos(self):
+        return "menu" not in self.fail
 
     def place_self(self):
         self.calls.append("place")
@@ -143,6 +177,10 @@ class FakeOps:
         self.calls.append("install")
         if on_line is not None:
             on_line("Installing 1/2 com.moonlight_stream.Moonlight")
+        if "no_flatpak" in self.fail:
+            raise setup.SetupError("no_flatpak")
+        if "install" in self.fail:
+            raise setup.SetupError("failed", INSTALL_ERROR)
         self.moonlight = ["moonlight"]
         return self.moonlight
 
@@ -158,6 +196,22 @@ class FakeOps:
         self.signed = (host, code, device)
         return ClientState(host=f"http://{host}", token="smoke-token", device=device)
 
+    def takes_requests(self, address):
+        self.calls.append("probe")
+        return self.requests
+
+    def request_access(self, address, device, on_check, cancel):
+        self.calls.append("request")
+        on_check(42)
+        if self.during is not None:
+            self.during(cancel)
+        if cancel.is_set():
+            raise setup.SetupError("cancelled")
+        if self.request_answer is not None:
+            raise setup.SetupError(self.request_answer)
+        self.signed = (address, "", device)
+        return ClientState(host=f"http://{address}", token="smoke-token", device=device)
+
     def create_shortcut(self, ask):
         self.calls.append("shortcut")
         if "flatpak" in self.fail:
@@ -167,6 +221,10 @@ class FakeOps:
         if "shortcut" in self.fail:
             return {}
         out = {"/opt/steam/userdata/12345": "added"}
+        if "vdf" in self.fail:
+            out["/opt/steam/userdata/67890"] = (
+                "/opt/steam/userdata/67890/config/shortcuts.vdf: does not round-trip "
+                "byte-identically, left untouched")
         if "fallback" in self.fail:
             return {"fallback": ""}
         if "layout" in self.fail:
@@ -174,6 +232,12 @@ class FakeOps:
         if "kept" in self.fail:
             out[LAYOUT] = "kept"
         return out
+
+    def steam_present(self):
+        return "nosteam" not in self.fail
+
+    def flatpak_steam(self):
+        return "flatpak" in self.fail
 
     def start_steam(self):
         self.calls.append("steam")
@@ -259,15 +323,15 @@ def grab(win: MainWindow, name: str) -> bool:
 
 
 def pointer_shown(win: MainWindow, mode: str) -> bool:
-    """The pointer switch names ``mode`` and the hint line shows."""
+    """The pointer switch names ``mode``; only Desktop has a hint line."""
     want = tr("Pointer: {mode}", mode=tr(mode))
-    hint = tr("Desktop: taps and trackpad clicks hit windows; "
-              "Moonlight warns about games at every connect.")
+    hint = tr("Taps hit windows.") if mode == "Desktop" else ""
     s = win.session
     if not s.pointer_button.isVisible() or s.pointer_button.text() != want:
         return fail(f"{s.name}: pointer switch {s.pointer_button.text()!r}, not {want!r}")
-    if not s.pointer_hint.isVisible() or s.pointer_hint.text() != hint:
-        return fail(f"{s.name}: pointer hint {s.pointer_hint.text()!r}")
+    if s.pointer_hint.isVisible() != bool(hint) or s.pointer_hint.text() != hint:
+        return fail(f"{s.name}: pointer hint {s.pointer_hint.text()!r}, "
+                    f"shown {s.pointer_hint.isVisible()}")
     return True
 
 
@@ -371,7 +435,7 @@ def check_backend(win: MainWindow, api: FakeApi) -> bool:
 def check_backend_locked(win: MainWindow) -> bool:
     """deck streams: its switch names the running backend and is locked."""
     s = win.session
-    want = tr("Stop the session to switch the backend.")
+    want = tr("Locked while running.")
     if s.backend_button.isEnabled() or s.backend_hint.text() != want:
         return fail(f"running deck: switch enabled {s.backend_button.isEnabled()}, "
                     f"hint {s.backend_hint.text()!r}")
@@ -420,6 +484,9 @@ def walk(win: MainWindow, api: FakeApi) -> bool:
         ok = fail("the main action is not the focus on entry")
     if not win.session.stop_button.isVisible():
         ok = fail("no hold button on a running session")
+    # The footer names the hold (Y); the button does not say it again.
+    if win.session.stop_button.text() != tr("Stop {name}", name="deck"):
+        ok = fail(f"hold button reads {win.session.stop_button.text()!r}")
     pad(win, "HoldDown")
     if not win.session.stop_button.holding:
         ok = fail("Y did not start the hold")
@@ -456,8 +523,8 @@ def walk(win: MainWindow, api: FakeApi) -> bool:
         pad(win, "Escape")
     win.open_session("guest")
     QApplication.processEvents()
-    # The Deck's own sentence: the shared one names a desktop page.
-    if win.session.state_text.text() != tr("This sandbox has no Steam login yet."):
+    # The shared sentence; the Steam login button beside it is the fix.
+    if win.session.state_text.text() != codes.blocker_text("no_login"):
         ok = fail(f"guest text {win.session.state_text.text()!r}")
     if QApplication.focusWidget() is not win.session.main_button:
         ok = fail("guest: Steam login is not the default focus")
@@ -524,6 +591,17 @@ def walk(win: MainWindow, api: FakeApi) -> bool:
     return more_screens(win, api) and ok
 
 
+def question_buttons(win: MainWindow, key: str, count: int) -> bool:
+    """Only the desktop Steam question offers Always close."""
+    win._ask("tv", key, {}, lambda _answer: None)
+    top = win._top()
+    found = len(top.findChildren(QPushButton)) if isinstance(top, Question) else -1
+    win.close_overlay(top)
+    if found != count:
+        return fail(f"{key} question has {found} buttons, not {count}")
+    return True
+
+
 def more_screens(win: MainWindow, api: FakeApi) -> bool:
     """Question, choice, PIN panel and the starting, error and returned
     states: layout only."""
@@ -536,6 +614,8 @@ def more_screens(win: MainWindow, api: FakeApi) -> bool:
     if not isinstance(question, Question) or win.focusWidget() is not question.default_focus():
         ok = fail("the question does not focus its no-answer")
     ok = check_layout(win._top(), "question") and grab(win, "question") and ok
+    ok = question_buttons(win, "desktop_steam", 3) and ok
+    ok = question_buttons(win, "desktop_steam_account", 2) and ok
     win._pick(["1280x800@60", "1920x1080@60", "3840x2160@60"], answers.append)
     choice = win._top()
     if not isinstance(choice, Choice) or win.focusWidget() is not choice.default_focus():
@@ -551,9 +631,10 @@ def more_screens(win: MainWindow, api: FakeApi) -> bool:
     api.current = starting
     win.refresh()
     win.open_session("tv")
-    win.session.set_job({"log": ["library", "container", "backend ready"]})
+    win.session.set_job({"state": "running", "log": JOB_LOG})
     if win.session.kind != "starting" or win.session.main_button.isVisible():
         ok = fail(f"tv starting: {win.session.kind}")
+    ok = check_step_line(win) and ok
     ok = check_layout(win, "starting") and grab(win, "session-starting") and ok
 
     api.current = IDLE
@@ -574,6 +655,23 @@ def more_screens(win: MainWindow, api: FakeApi) -> bool:
     win.session.show_pin("4817")
     ok = check_layout(win, "returned + PIN") and grab(win, "session-returned-pin") and ok
     win.session.show_pin("")
+
+    # The flow's wait for the session's first frame: Cancel ends it.
+    win.local["deck"] = {"busy": True}
+    win._flow_status("deck", "getting_ready", {})
+    if (win.session.kind != "getting_ready" or win.session.main_button.text() != "Cancel"
+            or "first start" not in win.session.message.text()):
+        ok = fail(f"deck getting ready: {win.session.kind} / {win.session.main_button.text()}")
+    ok = check_layout(win, "getting ready") and grab(win, "session-getting-ready") and ok
+    cancel = threading.Event()
+    win._flow_cancel = cancel
+    win.act("deck", "cancel_wait")
+    if not cancel.is_set():
+        ok = fail("Cancel did not end the wait for the first frame")
+    win._flow_cancel = None
+    win._flow_status("deck", "connecting", {})
+    if win.session.kind != "busy":
+        ok = fail(f"deck after the wait: {win.session.kind}")
     win.local["deck"] = {}
     win.show_tiles()
     return ok
@@ -602,7 +700,8 @@ def check_session_questions(win: MainWindow) -> bool:
     for code, main, secondary in (
             ("desktop_steam_account", "Close desktop Steam and start",
              [("leave_out", "Start without the taken-over games"), ("cancel", "Cancel")]),
-            ("desktop_steam", "Close desktop Steam and start", [("cancel", "Cancel")])):
+            ("desktop_steam", "Close desktop Steam and start",
+             [("always", "Always close"), ("cancel", "Cancel")])):
         st = state([{"code": code, "detail": "x", "overridable": True}])
         scr.update_state(st, {})
         if question_code(st["sandboxes"][0]) != code or scr.kind != "question":
@@ -617,7 +716,7 @@ def check_session_questions(win: MainWindow) -> bool:
                         "desktop_steam": True, "desktop_games": ["Example Game"]})
     scr.update_state(st, {})
     text = scr.state_text.text()
-    if ("same account" not in text or "Example Game runs on the desktop" not in text
+    if ("same account" not in text or "Example Game also runs on the desktop" not in text
             or "\n" in text):
         ok = fail(f"desktop warning {text!r}")
     scr.deleteLater()
@@ -663,6 +762,10 @@ def check_deliberate_answers(win: MainWindow, api: FakeApi) -> bool:
                 or focused.text() != "Cancel":
             ok = fail(f"the flow's question focuses {getattr(focused, 'text', lambda: '')()!r}")
         pad(win, "Left")
+        always = win.focusWidget()
+        if not isinstance(always, QPushButton) or always.text() != "Always close":
+            ok = fail(f"the flow's third answer reads {getattr(always, 'text', lambda: '')()!r}")
+        pad(win, "Left")
         yes = win.focusWidget()
         if not isinstance(yes, QPushButton) or yes.text() != "Close desktop Steam and start":
             ok = fail(f"the flow's yes reads {getattr(yes, 'text', lambda: '')()!r}")
@@ -697,6 +800,7 @@ def check_deliberate_answers(win: MainWindow, api: FakeApi) -> bool:
                 ok = fail(f"the question screen's yes reads {win.session.main_button.text()!r}")
             win.session.main_button.click()          # the second tap of a double tap
             pad(win, "Left")
+            pad(win, "Left")                         # Always close sits between
             pad(win, "Return")
             if seen:
                 ok = fail(f"the question screen started within the settle time: {seen}")
@@ -708,6 +812,23 @@ def check_deliberate_answers(win: MainWindow, api: FakeApi) -> bool:
             pad(win, "Return")
             if seen != [("tv", {"confirmed": {"desktop_steam"}})]:
                 ok = fail(f"a fresh press on the question screen gave {seen}")
+
+            # "Always close" confirms and makes the flow's ask answer ALWAYS.
+            seen.clear()
+            always = next((b for b in win.session.secondary
+                           if b.isVisible() and b.text() == "Always close"), None)
+            if always is None:
+                ok = fail("the question screen offers no Always close")
+            else:
+                settle()
+                always.click()
+                if seen != [("tv", {"confirmed": {"desktop_steam", flow.ALWAYS}})]:
+                    ok = fail(f"Always close on the question screen gave {seen}")
+                win._confirmed = seen[0][1]["confirmed"] if seen else set()
+                asked = []
+                asked.append(win._flow_ui("tv", threading.Event()).ask("desktop_steam", sandbox="tv", detail=""))
+                if asked != [flow.ALWAYS]:
+                    ok = fail(f"ask after Always close answered {asked}")
 
             # "Start anyway" forces past a Steam open on the desktop.
             seen.clear()
@@ -1027,6 +1148,159 @@ def check_update_later() -> bool:
     return ok
 
 
+def check_step_line(win: MainWindow) -> bool:
+    """A start shows one worded step, never the host's raw log lines, and
+    none once its job ended."""
+    s = win.session
+    want = tr("Library ready: {n} games", n=71)
+    ok = True
+    if not s.step_line.isVisible() or s.step_line.text() != want:
+        ok = fail(f"step line {s.step_line.text()!r}, not {want!r}")
+    shown = " ".join(w.text() for w in s.findChildren(QLabel) if w.isVisible())
+    if "[podstage]" in shown:
+        ok = fail("the session screen shows raw job log lines")
+    s.set_job({"state": "running", "log": JOB_LOG[1:]})
+    if s.step_line.isVisible():
+        ok = fail(f"an unknown log line shows as a step: {s.step_line.text()!r}")
+    s.set_job({"state": "done", "log": JOB_LOG})
+    if s.step_line.isVisible():
+        ok = fail("the step line outlived its job")
+    s.set_job({"state": "running", "log": JOB_LOG})
+    return ok
+
+
+def _box(w: QWidget, root: QWidget) -> QRect:
+    return QRect(w.mapTo(root, w.rect().topLeft()), w.size())
+
+
+def _png() -> bytes:
+    """A small valid PNG: a frame the session screen can show."""
+    img = QImage(64, 40, QImage.Format.Format_RGB32)
+    img.fill(0x335577)
+    buf = QByteArray()
+    dev = QBuffer(buf)
+    dev.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(dev, "PNG")
+    return bytes(buf)
+
+
+def texts_below_frame(win: MainWindow, where: str) -> bool:
+    """:func:`texts_below_preview` with a frame shown, the case the overlap
+    guard exists for; the hidden preview has nothing to overlap."""
+    s = win.session
+    s.set_preview(_png())
+    s._fit_texts()
+    ok = True
+    if not s.preview.isVisible():
+        ok = fail(f"{where}: the frame did not show the preview")
+    return texts_below_preview(win, where) and ok
+
+
+def texts_below_preview(win: MainWindow, where: str) -> bool:
+    """State text, message and step line sit below the preview (when one is
+    shown), whole, in a 1280x800 frame."""
+    QApplication.processEvents()
+    s = win.session
+    ok = grab(win, where)
+    preview = _box(s.preview, win)
+    for w in (s.state_text, s.message, s.step_line):
+        if not w.isVisible():
+            continue
+        box = _box(w, win)
+        if s.preview.isVisible() and (
+                box.intersects(preview) or box.top() < preview.bottom()):
+            ok = fail(f"{where}: {w.text()[:40]!r} at {box} meets the preview at {preview}")
+        if w.height() < w.heightForWidth(w.width()):
+            ok = fail(f"{where}: {w.text()[:40]!r} cut ({w.height()} < "
+                      f"{w.heightForWidth(w.width())} px)")
+    return ok
+
+
+def check_stop_after_early_end(win: MainWindow, api: FakeApi) -> bool:
+    """A start flow that ended while its status was still "starting" (a
+    timeout, a lost host) leaves no settle text: a later stop keeps
+    "Stopping …" through the poll, and a stop timeout says it is still
+    stopping."""
+    ok = True
+    win.open_session("tv")
+    win.local["tv"] = {"status": "starting", "message": (tr("Starting the session …"), "muted")}
+    api.current = dict(IDLE, session={"running": True, "sandbox": "tv", "backend": "moonshine",
+                                      "since": SINCE})
+    seen: list[str] = []
+
+    def poll() -> None:
+        win.refresh()
+        seen.append(win.session.message.text())
+    api.during_stop = poll
+    api.stop_error = TimeoutError()
+    win.stop("tv")
+    api.during_stop, api.stop_error = None, None
+    if seen != [tr("Stopping …")]:
+        ok = fail(f"a poll during the stop showed {seen}")
+    want = tr("The session did not stop.") + "\n" + tr("Still stopping on the host.")
+    if win.session.message.text() != want:
+        ok = fail(f"stop timeout says {win.session.message.text()!r}")
+    settle = tr("Checking that the session runs …")
+    if (win.local["tv"].get("message") or ("",))[0] == settle:
+        ok = fail("the settle text stuck in the sandbox's message")
+    win.local["tv"] = {}
+    win.session.set_message("")
+    api.current = IDLE
+    win.refresh()
+    return ok
+
+
+def check_session_texts(win: MainWindow, api: FakeApi) -> bool:
+    """CT1: in German, a start (worded step) and a failed start (sentence,
+    error, last raw log line) keep their texts off the preview."""
+    starting = dict(IDLE, jobs=[{"id": "j1", "lane": "session", "kind": "start",
+                                 "sandbox": "tv", "state": "running", "log": JOB_LOG}])
+    api.current = starting
+    win.refresh()
+    win.open_session("tv")
+    win._flow_status("tv", "starting", {})
+    win.session.set_job(starting["jobs"][0])
+    ok = texts_below_frame(win, "de-session-starting-step")
+    # CT4: the host reports the session running while the start job still
+    # watches it; the message follows the state label "running".
+    win.local["tv"]["busy"] = True
+    win._flow = SimpleNamespace(sandbox="tv")    # type: ignore[assignment]  # its live flow
+    settling = dict(starting, session={"running": True, "sandbox": "tv", "backend": "moonshine",
+                                       "since": SINCE})
+    api.current = settling
+    win.refresh()
+    if (win.session.message.text() != tr("Checking that the session runs …")
+            or win.session.state_label.text() != tr("running")):
+        ok = fail(f"settling: {win.session.state_label.text()!r} / "
+                  f"{win.session.message.text()!r}")
+    ok = texts_below_frame(win, "de-session-settling") and ok
+    win.local["tv"]["busy"] = False
+    win._flow = None
+    api.current = IDLE
+    win.refresh()
+    win.session.set_job(None)
+    win._flow_status("tv", "start_failed", {"error": "podman run exited with status 125",
+                                            "log": JOB_LOG[1][:100]})
+    if win.session.kind != "ready" or not win.session.main_button.isVisible():
+        ok = fail(f"tv after a failed start: {win.session.kind}")
+    ok = texts_below_frame(win, "de-session-start-failed") and ok
+    s = win.session
+    if not s.pointer_button.isVisible() or not s.backend_button.isVisible():
+        ok = fail("a three-row failure hid a switch it had room for")
+    # The session died: four rows. The reason reads whole (a switch may
+    # make room), the main action stays.
+    win._flow_status("tv", "start_failed", {"error": DIED, "log": DIED_LOG})
+    if not s.main_button.isVisible() or s.texts.height() < s._texts_need():
+        ok = fail(f"died: main {s.main_button.isVisible()}, pointer {s.pointer_button.isVisible()}")
+    ok = texts_below_frame(win, "de-session-start-died") and ok
+    ok = check_layout(win, "de session died") and ok
+    win.local["tv"] = {}
+    win.session.set_message("")
+    if not s.pointer_button.isVisible() or not s.backend_button.isVisible():
+        ok = fail("the switches stayed hidden after the failure text went")
+    return ok
+
+
 def german_layout() -> bool:
     """Every screen and overlay in German: the longer texts still fit."""
     set_language("de")
@@ -1047,12 +1321,16 @@ def german_layout() -> bool:
         win.act("deck", "pointer")
         if win.session.pointer_button.text() != "Zeiger: Spiele":
             ok = fail(f"de pointer switch after the toggle {win.session.pointer_button.text()!r}")
+        ok = pointer_shown(win, "Games") and ok
         ok = check_layout(win, "de session games pointer") and ok
         api.current = IDLE
         win.refresh()
         for name in ("tv", "guest"):
             win.open_session(name)
             ok = check_layout(win, f"de session {name}") and grab(win, f"de-session-{name}") and ok
+        ok = check_session_texts(win, api) and ok
+        ok = check_stop_after_early_end(win, api) and ok
+        ok = check_layout(win, "de session texts") and ok
         win.open_name_entry()
         ok = check_layout(win, "de name entry") and grab(win, "de-name-entry") and ok
         win.show_tiles()
@@ -1100,24 +1378,41 @@ def new_window(st: ClientState, api=None, ops: FakeOps | None = None) -> MainWin
 
 
 def check_assistant(lang: str = "en") -> bool:
-    """The five steps with stubbed setup: Moonlight installed, host picked
-    from the search, code typed by pad and keyboard, shortcut created."""
+    """The five steps with stubbed setup: host picked from the search, code
+    typed by pad and keyboard, then Moonlight installed, shortcut created.
+    The sign-in comes before Moonlight (setup.STEPS)."""
     ok = True
     ops = FakeOps()
+    visited: list[str] = []
+    activate = Assistant._activate
+
+    def record(self, step, panel, focus):
+        if not visited or visited[-1] != step:
+            visited.append(step)
+        activate(self, step, panel, focus)
+
+    Assistant._activate = record
+    try:
+        ok = _walk_assistant(lang, ops) and ok
+    finally:
+        Assistant._activate = activate
+    if tuple(visited) != setup.STEPS:
+        ok = fail(f"the assistant walked {tuple(visited)}, not {setup.STEPS}")
+    return ok
+
+
+def _walk_assistant(lang: str, ops: FakeOps) -> bool:
+    ok = True
     win = new_window(ClientState(), ops=ops)
     win.start("assistant")
     QApplication.processEvents()
     a = win._top()
     if not isinstance(a, Assistant) or not a.full:
         return fail("start in assistant mode did not show the full assistant")
-    if a.step != "moonlight" or ops.calls != ["place", "find"]:
-        ok = fail(f"assistant stopped at {a.step!r} after {ops.calls}")
-    if QApplication.focusWidget() is not a.work_main or a.work_main.text() != tr("Install Moonlight"):
-        ok = fail("Install Moonlight is not the focus")
-    ok = check_layout(win, f"{lang} assistant moonlight") and grab(win, f"{lang}-assistant-moonlight") and ok
-    pad(win, "Return")
-    if a.step != "host" or "install" not in ops.calls:
-        return fail(f"install did not lead to the host step ({a.step}, {ops.calls})")
+    if tuple(a.rows) != setup.STEPS:
+        ok = fail(f"rows {tuple(a.rows)}, not {setup.STEPS}")
+    if a.step != "host" or ops.calls != ["place", "hosts"]:
+        return fail(f"assistant stopped at {a.step!r} after {ops.calls}")
     if QApplication.focusWidget() is not a.host_buttons[0] or not a.host_buttons[0].isVisible():
         ok = fail("the found host is not the focus")
     ok = check_layout(win, f"{lang} assistant host") and grab(win, f"{lang}-assistant-host") and ok
@@ -1136,9 +1431,6 @@ def check_assistant(lang: str = "en") -> bool:
     type_text(win, "bc-def")               # lower case and a dash: upper case, dash dropped
     if entry.value != "ABCDEF":
         ok = fail(f"code picker holds {entry.value!r}, not 'ABCDEF'")
-    hint = tr("Codes contain no 0, 1, I, L or O.")
-    if not entry.hint.isVisible() or entry.hint.text() != hint:
-        ok = fail(f"code picker hint {entry.hint.text()!r}, not {hint!r}")
     ok = check_layout(win, f"{lang} code picker") and grab(win, f"{lang}-assistant-code") and ok
     entry.done_button.click()
     if a.pages.currentWidget() is not a.main or QApplication.focusWidget() is not a.field_buttons["code"]:
@@ -1146,10 +1438,18 @@ def check_assistant(lang: str = "en") -> bool:
     a.sign_in_button.click()
     if ops.signed != ("192.0.2.10:47800", "ABCDEF", setup.default_device_name()):
         ok = fail(f"signed in with {ops.signed}")
-    if a.step != "shortcut" or QApplication.focusWidget() is not a.create_button:
-        ok = fail(f"after sign-in: step {a.step!r}, focus {QApplication.focusWidget()}")
     if win.api is None or win.st.token != "smoke-token":
         ok = fail("the window did not take the new sign-in")
+    if a.step != "moonlight" or ops.calls[-2:] != ["sign_in", "find"]:
+        return fail(f"after sign-in: step {a.step!r} after {ops.calls}")
+    if QApplication.focusWidget() is not a.work_main or a.work_main.text() != tr("Install Moonlight"):
+        ok = fail("Install Moonlight is not the focus")
+    ok = check_layout(win, f"{lang} assistant moonlight") and grab(win, f"{lang}-assistant-moonlight") and ok
+    pad(win, "Return")
+    if "install" not in ops.calls:
+        ok = fail(f"Install Moonlight did not install ({ops.calls})")
+    if a.step != "shortcut" or QApplication.focusWidget() is not a.create_button:
+        ok = fail(f"after Moonlight: step {a.step!r}, focus {QApplication.focusWidget()}")
     ok = check_layout(win, f"{lang} assistant shortcut") and grab(win, f"{lang}-assistant-shortcut") and ok
     pad(win, "Return")
     if a.step != "done" or not a.steam_button.isVisible():
@@ -1158,13 +1458,76 @@ def check_assistant(lang: str = "en") -> bool:
         ok = fail("Close is not the focus on the last step")
     if any(r.mark.text() != "✓" for r in a.rows.values()):
         ok = fail(f"marks {[r.mark.text() for r in a.rows.values()]}")
-    if a.finish_text.text() != tr("podstage is in the Steam library under Non-Steam; on the "
-                                  "Deck, start it in Gaming Mode."):
+    if a.finish_text.text() != tr("Switch to Gaming Mode and start {name} from the library.",
+                                  name="podstage"):
         ok = fail(f"finish line {a.finish_text.text()!r}")
+    if not a.finish_keys.isVisible() or a.finish_keys.text() != tr("Leave a stream: L1+R1+Select+Start."):
+        ok = fail(f"done step: leave line {a.finish_keys.text()!r}")
     ok = check_layout(win, f"{lang} assistant done") and grab(win, f"{lang}-assistant-done") and ok
     a.steam_button.click()
     if ops.calls[-1] != "steam" or a.steam_button.isVisible():
         ok = fail("Start Steam again did not start Steam")
+    win.close()
+    return ok
+
+
+def check_request_access(lang: str = "en") -> bool:
+    """Request access shows for a host that announces it; the waiting state
+    names the number to compare and Cancel returns to the host step; a
+    denial is said; an allow signs in like a code."""
+    ok = True
+    ops = FakeOps()
+    win = new_window(ClientState(), ops=ops)
+    win.start("assistant")
+    a = win._top()
+    if not isinstance(a, Assistant) or a.step != "host":
+        return fail("the assistant did not reach the host step")
+    a.host_buttons[0].click()
+    if a.request_button.isVisible():
+        ok = fail("Request access shown for a host that does not announce it")
+    ops.requests = True
+    a.host_buttons[0].click()
+    if not a.request_button.isVisible() or ops.calls[-1] != "probe":
+        return fail(f"Request access hidden for an announcing host ({ops.calls})")
+    seen: dict = {}
+
+    def waiting(cancel) -> None:
+        QApplication.processEvents()          # the number arrives through the bridge
+        seen["note"] = a.host_note.text()
+        seen["check"] = a.check_note.text() if a.check_note.isVisible() else ""
+        seen["buttons"] = (a.sign_in_button.isVisible(), a.request_button.isVisible(),
+                           a.cancel_request_button.isVisible())
+        seen["focus"] = QApplication.focusWidget() is a.cancel_request_button
+        seen["layout"] = (check_layout(win, f"{lang} request waiting")
+                          and grab(win, f"{lang}-assistant-request"))
+        a.cancel_request_button.click()
+        seen["cancelled"] = cancel.is_set()
+
+    ops.during = waiting
+    a.request_button.click()
+    if seen.get("note") != tr("Waiting for approval on the host …"):
+        ok = fail(f"waiting note {seen.get('note')!r}")
+    if seen.get("check") != tr("Compare on the host: {check}", check=42):
+        ok = fail(f"waiting state shows {seen.get('check')!r}, not the number")
+    if seen.get("buttons") != (False, False, True) or not seen.get("focus"):
+        ok = fail(f"waiting buttons {seen.get('buttons')}, Cancel focused {seen.get('focus')}")
+    ok = bool(seen.get("layout")) and ok
+    if not seen.get("cancelled"):
+        ok = fail("Cancel did not end the request")
+    if (a.step != "host" or not a.sign_in_button.isVisible() or not a.request_button.isVisible()
+            or a.cancel_request_button.isVisible() or a.check_note.isVisible() or a.host_note.text()):
+        ok = fail(f"after Cancel: step {a.step!r}, note {a.host_note.text()!r}")
+    ops.during = None
+    ops.request_answer = "denied"
+    a.request_button.click()
+    if a.host_note.text() != tr("Access denied on the host.") or a.step != "host":
+        ok = fail(f"denial shows {a.host_note.text()!r}")
+    ops.request_answer = None
+    a.request_button.click()
+    if ops.signed != ("192.0.2.10:47800", "", setup.default_device_name()):
+        ok = fail(f"request signed in with {ops.signed}")
+    if a.step != "moonlight" or win.st.token != "smoke-token":
+        ok = fail(f"after the allow: step {a.step!r}, token {win.st.token!r}")
     win.close()
     return ok
 
@@ -1186,8 +1549,8 @@ def check_assistant_errors() -> bool:
     a = win._top()
     if not isinstance(a, Assistant) or a.step != "host" or a.values["code"] != "ABCDEF":
         return fail("install.sh's host and code did not prefill the host step")
-    if QApplication.focusWidget() is not a.field_buttons["code"]:
-        ok = fail("a prefilled address does not move the focus to the code")
+    if QApplication.focusWidget() is not a.sign_in_button:
+        ok = fail("address, code and device filled: the focus is not on Sign in")
     a.sign_in_button.click()
     if a.host_note.text() != tr("Wrong code.") or a.step != "host":
         ok = fail(f"wrong code note {a.host_note.text()!r}")
@@ -1200,29 +1563,26 @@ def check_assistant_errors() -> bool:
     ok = check_layout(win, "assistant no account") and grab(win, "assistant-no-account") and ok
     ops.fail = ("layout",)
     a.create_button.click()
-    hint = tr("Steam Input: set the right trackpad of the {name} shortcut to As mouse in "
-              "its controller settings.", name="podstage")
+    hint = tr("Steam Input: set {name}'s right trackpad to As mouse.", name="podstage")
     if a.step != "done" or not a.finish_note.isVisible() or hint not in a.finish_note.text():
         ok = fail(f"a failed layout: step {a.step!r}, note {a.finish_note.text()!r}")
     ok = check_layout(win, "assistant layout hint") and grab(win, "assistant-layout-hint") and ok
     for fail_, want in (
-            ("kept", tr("Steam Input: your own layout of the podstage shortcut was kept. "
-                        "For trackpad clicks, set its right trackpad to As mouse.")),
+            ("kept", tr("Your Steam Input layout was kept: set its right trackpad to As mouse.")),
+            # One account's shortcuts.vdf failed: a short sentence, the path to stderr.
+            ("vdf", tr("Steam account {account}: shortcuts.vdf left untouched.",
+                       account="67890")),
             # steamos-add-to-steam: no layout, the entry is named after launch.sh.
             ("fallback", tr("Steam lists the shortcut as {name}.", name="launch.sh") + "\n"
-             + tr("Steam Input: set the right trackpad of the {name} shortcut to As mouse in "
-                  "its controller settings.", name="launch.sh"))):
+             + tr("Steam Input: set {name}'s right trackpad to As mouse.", name="launch.sh"))):
         ops.fail = (fail_,)
         a.enter_shortcut()
         a.create_button.click()
         if a.step != "done" or a.finish_note.text() != want or not a.finish_note.isVisible():
             ok = fail(f"{fail_}: step {a.step!r}, note {a.finish_note.text()!r}")
-        # Only the fallback's entry is not named podstage.
-        line = (tr("The shortcut is in the Steam library under Non-Steam; on the Deck, start "
-                   "it in Gaming Mode.")
-                if fail_ == "fallback" else
-                tr("podstage is in the Steam library under Non-Steam; on the Deck, start it in "
-                   "Gaming Mode."))
+        # SteamOS. Only the fallback's entry is not named podstage.
+        line = tr("Switch to Gaming Mode and start {name} from the library.",
+                  name="launch.sh" if fail_ == "fallback" else "podstage")
         if a.finish_text.text() != line:
             ok = fail(f"{fail_}: finish line {a.finish_text.text()!r}")
         ok = check_layout(win, f"assistant {fail_} note") and grab(win, f"assistant-{fail_}") and ok
@@ -1230,8 +1590,7 @@ def check_assistant_errors() -> bool:
     ops.fail = ("menu", "flatpak")
     a.enter_shortcut()
     a.create_button.click()
-    want = tr("The Steam flatpak cannot start the client. Start podstage client from the "
-              "application menu.")
+    want = tr("Start podstage client from the application menu.")
     if a.step != "done" or a.finish_text.text() != want or a.finish_note.isVisible():
         ok = fail(f"flatpak: step {a.step!r}, finish {a.finish_text.text()!r}")
     if a.rows["shortcut"].text.text() != tr("Steam shortcut skipped: Steam runs as a flatpak"):
@@ -1240,10 +1599,15 @@ def check_assistant_errors() -> bool:
     ops.fail = ("menu",)
     a.enter_shortcut()
     a.create_button.click()
-    want = (tr("podstage is in the Steam library under Non-Steam; on the Deck, start it in "
-               "Gaming Mode.") + " " + tr("The application menu lists podstage client too."))
+    want = tr("{name} is in Steam's library and the application menu.", name="podstage")
     if a.step != "done" or a.finish_text.text() != want:
         ok = fail(f"menu entry: finish {a.finish_text.text()!r}")
+    ops.fail = ("menu", "fallback")
+    a.enter_shortcut()
+    a.create_button.click()
+    want = tr("{name} is in Steam's library under Non-Steam.", name="launch.sh")
+    if a.step != "done" or a.finish_text.text() != want:
+        ok = fail(f"fallback off SteamOS: finish {a.finish_text.text()!r}")
     ok = check_layout(win, "assistant menu entry") and grab(win, "assistant-menu-entry") and ok
     win.close()
 
@@ -1254,6 +1618,195 @@ def check_assistant_errors() -> bool:
     if not isinstance(a, Assistant) or a.rows["place"].text.text() != want:
         ok = fail("off SteamOS the place step does not name the menu entry")
     win.close()
+    return ok
+
+
+def _at_host(ops: FakeOps) -> tuple[MainWindow, Assistant]:
+    """The full assistant at its host step, host and code filled."""
+    win = new_window(ClientState(), ops=ops)
+    win.start("assistant", [], "192.0.2.10:47800", "abcdef")
+    a = win._top()
+    assert isinstance(a, Assistant) and a.step == "host"
+    return win, a
+
+
+def check_enter_confirms_text_entry() -> bool:
+    """A keyboard's Enter confirms a picker whatever key has the focus;
+    pad A, the same key posted with PAD_KEY, types the focused key."""
+    ok = True
+    win, a = _at_host(FakeOps())
+    a.open_entry("address")
+    entry = a.entries["address"]
+    entry.reset("")
+    type_text(win, "192.168.1.50")
+    if QApplication.focusWidget() is not entry.first_key:
+        ok = fail(f"address picker focus {QApplication.focusWidget()}")
+    pad(win, "Return")
+    if entry.value != "192.168.1.501":
+        ok = fail(f"pad A on the first key gave {entry.value!r}")
+    press(win, Qt.Key.Key_Backspace)
+    press(win, Qt.Key.Key_Return)
+    if a.values["address"] != "192.168.1.50" or a.pages.currentWidget() is not a.main:
+        ok = fail(f"Enter gave {a.values['address']!r}, picker open "
+                  f"{a.pages.currentWidget() is not a.main}")
+    if QApplication.focusWidget() is not a.field_buttons["address"]:
+        ok = fail("Enter did not return to the address field")
+    # The Enter is held: its repeats do not press the field button again.
+    held = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier,
+                     "\r", True)
+    QApplication.sendEvent(QApplication.focusWidget() or win, held)
+    QApplication.processEvents()
+    if a.pages.currentWidget() is not a.main:
+        ok = fail("a held Enter reopened the address picker")
+    # Steam's desktop layout sends pad A as an unmarked Return: without
+    # keyboard typing since the entry opened, or after an arrow move, it
+    # types the focused key.
+    a.open_entry("address")
+    entry.reset("")
+    press(win, Qt.Key.Key_Return)
+    if entry.value != "1" or a.pages.currentWidget() is not entry:
+        ok = fail(f"unmarked Return without typing gave {entry.value!r}, picker open "
+                  f"{a.pages.currentWidget() is entry}")
+    type_text(win, "9")
+    press(win, Qt.Key.Key_Right)
+    press(win, Qt.Key.Key_Return)
+    if entry.value != "192" or a.pages.currentWidget() is not entry:
+        ok = fail(f"unmarked Return after an arrow gave {entry.value!r}")
+    win.close()
+    return ok
+
+
+def check_paste_into_text_entry() -> bool:
+    """Ctrl+V and the context menu paste the clipboard, cleaned like
+    typed keys."""
+    ok = True
+    win, a = _at_host(FakeOps())
+    a.open_entry("code")
+    entry = a.entries["code"]
+    entry.reset("")
+    board = QApplication.clipboard()
+    assert board is not None
+    board.setText(" abc-234\n")
+    target = QApplication.focusWidget() or win
+    for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+        QApplication.sendEvent(target, QKeyEvent(kind, Qt.Key.Key_V,
+                                                 Qt.KeyboardModifier.ControlModifier, "\x16"))
+    QApplication.processEvents()
+    if entry.value != "ABC234":
+        ok = fail(f"Ctrl+V gave {entry.value!r}, not 'ABC234'")
+    menu = entry.paste_menu()
+    actions = menu.actions()
+    if [x.text() for x in actions] != [tr("Paste")]:
+        ok = fail(f"context menu {[x.text() for x in actions]}")
+    entry.reset("XY")
+    board.setText("z-789 more")
+    actions[0].trigger()
+    if entry.value != "XYZ789":
+        ok = fail(f"menu paste after XY gave {entry.value!r}, not 'XYZ789'")
+    menu.deleteLater()
+    # A URL pasted into the address keeps host and port only.
+    a.back()
+    a.open_entry("address")
+    address = a.entries["address"]
+    address.reset("")
+    board.setText("http://192.168.1.50:47800/client")
+    address.paste()
+    if address.value != "192.168.1.50:47800":
+        ok = fail(f"URL paste gave {address.value!r}")
+    win.close()
+    return ok
+
+
+def check_start_steam_hidden_without_steam(lang: str = "en") -> bool:
+    """No Steam at all: the shortcut step says so and offers no *Start
+    Steam again*; a Steam that appears is taken on the next press."""
+    ok = True
+    ops = FakeOps(fail=("nosteam",))
+    ops.moonlight = ["moonlight"]
+    win, a = _at_host(ops)
+    a.sign_in_button.click()
+    if a.step != "shortcut":
+        return fail(f"no Steam: step {a.step!r}")
+    if (a.shortcut_text.text() != tr("No Steam found. Install Steam, then try again.")
+            or a.create_button.text() != tr("Try again") or a.steam_button.isVisible()):
+        ok = fail(f"no Steam: {a.shortcut_text.text()!r} / {a.create_button.text()!r} / "
+                  f"Start Steam again {a.steam_button.isVisible()}")
+    ok = check_layout(win, f"{lang} assistant no Steam") and grab(win, f"{lang}-assistant-no-steam") and ok
+    a.create_button.click()
+    if "shortcut" in ops.calls or a.create_button.text() != tr("Try again"):
+        ok = fail("Try again without Steam wrote a shortcut")
+    ops.fail = ()
+    a.create_button.click()
+    if (a.shortcut_text.text() != tr("Steam is closed briefly for this.")
+            or a.create_button.text() != tr("Create") or "shortcut" in ops.calls):
+        ok = fail(f"Steam found: {a.shortcut_text.text()!r} / {a.create_button.text()!r}")
+    # Steam gone again before Create, no account written: still no button.
+    ops.fail = ("shortcut", "nosteam")
+    a.create_button.click()
+    if not a.shortcut_note.isVisible() or a.steam_button.isVisible():
+        ok = fail(f"failed write without Steam: Start Steam again {a.steam_button.isVisible()}")
+    win.close()
+    return ok
+
+
+def check_install_errors() -> bool:
+    """A missing flatpak says so and looks again; a failed install names
+    flatpak's last line."""
+    ok = True
+    ops = FakeOps(fail=("no_flatpak",))
+    win, a = _at_host(ops)
+    a.sign_in_button.click()
+    a.work_main.click()
+    if (a.work_text.text() != tr("flatpak is missing: install Moonlight by hand.")
+            or a.work_main.text() != tr("Try again")):
+        ok = fail(f"no flatpak: {a.work_text.text()!r} / {a.work_main.text()!r}")
+    ok = check_layout(win, "assistant no flatpak") and ok
+    ops.fail = ("install",)
+    a.work_main.click()                    # Try again: looks, then offers the install
+    a.work_main.click()
+    if a.work_text.text() != tr("Install failed: {line}", line=INSTALL_ERROR):
+        ok = fail(f"failed install: {a.work_text.text()!r}")
+    ok = check_layout(win, "assistant install failed") and grab(win, "assistant-install-failed") and ok
+    win.close()
+    return ok
+
+
+def check_prefilled_download() -> bool:
+    """A client started from an invite download (the host names the file
+    after host, port and code): the host step shows both, the focus is on
+    Sign in, Moonlight waits until the code is spent. A second start of the
+    same file after the sign-in opens no assistant."""
+    ok = True
+    path = "/home/deck/Downloads/podstage-client_192.168.1.50_47800_ABC234 (1).AppImage"
+    host, code = setup.prefill(ClientState(), path)
+    if (host, code) != ("192.168.1.50:47800", "ABC234"):
+        return fail(f"prefill from {path!r} gave {(host, code)}")
+    ops = FakeOps()
+    win = new_window(ClientState(), ops=ops)
+    win.start(*setup.start_mode(ClientState(), host, code), host, code)
+    a = win._top()
+    if not isinstance(a, Assistant) or not a.full or a.step != "host":
+        return fail("a prefilled download did not open the assistant's host step")
+    shown = (a.field_buttons["address"].text(), a.field_buttons["code"].text())
+    if shown != ("192.168.1.50:47800", "ABC234"):
+        ok = fail(f"host step shows {shown}")
+    if QApplication.focusWidget() is not a.sign_in_button:
+        ok = fail(f"prefilled download: focus {QApplication.focusWidget()}, not Sign in")
+    if "find" in ops.calls:
+        ok = fail(f"Moonlight looked up before the sign-in: {ops.calls}")
+    rows = [a.rows[k].mapTo(a, a.rows[k].rect().topLeft()).y() for k in ("host", "moonlight")]
+    if not rows[0] < rows[1]:
+        ok = fail(f"host row at {rows[0]}, Moonlight row at {rows[1]}")
+    ok = check_layout(win, "assistant prefilled") and grab(win, "assistant-prefilled") and ok
+    pad(win, "Return")
+    if ops.signed != ("192.168.1.50:47800", "ABC234", setup.default_device_name()):
+        ok = fail(f"one press signed in with {ops.signed}")
+    if a.step != "moonlight":
+        ok = fail(f"after the prefilled sign-in: step {a.step!r}")
+    win.close()
+    signed = ClientState(host="http://192.168.1.50:47800", token="smoke-token", device="steamdeck")
+    if setup.prefill(signed, path) != ("", ""):
+        ok = fail("a signed-in client prefills the spent code again")
     return ok
 
 
@@ -1324,7 +1877,7 @@ def check_replaced_during_search() -> bool:
         a = win.assistant
         if caught:
             return fail(f"a replaced assistant got its answer: {caught[0]!r}")
-        if a is None or a.step != "moonlight":
+        if a is None or a.step != "host":
             return fail("the new assistant did not go on after the old one was replaced")
 
         err = io.StringIO()
@@ -1351,6 +1904,8 @@ def german_assistant() -> bool:
     try:
         ok = check_assistant("de")
         ok = check_assistant_errors() and ok      # fallback and kept notes in German
+        ok = check_request_access("de") and ok
+        ok = check_start_steam_hidden_without_steam("de") and ok
         win = new_window(ClientState(), ops=FakeOps())
         win.start("missing", ["launcher", "token", "moonlight"])
         ok = check_layout(win, "de missing") and grab(win, "de-missing") and ok
@@ -1383,8 +1938,14 @@ def main() -> int:
     ok = german_layout() and ok
     ok = check_assistant() and ok
     ok = check_assistant_errors() and ok
+    ok = check_request_access() and ok
+    ok = check_prefilled_download() and ok
     ok = check_sign_in_and_missing() and ok
     ok = check_replaced_during_search() and ok
+    ok = check_enter_confirms_text_entry() and ok
+    ok = check_paste_into_text_entry() and ok
+    ok = check_start_steam_hidden_without_steam() and ok
+    ok = check_install_errors() and ok
     ok = german_assistant() and ok
     if not ok:
         return 1

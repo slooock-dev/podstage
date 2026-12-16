@@ -17,9 +17,34 @@ alone would keep the client hidden until Steam ends it, silently. While
 streaming the flow watches the host's session and Moonlight's output and
 ends Moonlight itself (:func:`_watch`).
 
+A streamed login turns into the regular session here: the host cannot see
+a stream end (unconnected UDP), the client can. Once the host reports the
+login session's Steam login for :data:`LOGIN_SETTLE_S`, the flow ends
+Moonlight, runs ``finish_login`` and streams the library session; a login
+stream the user quits after the login landed is finished without a new
+stream.
+
+A session that has drawn no frame yet gives Moonlight no picture: Steam
+updates on the first start and draws nothing for minutes. sunshine without
+dynamic resolution starts Steam with the container; moonshine, and
+sunshine with dynamic resolution, start it once a client connects.
+Moonlight ending with its no-video error while the host reports no first
+frame starts a wait for it (:func:`_wait_ready`); once a frame exists the
+flow streams again, once.
+Both are needed: the host's report lags the real first frame by a
+capture interval, so a quit without that error stays a quit.
+
 Pairing is judged by ``moonlight list`` only: Moonlight saves a pairing
 once the user confirms its success dialog, so neither the host's answer nor
 the end of ``pair`` proves it.
+
+Moonlight saves each host with the address and port it reached it at.
+``pair`` looks the address up among them and adds the host anew only when
+none matches; an entry an older server left there (a removed sandbox, a
+backend switch) never comes online, as another server answers. The request
+then reaches the host only if mDNS finds the new server within Moonlight's
+seek timeout. A failed pair names that entry (``stale_host``): deleting it
+in Moonlight is the only way out, and the plain ``pair_failed`` gives none.
 """
 
 import re
@@ -45,7 +70,7 @@ STATUS_KEYS = (
     "starting",            # start job submitted; Ui.job carries its steps
     "login",               # streamed Steam login submitted; Ui.job carries its steps
     "blocked",             # code=<blocker code> (ui.codes.blocker_text)
-    "start_failed",        # error=<the job's error sentence>
+    "start_failed",        # error=<the job's error sentence>, log=<its last log line, if any>
     "connecting",          # asking Moonlight whether it is paired
     "no_address",          # the host named no LAN address
     "stream_unreachable",  # Moonlight got no answer from the host's stream
@@ -53,10 +78,14 @@ STATUS_KEYS = (
     "confirm_pair",        # host verified the PIN: "Confirm with A" on Moonlight's dialog
     "pin_at_host",         # pin=<PIN>: several requests wait, enter the PIN at the host
     "pair_failed",
+    "stale_host",          # name=<old server>: Moonlight holds its entry at this address
     "stream_failed",       # error=<Moonlight's last failure line>, when it printed one
     "checking",            # a short or failed stream ended: asking the host about the session
     "session_ended",       # the host's session ended while streaming
+    "login_done",          # the streamed login landed; finish_login replaces the session
     "stream_ended",        # error=<the termination line>: Moonlight outlived its stream
+    "getting_ready",       # the session has drawn nothing yet; Ui.cancelled ends the wait
+    "not_ready",           # still nothing after READY_WAIT_S: connect once the preview shows Steam
 )
 
 # Resolutions offered for a sandbox that asks; the device's own mode comes first.
@@ -74,7 +103,15 @@ END_GRACE_S = 5.0          # Moonlight's own exit after its stream tore down
 # The oldest snapshot the host's state may answer with (web.sampler: two of
 # its 2 s intervals).
 HOST_MAX_AGE_S = 4.0
+# How long the host reports a login session's Steam login before the flow
+# ends its stream: Steam still writes its first session files right after
+# the sign-in. Above HOST_MAX_AGE_S, so stale answers from the login
+# session alone never end the library stream that replaced it.
+LOGIN_SETTLE_S = 10.0
 _DRAIN_S = 2.0             # for Moonlight's output once it ended
+# How long the flow waits for a session's first frame (Steam's first start
+# updates the client, minutes on a slow line).
+READY_WAIT_S = 600.0
 
 # moonlight-common-c logs this last when a stream tears down; Moonlight
 # exits right after it unless it shows an error dialog.
@@ -87,9 +124,26 @@ _ERRORS = ("Connection terminated", "Error code: ")
 # streams that work and never name it.
 _FAILURES = re.compile(r"Qt Critical:|SDL Error|failed", re.IGNORECASE)
 _NOISE = re.compile(r"audio", re.IGNORECASE)
+# A stream that got no picture: moonlight-common-c's ML_ERROR_NO_VIDEO_TRAFFIC
+# termination, or Moonlight's own sentence for it.
+_NO_VIDEO = re.compile(r"Connection terminated: -100\b|No video received from host")
+# Moonlight polling a saved host entry whose address another server
+# answers: the server found, then the one the entry was saved for.
+_UNEXPECTED = re.compile(r'Found unexpected PC "([^"]*)" looking for "([^"]*)"')
+_NAME_MAX = 64
+# The provisioner's summary in a start or login job's log (core.runtime),
+# the one log line the client words as a step. Other lines are host
+# diagnostics in English; web and desktop show them. A changed prefix
+# drops the step silently: the status text alone remains.
+_PROVISIONED = re.compile(r"\[podstage\] provisioned: (\d+) games\b")
 # Moonlight's "HH:MM:SS - <level>: " line prefix.
 _PREFIX = re.compile(r"^(?:\d+:\d\d:\d\d - )?(?:Qt \w+|SDL \w+ \(\d+\)): *")
 _FAILURE_MAX = 200
+# A failed job's last log line on the session screen: one row at 1280 px.
+_LOG_LINE_MAX = 100
+
+# The answer of the desktop_steam question that also stores "always close".
+ALWAYS = "always"
 
 # Start refusals the user can answer, and the start field that answers each.
 # Both desktop Steam questions close it; the client never leaves taken-over
@@ -102,12 +156,15 @@ _ANSWERS = {"sandbox_steam_open": "close_sandbox_steam", "resolution_needed": "r
 @dataclass
 class Ui:
     status: Callable[..., None]                       # (text_key, **vars)
-    ask: Callable[..., bool]                          # (question_key, **vars)
+    # (question_key, **vars) -> yes, no, or ALWAYS (desktop_steam only)
+    ask: Callable[..., bool | str]
     pick_resolution: Callable[[list[str]], str | None]
     show_pin: Callable[[str], None]
     hide_window: Callable[[], None]
     show_window: Callable[[], None]
     job: Callable[[dict], None]
+    # True once the user cancelled the wait for the first frame.
+    cancelled: Callable[[], bool] = lambda: False
 
 
 @dataclass
@@ -125,6 +182,7 @@ class _Link:
     run: Any
     sleep: Callable[[float], None]
     clock: Callable[[], float]
+    server: str = ""            # the name the host's server announces
 
 
 def connect(api: HostApi, sandbox: str, ui: Ui, *, cmd: list[str],
@@ -139,7 +197,8 @@ def connect(api: HostApi, sandbox: str, ui: Ui, *, cmd: list[str],
     sandbox has a login; a session of this sandbox that runs already (the
     login after a failed pairing) is joined like any other. One of
     :data:`RETURNED`, :data:`CANCELLED`, :data:`BLOCKED`,
-    :data:`PAIR_FAILED`, :data:`STREAM_FAILED`, :data:`ENDED`. ``answers``: start fields
+    :data:`PAIR_FAILED`, :data:`STREAM_FAILED`, :data:`ENDED`. A login session
+    continues into the regular one (module docstring). ``answers``: start fields
     the user gave on the screen (``leave_out_taken_over``), sent with the
     first check. ``pointer``: the stream's mouse mode
     (:func:`moonlight.stream_argv`)."""
@@ -151,6 +210,11 @@ def connect(api: HostApi, sandbox: str, ui: Ui, *, cmd: list[str],
         refused = _start(api, sandbox, ui, screen, login, answers)
         if refused:
             return refused
+    elif session.get("login") and session.get("logged_in"):
+        # A login session whose login landed: no stream of it first.
+        refused = _finish_login(api, sandbox, ui, screen)
+        if refused:
+            return refused
 
     info = api.connect(sandbox)
     address = pick_address(api.base, info.get("addresses") or [])
@@ -158,27 +222,43 @@ def connect(api: HostApi, sandbox: str, ui: Ui, *, cmd: list[str],
         ui.status("no_address")
         return STREAM_FAILED
     link = _Link(api, sandbox, ui, cmd, address, int(info["port"]),
-                 str(info.get("backend") or ""), pointer, run, sleep, clock)
+                 str(info.get("backend") or ""), pointer, run, sleep, clock,
+                 server=str(info.get("name") or ""))
 
     ui.status("connecting")
-    paired = _probe(link)
-    if paired is None:
-        ui.status("stream_unreachable")
-        return STREAM_FAILED
-    if not paired and not _pair(link):
-        return PAIR_FAILED
+    refused = _ready(link)
+    if refused:
+        return refused
 
     repaired = False
+    waited = False                 # the wait for the first frame ran for this session
     while True:
         host = _HostWatch(link)
         ran = _stream(link, screen, host)
         if ran is None:
             return STREAM_FAILED
         seconds, how, out = ran
+        if how == "login":
+            # The library session is the same sandbox, paired already, but
+            # its server answers only once the container booted.
+            refused = _finish_login(api, sandbox, ui, screen) or _ready(link)
+            if refused:
+                return refused
+            waited = False         # a new session: its own first frame
+            continue
         if how == "host":
             ui.status("session_ended")
             return ENDED
+        if not waited and out.no_video and host.first_frame is False:
+            waited = True
+            ready = _wait_ready(link)
+            if ready:
+                return ready
+            ui.status("connecting")
+            continue
         if seconds >= SHORT_RUN_S and not out.error:
+            if host.signed_in:
+                return _finish_login(api, sandbox, ui, screen) or RETURNED
             # A quit, also one that took past the grace: back at once. The
             # session screen's own polling shows a session that ended.
             return RETURNED
@@ -225,7 +305,50 @@ def _start(api: HostApi, sandbox: str, ui: Ui, screen: tuple[int, int, int],
     A login has no check route: its gates arrive as the submit's refusal."""
     answers: dict = dict(preset or {})
     blockers = [] if login else api.check(sandbox, **answers)
-    submit = api.login if login else api.start
+    return _run_job(api, sandbox, ui, screen, api.login if login else api.start,
+                    "login" if login else "starting", blockers, answers)
+
+
+def _finish_login(api: HostApi, sandbox: str, ui: Ui,
+                  screen: tuple[int, int, int]) -> str:
+    """``finish_login`` for the login session of ``sandbox``: empty once the
+    regular session runs, else the flow's result. Its gates arrive as the
+    submit's refusal and are answered as a start's. A refusal or a failed
+    job: empty while ``sandbox`` runs its regular session (another front end
+    continued first); ``not_login_session`` (the lost race, also raised
+    inside the job) else ends in :data:`ENDED` with ``session_ended``."""
+    ui.status("login_done")
+
+    def lost(code: str) -> str | None:
+        """After a refusal or failed job: empty when ``sandbox`` runs its
+        regular session; :data:`ENDED` with a status for a lost race
+        (``not_login_session``); None leaves a failed job to its status."""
+        session = api.state().get("session") or {}
+        if (session.get("running") and session.get("sandbox") == sandbox
+                and not session.get("login")):
+            return ""
+        if code != "not_login_session":
+            return None
+        ui.status("session_ended")
+        return ENDED
+
+    try:
+        return _run_job(api, sandbox, ui, screen, api.finish_login, "", [], {},
+                        failed=lambda final: lost(str(final.get("code") or "")))
+    except ApiError as exc:
+        if exc.code != "not_login_session":
+            raise
+        return lost(exc.code) or ""
+
+
+def _run_job(api: HostApi, sandbox: str, ui: Ui, screen: tuple[int, int, int],
+             submit: Callable[..., str], status: str, blockers: list[dict],
+             answers: dict,
+             failed: Callable[[dict], str | None] | None = None) -> str:
+    """Answer ``blockers``, submit and wait for the job; empty once it is
+    done. ``status`` is shown while the job runs (empty: keep the shown one).
+    ``failed`` gets a failed job's final dict first; a str it returns is
+    the result, None leaves the failure to ``start_failed``."""
     while True:
         refused = _answer(ui, sandbox, blockers, answers, screen)
         if refused:
@@ -240,16 +363,38 @@ def _start(api: HostApi, sandbox: str, ui: Ui, screen: tuple[int, int, int],
             if exc.code != "blocked" or not exc.blockers:
                 raise
             blockers = exc.blockers     # a gate that came up after the check
-    ui.status("login" if login else "starting")
+    if status:
+        ui.status(status)
     final = api.wait_job(job, on_update=ui.job)
     if final.get("state") == "done":
         return ""
+    if failed is not None and final.get("state") == "failed":
+        handled = failed(final)
+        if handled is not None:
+            return handled
     found = final.get("blockers") or []
     if final.get("state") == "blocked" and found and isinstance(found[0], dict):
         ui.status("blocked", code=found[0].get("code", ""))
     else:
-        ui.status("start_failed", error=str(final.get("error") or ""))
+        error = str(final.get("error") or "")
+        log = [str(x).strip() for x in final.get("log") or [] if str(x).strip()]
+        # A session that died names its log line in the error already.
+        extra = ({"log": log[-1][:_LOG_LINE_MAX]} if log and log[-1] not in error else {})
+        ui.status("start_failed", error=error, **extra)
     return BLOCKED
+
+
+def job_step(job: dict | None) -> tuple[str, dict]:
+    """``(key, vars)`` of the step a running start or login job reached,
+    for the UI to word; ``("", {})`` once it ended or while its log names
+    no known step. ``library``: games=<count> provisioned."""
+    if not job or job.get("state") != "running":
+        return "", {}
+    for line in reversed([str(x) for x in job.get("log") or []]):
+        m = _PROVISIONED.match(line.strip())
+        if m:
+            return "library", {"games": int(m[1])}
+    return "", {}
 
 
 def _answer(ui: Ui, sandbox: str, blockers: list[dict], answers: dict,
@@ -269,10 +414,14 @@ def _answer(ui: Ui, sandbox: str, blockers: list[dict], answers: dict,
             if not value:
                 return CANCELLED
             answers["resolution"] = value
-        elif ui.ask(code, sandbox=sandbox, detail=str(b.get("detail") or "")):
-            answers[_ANSWERS[code]] = True
         else:
-            return CANCELLED
+            reply = ui.ask(code, sandbox=sandbox, detail=str(b.get("detail") or ""))
+            if not reply:
+                return CANCELLED
+            answers[_ANSWERS[code]] = True
+            # Also the confirmation: a host without the field still starts.
+            if reply == ALWAYS and code == "desktop_steam":
+                answers["always_close_desktop_steam"] = True
     return ""
 
 
@@ -302,6 +451,18 @@ def local_address(address: str) -> str:
 
 # -- pairing -------------------------------------------------------------------
 
+def _ready(link: _Link) -> str:
+    """Empty once Moonlight is paired with the running session (pairing when
+    needed), else the flow's result."""
+    paired = _probe(link)
+    if paired is None:
+        link.ui.status("stream_unreachable")
+        return STREAM_FAILED
+    if not paired and not _pair(link):
+        return PAIR_FAILED
+    return ""
+
+
 def _probe(link: _Link) -> bool | None:
     for attempt in range(PROBE_RETRIES + 1):
         if attempt:
@@ -314,18 +475,22 @@ def _probe(link: _Link) -> bool | None:
 
 def _pair(link: _Link) -> bool:
     """One pairing round; True when ``list`` confirms it afterwards. The
-    window comes back only once pair has ended or was stopped."""
+    window comes back only once pair has ended or was stopped. A failure
+    whose log names a saved entry for another server at this address shows
+    ``stale_host`` (module docstring), else ``pair_failed``."""
     pin = moonlight.new_pin()
     link.ui.show_pin(pin)
     link.ui.status("pairing")
     link.ui.hide_window()
     proc = None
+    out = None
     try:
         try:
             proc = moonlight.pair_process(link.cmd, link.address, link.port, pin, run=link.run)
         except OSError:
             pass                        # Moonlight did not start
         if proc is not None:
+            out = _Output(proc.stdout, link.server)
             outcome = _host_pair(link, pin, proc)
             if outcome == "verified":
                 link.ui.status("confirm_pair")
@@ -338,11 +503,16 @@ def _pair(link: _Link) -> bool:
     finally:
         if proc is not None and proc.poll() is None:
             moonlight.stop(proc)
+        if out is not None:
+            out.join()
         link.ui.show_window()
     if proc is not None and moonlight.is_paired(link.cmd, link.address, link.port,
                                                 run=link.run) is True:
         return True
-    link.ui.status("pair_failed")
+    if out is not None and out.stale:
+        link.ui.status("stale_host", name=out.stale)
+    else:
+        link.ui.status("pair_failed")
     return False
 
 
@@ -432,9 +602,10 @@ def _watch(link: _Link, proc, out: "_Output", host: "_HostWatch") -> tuple[str, 
     by itself; ``host`` when the host's session stopped running this
     sandbox (:meth:`_HostWatch.gone` after it was seen running),
     ``torn_down`` when Moonlight still ran :data:`END_GRACE_S` after its
-    stream tore down: it is stopped in both cases. ``ended``: the clock at
-    Moonlight's end, for ``torn_down`` at the first check that saw the
-    teardown."""
+    stream tore down, ``login`` once a login session's Steam login settled
+    (:meth:`_HostWatch.settled`): it is stopped in these cases. ``ended``:
+    the clock at Moonlight's end, for ``torn_down`` at the first check that
+    saw the teardown."""
     torn_down_at = None
     while True:
         try:
@@ -451,6 +622,35 @@ def _watch(link: _Link, proc, out: "_Output", host: "_HostWatch") -> tuple[str, 
         if host.seen_running and host.gone():
             moonlight.stop(proc)
             return "host", link.clock()
+        if host.settled():
+            moonlight.stop(proc)
+            return "login", link.clock()
+
+
+def _wait_ready(link: _Link) -> str:
+    """After Moonlight ended with its no-video error while the host's last
+    answer reported no first frame (a host that does not say never gets
+    here): wait for the frame
+    with the ``getting_ready`` status. Empty once it exists (stream again),
+    :data:`RETURNED` on :attr:`Ui.cancelled` (the session runs on),
+    :data:`ENDED` with ``session_ended`` when the session ends and with
+    ``not_ready`` after :data:`READY_WAIT_S`."""
+    watch = _HostWatch(link)
+    link.ui.status("getting_ready")
+    end = link.clock() + READY_WAIT_S
+    while True:
+        if link.ui.cancelled():
+            return RETURNED
+        if link.clock() >= end:
+            link.ui.status("not_ready")
+            return ENDED
+        link.sleep(STREAM_POLL_S)
+        answer = watch.poll()
+        if answer and watch.first_frame is not False:
+            return ""
+        if watch.gone():
+            link.ui.status("session_ended")
+            return ENDED
 
 
 class _HostWatch:
@@ -461,13 +661,28 @@ class _HostWatch:
     :meth:`gone` holds once the answers said not running, with no running
     one between, over more than :data:`HOST_MAX_AGE_S`: two separate
     snapshots agree then. Stopping a healthy stream on one answer drops the
-    player out of the game. A host that does not answer adds nothing."""
+    player out of the game. A host that does not answer adds nothing.
+
+    ``signed_in``: the last running answer named a login session whose Steam
+    login landed; :meth:`settled` once that held for :data:`LOGIN_SETTLE_S`.
+    A running answer without it ends the streak. ``first_frame``: that of
+    the last running answer (None: the host does not say)."""
 
     def __init__(self, link: _Link) -> None:
         self.link = link
         self.seen_running = False
         self._first: float | None = None      # the streak of "not running" answers
         self._last = 0.0
+        self._signed_in_at: float | None = None
+        self.first_frame: bool | None = None
+
+    @property
+    def signed_in(self) -> bool:
+        return self._signed_in_at is not None
+
+    def settled(self) -> bool:
+        return (self._signed_in_at is not None
+                and self.link.clock() - self._signed_in_at >= LOGIN_SETTLE_S)
 
     def poll(self) -> bool | None:
         """Ask once: True running, False not running, None no answer."""
@@ -478,6 +693,12 @@ class _HostWatch:
         if session.get("running") and session.get("sandbox") == self.link.sandbox:
             self.seen_running = True
             self._first = None
+            found = session.get("first_frame")
+            self.first_frame = found if isinstance(found, bool) else None
+            if not (session.get("login") and session.get("logged_in")):
+                self._signed_in_at = None
+            elif self._signed_in_at is None:
+                self._signed_in_at = self.link.clock()
             return True
         self._last = self.link.clock()
         if self._first is None:
@@ -516,14 +737,21 @@ class _Output:
     """Moonlight's combined output on a daemon thread: every line goes on to
     stderr (the journal keeps it), ``torn_down`` and ``error`` (the
     termination line, :data:`_ERRORS`) record the stream's end, ``failure``
-    the last failure line (:data:`_FAILURES`) that is no audio noise. The
-    thread reads until the pipe closes and survives a failing stderr: a
+    the last failure line (:data:`_FAILURES`) that is no audio noise,
+    ``no_video`` a stream that got no picture (:data:`_NO_VIDEO`),
+    ``stale`` the server a saved entry was made for where ``server`` answers
+    now (:data:`_UNEXPECTED`; any server when ``server`` is empty). Another
+    server's name there is a stale entry at another address and stays out.
+    The thread reads until the pipe closes and survives a failing stderr: a
     pipe nobody drains would block Moonlight."""
 
-    def __init__(self, stream) -> None:
+    def __init__(self, stream, server: str = "") -> None:
         self.torn_down = False
         self.error = ""
         self.failure = ""
+        self.no_video = False
+        self.stale = ""
+        self._server = server.casefold()
         self._thread = threading.Thread(target=self._read, args=(stream,), daemon=True)
         self._thread.start()
 
@@ -538,6 +766,11 @@ class _Output:
                 self.failure = _PREFIX.sub("", line.strip())[:_FAILURE_MAX]
             if _TORN_DOWN in line:
                 self.torn_down = True
+            if _NO_VIDEO.search(line):
+                self.no_video = True
+            found = None if self.stale else _UNEXPECTED.search(line)
+            if found and (not self._server or found[1].casefold() == self._server):
+                self.stale = found[2][:_NAME_MAX]
             try:
                 sys.stderr.write(line)
                 sys.stderr.flush()

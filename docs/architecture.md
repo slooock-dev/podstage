@@ -8,7 +8,7 @@ image internals are in [containers/runtime/README.md](../containers/runtime/READ
 
 | Layer | Where | Responsibility |
 |---|---|---|
-| Desktop app | `src/podstage/ui/` | PyQt6 window: Session, Sandboxes, Games, Setup, Logs |
+| Desktop app | `src/podstage/ui/` | PyQt6 window: Session, Sandboxes, Games, Setup, Logs, Devices |
 | CLI | `src/podstage/cli.py` | every operation as a command |
 | Web service | `src/podstage/web/`, `assets/web/` | `podstage serve`: HTTP API under `/api/v1`, the Play and Manage views |
 | Client | `src/podstage/client/`, `assets/client/` | the Linux client made for the Steam Deck, over the web API |

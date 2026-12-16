@@ -13,6 +13,7 @@ None and the user is asked once (desktop app) or told (``podstage setup``).
 """
 
 import getpass
+import json
 import os
 import shlex
 import shutil
@@ -22,7 +23,7 @@ import sys
 from pathlib import Path
 
 from .. import API_LEVEL, __version__, config, resources
-from ..core import log, runtime
+from ..core import locks, log, runtime
 
 UNIT_NAME = "podstage-web.service"
 # The user manager searches its own environment (PAM, normally without
@@ -34,6 +35,10 @@ MDNS_TYPE = "_podstage._tcp"
 # limit (5 in 10 s), so it would retry every 10 s for good.
 START_LIMIT_BURST = 5
 START_LIMIT_INTERVAL = 300
+# The build the running unit serves (:func:`launcher_identity`), and the pid
+# that recorded it: the unit's process at its start, or none when
+# :func:`enable` recorded the start it requested.
+SERVED_FILE = config.DATA_DIR / "runtime" / "web-served.json"
 
 _log = log.get("web")
 
@@ -75,6 +80,91 @@ def launcher_argv(command: str = "serve") -> list[str] | None:
         sibling = Path(sys.executable).with_name("podstage")
         script = str(sibling) if sibling.exists() else None
     return [script, command] if script else None
+
+
+def _stat_identity(path: Path) -> str | None:
+    """Of the file ``path`` names: a link and its target are one build (the
+    desktop reaches a pipx script through ~/.local/bin, the unit through the
+    venv)."""
+    try:
+        path = path.resolve()
+        st = path.stat()
+    except (OSError, RuntimeError):
+        return None
+    return f"{path}:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}"
+
+
+def launcher_identity() -> str | None:
+    """The build :func:`launcher_argv` runs, as one string; None when it
+    cannot be read. The AppImage file's path, inode, size and mtime; in a
+    checkout the count and newest mtime of the package sources, whichever
+    Python runs them; the entry script of an installed package. A rebuild
+    keeps the path and the version, so neither tells the builds apart."""
+    image = os.environ.get("APPIMAGE")
+    if image:
+        return _stat_identity(Path(image))
+    if resources.IS_CHECKOUT:
+        try:
+            stamps = [p.stat().st_mtime_ns
+                      for p in (resources.ROOT / "src" / "podstage").rglob("*.py")]
+        except OSError:
+            return None
+        return f"checkout:{len(stamps)}:{max(stamps, default=0)}"
+    argv = launcher_argv()
+    return _stat_identity(Path(argv[0])) if argv else None
+
+
+def _in_unit(pid: int) -> bool:
+    """``pid`` runs in this unit's cgroup."""
+    try:
+        cgroups = Path(f"/proc/{pid}/cgroup").read_text()
+    except OSError:
+        return False
+    return any(line.endswith("/" + UNIT_NAME) for line in cgroups.splitlines())
+
+
+def _write_served(identity: str | None, pid: int | None) -> None:
+    try:
+        SERVED_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = SERVED_FILE.with_name(SERVED_FILE.name + ".tmp")
+        tmp.write_text(json.dumps({"identity": identity, "pid": pid}))
+        os.replace(tmp, SERVED_FILE)
+    except OSError as exc:
+        # Without the record the next ensure restarts the unit once more.
+        _log.warning("could not record the served build: %s", exc)
+
+
+def record_served() -> None:
+    """Called by ``serve`` at its start: record the build this process runs.
+    Only the unit's own process writes; a foreground ``podstage serve``
+    would otherwise describe a build the unit does not run."""
+    if _in_unit(os.getpid()):
+        _write_served(launcher_identity(), os.getpid())
+
+
+def served_is_stale() -> bool:
+    """The running unit serves another build than its launcher holds now:
+    the recorded build differs, or nothing valid is recorded (a unit
+    started by a build that records nothing, or a record whose process is
+    gone). False while the unit does not run and when the launcher cannot
+    be read. Same path and same version do not prove the same build: an
+    in-place rebuild or self-update changes neither, and the unit then
+    serves the old code until it restarts, silently."""
+    want = launcher_identity()
+    if want is None:
+        return False
+    try:
+        data = json.loads(SERVED_FILE.read_text())
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    pid = data.get("pid")
+    if pid is not None and not (isinstance(pid, int) and _in_unit(pid)):
+        data = {}
+    if data.get("identity") == want:
+        return False
+    return is_active()
 
 
 def _pythonpath() -> str | None:
@@ -164,10 +254,19 @@ def _write_unit(text: str) -> None:
     os.replace(tmp, UNIT_FILE)
 
 
+def restart_deferred() -> bool:
+    """A stale unit's restart waits: a session start, stop or login holds
+    the session lock, or a web job runs. The restart kills the web process
+    and with it a Deck or web action in flight, silently for the device."""
+    return locks.session_busy() or locks.jobs_busy()
+
+
 def enable() -> None:
     """Write the unit, enable and start it, then record ``web.enabled =
-    True``. A running unit whose file changed is restarted: ``enable --now``
-    leaves a running service on its old command line. An existing unit's
+    True``. A running unit whose file changed, or that serves another build
+    than its launcher holds now (:func:`served_is_stale`), is restarted:
+    ``enable --now`` leaves a running service on its old code. While
+    :func:`restart_deferred` the restart is left to the next call. An existing unit's
     failed state is reset first: once the start limit was hit, systemd
     refuses every start until then.
 
@@ -180,13 +279,15 @@ def enable() -> None:
         old = UNIT_FILE.read_text()
     except OSError:
         old = None
+    restart = old is not None and (old != text or served_is_stale())
+    deferred = restart and restart_deferred()
     _write_unit(text)
     try:
         _systemctl("daemon-reload")
         if old is not None:
             _run(["systemctl", "--user", "reset-failed", UNIT_NAME])
         _systemctl("enable", "--now", UNIT_NAME)
-        if old is not None and old != text:
+        if restart and not deferred:
             _systemctl("restart", UNIT_NAME)
     except RuntimeError:
         if old is None:
@@ -196,6 +297,12 @@ def enable() -> None:
             _write_unit(old)
         _run(["systemctl", "--user", "daemon-reload"])
         raise
+    if deferred:
+        # No record: the next ensure_default or enable sees the running
+        # unit as stale and restarts it then.
+        SERVED_FILE.unlink(missing_ok=True)
+    else:
+        _write_served(launcher_identity(), None)
     config.update(lambda c: setattr(c.web, "enabled", True), config.CONFIG_FILE)
 
 
@@ -276,8 +383,12 @@ def ensure_default() -> str:
     """For the desktop app and ``podstage setup`` at startup. Seeds a new
     install first (``web.enabled = True``), then: enabled without a unit
     creates it (``"enabled"``), enabled with a unit that starts another
-    install rewrites and restarts it (``"updated"``), undecided returns
-    ``"ask"``, disabled ``"off"``, else ``"ok"``.
+    install rewrites and restarts it, and one that serves an older build of
+    this install's launcher restarts (both ``"updated"``), undecided returns
+    ``"ask"``, disabled ``"off"``, else ``"ok"``. A restart leaves a running
+    session alone: the container runs in its own scope
+    (``runtime._own_scope``). While :func:`restart_deferred` a stale unit
+    keeps running (``"ok"``) until the next call.
 
     The AppImage file name carries the version, so every update moves the
     launcher: without the rewrite the unit keeps serving the old version,
@@ -293,7 +404,11 @@ def ensure_default() -> str:
         enable()
         return "enabled"
     if unit_is_current():
-        return "ok"
+        if not served_is_stale() or restart_deferred():
+            return "ok"
+        _systemctl("restart", UNIT_NAME)
+        _write_served(launcher_identity(), None)
+        return "updated"
     enable()
     return "updated"
 

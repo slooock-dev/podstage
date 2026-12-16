@@ -547,3 +547,100 @@ def test_cli_session_status_warnings(tmp_path, monkeypatch, capsys):
     assert cli.main(["session", "status", "deck"]) == 0
     assert capsys.readouterr().out.splitlines() == ["stopped"]
     assert seen == []
+
+
+def test_desktop_autostart_tray(tmp_path, monkeypatch, capsys):
+    from podstage.core import desktop
+    launcher = tmp_path / "ui.sh"
+    launcher.write_text("")
+    monkeypatch.delenv("APPIMAGE", raising=False)
+    monkeypatch.setattr(desktop.resources, "IS_CHECKOUT", True)
+    monkeypatch.setattr(desktop.resources, "ROOT", tmp_path)
+    monkeypatch.setattr(desktop, "ICON_SRC", tmp_path / "none.svg")
+    assert cli.main(["desktop", "autostart", "tray"]) == 0
+    assert desktop.AUTOSTART_FILE.read_text().count(" --tray\n") == 1
+    capsys.readouterr()
+    assert cli.main(["desktop"]) == 0
+    assert "autostart  on (tray)" in capsys.readouterr().out
+    assert cli.main(["desktop", "autostart"]) == 0
+    assert capsys.readouterr().out.strip() == "tray"
+    assert cli.main(["desktop", "autostart", "on"]) == 0
+    capsys.readouterr()
+    assert cli.main(["desktop", "autostart"]) == 0
+    assert capsys.readouterr().out.strip() == "on"
+    assert cli.main(["desktop", "autostart", "off"]) == 0
+    capsys.readouterr()
+    assert cli.main(["desktop", "autostart"]) == 0
+    assert capsys.readouterr().out.strip() == "off"
+    assert cli.main(["desktop", "menu", "tray"]) == 2
+
+
+def test_setup_hints_tray_autostart_while_off(monkeypatch, capsys):
+    from podstage.core import desktop
+    plan = {"web": None, "checks": [], "staged": {"static": "a", "owner": "b",
+            "modules": "c"}, "ufw_checks": [], "commands": []}
+    monkeypatch.setattr(cli.setup, "setup_plan", lambda: plan)
+    monkeypatch.setattr(cli, "_print_web_default", lambda _w: None)
+    monkeypatch.setattr(cli, "_render_checks", lambda *_a: None)
+    hint = "Start at login: podstage desktop autostart tray"
+    for mode, shown in (("off", True), ("window", False), ("tray", False)):
+        monkeypatch.setattr(desktop, "autostart_mode", lambda m=mode: m)
+        assert cli.cmd_setup(argparse.Namespace(applied=False)) == 0
+        assert (hint in capsys.readouterr().out) is shown
+
+
+def test_desktop_refresh_calls_refresh_entries(monkeypatch, tmp_path, capsys):
+    from podstage.core import desktop
+    moved = tmp_path / "podstage.desktop"
+    monkeypatch.setattr(desktop, "refresh_entries", lambda: [moved])
+    assert cli.main(["desktop", "refresh"]) == 0
+    assert str(moved) in capsys.readouterr().out
+
+
+def test_setup_fix_all_prints_one_sudo_line(monkeypatch, capsys):
+    from podstage.core import doctor, elevate
+    monkeypatch.setattr(cli.setup, "setup_plan", lambda **_k: pytest.fail("plan"))
+    monkeypatch.setattr(elevate, "run_root", lambda *_a: pytest.fail("elevated"))
+    monkeypatch.setattr(doctor, "run_all", lambda: [
+        doctor.CheckResult("cdi", doctor.Status.WARN, "x", fix="sudo modprobe cuse"),
+        doctor.CheckResult("ntsync", doctor.Status.WARN, "x", fix="sudo modprobe ntsync")])
+    assert cli.cmd_setup(argparse.Namespace(applied=False, fix_all=True)) == 0
+    out = capsys.readouterr().out
+    assert out.count("sudo sh -c") == 1
+    assert "modprobe cuse" in out and "modprobe ntsync" in out
+
+
+def test_web_requests_allow_deny(capsys):
+    from podstage.web import auth
+    p = cli.build_parser()
+    assert p.parse_args(["web", "requests"]).func is cli.cmd_web_requests
+    assert p.parse_args(["web", "allow", "x"]).func is cli.cmd_web_allow
+    assert p.parse_args(["web", "deny", "x"]).func is cli.cmd_web_deny
+    assert cli.main(["web", "requests"]) == 0
+    assert "No device is asking for access." in capsys.readouterr().out
+    req = auth.request_access("steamdeck", "192.0.2.20")
+    assert cli.main(["web", "requests"]) == 0
+    out = capsys.readouterr().out
+    assert req["id"] in out and "192.0.2.20" in out and "steamdeck" in out
+    assert str(req["check"]) in out and req["poll"] not in out
+    assert cli.main(["web", "allow", req["id"]]) == 0
+    assert cli.main(["web", "allow", req["id"]]) == 1
+    assert auth.poll_access(req["id"], req["poll"])["state"] == "allowed"
+    other = auth.request_access("notebook", "192.0.2.21")
+    assert cli.main(["web", "deny", other["id"]]) == 0
+    assert cli.main(["web", "deny", other["id"]]) == 1
+    assert "No pending request" in capsys.readouterr().err
+    assert auth.poll_access(other["id"], other["poll"]) == {"state": "denied"}
+
+
+def test_web_allow_refused_while_access_requests_off(capsys):
+    from podstage.web import auth
+    cfg = AppConfig()
+    cfg.web.access_requests = False
+    cfg.save(config.CONFIG_FILE)
+    req = auth.request_access("steamdeck", "192.0.2.20")
+    capsys.readouterr()
+    assert cli.main(["web", "allow", req["id"]]) == 1
+    assert "access_requests" in capsys.readouterr().err
+    assert auth.poll_access(req["id"], req["poll"])["state"] == "pending"
+    assert cli.main(["web", "deny", req["id"]]) == 0

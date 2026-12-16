@@ -6,7 +6,8 @@
 //
 // The host never runs a root step for this page: a root fix answers with
 // its commands, which the page shows as text to copy (never runs them), and
-// a ufw fix run by hand is recorded with "Mark as applied". Switching the
+// a ufw fix run by hand is recorded with "Mark as applied". Fix all runs the
+// other fixes as one job and shows the root ones' commands the same way. Switching the
 // web service off is left to the desktop app and the CLI: it would end this
 // page. Doctor details, commands, paths and job output are host text and
 // reach the page as text nodes only.
@@ -75,7 +76,7 @@ function experimentalLabel(key) {
 
 function experimentalHint(key) {
   switch (key) {
-    case "hdr": return t("Enables HDR in the compositor. Whether the stream carries it is unverified.");
+    case "hdr": return t("Compositor HDR; stream HDR unverified.");
     case "gamepad_ds5": return t("sunshine only. For PlayStation controllers.");
     case "gamepad_reconnect": return t("sunshine only.");
     default: return "";
@@ -200,6 +201,10 @@ function renderChecks() {
   const f = ui.f;
   f.headline.textContent = ui.checking ? t("checking …") : headline();
   f.recheck.disabled = ui.checking;
+  // Shown with two or more fixes Fix all handles, like the desktop.
+  const all = (ui.groups || []).flatMap((g) => g.checks);
+  f.fixAll.hidden = all.filter((c) => c.fix_all).length < 2;
+  f.fixAll.disabled = ui.checking || laneBusy();
   const sig = JSON.stringify([ui.groups, laneBusy()]);
   if (sig === ui.checksSig) return;
   ui.checksSig = sig;
@@ -300,6 +305,28 @@ async function runFix(c) {
   else jobError(job);
 }
 
+// Every fix that needs no root runs on the host as one job; the root ones
+// come back as commands to copy.
+async function fixAll() {
+  say(t("{label} running …", { label: t("Fix all") }));
+  const job = await runJob("fix_all", () => api.post("doctor/fix-all"));
+  if (!job) return;
+  if (job.state !== "done") {
+    jobError(job);
+    return;
+  }
+  const r = job.result;
+  const failed = Object.keys(r.failed);
+  let text = t("Fixed {n}.", { n: r.done.length });
+  if (failed.length) text += ` ${t("Failed: {names}.", { names: failed.join(", ") })}`;
+  say(text, failed.length > 0);
+  if (!r.root.length) return;
+  const ufw = r.root.filter((item) => item.commands.some((line) => line.startsWith("sudo ufw")))
+    .flatMap((item) => item.checks).filter((name) => UFW_CHECKS.includes(name));
+  openCommands(r.root.flatMap((item) => item.checks), r.root.flatMap((item) => item.commands),
+    ufw, false);
+}
+
 // The root commands of c, as text to copy; "Mark as applied" for a ufw fix.
 async function showCommands(c, known) {
   let commands = known;
@@ -318,13 +345,22 @@ async function showCommands(c, known) {
     runChecks();
     return;
   }
+  const ufw = UFW_CHECKS.includes(c.name) && commands.some((line) => line.startsWith("sudo ufw"))
+    ? [c.name] : [];
+  openCommands([c.name], commands, ufw, true);
+}
+
+// Commands to copy for the checks named; "Mark as applied" records the ufw
+// checks among them. clear: drop the status line (Fix all keeps its result).
+function openCommands(names, commands, ufw, clear) {
   const f = ui.f;
+  if (!f) return;
   const box = commandBox(commands);
   const actions = [];
-  if (UFW_CHECKS.includes(c.name) && commands.some((line) => line.startsWith("sudo ufw"))) {
+  if (ufw.length) {
     actions.push(button(t("Mark as applied"), "", "applied", async () => {
       try {
-        await api.post("doctor/applied", { check: c.name });
+        for (const check of ufw) await api.post("doctor/applied", { check });
       } catch (err) {
         say(refusal(err), true);
         return;
@@ -340,10 +376,10 @@ async function showCommands(c, known) {
   }));
   actions.push(button(t("Close"), "", "commands-close", closeCommands));
   f.commands.replaceChildren(
-    el("p", { class: "m-state" }, `${c.name}: ${t("Run as root on the host:")}`),
+    el("p", { class: "m-state" }, `${names.join(", ")}: ${t("Run as root on the host:")}`),
     box.node, el("div", { class: "m-actions" }, actions));
   f.commands.hidden = false;
-  say("");
+  if (clear) say("");
   focus(box.area);
 }
 
@@ -411,7 +447,7 @@ function fillSettings() {
   const set = (node, fn) => {
     if (document.activeElement !== node) fn();
   };
-  for (const key of ["close_desktop_steam", "preview_keep_last", "mouse_keyboard", "perf_metrics"]) {
+  for (const key of ["close_desktop_steam", "close_desktop_steam_remote", "preview_keep_last", "mouse_keyboard", "perf_metrics"]) {
     set(f.bools[key], () => { f.bools[key].checked = Boolean(s[key]); });
   }
   set(f.guide, () => { f.guide.checked = s.guide_hold_ms > 0; });
@@ -419,10 +455,13 @@ function fillSettings() {
     f.guideMs.value = String(s.guide_hold_ms || f.guideMs.value || GUIDE_DEFAULT);
   });
   f.guideMs.disabled = !(s.guide_hold_ms > 0);
+  f.bools.close_desktop_steam_remote.disabled = !s.close_desktop_steam;
+  f.closeSteamHint.hidden = Boolean(s.close_desktop_steam);
   for (const [key, box] of Object.entries(f.experimental)) {
     set(box, () => { box.checked = Boolean(s.experimental[key]); });
   }
   set(f.lang, () => { f.lang.value = s.language; });
+  set(f.requests, () => { f.requests.checked = s.web.access_requests !== false; });
   set(f.bind, () => { f.bind.value = s.web.bind; });
   set(f.port, () => { f.port.value = String(s.web.port); });
   f.homeRoot.textContent = s.home_root;
@@ -624,6 +663,8 @@ function mount(content) {
 
   f.headline = el("p", { class: "m-state m-grow" }, t("checking …"));
   f.recheck = button(t("Re-check"), "", "recheck", () => runChecks());
+  f.fixAll = button(t("Fix all"), "", "fix-all", () => fixAll());
+  f.fixAll.hidden = true;
   f.checks = el("div", { class: "m-panel" });
   f.commands = el("div", { class: "m-panel m-commands-panel", hidden: true });
   f.progress = el("progress", { max: "1", value: "0" });
@@ -631,14 +672,15 @@ function mount(content) {
   f.progressTime = el("span", { class: "muted mono" });
   f.progressRow = el("div", { class: "m-row", hidden: true }, f.progress, f.progressText, f.progressTime);
   const checks = card(t("Preflight checks"),
-    el("div", { class: "m-row" }, f.headline, f.recheck), f.checks, f.commands, f.progressRow);
+    el("div", { class: "m-row" }, f.headline, f.fixAll, f.recheck), f.checks, f.commands,
+    f.progressRow);
 
   f.homeRoot = el("p", { class: "m-detail mono" });
   f.newRoot = el("input", { type: "text", autocomplete: "off", spellcheck: "false", "data-focus": true,
     placeholder: t("New location (absolute path)"), "aria-label": t("New location (absolute path)") });
   f.move = button(t("Move …"), "", "move", () => moveHomeRoot());
+  f.move.title = t("Moves the existing sandboxes.");
   const location = card(t("Sandbox location"),
-    muted(t("Where the sandboxes are stored. Changing this moves the existing sandboxes.")),
     f.homeRoot, el("div", { class: "m-row" }, f.newRoot, f.move));
 
   f.webState = el("p", { class: "m-state" }, t("checking …"));
@@ -648,20 +690,30 @@ function mount(content) {
     el("option", { value: "127.0.0.1" }, t("This computer only")));
   f.port = el("input", { type: "number", min: String(PORT_MIN), max: String(PORT_MAX), step: "1",
     inputmode: "numeric", "data-focus": true, "aria-label": t("Port") });
+  const requests = check(t("Allow access requests"),
+    (event) => patchSettings({ web: { access_requests: event.target.checked } }));
+  f.requests = requests.box;
   const web = card(t("Web service"),
-    muted(t("Devices on your network control podstage in the browser after signing in with a one-time code.")),
+    muted(t("LAN devices sign in with a one-time code.")),
     f.webState, f.webUrl,
     el("div", { class: "m-row" },
       el("label", { class: "m-field" }, el("span", { class: "m-caption" }, t("Listen on")), f.bind),
       el("label", { class: "m-field" }, el("span", { class: "m-caption" }, t("Port")), f.port),
       button(t("Save"), "", "web-save", () => saveWeb())),
-    muted(t("Switch the web service off in the desktop app or with: podstage web disable")));
+    requests.node,
+    muted(t("Lets a device ask for access without a code; you allow or deny each request.")));
 
   f.bools = {};
-  const boolRow = (key, text, ...hints) => {
+  const boolRow = (key, text, tip, ...hints) => {
     const c = check(text, toggle(key));
+    if (tip) c.node.title = tip;
+    // A dependent switch sits under its parent, indented.
+    if (key === "close_desktop_steam_remote") c.node.classList.add("m-indent");
     f.bools[key] = c.box;
-    return [c.node, ...hints.map(muted)];
+    const notes = hints.map(muted);
+    // Shown only while the switch is off (fillSettings).
+    if (key === "close_desktop_steam") f.closeSteamHint = notes[0];
+    return [c.node, ...notes];
   };
   const guide = check(t("Hold Select to press Guide"), () => guideChanged());
   f.guide = guide.box;
@@ -669,23 +721,23 @@ function mount(content) {
     inputmode: "numeric", "data-focus": true, "aria-label": t("Hold Select to press Guide"),
     onchange: () => guideChanged() });
   const streaming = card(t("Streaming"),
-    boolRow("close_desktop_steam", t("Close the desktop Steam when a session starts"),
-      t("Off: disable the desktop Steam's \"Guide Button Focuses Steam\", or Guide presses open its Big Picture.")),
-    boolRow("preview_keep_last", t("Keep the last preview frame during static scenes"),
-      t("Off hides the preview 45 s after the last new frame.")),
-    boolRow("mouse_keyboard", t("Mouse and keyboard input"),
-      t("Recommended off for controller-only clients. Applies at the next session start."),
-      t("sunshine only.")),
-    boolRow("perf_metrics", t("Performance metrics (FPS)"),
-      t("Shows the running game's FPS on the Session page. Needs a gamescope with the perf query (3.16+).")),
+    boolRow("close_desktop_steam", t("Close the desktop Steam when a session starts"), "",
+      t("Off: turn off \"Guide Button Focuses Steam\" in desktop Steam.")),
+    boolRow("close_desktop_steam_remote", t("Also for remote starts, without asking")),
+    boolRow("preview_keep_last", t("Keep the last preview frame during static scenes"), "",
+      t("Off: hidden 45 s after the last frame.")),
+    boolRow("mouse_keyboard", t("Mouse and keyboard input (sunshine)"),
+      t("Off for controller-only clients.")),
+    boolRow("perf_metrics", t("Performance metrics (FPS)"), "",
+      t("Needs gamescope 3.16+.")),
     el("div", { class: "m-row" }, guide.node, f.guideMs, el("span", { class: "muted" }, "ms")),
-    muted(t("Hold Select/Back to send Guide, which opens the Steam menu. For clients that cannot send it themselves. A Steam Deck's local Steam consumes the button.")),
+    muted(t("For clients that cannot send Guide, such as a Steam Deck.")),
     muted(t("Applies at the next session start.")));
 
   f.experimental = {};
   f.experimentalBox = el("div", { class: "m-panel" });
   const experimental = card(t("Experimental features"),
-    muted(t("Applied at the next session start. Container-side features need a current runtime image.")),
+    muted(t("Needs a current runtime image.")),
     f.experimentalBox);
 
   f.lang = el("select", { "data-focus": true, "aria-label": t("Language"),
@@ -694,14 +746,14 @@ function mount(content) {
   el("option", { value: "en" }, "English"),
   el("option", { value: "de" }, "Deutsch"));
   const language = card(t("Language"), el("div", { class: "m-row" }, f.lang),
-    muted(t("Applies to the desktop app after its restart and to this page after a reload.")));
+    muted(t("Applies after a reload; desktop app after a restart.")));
 
   f.updateStatus = el("p", { class: "m-detail muted", role: "status" },
     t("Installed: {current}", { current: (ui.ctx && ui.ctx.hello && ui.ctx.hello.version) || "" }));
   f.update = button(t("Check for updates"), "", "update", () => checkUpdate());
   f.release = el("a", { href: RELEASES, target: "_blank", rel: "noopener noreferrer", hidden: true,
     "data-focus": true }, t("Open release page"));
-  const updates = card(t("Updates"), muted(t("Checks the GitHub releases for a newer version.")),
+  const updates = card(t("Updates"),
     f.updateStatus, el("div", { class: "m-row" }, f.update, f.release));
 
   const rmSandboxes = check(t("Also delete sandboxes (Steam logins, saves)"), null);
@@ -712,7 +764,6 @@ function mount(content) {
   f.uninstall = button(t("Uninstall …"), "danger", "uninstall", () => uninstall());
   f.uninstallResult = el("div", { class: "m-panel" });
   const remove = card(t("Remove podstage"),
-    muted(t("Removes the udev rules, firewall ports, runtime image, data and configuration.")),
     rmSandboxes.node, rmShared.node, el("div", { class: "m-actions" }, f.uninstall), f.uninstallResult);
   if (ui.removed) showRemoved();
 

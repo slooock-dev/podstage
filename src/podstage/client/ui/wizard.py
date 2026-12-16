@@ -3,15 +3,20 @@ misses.
 
 The assistant runs on the desktop (on the Deck in Desktop Mode) with mouse
 and touch (the pad works as everywhere): place the client (off SteamOS with
-a menu entry), find or install Moonlight, sign in at a host, create the
-Steam shortcut, done. Address, code and device name are
-typed in character pickers, and all of them before Steam closes: Steam's
-on-screen keyboard is gone while it is closed. "Create" under the sentence
-"Steam is closed briefly for this." is the consent to close it; no
-question overlay is left open that could block a worker.
+a menu entry), sign in at a host, find or install Moonlight, create the
+Steam shortcut, done (``setup.STEPS``). The sign-in comes first: the code
+lasts 15 minutes, a Moonlight install can take longer. Address, code and
+device name are typed in character pickers, and all of them before Steam
+closes: Steam's on-screen keyboard is gone while it is closed. "Create"
+under the sentence "Steam is closed briefly for this." is the consent to
+close it; no question overlay is left open that could block a worker.
 
 With ``full=False`` only the sign-in step shows: the client lost its
 token or the user picked another host.
+
+The host step also offers *Request access* once the entered address's
+hello announces access requests: no code, the host's user allows it, both
+screens show the same number to compare.
 """
 
 import threading
@@ -34,10 +39,9 @@ from ...ui.i18n import tr
 from .. import discover, selfupdate, setup, shortcut, state, steaminput
 from ..api import ApiError, HostUnreachable
 from ..state import ClientState
-from . import Layer, button, focusables, label, set_role
+from . import Layer, button, focusables, label, log_detail, set_role
 from .tiles import TextEntry
 
-STEPS = ("place", "moonlight", "host", "shortcut", "done")
 # The invite alphabet (web.auth.ALPHABET); the host also takes lower case.
 CODE_ROWS = ("ABCDEFGHJKMN", "PQRSTUVWXYZ", "23456789")
 ADDRESS_ROWS = ("1234567890.:-", "abcdefghijklm", "nopqrstuvwxyz")
@@ -51,8 +55,7 @@ _SHORTCUT_OK = ("added", "updated", "unchanged", "kept")
 
 def _trackpad_hint(name: str) -> str:
     """What the user sets by hand when the client wrote no layout."""
-    return tr("Steam Input: set the right trackpad of the {name} shortcut to As mouse in its "
-              "controller settings.", name=name)
+    return tr("Steam Input: set {name}'s right trackpad to As mouse.", name=name)
 
 
 Background = Callable[[Callable[[], object], Callable[[object, BaseException | None], None]], None]
@@ -61,10 +64,20 @@ Background = Callable[[Callable[[], object], Callable[[object, BaseException | N
 def real_ops(find: Callable[[], list[str] | None]) -> SimpleNamespace:
     """The steps the assistant runs; the offscreen smoke passes stand-ins.
     ``menu_entry()``: whether ``place_self`` writes the menu entry."""
+    def request_access(address: str, device: str, on_check: Callable[[int], None],
+                       cancel: threading.Event) -> ClientState:
+        # cancel.wait as the pause between polls: Cancel ends it at once.
+        return setup.request_access(address, device, cancel=cancel, on_check=on_check,
+                                    sleep=cancel.wait)
+
     return SimpleNamespace(place_self=setup.place_self, menu_entry=lambda: not setup.steamos(),
+                           steamos=setup.steamos,
                            find_moonlight=find,
                            ensure_moonlight=setup.ensure_moonlight,
                            find_hosts=discover.find_hosts, sign_in=setup.sign_in,
+                           takes_requests=setup.takes_requests, request_access=request_access,
+                           steam_present=setup.steam_present,
+                           flatpak_steam=shortcut.flatpak_steam,
                            create_shortcut=setup.create_shortcut, start_steam=setup.start_steam)
 
 
@@ -88,10 +101,34 @@ def sign_in_error(exc: BaseException, address: str) -> str:
     if isinstance(exc, ApiError):
         return {
             "bad_code": tr("Wrong code."),
-            "no_invite": tr("No valid code. Create a new one with podstage web invite."),
-            "bad_device": tr("Device name: 1 to 40 characters, no control characters."),
+            "no_invite": tr("Code expired or used. Create a new invite on the host."),
+            "bad_device": tr("Device name: 1 to 40 characters."),
         }.get(exc.code) or tr("The host refused: {detail}", detail=exc.detail or exc.code)
     return str(exc) or type(exc).__name__
+
+
+def request_error(exc: BaseException, address: str) -> str:
+    """The text for a failed :func:`setup.request_access`; "" for a cancel."""
+    if isinstance(exc, setup.SetupError):
+        text = {
+            "cancelled": "",
+            "denied": tr("Access denied on the host."),
+            "expired": tr("The request expired. Ask again."),
+            "unknown": tr("The host dropped the request. Ask again."),
+            "unsupported": tr("The host takes no access requests. Sign in with a code."),
+        }.get(exc.code)
+        if text is not None:
+            return text
+    if isinstance(exc, ApiError):
+        text = {
+            "requests_off": tr("The host takes no access requests. Sign in with a code."),
+            "too_many": tr("Wait a few minutes, then ask again."),
+            "request_pending": tr("Another device is waiting for an answer. Try again in a few "
+                                  "minutes."),
+        }.get(exc.code)
+        if text is not None:
+            return text
+    return sign_in_error(exc, address)
 
 
 class Row(QWidget):
@@ -147,6 +184,9 @@ class Assistant(Layer):
         # object raises in the slot, and PyQt aborts the process on that.
         self._stopped = False
         self._focus: QWidget | None = None
+        self._waiting = False           # an access request awaits the host's answer
+        self._no_steam = False          # the shortcut step found no Steam at all
+        self._takes_requests = ""       # the address whose hello announces requests
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -161,13 +201,13 @@ class Assistant(Layer):
 
         self.rows: dict[str, Row] = {}
         if full:
-            for key, text in (("place", tr("Place the client in {dir}",
-                                           dir=short_path(state.DATA_DIR))),
-                              ("moonlight", tr("Find or install Moonlight")),
-                              ("host", tr("Find the host and sign in")),
-                              ("shortcut", tr("Create the Steam shortcut")),
-                              ("done", tr("Done"))):
-                self.rows[key] = Row(text)
+            texts = {"place": tr("Place the client in {dir}", dir=short_path(state.DATA_DIR)),
+                     "host": tr("Find the host and sign in"),
+                     "moonlight": tr("Find or install Moonlight"),
+                     "shortcut": tr("Create the Steam shortcut"),
+                     "done": tr("Done")}
+            for key in setup.STEPS:
+                self.rows[key] = Row(texts[key])
                 lay.addWidget(self.rows[key])
             lay.addSpacing(8)
 
@@ -194,11 +234,11 @@ class Assistant(Layer):
 
         self.entries = {
             "address": TextEntry(tr("Host address"), ADDRESS_ROWS, lambda v: self._entered("address", v),
-                                 self._entry_closed, max_len=ADDRESS_MAX, done_text=tr("OK")),
+                                 self._entry_closed, max_len=ADDRESS_MAX, done_text=tr("OK"),
+                                 prepare=setup.address_from_paste),
             "code": TextEntry(tr("Code"), CODE_ROWS, lambda v: self._entered("code", v),
                               self._entry_closed, max_len=CODE_LEN, done_text=tr("OK"),
-                              check=check_code, upper=True,
-                              hint=tr("Codes contain no 0, 1, I, L or O.")),
+                              check=check_code, upper=True),
             "device": TextEntry(tr("Device name"), DEVICE_ROWS, lambda v: self._entered("device", v),
                                 self._entry_closed, max_len=DEVICE_MAX, done_text=tr("OK"),
                                 check=lambda v: "" if v.strip() else tr("Enter a device name.")),
@@ -256,6 +296,8 @@ class Assistant(Layer):
         self.finish_note = label("", "warn", wrap=True)
         self.finish_note.hide()
         lay.addWidget(self.finish_note)
+        self.finish_keys = label(tr("Leave a stream: L1+R1+Select+Start."), "", wrap=True)
+        lay.addWidget(self.finish_keys)
         row = QHBoxLayout()
         self.close_button = button(tr("Close"), self._on_close, main=True)
         row.addWidget(self.close_button)
@@ -303,8 +345,21 @@ class Assistant(Layer):
         act.setSpacing(16)
         self.sign_in_button = button(tr("Sign in"), self.sign_in, main=True)
         act.addWidget(self.sign_in_button, 0, Qt.AlignmentFlag.AlignTop)
+        # Shown once the address's hello announces access requests.
+        self.request_button = button(tr("Request access"), self.request_access, main=True)
+        self.request_button.hide()
+        act.addWidget(self.request_button, 0, Qt.AlignmentFlag.AlignTop)
+        self.cancel_request_button = button(tr("Cancel"), self.cancel_request)
+        self.cancel_request_button.hide()
+        act.addWidget(self.cancel_request_button, 0, Qt.AlignmentFlag.AlignTop)
+        notes = QVBoxLayout()
+        notes.setSpacing(8)
         self.host_note = label("", "error", wrap=True)
-        act.addWidget(self.host_note, 1)
+        notes.addWidget(self.host_note)
+        self.check_note = label("", "title", wrap=True)
+        self.check_note.hide()
+        notes.addWidget(self.check_note)
+        act.addLayout(notes, 1)
         lay.addLayout(act)
         lay.addStretch(1)
 
@@ -372,7 +427,7 @@ class Assistant(Layer):
 
     def _placed(self, _result, error) -> None:
         if error is not None:
-            text = (tr("podstage was not started from an AppImage; there is nothing to place.")
+            text = (tr("Not started from an AppImage: nothing to place.")
                     if isinstance(error, setup.SetupError) and error.code == "not_appimage"
                     else tr("The client could not be placed: {error}", error=str(error)))
             self._work("place", text, tr("Try again"), self.run_place)
@@ -381,58 +436,27 @@ class Assistant(Layer):
         self._done("place", tr("Client placed in {dir}, with a menu entry", dir=short_path(state.DATA_DIR))
                    if self.ops.menu_entry() else
                    tr("Client placed in {dir}", dir=short_path(state.DATA_DIR)))
-        self.run_moonlight()
+        self.enter_host()
 
-    # 2: Moonlight
-
-    def run_moonlight(self) -> None:
-        self._work("moonlight", tr("Looking for Moonlight …"))
-        self._run(self.ops.find_moonlight, self._moonlight_found)
-
-    def _moonlight_found(self, cmd, error) -> None:
-        if error is None and cmd is not None:
-            self._done("moonlight", tr("Moonlight found"))
-            self.enter_host()
-            return
-        self._work("moonlight", tr("Moonlight is not installed. podstage installs it from "
-                                   "Flathub for this user."),
-                   tr("Install Moonlight"), self.install_moonlight)
-
-    def install_moonlight(self) -> None:
-        cancel = threading.Event()
-        self._cancel = cancel
-        self._work("moonlight", tr("Installing Moonlight …"), other=tr("Cancel"),
-                   other_fn=cancel.set, line=" ")
-
-        def on_line(line: str) -> None:
-            if line.strip():
-                self.post(lambda: None if self._stopped
-                          else self.work_line.setText(line.strip()[-120:]))
-        self._run(lambda: self.ops.ensure_moonlight(on_line, cancel), self._installed)
-
-    def _installed(self, _cmd, error) -> None:
-        cancelled = self._cancel is not None and self._cancel.is_set()
-        self._cancel = None
-        if error is None:
-            self._done("moonlight", tr("Moonlight installed"))
-            self.enter_host()
-            return
-        text = (tr("The install was cancelled.") if cancelled
-                else tr("Moonlight could not be installed. Check the network and try again."))
-        self._work("moonlight", text, tr("Install Moonlight"), self.install_moonlight)
-        self._failed("moonlight")
-
-    # 3: host
+    # 2: host
 
     def enter_host(self) -> None:
         if self.full and self.signed_in:
             self._done("host", tr("Signed in to {host}", host=bare_host(self.signed_in)))
-            self.enter_shortcut()
+            self.run_moonlight()
             return
         self.host_note.setText("")
-        focus = self.field_buttons["code"] if self.values["address"] else None
-        self._activate("host", self.host_panel, focus or self.field_buttons["address"])
+        self._activate("host", self.host_panel, self._first_empty())
         self.search_hosts()
+        self._probe_requests()
+
+    def _first_empty(self) -> QWidget:
+        """The first field without a value, *Sign in* when all are filled
+        (a prefilled download or ``install.sh``: one press signs in)."""
+        for key in ("address", "code", "device"):
+            if not self.values[key]:
+                return self.field_buttons[key]
+        return self.sign_in_button
 
     def search_hosts(self) -> None:
         for b in self.host_buttons:
@@ -462,9 +486,32 @@ class Assistant(Layer):
                 self.host_buttons[0].setFocus()
 
     def _pick_host(self, address: str) -> None:
+        if self._busy:
+            return
         self.values["address"] = address
         self._show_values()
-        self.field_buttons["code"].setFocus()
+        self._first_empty().setFocus()
+        self._probe_requests()
+
+    def _probe_requests(self) -> None:
+        """Ask the address's hello whether it takes access requests; the
+        answer for an address no longer entered is dropped."""
+        address = self.values["address"]
+        self._takes_requests = ""
+        self._sync_request_button()
+        if not address:
+            return
+        self.background(lambda: self.ops.takes_requests(address),
+                        lambda ok, error: self._probed(address, ok, error))
+
+    def _probed(self, address: str, ok, error) -> None:
+        if self._stopped or address != self.values["address"]:
+            return
+        self._takes_requests = address if error is None and ok is True else ""
+        self._sync_request_button()
+
+    def _sync_request_button(self) -> None:
+        self.request_button.setVisible(bool(self._takes_requests) and not self._waiting)
 
     def open_entry(self, key: str) -> None:
         if self._busy:
@@ -482,6 +529,8 @@ class Assistant(Layer):
         self._show_values()
         self.host_note.setText("")
         self._entry_closed()
+        if key == "address":
+            self._probe_requests()
 
     def _entry_closed(self) -> None:
         key, self._editing = self._editing, ""
@@ -519,20 +568,138 @@ class Assistant(Layer):
         self._on_signed_in(st)
         if self.full:
             self._done("host", tr("Signed in to {host}", host=bare_host(st.host)))
-            self.enter_shortcut()
+            self.run_moonlight()
+
+    def request_access(self) -> None:
+        """Ask the host without a code; the host's user allows or denies.
+        Both screens show the same number to compare."""
+        if self._busy:
+            return
+        address, device = self.values["address"], self.values["device"]
+        missing = (tr("Enter the host's address.") if not address
+                   else tr("Enter a device name.") if not device else "")
+        if missing:
+            self._note(missing, "error")
+            return
+        cancel = threading.Event()
+        self._cancel = cancel
+        self._set_waiting(True)
+        self._note(tr("Waiting for approval on the host …"), "muted")
+
+        def on_check(number: int) -> None:
+            self.post(lambda: None if self._stopped or cancel.is_set()
+                      else self._show_check(number))
+        self._run(lambda: self.ops.request_access(address, device, on_check, cancel),
+                  lambda st, error: self._requested(address, st, error))
+
+    def _show_check(self, number: int) -> None:
+        if self._waiting:
+            self.check_note.setText(tr("Compare on the host: {check}", check=number))
+            self.check_note.show()
+
+    def cancel_request(self) -> None:
+        if self._cancel is not None:
+            self._cancel.set()
+
+    def _set_waiting(self, on: bool) -> None:
+        self._waiting = on
+        self.sign_in_button.setVisible(not on)
+        self.cancel_request_button.setVisible(on)
+        self._sync_request_button()
+        if not on:
+            self.check_note.hide()
+        self._focus = self.cancel_request_button if on else self.request_button \
+            if self.request_button.isVisible() else self.sign_in_button
+        self.focus_default()
+
+    def _requested(self, address: str, st, error) -> None:
+        self._cancel = None
+        self._set_waiting(False)
+        if error is not None:
+            if isinstance(error, setup.SetupError) and error.code == "unsupported":
+                self._takes_requests = ""
+                self._sync_request_button()
+            text = request_error(error, address)
+            self._note(text, "error")
+            if text:
+                self._failed("host")
+            return
+        self._signed(address, st, None)
 
     def _note(self, text: str, role: str) -> None:
         self.host_note.setText(text)
         set_role(self.host_note, role)
 
+    # 3: Moonlight
+
+    def run_moonlight(self) -> None:
+        self._work("moonlight", tr("Looking for Moonlight …"))
+        self._run(self.ops.find_moonlight, self._moonlight_found)
+
+    def _moonlight_found(self, cmd, error) -> None:
+        if error is None and cmd is not None:
+            self._done("moonlight", tr("Moonlight found"))
+            self.enter_shortcut()
+            return
+        self._work("moonlight", tr("Moonlight is missing. Install it from Flathub for this user?"),
+                   tr("Install Moonlight"), self.install_moonlight)
+
+    def install_moonlight(self) -> None:
+        cancel = threading.Event()
+        self._cancel = cancel
+        self._work("moonlight", tr("Installing Moonlight …"), other=tr("Cancel"),
+                   other_fn=cancel.set, line=" ")
+
+        def on_line(line: str) -> None:
+            if line.strip():
+                self.post(lambda: None if self._stopped
+                          else self.work_line.setText(line.strip()[-120:]))
+        self._run(lambda: self.ops.ensure_moonlight(on_line, cancel), self._installed)
+
+    def _installed(self, _cmd, error) -> None:
+        cancelled = self._cancel is not None and self._cancel.is_set()
+        self._cancel = None
+        if error is None:
+            self._done("moonlight", tr("Moonlight installed"))
+            self.enter_shortcut()
+            return
+        code, line = ((error.code, error.detail) if isinstance(error, setup.SetupError)
+                      else ("", ""))
+        if code == "no_flatpak":
+            # Installed by hand, Moonlight is found by the next look.
+            self._work("moonlight", tr("flatpak is missing: install Moonlight by hand."),
+                       tr("Try again"), self.run_moonlight)
+            self._failed("moonlight")
+            return
+        if cancelled or code == "cancelled":
+            text = tr("The install was cancelled.")
+        elif code == "failed" and line:
+            text = tr("Install failed: {line}", line=line[-120:])
+        else:
+            text = tr("Install failed.")
+        self._work("moonlight", text, tr("Install Moonlight"), self.install_moonlight)
+        self._failed("moonlight")
+
     # 4: shortcut
 
     def enter_shortcut(self) -> None:
+        """The shortcut step; without any Steam it names that, and its
+        button looks again."""
         self.shortcut_note.hide()
+        self._no_steam = not self.ops.steam_present() and not self.ops.flatpak_steam()
+        self.shortcut_text.setText(tr("No Steam found. Install Steam, then try again.")
+                                   if self._no_steam else tr("Steam is closed briefly for this."))
+        set_role(self.shortcut_text, "error" if self._no_steam else "")
+        self.create_button.setText(tr("Try again") if self._no_steam else tr("Create"))
         self._activate("shortcut", self.shortcut, self.create_button)
+        if self._no_steam:
+            self._failed("shortcut")
 
     def create_shortcut(self) -> None:
         if self._busy:
+            return
+        if self._no_steam:
+            self.enter_shortcut()
             return
         self.shortcut_note.setText(tr("Closing Steam and writing the shortcut …"))
         set_role(self.shortcut_note, "muted")
@@ -563,8 +730,14 @@ class Assistant(Layer):
                 tr("Steam lists the shortcut as {name}.", name=selfupdate.LAUNCHER),
                 _trackpad_hint(selfupdate.LAUNCHER))))
             return
-        problems = [f"{Path(k).name}: {v}" for k, v in result.items() if v not in _SHORTCUT_OK]
-        if not result or len(problems) == len(result):
+        failed = {k: v for k, v in result.items() if v not in _SHORTCUT_OK}
+        for k, v in failed.items():
+            log_detail(f"{k}: {v}")
+        # A failed layout is named by the trackpad hint below.
+        problems = [tr("Steam account {account}: shortcuts.vdf left untouched.",
+                       account=Path(k).name)
+                    for k in failed if Path(k).name != steaminput.CONFIGSET]
+        if not result or len(failed) == len(result):
             text = ("\n".join(problems) if problems else
                     tr("No Steam account found. Sign in to Steam once, then try again."))
             self._shortcut_failed(text, steam_closed=True)
@@ -573,9 +746,9 @@ class Assistant(Layer):
         if any(v not in _SHORTCUT_OK for v in layouts):
             problems.append(_trackpad_hint(shortcut.NAME))
         elif "kept" in layouts:
-            problems.append(tr("Steam Input: your own layout of the podstage shortcut was kept. "
-                               "For trackpad clicks, set its right trackpad to As mouse."))
-        self.steam_button.show()
+            problems.append(tr("Your Steam Input layout was kept: set its right trackpad to "
+                               "As mouse."))
+        self._offer_steam()
         self._done("shortcut", tr("Steam shortcut created"))
         self.enter_finish("\n".join(problems))
 
@@ -585,9 +758,13 @@ class Assistant(Layer):
         set_role(self.shortcut_note, "error")
         self.shortcut_note.show()
         if steam_closed:
-            self.steam_button.show()
+            self._offer_steam()
         self._focus = self.create_button
         self.focus_default()
+
+    def _offer_steam(self) -> None:
+        """*Start Steam again*, only where a Steam can be started."""
+        self.steam_button.setVisible(bool(self.ops.steam_present()))
 
     def start_steam(self) -> None:
         self.ops.start_steam()
@@ -600,17 +777,15 @@ class Assistant(Layer):
     def enter_finish(self, note: str, fallback: bool = False, flatpak: bool = False) -> None:
         """``fallback``: Steam added the shortcut under its own name.
         ``flatpak``: no shortcut, the Steam flatpak cannot start the client."""
+        name = selfupdate.LAUNCHER if fallback else shortcut.NAME
         if flatpak:
-            text = tr("The Steam flatpak cannot start the client. Start podstage client from "
-                      "the application menu.")
+            text = tr("Start podstage client from the application menu.")
+        elif self.ops.steamos():
+            text = tr("Switch to Gaming Mode and start {name} from the library.", name=name)
+        elif fallback:
+            text = tr("{name} is in Steam's library under Non-Steam.", name=name)
         else:
-            text = (tr("The shortcut is in the Steam library under Non-Steam; on the Deck, start "
-                       "it in Gaming Mode.")
-                    if fallback else
-                    tr("podstage is in the Steam library under Non-Steam; on the Deck, start it "
-                       "in Gaming Mode."))
-            if self.ops.menu_entry():
-                text += " " + tr("The application menu lists podstage client too.")
+            text = tr("{name} is in Steam's library and the application menu.", name=name)
         self.finish_text.setText(text)
         self.finish_note.setText(note)
         self.finish_note.setVisible(bool(note))
@@ -621,7 +796,8 @@ class Assistant(Layer):
 
     def stop(self) -> None:
         """The assistant is replaced or the window closes: later worker
-        answers are dropped and a running Moonlight install ends."""
+        answers are dropped, a running Moonlight install and a waiting
+        access request end."""
         self._stopped = True
         if self._cancel is not None:
             self._cancel.set()
@@ -661,12 +837,12 @@ class MissingScreen(Layer):
         lay.addWidget(label("podstage", "title"))
         texts = {"launcher": tr("podstage was not started through its Steam shortcut."),
                  "token": tr("This client is not signed in to a host."),
-                 "moonlight": tr("Moonlight is not installed.")}
+                 "moonlight": tr("Moonlight is missing.")}
         for key in missing:
             lay.addWidget(label(texts.get(key, key), "warn", wrap=True))
         if "launcher" in missing or "moonlight" in missing:
-            lay.addWidget(label(tr("To set it up, start the downloaded client by hand (on the Deck "
-                                   "in Desktop Mode)."), "", wrap=True))
+            lay.addWidget(label(tr("Set it up in Desktop Mode: start the downloaded client."), "",
+                                wrap=True))
         row = QHBoxLayout()
         row.setSpacing(16)
         self.sign_in_button: QPushButton | None = None

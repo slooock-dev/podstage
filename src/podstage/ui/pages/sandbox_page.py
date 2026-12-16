@@ -6,6 +6,7 @@ logged in, paired moonlight clients, disk usage.
 """
 
 
+from collections.abc import Callable
 from pathlib import Path
 
 from PyQt6.QtCore import QProcess, QProcessEnvironment, Qt
@@ -44,7 +45,7 @@ from ...core.actions import (
 from .. import codes, tables
 from ..i18n import tr
 from ..widgets import ComboBox, SpinBox, card
-from ..workers import start_action
+from ..workers import PoolOwner, start_action
 
 # Labels are callables so tr() still sees literals (the i18n catalog test
 # scans for them) while resolving after the language is set.
@@ -116,9 +117,8 @@ class ProfileDialog(QDialog):
 
         self._dynamic = QCheckBox(tr("Follow the client's resolution"))
         self._dynamic.setToolTip(tr(
-            "Render at the connecting client's resolution. The one above is only "
-            "the fallback. sunshine locks the first client's mode until the "
-            "session restarts, moonshine follows every reconnect."))
+            "Client's resolution, the one above as fallback. sunshine keeps "
+            "the first client's."))
         self._dynamic.setChecked(existing.dynamic_resolution if existing else True)
         form.addRow("", self._dynamic)
         self._sync_custom(self._resolution.currentText())
@@ -134,7 +134,13 @@ class ProfileDialog(QDialog):
             self._port.setValue(sandboxes.free_port_base(cfg, backends.DEFAULT)
                                 or sandboxes.PORT_BASE_FIRST)
         self._port.valueChanged.connect(self._on_port_changed)
-        form.addRow(tr("moonlight port"), self._port)
+        form.addRow(tr("Moonlight port"), self._port)
+        self._port_note = QLabel(tr("A removed sandbox used this port. If pairing fails, "
+                                    "delete its old host in Moonlight."))
+        self._port_note.setProperty("muted", True)
+        self._port_note.setWordWrap(True)
+        form.addRow("", self._port_note)
+        self._sync_port_note()
 
         # Streaming backend. The labels carry the backend key in UserData so
         # a translated label never has to be parsed back (same approach as
@@ -146,9 +152,7 @@ class ProfileDialog(QDialog):
         idx = self._backend.findData(current_backend)
         self._backend.setCurrentIndex(max(idx, 0))
         self._backend.setToolTip(tr(
-            "sunshine works on every supported GPU. moonshine encodes with Vulkan "
-            "Video, which needs an NVIDIA RTX, AMD RDNA2+ or Intel Arc GPU. "
-            "The Setup page checks this machine."))
+            "moonshine needs Vulkan Video encode (RTX, RDNA2+, Arc)."))
         self._backend.currentIndexChanged.connect(self._sync_backend_note)
         form.addRow(tr("Backend"), self._backend)
         self._backend_note = QLabel()
@@ -170,8 +174,7 @@ class ProfileDialog(QDialog):
         kb.addWidget(self._kb_layout, 1)
         kb.addWidget(self._kb_variant, 2)
         self._kb_row.setToolTip(tr(
-            "XKB layout of the streamed session. Empty keeps moonshine's default "
-            "(us)."))
+            "XKB layout. Empty: us."))
         self._kb_label = QLabel(tr("Keyboard"))
         form.addRow(self._kb_label, self._kb_row)
         self._sync_backend_note()
@@ -182,9 +185,7 @@ class ProfileDialog(QDialog):
         self._mounts.setPlaceholderText("/path/to/games\n/path/to/launcher:rw")
         self._mounts.setFixedHeight(64)
         self._mounts.setToolTip(tr(
-            "One host directory per line, mounted at the same path in the "
-            "session. Read-only overlay by default. Append ':rw' for "
-            "launchers that update themselves in place."))
+            "One folder per line, read-only overlay; ':rw' to write."))
         if existing and existing.extra_mounts:
             self._mounts.setPlainText("\n".join(existing.extra_mounts))
         # The list stays editable text (that is how a path gets removed or an
@@ -202,8 +203,7 @@ class ProfileDialog(QDialog):
         browse.clicked.connect(self._on_browse_mount)
         self._mount_writable = QCheckBox(tr("writable"))
         self._mount_writable.setToolTip(tr(
-            "Add the chosen folder as ':rw', which lets the session change host "
-            "files."))
+            "As ':rw': the session can change host files."))
         picker.addWidget(browse)
         picker.addWidget(self._mount_writable)
         picker.addStretch(1)
@@ -212,8 +212,7 @@ class ProfileDialog(QDialog):
 
         self._library_rw = QCheckBox(tr("Write game updates to the host library"))
         self._library_rw.setToolTip(tr(
-            "Mounts the shared Steam libraries read/write. Updates from the "
-            "sandbox persist on the host."))
+            "Shared libraries read/write: sandbox updates reach the host."))
         self._library_rw.setChecked(existing.library_rw if existing else False)
         form.addRow(tr("Host library"), self._library_rw)
 
@@ -225,6 +224,10 @@ class ProfileDialog(QDialog):
 
     def _on_port_changed(self, _value: int) -> None:
         self._port_auto = False
+        self._sync_port_note()
+
+    def _sync_port_note(self) -> None:
+        self._port_note.setVisible(sandboxes.port_base_retired(self._cfg, self._port.value()))
 
     def _on_browse_mount(self) -> None:
         """Append a picked host directory to the extra-mount list.
@@ -264,8 +267,8 @@ class ProfileDialog(QDialog):
         self._kb_label.setVisible(moonshine)
         if moonshine:
             self._backend_note.setText(tr(
-                "Needs Vulkan video encode (NVIDIA RTX, AMD RDNA2+, Intel Arc). Save "
-                "the profile, then build its image on the Setup page."))
+                "Needs Vulkan Video encode (RTX, RDNA2+, Arc) and its image "
+                "(Setup)."))
         else:
             self._backend_note.setText("")
 
@@ -371,7 +374,7 @@ class ProfileDialog(QDialog):
             "name": tr("Name"),
             "resolution": tr("Resolution"),
             "dynamic_resolution": tr("Follow the client's resolution"),
-            "sunshine_port_base": tr("moonlight port"),
+            "sunshine_port_base": tr("Moonlight port"),
             "backend": tr("Backend"),
             "moonshine_keyboard_layout": tr("Keyboard"),
             "moonshine_keyboard_variant": tr("Keyboard"),
@@ -446,8 +449,7 @@ class DeleteDialog(QDialog):
         self._confirm.setVisible(False)
         lay.addWidget(self._confirm)
 
-        warn = QLabel(tr("The sandbox holds a logged-in Steam account, settings "
-                         "and save games for this client."))
+        warn = QLabel(tr("Deletes the Steam login, settings and saves."))
         warn.setProperty("muted", True)
         warn.setWordWrap(True)
         lay.addWidget(warn)
@@ -462,6 +464,7 @@ class DeleteDialog(QDialog):
         def _update() -> None:
             with_data = self._with_data.isChecked()
             self._confirm.setVisible(with_data)
+            warn.setVisible(with_data)
             self._ok.setEnabled(not with_data or self._confirm.text() == name)
             self.delete_data = with_data
 
@@ -494,7 +497,21 @@ def blocker_errors(fn):
         raise
 
 
-class SandboxPage(QWidget):
+def start_streamed_login(parent, ctx, pool: list, name: str,
+                         on_done: Callable[[bool, str], None]) -> None:
+    """Start ``name``'s streamed Steam login on a worker; ``on_done(ok, msg)``
+    gets a refusal as the sentence of its first gate. No dialog: a gate that
+    applies (a running session, the seat rule) is the answer. ``parent`` is unused."""
+    req, cfg = StartRequest(name), ctx.config
+
+    def _launch() -> str:
+        blocker_errors(lambda: play.login(req, cfg))
+        return "started"
+
+    start_action(pool, _launch, f"Streamed login {name}", on_done)
+
+
+class SandboxPage(PoolOwner, QWidget):
     def __init__(self, ctx) -> None:
         super().__init__()
         self._ctx = ctx
@@ -549,16 +566,15 @@ class SandboxPage(QWidget):
         self._delete_btn.clicked.connect(self._on_delete)
         self._clear_overlay_btn = QPushButton(tr("Clear overlay …"))
         self._clear_overlay_btn.setToolTip(tr(
-            "Discards this sandbox's writes onto the shared game libraries. Host "
-            "libraries and the sandbox HOME are untouched."))
+            "Discards this sandbox's writes to the shared libraries."))
         self._clear_overlay_btn.clicked.connect(self._on_clear_overlay)
         self._stream_login_btn = QPushButton(tr("Streamed login"))
         self._stream_login_btn.setProperty("primary", True)
         self._stream_login_btn.setToolTip(tr(
-            "Boots this sandbox into Big Picture's Steam sign-in over the "
-            "stream. No window opens on the host."))
+            "Steam sign-in in Big Picture, over the stream."))
         self._stream_login_btn.clicked.connect(self._on_stream_login)
         self._login_btn = QPushButton(tr("Start Steam login"))
+        self._login_btn.setToolTip(tr("Opens the sandbox Steam on the desktop."))
         self._login_btn.clicked.connect(self._on_bootstrap)
         buttons.addWidget(new_btn)
         buttons.addWidget(edit_btn)
@@ -575,13 +591,6 @@ class SandboxPage(QWidget):
         lay.addWidget(self._status)
         root.addWidget(frame)
 
-        hint = QLabel(tr(
-            "'Streamed login' signs in over the stream, 'Start Steam login' opens "
-            "the isolated Steam on the desktop. Either way the game library "
-            "is provisioned afterwards."))
-        hint.setProperty("muted", True)
-        hint.setWordWrap(True)
-        root.addWidget(hint)
         root.addStretch(1)
 
     # -- table -----------------------------------------------------------
@@ -681,7 +690,8 @@ class SandboxPage(QWidget):
                 self._overlay_sizes[name] = sandbox.overlay_size_bytes(home)
             return "sizes"
 
-        start_action(self._pool, _measure, "Sizes", self._on_sizes_done)
+        start_action(self._pool, _measure, "Sizes", self._on_sizes_done,
+                     background=True)
 
     def _on_sizes_done(self, ok: bool, _msg: str) -> None:
         """Fill in the two size cells the background du just measured.
@@ -711,8 +721,7 @@ class SandboxPage(QWidget):
         if dlg.exec() and dlg.saved:
             self._ctx.reload_if_changed()
             self._status.setText(tr(
-                "Profile '{name}' created. Now use 'Start Steam login' to set "
-                "it up.", name=dlg.saved["name"]))
+                "Profile '{name}' created. Log in next.", name=dlg.saved["name"]))
 
     def _on_edit(self) -> None:
         sc = self._selected()
@@ -788,10 +797,9 @@ class SandboxPage(QWidget):
         size = self._overlay_sizes.get(sc.name)
         answer = QMessageBox.question(
             self, tr("Clear overlay?"),
-            tr("Discard '{name}'s writes onto the shared game libraries "
-               "({size})? Game updates applied in a session are lost and "
-               "re-apply next time. The host libraries and the sandbox HOME "
-               "are untouched.", name=sc.name, size=_fmt_size(size)),
+            tr("Discard '{name}'s overlay ({size})? Session game updates "
+               "are lost and re-apply. Host libraries and HOME stay.",
+               name=sc.name, size=_fmt_size(size)),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel)
         if answer != QMessageBox.StandardButton.Yes:
@@ -823,27 +831,12 @@ class SandboxPage(QWidget):
             self._status.setText(tr("A Steam login is already running."))
             return
         if runtime.status().running:
-            self._status.setText(tr("Stop the running streaming session first. "
-                                    "Steam can only run once."))
+            self._status.setText(tr("Stop the running session first."))
             return
-        body = tr(
-            "The sandbox\n{home}\nboots into Big Picture's Steam sign-in over "
-            "the stream: connect with moonlight and log in with the QR code "
-            "(Steam Mobile App) or the on-screen keyboard.\n\nContinue?",
-            home=sc.home_dir())
-        answer = QMessageBox.question(self, tr("Streamed login"), body)
-        if answer != QMessageBox.StandardButton.Yes:
-            return
-        req, cfg = StartRequest(sc.name), self._ctx.config
         self._stream_login_btn.setEnabled(False)
         self._status.setText(tr("Starting login session …"))
-
-        def _launch() -> str:
-            blocker_errors(lambda: play.login(req, cfg))
-            return "started"
-
-        start_action(self._pool, _launch, f"Streamed login {sc.name}",
-                     self._on_stream_login_started)
+        start_streamed_login(self, self._ctx, self._pool, sc.name,
+                             self._on_stream_login_started)
 
     def _on_stream_login_started(self, ok: bool, msg: str) -> None:
         self._stream_login_btn.setEnabled(True)
@@ -851,9 +844,7 @@ class SandboxPage(QWidget):
             self._status.setText(tr("Login session failed: {msg}", msg=msg))
             return
         self._status.setText(tr(
-            "Login session running: connect with moonlight and sign in. "
-            "Stop the session on the Session page when you are done. The "
-            "next regular start provisions the game library."))
+            "Login session running: sign in via Moonlight (QR or keyboard)."))
 
     # -- bootstrap (first-time Steam login) ------------------------------
     def _on_bootstrap(self) -> None:
@@ -870,8 +861,7 @@ class SandboxPage(QWidget):
         try:
             blockers = sandboxes.host_login_check(sc.name, cfg=cfg)
         except ActionError as e:
-            self._status.setText(tr("Stop the running streaming session first. "
-                                    "Steam can only run once.")
+            self._status.setText(tr("Stop the running session first.")
                                  if e.code == "session_running" else str(e))
             return
         if blockers:
@@ -880,14 +870,12 @@ class SandboxPage(QWidget):
                                  else _blocker_text(blockers[0]))
             return
         if cfg.close_desktop_steam:
-            body = tr("Steam will now start visibly with the isolated sandbox\n{home}\n"
-                      "Any running desktop Steam will be closed.\n\n"
-                      "Log in there (confirm Steam Guard), then close Steam.\n"
-                      "Continue?", home=sc.home_dir())
+            body = tr("Start the sandbox Steam on the desktop? Desktop Steam "
+                      "closes first.\n\nLog in, confirm Steam Guard, quit "
+                      "Steam.")
         else:
-            body = tr("Steam will now start visibly with the isolated sandbox\n{home}\n\n"
-                      "Log in there (confirm Steam Guard), then close Steam.\n"
-                      "Continue?", home=sc.home_dir())
+            body = tr("Start the sandbox Steam on the desktop?\n\n"
+                      "Log in, confirm Steam Guard, quit Steam.")
         answer = QMessageBox.question(self, tr("Steam login"), body)
         if answer != QMessageBox.StandardButton.Yes:
             return
@@ -939,16 +927,14 @@ class SandboxPage(QWidget):
             self._finish_bootstrap(tr("Profile vanished. Nothing was provisioned."))
             return
         if not sandbox.is_bootstrapped(sc.home_dir()):
-            self._finish_bootstrap(tr("Steam exited but no login was found. Try "
-                                      "'Start Steam login' again."))
+            self._finish_bootstrap(tr("Steam exited without a login. Try again."))
             return
         self._status.setText(tr("Login detected, provisioning the game library …"))
         cfg = self._ctx.config
 
         def _provision() -> str:
             sandboxes.host_login_finish(sc.name, cfg=cfg)
-            return tr("'{name}' is set up. Start the session on the "
-                      "'Session' page.", name=sc.name)
+            return tr("'{name}' is set up.", name=sc.name)
 
         start_action(self._pool, _provision, "Provision", self._on_provisioned)
 

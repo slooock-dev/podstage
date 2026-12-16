@@ -2,8 +2,9 @@
 
 Auth and jobs are group ``core``: they name no action, so the play/manage
 parity rules do not apply. A token leaves the server only in the pairing
-answer's body and its ``Set-Cookie``; no response here carries a
-``Location``.
+answer's body and its ``Set-Cookie``, and in an allowed access request's
+poll: in its body, or for a browser poll (``cookie: true``) in its
+``Set-Cookie`` only; no response here carries a ``Location``.
 
 Each play route names the action it calls; ``tests/test_web_parity.py``
 holds those names equal to ``actions.PUBLIC``. Actions are called through
@@ -31,8 +32,16 @@ from ..core.actions import (
     sandboxes,
 )
 from ..core.jobs import JobContext, LaneBusy
-from . import auth
-from .router import HttpError, Request, Response, Route, host_port, json_response
+from . import auth, service
+from .router import (
+    HttpError,
+    Request,
+    Response,
+    Route,
+    host_port,
+    json_response,
+    split_host,
+)
 
 
 def _device(req: Request) -> dict:
@@ -52,14 +61,38 @@ def pair(req: Request) -> Response:
     return resp
 
 
+def _base_urls(req: Request) -> list[str]:
+    """Every base URL devices may reach this host on (``service.base_urls``);
+    the address the request used when the config is unreadable."""
+    try:
+        return service.base_urls(app_config().web)
+    except config.ConfigInvalid:
+        return [f"http://{host_port(req)}"]
+
+
+def _device_url(req: Request, bases: list[str]) -> str:
+    """The base URL for another device: the address the browser used, which
+    reaches this host by definition, unless that is loopback (Manage opened
+    as ``localhost`` on the host), then the first of ``bases``. That one can
+    be a container bridge: ``urls`` lists the others."""
+    host, _ = split_host(req.headers.get("Host", ""))
+    if host in ("localhost", "::1") or host.startswith("127."):
+        return bases[0]
+    return f"http://{host_port(req)}"
+
+
 def invite(req: Request) -> Response:
     """A new invite; ``{"link": true}`` makes it a link invite for the
-    calling device, whose id comes from its token, never from the body."""
+    calling device, whose id comes from its token, never from the body.
+    ``url`` for the new device (:func:`_device_url`), ``urls`` one per
+    base URL."""
     link = req.json().get("link") is True
     me = _device(req)
     inv = auth.create_invite(link=me["id"] if link else "")
-    body = {"code": inv["code"], "url": f"http://{host_port(req)}/i/{inv['code']}",
-            "expires": inv["expires"]}
+    path = f"/i/{inv['code']}"
+    bases = _base_urls(req)
+    body = {"code": inv["code"], "url": _device_url(req, bases) + path,
+            "urls": [b + path for b in bases], "expires": inv["expires"]}
     if link:
         body["device"] = me["name"]
     return json_response(body)
@@ -88,6 +121,74 @@ def logout(req: Request) -> Response:
     resp = json_response({})
     resp.headers.append(("Set-Cookie", auth.clear_cookie_header()))
     return resp
+
+
+# -- access requests -------------------------------------------------------------
+
+def access_request(req: Request) -> Response:
+    """Open: a device without a code asks for access. The address shown to
+    the host is the socket's (``Request.peer``), the rate limit counts per
+    address. 403 ``requests_off`` when ``[web] access_requests`` is off,
+    500 ``config_invalid`` when the config is unreadable."""
+    if not app_config().web.access_requests:
+        raise HttpError(403, "requests_off", "access requests are switched off on the host")
+    device = req.json().get("device")
+    if not isinstance(device, str):
+        raise auth.AuthError("bad_device", "device name must be text")
+    return json_response(auth.request_access(device, req.peer))
+
+
+def access_poll(req: Request) -> Response:
+    """Open: the answer for the holder of the poll secret; the token leaves
+    once, in this body. With ``"cookie": true`` (a browser) it leaves in the
+    HttpOnly ``Set-Cookie`` instead and the body is ``{"state": "allowed"}``:
+    page script never sees it. Works with access requests switched off: a
+    request already allowed was answered by the host."""
+    data = req.json()
+    req_id, poll = data.get("id"), data.get("poll")
+    if not isinstance(req_id, str) or not isinstance(poll, str):
+        return json_response({"state": "unknown"})
+    answer = auth.poll_access(req_id, poll)
+    if data.get("cookie") is not True or "token" not in answer:
+        return json_response(answer)
+    resp = json_response({"state": answer["state"]})
+    resp.headers.append(("Set-Cookie", auth.cookie_header(answer["token"])))
+    return resp
+
+
+def access_cancel(req: Request) -> Response:
+    """Open: the requester withdraws its request, proven by the poll
+    secret. Answers ``{}`` whether or not anything was removed: no oracle
+    for ids or secrets."""
+    data = req.json()
+    req_id, poll = data.get("id"), data.get("poll")
+    if isinstance(req_id, str) and isinstance(poll, str):
+        auth.cancel_request(req_id, poll)
+    return json_response({})
+
+
+def access_requests(_req: Request) -> Response:
+    """Pending requests and ``enabled`` (``[web] access_requests``). Off,
+    the list is empty: a request filed before the switch is not offered
+    and expires on the host; ``podstage web requests`` still lists it."""
+    on = app_config().web.access_requests
+    return json_response({"enabled": on, "requests": auth.pending_requests() if on else []})
+
+
+def allow_access(req: Request) -> Response:
+    """403 ``requests_off`` while ``[web] access_requests`` is off: the
+    switch is final for requests filed before it."""
+    if not app_config().web.access_requests:
+        raise HttpError(403, "requests_off", "access requests are switched off on the host")
+    if not auth.allow_request(req.params["id"]):
+        raise HttpError(404, "not_found", "no pending request with this id")
+    return json_response({})
+
+
+def deny_access(req: Request) -> Response:
+    if not auth.deny_request(req.params["id"]):
+        raise HttpError(404, "not_found", "no pending request with this id")
+    return json_response({})
 
 
 # -- jobs ----------------------------------------------------------------------
@@ -120,7 +221,7 @@ def _submit(req: Request, kind: str, fn: Callable[[JobContext], object],
 # -- play ------------------------------------------------------------------------
 
 _ANSWERS = ("force", "close_sandbox_steam", "confirm_desktop_steam",
-            "leave_out_taken_over")
+            "leave_out_taken_over", "always_close_desktop_steam")
 
 
 def _sandbox_error(value: object) -> str:
@@ -215,6 +316,17 @@ def session_login(req: Request) -> Response:
     if blockers:
         raise Blocked(blockers)
     return _submit(req, "login", lambda _ctx: play.login(sr), sr.sandbox)
+
+
+def session_finish_login(req: Request) -> Response:
+    """The refusals (``not_login_session``, ``no_login``) and the start gates
+    answer before the job, as for session/start."""
+    sr = _start_request(req.json())
+    _session_lane_free(req)
+    blockers = play.finish_login_check(sr)
+    if blockers:
+        raise Blocked(blockers)
+    return _submit(req, "finish_login", lambda _ctx: play.finish_login(sr), sr.sandbox)
 
 
 def session_stop(req: Request) -> Response:
@@ -356,11 +468,18 @@ ROUTES = [
     Route("GET", "/api/v1/auth/devices", devices, group="core"),
     Route("DELETE", "/api/v1/auth/devices/{id}", delete_device, group="core"),
     Route("POST", "/api/v1/auth/logout", logout, group="core"),
+    Route("POST", "/api/v1/auth/request", access_request, auth=False, group="core"),
+    Route("POST", "/api/v1/auth/request/poll", access_poll, auth=False, group="core"),
+    Route("POST", "/api/v1/auth/request/cancel", access_cancel, auth=False, group="core"),
+    Route("GET", "/api/v1/auth/requests", access_requests, group="core"),
+    Route("POST", "/api/v1/auth/requests/{id}/allow", allow_access, group="core"),
+    Route("POST", "/api/v1/auth/requests/{id}/deny", deny_access, group="core"),
     Route("GET", "/api/v1/jobs/{id}", job, group="core"),
     _play("GET", "/api/v1/state", state, "play.state"),
     _play("POST", "/api/v1/session/check", session_check, "play.start_check"),
     _play("POST", "/api/v1/session/start", session_start, "play.start"),
     _play("POST", "/api/v1/session/login", session_login, "play.login"),
+    _play("POST", "/api/v1/session/finish-login", session_finish_login, "play.finish_login"),
     _play("POST", "/api/v1/session/stop", session_stop, "play.stop"),
     _play("GET", "/api/v1/session/connect", session_connect, "play.connect_info"),
     _play("GET", "/api/v1/session/pairings", session_pairings, "play.pairings"),

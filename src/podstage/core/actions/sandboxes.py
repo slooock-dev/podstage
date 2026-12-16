@@ -159,18 +159,37 @@ def _clash(base: int, backend: str, others: list[config.SessionConfig],
     return ""
 
 
-def _free_base(backend: str, others: list[config.SessionConfig], web_port: int) -> int | None:
+def _free_base(backend: str, others: list[config.SessionConfig], web_port: int,
+               retired: list[int]) -> int | None:
+    """The lowest free base on the :data:`PORT_BASE_STEP` grid that is not
+    in ``retired``; without one the oldest free base in ``retired``."""
     for base in range(PORT_BASE_FIRST, PORT_BASE_MAX + 1, PORT_BASE_STEP):
-        if not _clash(base, backend, others, web_port):
+        if base not in retired and not _clash(base, backend, others, web_port):
             return base
-    return None
+    return next((b for b in retired if not _port_base_error(b)
+                 and not _clash(b, backend, others, web_port)), None)
 
 
 def free_port_base(cfg: config.AppConfig, backend: str) -> int | None:
     """The base a new profile of ``backend`` gets without one, as of
     ``cfg``: what an editor shows before :func:`save_sandbox` picks it under
     the write lock."""
-    return _free_base(backend, cfg.sessions, cfg.web.port)
+    return _free_base(backend, cfg.sessions, cfg.web.port, cfg.retired_port_bases)
+
+
+def port_base_retired(cfg: config.AppConfig, base: int) -> bool:
+    """A removed sandbox's server listened at ``base``. Moonlight keeps a
+    host entry per address and port and finds a new server there under the
+    old entry's identity: pairing it fails until the old host is deleted in
+    Moonlight. A front end warns before it saves such a base."""
+    return base in cfg.retired_port_bases
+
+
+def _retire(c: config.AppConfig, base: int) -> None:
+    """Append ``base`` to the retired bases as the newest."""
+    if base in c.retired_port_bases:
+        c.retired_port_bases.remove(base)
+    c.retired_port_bases.append(base)
 
 
 def _sandbox(name: str, cfg: config.AppConfig) -> config.SessionConfig:
@@ -236,7 +255,11 @@ def save_sandbox(data: dict, original: str | None = None,
 
     Without ``sunshine_port_base`` a new profile gets the lowest base from
     47989 in steps of :data:`PORT_BASE_STEP` whose port block overlaps no
-    other sandbox and not the web service port. Raises :class:`FieldErrors` with one entry per bad
+    other sandbox and not the web service port and that no removed sandbox
+    used (:func:`port_base_retired`); once none is left, the oldest retired
+    base that is free. A saved base leaves the retired list; a profile
+    moved to another base retires its old one, as :func:`delete_sandbox`
+    does. Raises :class:`FieldErrors` with one entry per bad
     field and writes nothing then. ``cfg`` is not read: name and port checks
     run on the file under the write lock, where a sandbox another process
     just added is visible.
@@ -308,9 +331,13 @@ def _apply_save(c: config.AppConfig, data: dict, original: str | None,
     if errors:
         raise FieldErrors(errors)
     if base is None:
-        base = _free_base(backend, others, c.web.port)
+        base = _free_base(backend, others, c.web.port, c.retired_port_bases)
         if base is None:
             raise FieldErrors({"sunshine_port_base": "no free port block left"})
+    if base in c.retired_port_bases:
+        c.retired_port_bases.remove(base)
+    if old is not None and base != old.sunshine_port_base and old.home_dir().is_dir():
+        _retire(c, old.sunshine_port_base)
     changes = {k: v for k, v in data.items() if k != "name"}
     changes["sunshine_port_base"] = base
     if old is None:
@@ -390,9 +417,13 @@ def delete_sandbox(name: str, delete_data: bool = False,
     ``delete_failed`` with the profile kept, so the leftover directory with
     its Steam login stays listed and a retry is one action. ``root_ok``
     False (the web service): no pkexec, see :func:`sandbox.delete`.
+    The profile's base is retired (:func:`port_base_retired`) when its
+    sandbox directory exists: a server only ran from one, and without one
+    Moonlight cannot know it, so the block stays free.
     Returns ``{name, home, data_deleted}``."""
     with session_locked():
         home = check_delete(name, delete_data)
+        served = home.is_dir()
         if delete_data:
             try:
                 sandbox.delete(home, root_ok=root_ok)
@@ -401,8 +432,11 @@ def delete_sandbox(name: str, delete_data: bool = False,
                                   f"data is at {home}", 500) from None
 
         def drop(c: config.AppConfig) -> None:
-            if not c.remove(name):
+            sc = c.get(name)
+            if sc is None or not c.remove(name):
                 raise NotFound(detail=f"no sandbox '{name}'")
+            if served:
+                _retire(c, sc.sunshine_port_base)
 
         config.update(drop)
     return {"name": name, "home": str(home), "data_deleted": delete_data}
@@ -495,22 +529,26 @@ def host_display() -> bool:
     return (X11_SOCKET_DIR / f"X{number}").exists()
 
 
-def _host_login_gates(s: Session, remote: bool,
-                      confirm_desktop_steam: bool) -> list[Blocker]:
+def _host_login_gates(s: Session, remote: bool, confirm_desktop_steam: bool,
+                      always_close: bool = False) -> list[Blocker]:
     """The streamed login's gates (actions.play._LOGIN_GATES) that apply to a
     Steam on the host, in that order. No seat rule: this Steam opens on the
     host's display and no client input device exists. ``sandbox_steam_open``
     without an answer: a second ``steam`` hands over to the open one and
     exits at once, and provisioning would run under the running Steam.
-    ``desktop_steam`` is asked of a remote caller only;
-    ``desktop_steam_account`` has no answer, as for the streamed login."""
+    ``desktop_steam`` is asked of a remote caller only, answered by
+    ``close_desktop_steam_remote`` or ``always_close`` as for a remote start
+    (actions.play._check); ``desktop_steam_account`` has no answer, as for
+    the streamed login."""
     out: list[Blocker] = []
     if s.sandbox_steam_running():
         out.append(Blocker("sandbox_steam_open", f"the Steam of sandbox '{s.cfg.name}' "
                            "is already open on the host; close it first"))
     # Only a caller away from the host is asked: at the host the setting is
     # the standing answer.
-    if (remote and s.app_config().close_desktop_steam and not confirm_desktop_steam
+    cfg = s.app_config()
+    if (remote and cfg.close_desktop_steam
+            and not (confirm_desktop_steam or always_close or cfg.close_desktop_steam_remote)
             and s._host_steam_running()):
         out.append(Blocker("desktop_steam", "the desktop Steam is running and is "
                            "closed when the Steam login opens", True))
@@ -521,13 +559,14 @@ def _host_login_gates(s: Session, remote: bool,
     return out
 
 
-def _check_host_login(s: Session, remote: bool, confirm_desktop_steam: bool) -> list[Blocker]:
+def _check_host_login(s: Session, remote: bool, confirm_desktop_steam: bool,
+                      always_close: bool = False) -> list[Blocker]:
     # Before the gates: no question is asked while a session runs.
     if runtime.is_running():
         raise ActionError("session_running",
                           "a streaming session is running; stop it before opening the "
                           "sandbox Steam (Steam is single-instance per HOME)", 409)
-    return _host_login_gates(s, remote, confirm_desktop_steam)
+    return _host_login_gates(s, remote, confirm_desktop_steam, always_close)
 
 
 def _host_session(name: str, cfg: config.AppConfig | None) -> Session:
@@ -536,20 +575,25 @@ def _host_session(name: str, cfg: config.AppConfig | None) -> Session:
 
 
 def host_login_check(name: str, *, remote: bool = False, confirm_desktop_steam: bool = False,
+                     always_close_desktop_steam: bool = False,
                      cfg: config.AppConfig | None = None) -> list[Blocker]:
     """The gates of :func:`host_login_prepare` that apply, nothing touched.
     Raises ``session_running`` (409) while a session runs. Not public: the
     host-login route answers with them itself."""
-    return _check_host_login(_host_session(name, cfg), remote, confirm_desktop_steam)
+    return _check_host_login(_host_session(name, cfg), remote, confirm_desktop_steam,
+                             always_close_desktop_steam)
 
 
 def prepare_host_login(s: Session, *, remote: bool = False,
-                       confirm_desktop_steam: bool = False) -> dict:
+                       confirm_desktop_steam: bool = False,
+                       always_close_desktop_steam: bool = False) -> dict:
     """:func:`host_login_prepare` for a Session the caller built
     (``Session.setup``)."""
-    blockers = _check_host_login(s, remote, confirm_desktop_steam)
+    blockers = _check_host_login(s, remote, confirm_desktop_steam, always_close_desktop_steam)
     if blockers:
         raise Blocked(blockers)
+    if always_close_desktop_steam and not s.app_config().close_desktop_steam_remote:
+        config.update(lambda c: setattr(c, "close_desktop_steam_remote", True))
     # Under the session lock through provisioning: a start in between would
     # provision the same HOME concurrently and put a container next to the
     # opening Steam. The spawn after the return is the caller's, unlocked.
@@ -595,6 +639,7 @@ def finish_host_login(s: Session) -> None:
 
 @public("sandboxes.host_login_prepare")
 def host_login_prepare(name: str, *, remote: bool = False, confirm_desktop_steam: bool = False,
+                       always_close_desktop_steam: bool = False,
                        cfg: config.AppConfig | None = None) -> dict:
     """Everything before the visible Steam of sandbox ``name`` opens on the
     host: the gates (:func:`host_login_check`), the sandbox directory, the
@@ -604,11 +649,14 @@ def host_login_prepare(name: str, *, remote: bool = False, confirm_desktop_steam
     its exit are the front end's, :func:`host_login_finish` follows it.
 
     ``remote``: the caller is not at the host, so closing the desktop Steam
-    needs ``confirm_desktop_steam``. Raises :class:`Blocked`,
-    ``session_running``, ``busy`` and ``desktop_steam_close_failed`` (409).
+    needs ``confirm_desktop_steam``, ``always_close_desktop_steam`` (which
+    also stores ``close_desktop_steam_remote``) or that setting. Raises
+    :class:`Blocked`, ``session_running``, ``busy`` and
+    ``desktop_steam_close_failed`` (409).
     Holds the session lock until it returns."""
     return prepare_host_login(_host_session(name, cfg), remote=remote,
-                              confirm_desktop_steam=confirm_desktop_steam)
+                              confirm_desktop_steam=confirm_desktop_steam,
+                              always_close_desktop_steam=always_close_desktop_steam)
 
 
 def host_login_finish(name: str, cfg: config.AppConfig | None = None) -> None:

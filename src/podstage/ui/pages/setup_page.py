@@ -10,10 +10,12 @@ Doctor check names and details are shown verbatim: they are English technical
 diagnostics shared with the CLI and are intentionally not translated.
 """
 
+import os
 import time
+from collections.abc import Callable, Sequence
 
-from PyQt6.QtCore import Qt, QTimer, QUrl
-from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtCore import Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QDesktopServices, QStandardItemModel
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -27,6 +29,7 @@ from PyQt6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
@@ -42,11 +45,13 @@ from ...core import (
     teardown,
     update,
 )
-from ...core.actions import ActionError, setup
-from ...web import auth, service
+from ...core.actions import ActionError, FieldErrors, setup
+from ...web import auth, clientpkg, service
+from .. import access
 from ..i18n import tr
+from ..theme import repolish
 from ..widgets import ComboBox, ElideLabel, SpinBox, card
-from ..workers import start_action
+from ..workers import PoolOwner, start_action
 
 _GLYPH = {doctor.Status.OK: ("●", "ok"),
           doctor.Status.WARN: ("▲", "warn"),
@@ -57,26 +62,16 @@ _GLYPH = {doctor.Status.OK: ("●", "ok"),
 # card build fails loudly on a missing one (gui-smoke catches it).
 _EXPERIMENTAL_LABELS = {
     "hdr": lambda: tr("HDR stream"),
-    "gamepad_ds5": lambda: tr("DualSense pad (gyro)"),
-    "gamepad_reconnect": lambda: tr("Gamepad reconnect"),
-}
-# Optional visible line under a checkbox, for what the tooltip should not be
-# the only place for. Unlike the two dicts above, a missing key is fine: no
-# entry means the feature needs no qualifier beyond its label.
-_EXPERIMENTAL_HINTS = {
-    "gamepad_ds5": lambda: tr("sunshine only. For PlayStation controllers."),
-    "gamepad_reconnect": lambda: tr("sunshine only."),
+    "gamepad_ds5": lambda: tr("DualSense pad (gyro, sunshine)"),
+    "gamepad_reconnect": lambda: tr("Gamepad reconnect (sunshine)"),
 }
 _EXPERIMENTAL_DETAILS = {
-    "hdr": lambda: tr(
-        "Enables HDR in the compositor. Whether the stream carries it is "
-        "unverified."),
+    "hdr": lambda: tr("Compositor HDR; stream HDR unverified."),
     "gamepad_ds5": lambda: tr(
-        "Emulates a DualSense instead of the Xbox pad: gyro, matching glyphs. "
-        "Needs /dev/uhid. Steam Deck: turn Steam Input off in moonlight."),
+        "DualSense instead of the Xbox pad (gyro, glyphs). Needs /dev/uhid. "
+        "Deck: Steam Input off in Moonlight."),
     "gamepad_reconnect": lambda: tr(
-        "Lets the reconnect button fake an unplug/replug of the streamed pads. "
-        "No effect on DualSense or moonshine pads."),
+        "Fakes an unplug/replug. Not for DualSense or moonshine pads."),
 }
 
 
@@ -116,8 +111,7 @@ def _install_udev_rules(check: str) -> str:
     """The fix of ``check`` is the udev rule install: staged, then one
     pkexec run."""
     setup.run_fix(check, root_runner=elevate.run_root)
-    return tr("udev rules installed. Input isolation and device access "
-              "are set up.")
+    return tr("udev rules installed.")
 
 
 def _move_home_root(new_root: str) -> str:
@@ -167,16 +161,67 @@ def _run_fix(check: str) -> str:
     return tr("Done.")
 
 
+def _fix_all() -> str:
+    """Every runnable fix, the root ones behind one pkexec dialog."""
+    res = setup.fix_all(_pkexec)
+    text = tr("Fixed {n}.", n=len(res["done"]))
+    if res["failed"]:
+        text += " " + tr("Failed: {names}.", names=", ".join(res["failed"]))
+    return text
+
+
+def _refresh_desktop_entries() -> str:
+    """In-process, see _build_image."""
+    desktop.refresh_entries()
+    return tr("Desktop entries updated.")
+
+
 def _enable_web_service() -> str:
     """In-process, see _build_image."""
     service.enable()
     return tr("Web service enabled.")
 
 
-class WebDevicesDialog(QDialog):
-    """A one-time code for a new device, and the devices signed in."""
+class AccessRequestDialog(QDialog):
+    """A device asks for access without a code. ``exec`` answers Accepted
+    for Allow; Deny is the default, so Enter or Escape never allows."""
 
-    def __init__(self, parent, invite: dict, urls: list[str]) -> None:
+    def __init__(self, parent, req: dict) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(tr("Access request"))
+        self.setMinimumWidth(440)
+        lay = QVBoxLayout(self)
+        lay.setSpacing(12)
+        self.text = QLabel(tr("'{name}' at {address} asks for access. Allowed, it controls "
+                              "podstage like any signed-in device.",
+                              name=req.get("name", ""), address=req.get("address", "")))
+        self.text.setTextFormat(Qt.TextFormat.PlainText)  # the name is typed on the device
+        self.text.setWordWrap(True)
+        lay.addWidget(self.text)
+        self.check = QLabel(tr("Allow only if the device shows {check}.", check=req.get("check", "")))
+        self.check.setStyleSheet("font-size: 18px;")
+        self.check.setWordWrap(True)
+        lay.addWidget(self.check)
+        buttons = QDialogButtonBox()
+        allow = buttons.addButton(tr("Allow"), QDialogButtonBox.ButtonRole.AcceptRole)
+        deny = buttons.addButton(tr("Deny"), QDialogButtonBox.ButtonRole.RejectRole)
+        assert allow is not None and deny is not None
+        allow.setAutoDefault(False)
+        deny.setDefault(True)
+        deny.setFocus()
+        self.allow_button, self.deny_button = allow, deny
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+
+class WebDevicesDialog(QDialog):
+    """A one-time code for a new device, and the devices signed in.
+    ``client_urls``: where a device downloads the client to request access
+    without the code; empty while access requests are off."""
+
+    def __init__(self, parent, invite: dict, urls: list[str],
+                 client_urls: Sequence[str] = ()) -> None:
         super().__init__(parent)
         self.setWindowTitle(tr("Add device"))
         self.setMinimumWidth(440)
@@ -188,8 +233,8 @@ class WebDevicesDialog(QDialog):
         code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         lay.addWidget(code)
         until = time.strftime("%H:%M", time.localtime(invite["expires"]))
-        hint = QLabel(tr("Open this address on the new device. The code is "
-                         "valid until {time} and works once.", time=until))
+        hint = QLabel(tr("Open on the new device. Single use, valid until "
+                         "{time}.", time=until))
         hint.setProperty("muted", True)
         hint.setWordWrap(True)
         lay.addWidget(hint)
@@ -198,6 +243,15 @@ class WebDevicesDialog(QDialog):
             field.setReadOnly(True)
             field.setCursorPosition(0)
             lay.addWidget(field)
+        self.client_line: QLabel | None = None
+        if client_urls:
+            self.client_line = QLabel(tr("Or download the client from {url} and request "
+                                         "access there.", url=", ".join(client_urls)))
+            self.client_line.setProperty("muted", True)
+            self.client_line.setWordWrap(True)
+            self.client_line.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse)
+            lay.addWidget(self.client_line)
         title = QLabel(tr("Signed-in devices"))
         title.setProperty("groupTitle", True)
         title.setContentsMargins(0, 8, 0, 0)
@@ -252,12 +306,22 @@ class WebDevicesDialog(QDialog):
         self._fill()
 
 
-class SetupPage(QWidget):
-    def __init__(self, ctx) -> None:
+class SetupPage(PoolOwner, QWidget):
+    checked = pyqtSignal(int, int)  # (fails, warns) after every check render
+
+    def __init__(self, ctx,
+                 tray_available: Callable[[], bool] = QSystemTrayIcon.isSystemTrayAvailable
+                 ) -> None:
         super().__init__()
         self._ctx = ctx
+        self._tray_available = tray_available
+        # Set by MainWindow: moves the AppImage and restarts the app.
+        self.move_appimage: Callable[[Callable[[bool], None]], None] = \
+            lambda done: done(False)
         self._pool: list = []
         self._busy = False
+        self._answering = False         # an access request dialog is open
+        self._requests: list[dict] = []
         self._results: list[doctor.CheckResult] = []
         self._update_info: update.UpdateInfo | None = None
         self._build()
@@ -266,6 +330,9 @@ class SetupPage(QWidget):
         # instead of showing a stale verdict until the next Re-check.
         self._config_signature = doctor.config_signature(ctx.config)
         ctx.config_changed.connect(self._on_config_changed)
+        ctx.config_changed.connect(lambda: self._reset_check(
+            self._requests_switch, self._ctx.config.web.access_requests is True))
+        ctx.config_changed.connect(self._fill_web_listen)
         self.run_checks()
         self.refresh_web_card()
 
@@ -292,7 +359,12 @@ class SetupPage(QWidget):
         self._recheck_btn.clicked.connect(self.run_checks)
         self._headline = QLabel(tr("checking …"))
         self._headline.setProperty("secondary", True)
+        self._fix_all_btn = QPushButton(tr("Fix all"))
+        self._fix_all_btn.clicked.connect(
+            lambda: self._start("Fix all", _fix_all))
+        self._fix_all_btn.hide()
         header.addWidget(self._headline, 1)
+        header.addWidget(self._fix_all_btn)
         header.addWidget(self._recheck_btn)
         lay.addLayout(header)
 
@@ -341,16 +413,11 @@ class SetupPage(QWidget):
         root.addWidget(frame)
 
         hframe, hlay = card(tr("Sandbox location"))
-        hexpl = QLabel(tr(
-            "Where the sandboxes are stored. Changing this moves the existing "
-            "sandboxes."))
-        hexpl.setProperty("muted", True)
-        hexpl.setWordWrap(True)
-        hlay.addWidget(hexpl)
         hrow = QHBoxLayout()
         self._homeroot_label = ElideLabel(str(config.SESSIONS_HOME_ROOT))
         self._homeroot_label.setProperty("mono", True)
         self._homeroot_btn = QPushButton(tr("Change …"))
+        self._homeroot_btn.setToolTip(tr("Moves the existing sandboxes."))
         self._homeroot_btn.clicked.connect(self._on_change_home_root)
         hrow.addWidget(self._homeroot_label, 1)
         hrow.addWidget(self._homeroot_btn)
@@ -358,14 +425,43 @@ class SetupPage(QWidget):
         root.addWidget(hframe)
 
         aframe, alay = card(tr("Desktop integration"))
-        self._autostart = QCheckBox(tr("Start the server GUI at login (autostart)"))
-        self._autostart.setChecked(desktop.autostart_is_enabled())
-        self._autostart.toggled.connect(self._on_autostart_toggled)
+        loginrow = QHBoxLayout()
+        loginrow.addWidget(QLabel(tr("At login")))
+        self._login = ComboBox()
+        for label, mode in ((tr("Do nothing"), "off"),
+                            (tr("Start podstage in the tray"), "tray"),
+                            (tr("Open the podstage window"), "window")):
+            self._login.addItem(label, mode)
+        self._login.activated.connect(self._on_login_activated)
+        loginrow.addWidget(self._login)
+        loginrow.addStretch(1)
+        self._login_note = QLabel()
+        self._login_note.setProperty("muted", True)
+        self._login_note.setWordWrap(True)
+        self._tray_load = ComboBox()
+        for label, mode in ((tr("Always"), "always"),
+                            (tr("While the window is open"), "window"),
+                            (tr("Off"), "off")):
+            self._tray_load.addItem(label, mode)
+        self._tray_load.setCurrentIndex(
+            max(self._tray_load.findData(self._ctx.config.tray_load), 0))
+        self._tray_load.activated.connect(self._on_tray_load_activated)
+        loadrow = QHBoxLayout()
+        loadrow.addWidget(QLabel(tr("Load in the tray")))
+        loadrow.addWidget(self._tray_load)
+        loadrow.addStretch(1)
+        self.sync_login()
         self._menu = QCheckBox(tr("Show in the distribution's application menu"))
         self._menu.setChecked(desktop.menu_is_installed())
         self._menu.toggled.connect(self._on_menu_toggled)
-        alay.addWidget(self._autostart)
+        self._keep_app = QCheckBox(tr("Keep the AppImage in ~/Applications"))
+        self._keep_app.toggled.connect(self._on_keep_app_toggled)
+        self.sync_appimage()
+        alay.addLayout(loginrow)
+        alay.addWidget(self._login_note)
+        alay.addLayout(loadrow)
         alay.addWidget(self._menu)
+        alay.addWidget(self._keep_app)
         root.addWidget(aframe)
 
         root.addWidget(self._build_web_card())
@@ -374,48 +470,40 @@ class SetupPage(QWidget):
         self._close_steam = QCheckBox(tr("Close the desktop Steam when a session starts"))
         self._close_steam.setChecked(self._ctx.config.close_desktop_steam)
         self._close_steam.toggled.connect(self._on_close_steam_toggled)
-        cshint = QLabel(tr("Off: disable the desktop Steam's \"Guide Button "
-                           "Focuses Steam\", or Guide presses open its Big Picture."))
-        cshint.setProperty("muted", True)
-        cshint.setWordWrap(True)
+        self._close_steam.setToolTip(tr(
+            "Off: turn off \"Guide Button Focuses Steam\" in desktop Steam."))
         slay.addWidget(self._close_steam)
-        slay.addWidget(cshint)
+        self._close_steam_remote = QCheckBox(tr("Also for remote starts, without asking"))
+        self._close_steam_remote.setChecked(self._ctx.config.close_desktop_steam_remote)
+        self._close_steam_remote.setEnabled(self._ctx.config.close_desktop_steam)
+        self._close_steam_remote.toggled.connect(self._on_close_steam_remote_toggled)
+        remote_row = QHBoxLayout()
+        remote_row.setContentsMargins(24, 0, 0, 0)
+        remote_row.addWidget(self._close_steam_remote)
+        slay.addLayout(remote_row)
         self._keep_preview = QCheckBox(
             tr("Keep the last preview frame during static scenes"))
         self._keep_preview.setToolTip(tr(
-            "Off hides the preview 45 s after the last new frame."))
+            "Off: hidden 45 s after the last frame."))
         self._keep_preview.setChecked(self._ctx.config.preview_keep_last)
         self._keep_preview.toggled.connect(self._on_keep_preview_toggled)
         slay.addWidget(self._keep_preview)
-        self._mouse_kb = QCheckBox(tr("Mouse && keyboard input"))
-        self._mouse_kb.setToolTip(tr(
-            "Streams the client's mouse and keyboard into the session."))
+        self._mouse_kb = QCheckBox(tr("Mouse && keyboard input (sunshine)"))
+        self._mouse_kb.setToolTip(tr("Off for controller-only clients."))
         self._mouse_kb.setChecked(self._ctx.config.mouse_keyboard)
         self._mouse_kb.toggled.connect(self._on_mouse_kb_toggled)
-        mkhint = QLabel(tr("Recommended off for controller-only clients. "
-                           "Applies at the next session start."))
-        mkhint.setProperty("muted", True)
-        mkhint.setWordWrap(True)
         # sunshine-only: gates the virtual mouse/keyboard sunshine creates.
         # moonshine has no equivalent; the switch silently does nothing there.
-        mkbackend = QLabel(tr("sunshine only."))
-        mkbackend.setProperty("muted", True)
-        mkbackend.setWordWrap(True)
         slay.addWidget(self._mouse_kb)
-        slay.addWidget(mkhint)
-        slay.addWidget(mkbackend)
         self._perf = QCheckBox(tr("Performance metrics (FPS)"))
         self._perf.setToolTip(tr(
-            "Shows the running game's FPS on the Session page. Needs a gamescope "
-            "with the perf query (3.16+)."))
+            "Needs gamescope 3.16+."))
         self._perf.setChecked(self._ctx.config.perf_metrics)
         self._perf.toggled.connect(self._on_perf_toggled)
         slay.addWidget(self._perf)
         self._guide_hold = QCheckBox(tr("Hold Select to press Guide"))
         self._guide_hold.setToolTip(tr(
-            "Hold Select/Back to send Guide, which opens the Steam menu. For "
-            "clients that cannot send it themselves. A Steam Deck's local "
-            "Steam consumes the button."))
+            "For clients that cannot send Guide, such as a Steam Deck."))
         self._guide_hold.setChecked(self._ctx.config.guide_hold_ms > 0)
         self._guide_hold.toggled.connect(self._on_guide_hold_toggled)
         # 0 in config means off; the spinbox never shows 0 so re-enabling
@@ -431,17 +519,12 @@ class SetupPage(QWidget):
         ghrow.addWidget(self._guide_hold)
         ghrow.addWidget(self._guide_hold_ms)
         ghrow.addStretch(1)
-        ghhint = QLabel(tr("Applies at the next session start."))
-        ghhint.setProperty("muted", True)
-        ghhint.setWordWrap(True)
         slay.addLayout(ghrow)
-        slay.addWidget(ghhint)
         root.addWidget(sframe)
 
         eframe, elay = card(tr("Experimental features"))
         eexpl = QLabel(tr(
-            "Applied at the next session start. Container-side features need a "
-            "current runtime image."))
+            "Needs a current runtime image."))
         eexpl.setProperty("muted", True)
         eexpl.setWordWrap(True)
         elay.addWidget(eexpl)
@@ -452,12 +535,6 @@ class SetupPage(QWidget):
             box.toggled.connect(
                 lambda on, k=key: self._on_experimental_toggled(k, on))
             elay.addWidget(box)
-            if key in _EXPERIMENTAL_HINTS:
-                hint = QLabel(_EXPERIMENTAL_HINTS[key]())
-                hint.setProperty("muted", True)
-                hint.setWordWrap(True)
-                hint.setContentsMargins(22, 0, 0, 6)  # under the box label
-                elay.addWidget(hint)
             if key == "gamepad_reconnect":
                 # The feature's action sits under its switch and follows it
                 # live. The label next to the button carries the result; the
@@ -486,19 +563,11 @@ class SetupPage(QWidget):
         idx = self._lang.findData(self._ctx.config.language)
         self._lang.setCurrentIndex(max(idx, 0))
         self._lang.currentIndexChanged.connect(self._on_language_changed)
-        lhint = QLabel(tr("Applies after restarting the GUI."))
-        lhint.setProperty("muted", True)
         lrow.addWidget(self._lang)
-        lrow.addWidget(lhint, 1)
         llay.addLayout(lrow)
         root.addWidget(lframe)
 
         upframe, uplay = card(tr("Updates"))
-        upexpl = QLabel(tr(
-            "Checks the GitHub releases for a newer version."))
-        upexpl.setProperty("muted", True)
-        upexpl.setWordWrap(True)
-        uplay.addWidget(upexpl)
         uprow = QHBoxLayout()
         self._update_status = QLabel(tr("Installed: {current}", current=__version__))
         self._update_status.setProperty("muted", True)
@@ -515,14 +584,10 @@ class SetupPage(QWidget):
         root.addWidget(upframe)
 
         uframe, ulay = card(tr("Remove podstage"))
-        uexpl = QLabel(tr("Removes the udev rules, firewall ports, runtime "
-                          "image, data and configuration."))
-        uexpl.setProperty("muted", True)
-        uexpl.setWordWrap(True)
-        ulay.addWidget(uexpl)
         self._rm_sandboxes = QCheckBox(tr("Also delete sandboxes (Steam logins, saves)"))
         self._rm_sandboxes.setChecked(True)
-        self._rm_shared = QCheckBox(tr("Also remove shared pieces (mDNS service, NVIDIA CDI spec)"))
+        self._rm_shared = QCheckBox(tr("Also remove shared pieces"))
+        self._rm_shared.setToolTip(tr("mDNS service, NVIDIA CDI spec."))
         ulay.addWidget(self._rm_sandboxes)
         ulay.addWidget(self._rm_shared)
         urow = QHBoxLayout()
@@ -534,8 +599,7 @@ class SetupPage(QWidget):
         root.addWidget(uframe)
 
         if not elevate.available():
-            warn = QLabel(tr("pkexec is missing: no graphical privilege "
-                             "elevation. Run fixes via sudo (podstage setup)."))
+            warn = QLabel(tr("pkexec missing: run fixes with sudo (podstage setup)."))
             warn.setProperty("status", "warn")
             warn.setWordWrap(True)
             root.addWidget(warn)
@@ -544,8 +608,7 @@ class SetupPage(QWidget):
     def _build_web_card(self) -> QFrame:
         wframe, wlay = card(tr("Web service"))
         wframe.setObjectName("webServiceCard")
-        wexpl = QLabel(tr("Devices on your network control podstage in the "
-                          "browser after signing in with a one-time code."))
+        wexpl = QLabel(tr("LAN devices sign in with a one-time code."))
         wexpl.setProperty("muted", True)
         wexpl.setWordWrap(True)
         wlay.addWidget(wexpl)
@@ -564,10 +627,62 @@ class SetupPage(QWidget):
             Qt.TextInteractionFlag.TextSelectableByMouse)
         self._web_add = QPushButton(tr("Add device"))
         self._web_add.setEnabled(self._ctx.config.web.enabled is True)
-        self._web_add.clicked.connect(self._on_add_device)
+        self._web_add.clicked.connect(self.add_device)
         wrow.addWidget(self._web_url, 1)
         wrow.addWidget(self._web_add)
         wlay.addLayout(wrow)
+        # Same values and apply path as the web's settings PATCH.
+        brow = QHBoxLayout()
+        self._web_bind = ComboBox()
+        self._web_bind.addItem(tr("Network"), "lan")
+        self._web_bind.addItem(tr("This computer only"), "127.0.0.1")
+        self._web_port = SpinBox()
+        self._web_port.setRange(setup.WEB_PORT_MIN, setup.WEB_PORT_MAX)
+        self._web_save = QPushButton(tr("Save"))
+        self._web_save.clicked.connect(self._on_web_save)
+        brow.addWidget(QLabel(tr("Listen on")))
+        brow.addWidget(self._web_bind)
+        brow.addWidget(QLabel(tr("Port")))
+        brow.addWidget(self._web_port)
+        brow.addWidget(self._web_save)
+        brow.addStretch(1)
+        wlay.addLayout(brow)
+        self._web_saved = QLabel("")
+        self._web_saved.setProperty("muted", True)
+        self._web_saved.setWordWrap(True)
+        self._web_saved.hide()
+        wlay.addWidget(self._web_saved)
+        self._web_odd = QLabel("")
+        self._web_odd.setTextFormat(Qt.TextFormat.PlainText)
+        self._web_odd.setProperty("status", "warn")
+        self._web_odd.setWordWrap(True)
+        self._web_odd.hide()
+        wlay.addWidget(self._web_odd)
+        # What each control showed when filled from the file: Save sends
+        # only a field that differs from it.
+        self._web_shown: dict[str, object] = {}
+        self._fill_web_listen()
+        self._requests_switch = QCheckBox(tr("Allow access requests"))
+        self._requests_switch.setChecked(self._ctx.config.web.access_requests is True)
+        self._requests_switch.toggled.connect(self._on_requests_toggled)
+        wlay.addWidget(self._requests_switch)
+        hint = QLabel(tr("Lets a device ask for access without a code; you allow or deny "
+                         "each request."))
+        hint.setProperty("muted", True)
+        hint.setWordWrap(True)
+        wlay.addWidget(hint)
+        rrow = QHBoxLayout()
+        self._request_line = QLabel("")
+        self._request_line.setTextFormat(Qt.TextFormat.PlainText)
+        self._request_line.setProperty("status", "warn")
+        self._request_line.setWordWrap(True)
+        self._request_answer = QPushButton(tr("Answer …"))
+        self._request_answer.clicked.connect(
+            lambda: self.answer_request(self._requests[0]) if self._requests else None)
+        rrow.addWidget(self._request_line, 1)
+        rrow.addWidget(self._request_answer)
+        wlay.addLayout(rrow)
+        self.show_requests([])
         self._web_status: dict | None = None
         return wframe
 
@@ -579,7 +694,8 @@ class SetupPage(QWidget):
             self._web_status = service.status()
             return "status"
 
-        start_action(self._pool, _status, "Web status", self._on_web_status)
+        start_action(self._pool, _status, "Web status", self._on_web_status,
+                     background=True)
 
     def _on_web_status(self, ok: bool, msg: str) -> None:
         st = self._web_status
@@ -596,9 +712,56 @@ class SetupPage(QWidget):
         elif st["active"]:
             text = tr("Running.")
         else:
-            text = tr("On, but not running. The web checks above say why.")
+            text = tr("On, not running: see the web checks.")
         self._web_state.setText(text)
         self._web_url.setText(st["url"] or "")
+
+    def _fill_web_listen(self) -> None:
+        """The file's ``web.bind``/``web.port`` into the card's controls,
+        except the one being edited. A hand-edited value the controls cannot
+        show (a bind outside ``WEB_BINDS``, a port outside the spin range)
+        is named below them; the combo and the spin box would show another
+        one, and Save keeps the file's until that field changes."""
+        web = self._ctx.config.web
+        if not self._web_bind.hasFocus():
+            self._web_bind.setCurrentIndex(max(self._web_bind.findData(web.bind), 0))
+            self._web_shown["bind"] = self._web_bind.currentData()
+        if not self._web_port.hasFocus():
+            self._web_port.setValue(web.port)
+            self._web_shown["port"] = self._web_port.value()
+        odd = ([f'bind = "{web.bind}"'] if web.bind not in setup.WEB_BINDS else []) + (
+            [f"port = {web.port}"]
+            if not setup.WEB_PORT_MIN <= web.port <= setup.WEB_PORT_MAX else [])
+        self._web_odd.setText(tr("config.toml holds {value}; Save keeps it until you "
+                                 "change the field.", value=", ".join(odd)))
+        self._web_odd.setVisible(bool(odd))
+
+    def _on_web_save(self) -> None:
+        """``web.bind``/``web.port`` through ``setup.update_settings``, as the
+        web's settings PATCH: same checks (range, a sandbox's port block),
+        applied at the unit's next restart. Only a field the user changed is
+        sent: the other keeps the file's value, also one the controls
+        cannot show."""
+        now = {"bind": self._web_bind.currentData(), "port": self._web_port.value()}
+        patch = {"web": {k: v for k, v in now.items() if v != self._web_shown.get(k)}}
+        try:
+            res = setup.update_settings(patch)
+        except FieldErrors as e:
+            text = " ".join(tr("Not saved: {msg}", msg=f"{k}: {v}")
+                            for k, v in e.fields.items())
+            self._web_saved.setProperty("status", "fail")
+        except (ActionError, config.ConfigInvalid, OSError) as e:
+            text = tr("Not saved: {msg}", msg=str(e))
+            self._web_saved.setProperty("status", "fail")
+        else:
+            text = (tr("Saved. Applies after a restart of the web service.")
+                    if res["restart"] else tr("Saved."))
+            self._web_saved.setProperty("status", None)
+            self._ctx.reload_if_changed()
+            self._fill_web_listen()
+        repolish(self._web_saved)
+        self._web_saved.setText(text)
+        self._web_saved.show()
 
     def _on_web_toggled(self, enabled: bool) -> None:
         self._web_switch.setEnabled(False)
@@ -621,13 +784,56 @@ class SetupPage(QWidget):
 
         start_action(self._pool, _apply, "Web service", _done)
 
-    def _on_add_device(self) -> None:
+    def add_device(self) -> None:
         try:
             invite = auth.create_invite()
         except (locks.LockBusy, OSError) as e:
             QMessageBox.warning(self, tr("Add device"), str(e))
             return
-        WebDevicesDialog(self, invite, service.base_urls(self._ctx.config.web)).exec()
+        urls = service.base_urls(self._ctx.config.web)
+        # No hash here (clientpkg.locate): a file is enough to name the route.
+        served = any(p.is_file() for _, p in clientpkg.candidates())
+        client = ([f"{u}/client" for u in urls]
+                  if served and self._ctx.config.web.access_requests else [])
+        WebDevicesDialog(self, invite, urls, client).exec()
+
+    # -- access requests -------------------------------------------------
+    def show_requests(self, pending: list[dict]) -> None:
+        """The pending access requests (``auth.pending_requests``, empty
+        while they are switched off); the card names the first."""
+        self._requests = list(pending)
+        if pending:
+            self._request_line.setText(tr("Device '{name}' asks for access.",
+                                          name=pending[0].get("name", "")))
+        self._request_line.setVisible(bool(pending))
+        self._request_answer.setVisible(bool(pending))
+
+    def answer_request(self, req: dict) -> None:
+        """Ask the user about ``req`` and write the answer. One dialog at a
+        time: a second call while one is open does nothing."""
+        if self._answering:
+            return
+        self._answering = True
+        try:
+            allow = AccessRequestDialog(self, req).exec() == QDialog.DialogCode.Accepted
+            try:
+                outcome = access.answer(str(req.get("id", "")), allow)
+            except (locks.LockBusy, OSError, auth.AuthError) as e:
+                QMessageBox.warning(self, tr("Access request"), str(e))
+                return
+            if outcome in ("off", "gone"):
+                QMessageBox.information(self, tr("Access request"),
+                                        access.outcome_text(outcome, str(req.get("name", ""))))
+        finally:
+            self._answering = False
+
+    def _on_requests_toggled(self, enabled: bool) -> None:
+        """Off is final: the pending requests are denied, so a waiting
+        device ends at once (``setup.deny_pending_requests``)."""
+        self._ctx.config.web.access_requests = enabled
+        self._ctx.save()
+        if not enabled:
+            setup.deny_pending_requests()
 
     # -- checks ----------------------------------------------------------
     def _on_config_changed(self) -> None:
@@ -650,7 +856,7 @@ class SetupPage(QWidget):
             self._results = doctor.run_all()
             return "checked"
 
-        start_action(self._pool, _collect, "Checks", self._on_checked)
+        start_action(self._pool, _collect, "Checks", self._on_checked, background=True)
 
     def _on_checked(self, ok: bool, msg: str) -> None:
         self._recheck_btn.setEnabled(True)
@@ -674,6 +880,7 @@ class SetupPage(QWidget):
             self._headline.setText(tr("Ready, {warns} warning(s).", warns=warns))
         else:
             self._headline.setText(tr("All set ✓"))
+        self.checked.emit(fails, warns)
         # Grouped display, but still one flat list: the headline above counts
         # across every group.
         for group, rows in doctor.by_group(self._results):
@@ -681,7 +888,20 @@ class SetupPage(QWidget):
             for r in rows:
                 self._checks_box.addWidget(self._check_row(r))
 
+        self._update_fix_all()
         self._homeroot_label.setText(str(config.SESSIONS_HOME_ROOT))
+
+    def _update_fix_all(self) -> None:
+        """Shown with two or more runnable fixes; image and stale rows are
+        excluded like in :func:`setup.fix_all`."""
+        user, root_rows, _ = setup.fix_all_rows(self._results)
+        rows = user + root_rows
+        root = bool(root_rows)
+        self._fix_all_btn.setText(tr("Fix all (pkexec)") if root else tr("Fix all"))
+        self._fix_all_btn.setVisible(len(rows) >= 2)
+        # Same literal-"pkexec" gate as the row buttons.
+        self._fix_all_btn.setEnabled(
+            not self._busy and not (root and not elevate.available()))
 
     def _group_heading(self, text: str) -> QWidget:
         label = QLabel(text)
@@ -735,6 +955,10 @@ class SetupPage(QWidget):
             # In-process: the fix names the CLI, see _build_image.
             btn = QPushButton(tr("Fix"))
             btn.clicked.connect(lambda: self._start("Web service", _enable_web_service))
+        elif r.fix == doctor.DESKTOP_ENTRIES_FIX:
+            btn = QPushButton(tr("Fix"))
+            btn.clicked.connect(
+                lambda: self._start("Desktop entries", _refresh_desktop_entries))
         elif r.name == "udev rules" or r.fix == doctor.UDEV_FIX:
             # The generated per-user OWNER rule must be staged first — the
             # generic fix runner can't do that, so this button wraps
@@ -766,6 +990,11 @@ class SetupPage(QWidget):
     def _on_close_steam_toggled(self, enabled: bool) -> None:
         self._ctx.config.close_desktop_steam = enabled
         self._ctx.save()
+        self._close_steam_remote.setEnabled(enabled)
+
+    def _on_close_steam_remote_toggled(self, enabled: bool) -> None:
+        self._ctx.config.close_desktop_steam_remote = enabled
+        self._ctx.save()
 
     def _on_keep_preview_toggled(self, enabled: bool) -> None:
         self._ctx.config.preview_keep_last = enabled
@@ -784,6 +1013,7 @@ class SetupPage(QWidget):
         self._ctx.config.guide_hold_ms = (
             self._guide_hold_ms.value() if enabled else 0)
         self._ctx.save()
+        self._action_status.setText(tr("Applies at the next session start."))
 
     def _on_guide_hold_ms_changed(self, value: int) -> None:
         # Only while enabled: the disabled spinbox keeps its value as the
@@ -791,6 +1021,7 @@ class SetupPage(QWidget):
         if self._guide_hold.isChecked():
             self._ctx.config.guide_hold_ms = value
             self._ctx.save()
+            self._action_status.setText(tr("Applies at the next session start."))
 
     def _on_experimental_toggled(self, key: str, enabled: bool) -> None:
         self._ctx.config.experimental[key] = enabled
@@ -842,15 +1073,67 @@ class SetupPage(QWidget):
         self._start("Uninstall",
                     lambda: _uninstall(delete_sandboxes, include_shared))
 
-    def _on_autostart_toggled(self, enabled: bool) -> None:
+    def sync_login(self) -> None:
+        """Show the entry's state; the tray option needs a tray."""
+        tray = self._tray_available()
+        model = self._login.model()
+        assert isinstance(model, QStandardItemModel)  # addItem builds this one
+        model.item(self._login.findData("tray")).setEnabled(tray)
+        self._login_note.setVisible(not tray)
+        if not tray:
+            gnome = "GNOME" in os.environ.get("XDG_CURRENT_DESKTOP", "")
+            self._login_note.setText(
+                tr("No tray on this desktop. On GNOME, install the AppIndicator extension.")
+                if gnome else tr("No tray on this desktop."))
+        self._login.blockSignals(True)
+        self._login.setCurrentIndex(
+            max(self._login.findData(desktop.autostart_mode()), 0))
+        self._login.blockSignals(False)
+
+    def sync_appimage(self) -> None:
+        """Only for an AppImage; checked and locked once it sits in
+        ~/Applications."""
+        image = desktop.appimage_path()
+        self._keep_app.setVisible(image is not None)
+        there = image is not None and desktop.in_applications(image)
+        self._reset_check(self._keep_app, there)
+        self._keep_app.setEnabled(not there)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.sync_login()
+        self.sync_appimage()
+
+    def busy(self) -> bool:
+        return self._busy
+
+    def _on_keep_app_toggled(self, enabled: bool) -> None:
+        if not enabled:
+            return
+        self._keep_app.setEnabled(False)
+
+        def done(ok: bool) -> None:
+            if not ok:
+                self.sync_appimage()
+
+        self.move_appimage(done)
+
+    def _on_login_activated(self, _index: int) -> None:
+        mode = self._login.currentData()
         try:
-            desktop.autostart_enable() if enabled else desktop.autostart_disable()
-            self._action_status.setText(
-                tr("Autostart enabled. The GUI starts at the next login.")
-                if enabled else tr("Autostart disabled."))
+            if mode == "off":
+                desktop.autostart_disable()
+            else:
+                desktop.autostart_enable(tray=mode == "tray")
         except (OSError, RuntimeError) as e:
-            self._action_status.setText(tr("Autostart: {e}", e=e))
-            self._reset_check(self._autostart, desktop.autostart_is_enabled())
+            self._action_status.setText(tr("At login: {e}", e=e))
+        else:
+            self._action_status.setText(tr("Saved."))
+        self.sync_login()
+
+    def _on_tray_load_activated(self, _index: int) -> None:
+        self._ctx.config.tray_load = self._tray_load.currentData()
+        self._ctx.save()
 
     def _on_menu_toggled(self, enabled: bool) -> None:
         try:
@@ -885,7 +1168,8 @@ class SetupPage(QWidget):
                 msg += " " + tr("The release notes mention an image rebuild.")
             return msg
 
-        start_action(self._pool, _check, "Update check", self._on_update_checked)
+        start_action(self._pool, _check, "Update check", self._on_update_checked,
+                     background=True)
 
     def _on_update_checked(self, ok: bool, msg: str) -> None:
         self._update_btn.setEnabled(True)

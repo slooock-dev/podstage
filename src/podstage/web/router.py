@@ -57,6 +57,8 @@ class HttpError(Exception):
 
 @dataclass
 class Request:
+    """``peer`` is the address of the connected socket, never a header: no
+    client can name another address for itself."""
     method: str
     path: str
     query: dict[str, str]
@@ -65,6 +67,7 @@ class Request:
     params: dict[str, str]
     device: dict | None
     app: "App"
+    peer: str = ""
 
     def json(self) -> dict:
         """The body as a JSON object; anything else is 400 ``bad_json``."""

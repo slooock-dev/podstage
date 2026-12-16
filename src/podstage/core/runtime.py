@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import time
 import uuid
@@ -231,6 +232,10 @@ class RuntimeOptions:
     # (games.save_problems, games.own_file_problems), so ``-v`` needs no
     # escaping.
     binds: list[tuple[str, str]] = field(default_factory=list)
+    # A streamed Steam login (Session.login): lands in the state file, where
+    # the front ends read it to offer the regular session once Steam has a
+    # login (actions.play.finish_login).
+    login: bool = False
 
     @property
     def spec(self) -> backends.Backend:
@@ -1219,6 +1224,8 @@ def save_state(opts: RuntimeOptions, publisher_pid: int | None,
         "publisher_pid": publisher_pid,
         "publisher_host_pid": host_pid,
         "started": int(time.time()),
+        "login": opts.login,
+        "preview": opts.env.get("PS_THUMBNAIL") != "disabled",
     }))
 
 
@@ -1227,6 +1234,43 @@ def load_state() -> dict | None:
         return json.loads(STATE_FILE.read_text())
     except (OSError, json.JSONDecodeError):
         return None
+
+
+# Written into the sandbox HOME by the container: the preview frame, and the
+# mode the app was launched at (moonshine at every app launch, sunshine with
+# dynamic resolution at the first client).
+THUMB_FILE = ".cache/podstage/thumb.png"
+CLIENT_MODE_FILE = ".cache/podstage/client-mode"
+
+
+def _since_start(state: dict, name: str) -> bool | None:
+    """``name`` under the state's HOME was written since its session
+    started; None when the state names neither."""
+    home, started = state.get("home_dir"), state.get("started")
+    if not isinstance(home, str) or not home or not isinstance(started, int | float):
+        return None
+    try:
+        return (Path(home) / name).stat().st_mtime >= started
+    except OSError:
+        return False
+
+
+def first_frame(state: dict | None) -> bool | None:
+    """Whether the session of ``state`` has drawn a frame: its preview loop
+    captured one since the start. The loop reads the picture the backend
+    encodes (moonshine: the nested gamescope's composited output, sunshine:
+    the labwc output), so no frame there is no frame for a client either.
+    None without a preview loop, or for a state that does not say."""
+    if not state or state.get("preview") is not True:
+        return None
+    return _since_start(state, THUMB_FILE)
+
+
+def app_launched(state: dict | None) -> bool:
+    """A client launched the app of the session of ``state``: the container
+    wrote the client mode since the start. Never for sunshine without
+    dynamic resolution, whose Steam starts with the container."""
+    return bool(state) and _since_start(state or {}, CLIENT_MODE_FILE) is True
 
 
 def clear_state(owner: str | None = None) -> None:
@@ -1244,9 +1288,24 @@ def clear_state(owner: str | None = None) -> None:
     STATE_FILE.unlink(missing_ok=True)
 
 
-def _container_running() -> bool:
+# Container states after which nothing runs any more.
+_DEAD_STATES = frozenset({"gone", "exited", "stopped", "dead"})
+
+
+def _container_state() -> str | None:
+    """The session container's state from ``podman inspect``, ``gone`` when
+    podman knows no such container, None when podman did not answer (a
+    timeout, any other error): that says nothing about the container."""
     rc, out = _run(["podman", "container", "inspect", "-f", "{{.State.Status}}", CONTAINER_NAME])
-    return rc == 0 and out.strip() == "running"
+    if rc == 0:
+        return out.strip() or None
+    return "gone" if "no such" in out.lower() else None
+
+
+def _container_running() -> bool:
+    """One inspect through :func:`_container_state`; an unanswered podman
+    reads as not running."""
+    return _container_state() == "running"
 
 
 def container_pid() -> int:
@@ -1272,6 +1331,108 @@ def is_running() -> bool:
     return status().running
 
 
+# -- ports and settle ---------------------------------------------------------
+
+# How long a start waits for a held stream port before it refuses. The
+# ports sit inside the kernel's ephemeral range (32768-60999), so an
+# outbound connection can hold one for a moment.
+PORT_WAIT_S = 5.0
+PORT_POLL_S = 0.5
+# How long a started session is watched for a container that exits on its
+# own, and how often. moonshine exits when one of its listeners cannot
+# bind, about a second after the start.
+SETTLE_S = 5.0
+SETTLE_POLL_S = 1.0
+
+
+class PortBusy(RuntimeError):
+    """A port of the session's stream is held on this host."""
+
+    def __init__(self, proto: str, port: int) -> None:
+        super().__init__(f"{proto} port {port} of the stream is in use on this host; "
+                         "try again in a moment, or move the sandbox's ports")
+        self.proto, self.port = proto, port
+
+
+def session_ports(opts: RuntimeOptions) -> list[tuple[str, int]]:
+    """The ports the backend binds for ``opts``: TCP https, http, rtsp and a
+    web UI, UDP video, control and audio. Not the UDP extras of
+    ``backends.STREAM_UDP_OFFSETS``, which no server binds at its start."""
+    p = backends.ports(opts.stream_port)
+    tcp = [p["https"], p["http"], p["rtsp"]]
+    if opts.web_port is not None:
+        tcp.append(opts.web_port)
+    return ([("tcp", n) for n in tcp]
+            + [("udp", p[k]) for k in ("video", "control", "audio")])
+
+
+def busy_ports(ports: list[tuple[str, int]]) -> list[tuple[str, int]]:
+    """Those of ``ports`` this host holds: a bind on all IPv4 addresses
+    fails. TCP binds with SO_REUSEADDR as the servers do, so a connection
+    in TIME_WAIT does not count. Binds and closes at once, no listen."""
+    held = []
+    for proto, port in ports:
+        kind = socket.SOCK_STREAM if proto == "tcp" else socket.SOCK_DGRAM
+        with socket.socket(socket.AF_INET, kind) as sock:
+            if proto == "tcp":
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind(("0.0.0.0", port))
+            except OSError:
+                held.append((proto, port))
+    return held
+
+
+def wait_ports_free(ports: list[tuple[str, int]], wait: float | None = None,
+                    poll: float | None = None) -> None:
+    """Return once none of ``ports`` is held; raise :class:`PortBusy` for
+    the first one still held after ``wait`` seconds. A held port makes
+    moonshine exit right after its start, and sunshine stream without the
+    listener; neither tells the caller."""
+    wait = PORT_WAIT_S if wait is None else wait
+    poll = PORT_POLL_S if poll is None else poll
+    deadline = time.monotonic() + wait
+    while True:
+        held = busy_ports(ports)
+        if not held:
+            return
+        if time.monotonic() >= deadline:
+            raise PortBusy(*held[0])
+        time.sleep(poll)
+
+
+def settle(owner: str, seconds: float | None = None, poll: float | None = None) -> bool:
+    """Watch the session the start ``owner`` (its state file's owner) began
+    for ``seconds``. False when its container exited on its own; its state
+    is cleared then, publishers included. True while it runs, and once a
+    stop or another start took the session over (the state names no longer
+    ``owner``, or they hold the session lock): theirs to report. ``podman
+    run -d`` returns once the container started, so a server that exits a
+    second later would otherwise pass as a running session. Only a
+    container podman reports gone or exited counts as dead: a failed
+    inspect clearing the state would kill the publishers of a session that
+    runs on, silently."""
+    seconds = SETTLE_S if seconds is None else seconds
+    poll = SETTLE_POLL_S if poll is None else poll
+    deadline = time.monotonic() + seconds
+    while True:
+        if (load_state() or {}).get("owner") != owner:
+            return True
+        if _container_state() in _DEAD_STATES:
+            try:
+                with locks.session_lock(wait=locks.SESSION_WAIT):
+                    if ((load_state() or {}).get("owner") != owner
+                            or _container_state() not in _DEAD_STATES):
+                        return True
+                    clear_state(owner)
+                    return False
+            except locks.LockBusy:
+                return True
+        if time.monotonic() >= deadline:
+            return True
+        time.sleep(poll)
+
+
 # -- lifecycle --------------------------------------------------------------
 
 def start(opts: RuntimeOptions) -> RuntimeStatus:
@@ -1289,6 +1450,9 @@ def start(opts: RuntimeOptions) -> RuntimeStatus:
     session and ``stop`` from another process must get through. The state
     carries a per-start owner, so a failing start never clears the state of
     a session that won the race.
+
+    A stream port held on this host refuses the start with
+    :class:`PortBusy` after a short wait (:func:`wait_ports_free`).
     """
     if opts.client:
         config.validate_client_name(opts.client)
@@ -1344,6 +1508,8 @@ def start(opts: RuntimeOptions) -> RuntimeStatus:
                             ([] if opts.library_rw else library_paths) + overlay_extra)
         # Bind source must exist, or podman creates it root-owned in the tmpfs.
         config.RUNTIME_SHARE_DIR.mkdir(parents=True, exist_ok=True)
+        if opts.mode in ("pipeline", "desktop"):
+            wait_ports_free(session_ports(opts))
         # In its own scope under the web unit: see _own_scope. A deliberate
         # stop goes through ``podman stop`` and is unaffected.
         argv = _own_scope(["podman"] + podman_run_args(opts, library_paths=library_paths))
@@ -1438,11 +1604,21 @@ def gamepad_reconnect(hold_ms: int = 3000) -> None:
         raise RuntimeError(msg)
 
 
-def stop(timeout: int = 20) -> bool:
+class SessionChanged(RuntimeError):
+    """The session a caller checked was replaced before its stop."""
+
+
+def stop(timeout: int = 20, *, started: int | None = None) -> bool:
     """Stop the runtime container if it is running. Raises
-    :class:`locks.LockBusy` while another process starts or stops it."""
+    :class:`locks.LockBusy` while another process starts or stops it.
+    ``started``: the state file's stamp of the session the caller checked;
+    another one raises :class:`SessionChanged` and stops nothing. Read under
+    the lock: a start between the caller's check and this stop would
+    otherwise be stopped in its place, silently."""
     stopped = False
     with locks.session_lock(wait=locks.SESSION_WAIT):
+        if started is not None and (load_state() or {}).get("started") != started:
+            raise SessionChanged("the session was replaced since it was checked")
         if status().running:
             rc, out = _run(["podman", "stop", "-t", str(timeout), CONTAINER_NAME],
                            timeout=timeout + 40)

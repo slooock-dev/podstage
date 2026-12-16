@@ -7,9 +7,10 @@ than trusting the response, so both backends report the same kind of truth.
 
 The PIN counts only for the ``uniqueid`` of the Moonlight that asks; any
 other id gets the same 400 as no request at all. Moonlight 6.2 keeps a random
-id per install (``uniqueid`` in Moonlight.conf), which only the podstage
-client can read and pass on. Callers without it submit
-``MOONLIGHT_CLIENT_ID``, which matches only a Moonlight that still sends it.
+id per install (``uniqueid`` in Moonlight.conf), which the podstage client
+reads and passes on; the host reads it from the log (``waiting_client_id``).
+Callers with neither submit ``MOONLIGHT_CLIENT_ID``, which matches only a
+Moonlight that still sends it.
 
 There is no config endpoint: settings live in config.toml and need a restart,
 which is why ``Backend.live_config`` is False. The PIN endpoint sits on the
@@ -17,10 +18,12 @@ port moonlight talks to and takes anyone's PIN, which is moonshine's model and
 nothing podstage can tighten.
 """
 
+import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterable
 from pathlib import Path
 
 from . import sandbox
@@ -29,8 +32,25 @@ from . import sandbox
 MOONLIGHT_CLIENT_ID = "0123456789ABCDEF"
 
 
+_WAITING = re.compile(
+    r"Waiting for pin to be sent at \S*[?&]uniqueid=([0-9a-fA-F]{16})\b")
+
+
 class MoonshineApiError(RuntimeError):
     pass
+
+
+def waiting_client_id(lines: Iterable[str]) -> str:
+    """The ``uniqueid`` of the newest "Waiting for pin to be sent at" line of
+    moonshine's log, ``""`` without one. Moonlight 6 keeps a random id per
+    install, which the host reads here instead of from the client. A change
+    of moonshine's log wording yields ``""`` silently, and the caller falls
+    back to the fixed id."""
+    found = ""
+    for line in lines:
+        if m := _WAITING.search(line):
+            found = m.group(1)
+    return found
 
 
 def _post(path: str, port: int, form: dict[str, str],
@@ -54,7 +74,7 @@ def _post(path: str, port: int, form: dict[str, str],
 
 
 def pair(pin: str, port: int, unique_id: str = MOONLIGHT_CLIENT_ID) -> bool:
-    """Submit the 4-digit PIN moonlight is showing. False when moonshine has
+    """Submit the 4-digit PIN Moonlight is showing. False when moonshine has
     no pairing attempt pending for ``unique_id`` (it answers an honest 400
     for that, unlike sunshine); raises MoonshineApiError if it cannot be reached at all."""
     status, body = _post("/submit-pin", port, {"uniqueid": unique_id, "pin": pin})
@@ -80,7 +100,7 @@ def pair_verified(pin: str, home: Path, port: int,
     before = sandbox.paired_device_ids(home, backend="moonshine")
     if not pair(pin, port, unique_id):
         raise MoonshineApiError("no pairing attempt pending; start it in "
-                                "moonlight first")
+                                "Moonlight first")
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if sandbox.paired_device_ids(home, backend="moonshine") - before:

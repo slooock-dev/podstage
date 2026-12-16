@@ -10,6 +10,10 @@ from podstage import config, resources
 from podstage.core import backends, locks, provisioner, runtime
 
 LIBS = [Path("/tmp/lib-a/steamapps"), Path("/tmp/lib-b/steamapps")]
+# Before conftest stubs it for every test: the probe binds real host ports.
+REAL_BUSY_PORTS = runtime.busy_ports
+REAL_CONTAINER_STATE = runtime._container_state
+REAL_CONTAINER_RUNNING = runtime._container_running
 
 
 def _opts(**kw):
@@ -1415,6 +1419,13 @@ def test_save_state_records_the_owner_and_clear_state_respects_it():
     assert not runtime.STATE_FILE.exists()
 
 
+def test_state_records_a_login_session():
+    runtime.save_state(_opts(client="tv"), None, owner="w")
+    assert json.loads(runtime.STATE_FILE.read_text())["login"] is False
+    runtime.save_state(_opts(client="tv", login=True), None, owner="w")
+    assert json.loads(runtime.STATE_FILE.read_text())["login"] is True
+
+
 @pytest.mark.usefixtures("_stub_start")
 def test_start_while_locked_is_busy_and_leaves_state(tmp_path):
     runtime.STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -1573,6 +1584,21 @@ def test_stop_while_locked_is_busy():
         runtime.stop()
 
 
+def test_stop_of_a_replaced_session_is_refused(monkeypatch):
+    """``started``: the session the caller checked; one started since is left
+    running with its state."""
+    runtime.STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    runtime.STATE_FILE.write_text(json.dumps({"client": "deck", "started": 200}))
+    monkeypatch.setattr(runtime, "_container_running", lambda: True)
+    ran = []
+    monkeypatch.setattr(runtime, "_run", lambda cmd, timeout=15: ran.append(cmd) or (0, ""))
+    with pytest.raises(runtime.SessionChanged):
+        runtime.stop(started=100)
+    assert ran == [] and runtime.STATE_FILE.exists()
+    assert runtime.stop(started=200) is True
+    assert ran[0][:2] == ["podman", "stop"] and not runtime.STATE_FILE.exists()
+
+
 @pytest.mark.usefixtures("_stub_start")
 def test_a_state_probe_does_not_refuse_a_start_or_stop(tmp_path):
     """session_busy() holds the lock for a moment; a start or stop that
@@ -1629,3 +1655,179 @@ def test_compat_mounts_alias(linked_home):
     # Without the /home volume the spelling names nothing in the session.
     env = runtime.container_env(_opts(), libs, vendor="amd")
     assert env["STEAM_COMPAT_MOUNTS"].split(":") == [str(p) for p in libs]
+
+
+# -- port probe and settle -----------------------------------------------------
+
+def _held(proto: str):
+    """A socket bound to an ephemeral port on all addresses, as a transient
+    outbound connection holds one; ``(socket, port)``."""
+    import socket
+    kind = socket.SOCK_STREAM if proto == "tcp" else socket.SOCK_DGRAM
+    sock = socket.socket(socket.AF_INET, kind)
+    sock.bind(("0.0.0.0", 0))
+    return sock, sock.getsockname()[1]
+
+
+@pytest.mark.parametrize("proto", ["tcp", "udp"])
+def test_busy_ports_names_a_held_port(proto):
+    sock, port = _held(proto)
+    try:
+        assert REAL_BUSY_PORTS([(proto, port)]) == [(proto, port)]
+    finally:
+        sock.close()
+    assert REAL_BUSY_PORTS([(proto, port)]) == []
+
+
+def test_session_ports_are_the_ones_the_servers_bind():
+    sun = runtime.session_ports(_opts(stream_port=47989))
+    assert sun == [("tcp", 47984), ("tcp", 47989), ("tcp", 48010), ("tcp", 47990),
+                   ("udp", 47998), ("udp", 47999), ("udp", 48000)]
+    moon = runtime.session_ports(_opts(stream_port=47989, backend="moonshine"))
+    assert ("tcp", 47990) not in moon and ("tcp", 47984) in moon
+
+
+def test_wait_ports_free_passes_once_the_holder_lets_go(monkeypatch):
+    import threading
+    monkeypatch.setattr(runtime, "busy_ports", REAL_BUSY_PORTS)
+    sock, port = _held("tcp")
+    threading.Timer(0.3, sock.close).start()
+    runtime.wait_ports_free([("tcp", port)], wait=5.0, poll=0.1)
+
+
+def test_wait_ports_free_refuses_a_port_that_stays_held(monkeypatch):
+    monkeypatch.setattr(runtime, "busy_ports", REAL_BUSY_PORTS)
+    sock, port = _held("udp")
+    try:
+        with pytest.raises(runtime.PortBusy, match=f"udp port {port}") as info:
+            runtime.wait_ports_free([("udp", port)], wait=0.3, poll=0.1)
+    finally:
+        sock.close()
+    assert info.value.port == port and info.value.proto == "udp"
+
+
+@pytest.mark.usefixtures("_stub_start")
+def test_start_refuses_a_held_port_before_podman_run(tmp_path, monkeypatch):
+    ran = []
+    monkeypatch.setattr(runtime, "_run", lambda cmd, timeout=15: ran.append(cmd) or (0, ""))
+    monkeypatch.setattr(runtime, "busy_ports", lambda ports: [ports[0]])
+    monkeypatch.setattr(runtime, "PORT_WAIT_S", 0.0)
+    with pytest.raises(runtime.PortBusy):
+        runtime.start(_start_opts(tmp_path, client="deck"))
+    assert not any("run" in cmd for cmd in ran)
+    assert not runtime.STATE_FILE.exists()
+
+
+def _own_state(owner: str = "me") -> None:
+    runtime.save_state(_opts(client="deck"), None, owner=owner)
+
+
+def _inspect(monkeypatch, *answers):
+    """``_container_state`` answers in order, the last one repeated."""
+    seq = list(answers)
+    monkeypatch.setattr(runtime, "_container_state",
+                        lambda: seq.pop(0) if len(seq) > 1 else seq[0])
+
+
+def test_settle_holds_a_container_that_keeps_running(monkeypatch):
+    _own_state()
+    _inspect(monkeypatch, "running")
+    assert runtime.settle("me", seconds=0.2, poll=0.05) is True
+    assert runtime.STATE_FILE.exists()
+
+
+@pytest.mark.parametrize("dead", ["gone", "exited"])
+def test_settle_reports_a_container_that_died_and_clears_its_state(monkeypatch, dead):
+    _own_state()
+    _inspect(monkeypatch, "running", dead)
+    assert runtime.settle("me", seconds=5.0, poll=0.01) is False
+    assert not runtime.STATE_FILE.exists()
+
+
+def test_settle_keeps_the_session_when_podman_does_not_answer(monkeypatch):
+    """A timed-out or failed inspect says nothing about the container: its
+    state and publishers stay."""
+    _own_state()
+    _inspect(monkeypatch, None, None, "running")
+    assert runtime.settle("me", seconds=0.2, poll=0.01) is True
+    assert runtime.STATE_FILE.exists()
+
+
+def test_container_state_tells_gone_from_unknown(monkeypatch):
+    answers = {"run": (0, "running\n")}
+    monkeypatch.setattr(runtime, "_run", lambda cmd, timeout=15: answers["run"])
+    assert REAL_CONTAINER_STATE() == "running"
+    answers["run"] = (125, "Error: no such container podstage-runtime")
+    assert REAL_CONTAINER_STATE() == "gone"
+    answers["run"] = (127, "timed out after 15 seconds")
+    assert REAL_CONTAINER_STATE() is None
+
+
+@pytest.mark.parametrize("state, running", [("running", True), ("exited", False),
+                                            ("gone", False), (None, False)])
+def test_container_running_reads_the_container_state(monkeypatch, state, running):
+    calls = []
+    monkeypatch.setattr(runtime, "_container_state", lambda: calls.append(1) or state)
+    monkeypatch.setattr(runtime, "_run", lambda *a, **k: pytest.fail("a second inspect"))
+    assert REAL_CONTAINER_RUNNING() is running
+    assert calls == [1]
+
+
+def test_settle_leaves_a_stopped_or_replaced_session_alone(monkeypatch):
+    """A stop clears the state, a new start writes its own owner: neither is a death."""
+    _inspect(monkeypatch, "gone")
+    assert runtime.settle("me", seconds=1.0, poll=0.01) is True
+    _own_state("other")
+    assert runtime.settle("me", seconds=1.0, poll=0.01) is True
+    assert runtime.STATE_FILE.exists()
+
+
+def test_settle_leaves_the_session_to_a_stop_that_holds_the_lock(monkeypatch):
+    _own_state()
+    _inspect(monkeypatch, "gone")
+    with locks.session_lock():
+        assert runtime.settle("me", seconds=1.0, poll=0.01) is True
+    assert runtime.STATE_FILE.exists()
+
+
+# -- first frame ---------------------------------------------------------------
+
+def _frame(home: Path, name: str, mtime: float) -> None:
+    path = home / ".cache/podstage" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("x")
+    os.utime(path, (mtime, mtime))
+
+
+def test_save_state_records_whether_the_session_has_a_preview(tmp_path):
+    runtime.save_state(_opts(home_dir=tmp_path), None, owner="w")
+    assert json.loads(runtime.STATE_FILE.read_text())["preview"] is True
+    runtime.save_state(_opts(home_dir=tmp_path, env={"PS_THUMBNAIL": "disabled"}), None,
+                       owner="w")
+    assert json.loads(runtime.STATE_FILE.read_text())["preview"] is False
+
+
+def test_first_frame_is_a_preview_frame_of_this_session(tmp_path):
+    state = {"home_dir": str(tmp_path), "started": 1_000_000, "preview": True}
+    assert runtime.first_frame(state) is False                 # no frame yet
+    _frame(tmp_path, "thumb.png", 999_990)
+    assert runtime.first_frame(state) is False                 # the previous session's
+    _frame(tmp_path, "thumb.png", 1_000_002)
+    assert runtime.first_frame(state) is True
+
+
+def test_first_frame_is_unknown_without_a_preview(tmp_path):
+    """Nothing writes a frame then: False would read as never ready."""
+    assert runtime.first_frame({"home_dir": str(tmp_path), "started": 1,
+                                "preview": False}) is None
+    assert runtime.first_frame({"home_dir": str(tmp_path), "started": 1}) is None
+    assert runtime.first_frame({}) is None
+
+
+def test_app_launched_reads_the_client_mode_of_this_session(tmp_path):
+    state = {"home_dir": str(tmp_path), "started": 1_000_000}
+    assert runtime.app_launched(state) is False
+    _frame(tmp_path, "client-mode", 999_000)
+    assert runtime.app_launched(state) is False
+    _frame(tmp_path, "client-mode", 1_000_001)
+    assert runtime.app_launched(state) is True

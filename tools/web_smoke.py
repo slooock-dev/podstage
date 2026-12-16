@@ -40,7 +40,8 @@ NEEDS_QUERY = {"/api/v1/session/connect", "/api/v1/session/pairings",
                "/api/v1/session/preview.png"}
 # GET routes that answer a file, not JSON; 404 when the host has none.
 FILES = {"/client/podstage.AppImage": "application/octet-stream",
-         "/client/podstage-client.AppImage": "application/octet-stream"}
+         "/client/podstage-client.AppImage": "application/octet-stream",
+         "/client": "application/octet-stream"}
 # GET routes left out: the doctor and the setup plan start jobs that run
 # podman probes.
 SKIPPED = {"/api/v1/doctor", "/api/v1/setup/plan"}
@@ -108,7 +109,7 @@ def main() -> int:
                             "which is no GET route")
         for pattern in sorted(routes - NEEDS_QUERY - set(FILES) - SKIPPED - set(pages)):
             check(pattern, "application/json", token)
-        for path, ctype in FILES.items():
+        for path, ctype in [*FILES.items(), (f"/i/{code}/client", "application/octet-stream")]:
             status, got, _ = _get(port, path, None)
             if not (status == 200 and got.startswith(ctype) or status == 404):
                 failures.append(f"{path}: {status} {got}")

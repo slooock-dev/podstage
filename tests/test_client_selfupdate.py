@@ -227,7 +227,8 @@ def test_apply_without_launch_sh_downloads_nothing():
     body = _script()
     api = FakeApi(body)
     st = ClientState()
-    with pytest.raises(selfupdate.UpdateError):
+    # Its own class: the client shows a short sentence, the path goes to stderr.
+    with pytest.raises(selfupdate.NoLauncher):
         selfupdate.apply(api, _hello_for(body), st, run=_run_sh)
     assert api.calls == []
     assert st.declined_versions == []

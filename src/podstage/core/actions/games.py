@@ -886,6 +886,34 @@ def save_candidates(sandbox_name: str, game_id: str, prefix: str = "",
     return out
 
 
+@public("games.own_add")
+def own_add(sandbox_name: str, data: dict, path: str, original_id: str | None = None,
+            cfg: config.AppConfig | None = None) -> dict:
+    """The ``own_files`` line the editor's *Add file* adds for ``path``
+    (:func:`takeover.own_entries`), checked against the entry as the editor
+    holds it: the stored game ``original_id`` (None: a new one) with the
+    fields ``data`` names. Writes nothing, Save stores the list. Returns
+    ``{line, host}``; :class:`FieldErrors` on ``path`` for a file listed
+    already or one outside every folder the session shares live."""
+    if not isinstance(data, dict):
+        raise FieldErrors({"game": "must be an object"})
+    if not isinstance(path, str) or not path.strip():
+        raise FieldErrors({"path": "required"})
+    if errors := _shape_errors({k: v for k, v in data.items() if k != "id"}, False):
+        raise FieldErrors(errors)
+    sc = _sandbox(sandbox_name, app_config(cfg))
+    g = _merged(_game(sc, original_id) if original_id is not None else None, data)
+    line = takeover.own_entries([path])[0]
+    host = games.own_file_path(line)
+    if any(games.own_file_path(x) == host for x in g.own_files):
+        raise FieldErrors({"path": f"{host} is listed already"})
+    probe = dataclasses.replace(g, own_files=[line])
+    problems = games.own_file_problems(probe)
+    if problems:
+        raise FieldErrors({"path": _plain(problems[0], probe)})
+    return {"line": line, "host": host}
+
+
 @public("games.own_reset")
 def own_reset(sandbox_name: str, game_id: str, path: str,
               cfg: config.AppConfig | None = None) -> dict:

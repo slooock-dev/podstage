@@ -320,7 +320,7 @@ async function clearOverlay(sb) {
   const sizes = ui.sizes.get(name);
   const size = sizes && sizes !== "measuring" ? sizes.overlay : null;
   const choice = await ask(t("Clear overlay?"), [
-    t("Discard '{name}'s writes onto the shared game libraries ({size})? Game updates applied in a session are lost and re-apply next time. The host libraries and the sandbox HOME are untouched.",
+    t("Discard '{name}'s overlay ({size})? Session game updates are lost and re-apply. Host libraries and HOME stay.",
       { name, size: fmtSize(size) }),
   ], [[t("Clear"), "clear", true]]);
   refocus(from);
@@ -354,9 +354,10 @@ function hostLoginRefusal(err) {
   return refusal(err);
 }
 
-// Sends the host login, answering desktop_steam (close the desktop Steam)
-// after asking; any other gate ends it with its sentence. Resolves with the
-// job id, null when refused or cancelled.
+// Sends the host login, answering desktop_steam (close the desktop Steam,
+// once or always for remote starts) after asking; any other gate ends it
+// with its sentence. Resolves with the job id, null when refused or
+// cancelled.
 async function submitHostLogin(name, from) {
   const answers = {};
   for (let round = 0; round < HOST_LOGIN_ROUNDS; round += 1) {
@@ -370,11 +371,12 @@ async function submitHostLogin(name, from) {
         say(gateText(fixed.length ? fixed : err.blockers), true);
         return null;
       }
-      const close = await ask(name, [t("Steam is running on the host. It is closed before the sandbox's Steam opens.")],
-        [[t("Close desktop Steam and open"), true, true]]);
+      const close = await ask(name, [t("Steam is running on the host.")],
+        [[t("Close desktop Steam and open"), "once", true], [t("Always close"), "always", false]]);
       refocus(from);
       if (!close) return null;
       answers.confirm_desktop_steam = true;
+      if (close === "always") answers.always_close_desktop_steam = true;
     }
   }
   say(t("The start gates kept changing. Try again."), true);
@@ -385,9 +387,9 @@ async function hostLogin(sb) {
   const name = sb.name;
   const from = opener();
   const go = await ask(t("Steam login on the host"), [
-    t("Steam opens on the host's screen with the sandbox {home}. Log in there (confirm Steam Guard), then close Steam. The game library is provisioned afterwards.",
+    t("Steam opens on the host's screen ({home}). Log in, confirm Steam Guard, quit Steam.",
       { home: sb.home_dir }),
-    t("This Steam runs inside the web service: restarting or stopping the web service closes it."),
+    t("Stopping the web service closes it."),
   ], [[t("Open Steam"), true, true]]);
   refocus(from);
   if (!go) return;
@@ -396,7 +398,7 @@ async function hostLogin(sb) {
   try {
     const id = await submitHostLogin(name, from);
     if (!id) return;
-    say(t("Steam is open on the host's screen. Log in there, then close Steam."));
+    say(t("Log in on the host's screen, then quit Steam."));
     const job = await api.job(id);
     if (job.state === "blocked") {
       say(gateText(job.blockers || []), true);
@@ -433,6 +435,7 @@ function openDelete(sb) {
   const typed = el("input", { type: "text", autocomplete: "off", spellcheck: "false",
     "data-focus": true, placeholder: t("Type '{name}' to confirm", { name }),
     "aria-label": t("Type '{name}' to confirm", { name }), oninput: sync, hidden: true });
+  const warn = el("p", { class: "muted", hidden: true }, t("Deletes the Steam login, settings and saves."));
   const go = deliberate(el("button", { type: "submit", class: "danger", "data-focus": true }, t("Delete")));
   let layer = null;
 
@@ -442,6 +445,7 @@ function openDelete(sb) {
 
   function sync() {
     typed.hidden = !withData();
+    warn.hidden = !withData();
     go.disabled = withData() && typed.value !== name;
   }
 
@@ -453,8 +457,7 @@ function openDelete(sb) {
     remove(name, deleteData, sb.home_dir);
   } },
   keep, data, typed,
-  el("p", { class: "muted" },
-    t("The sandbox holds a logged-in Steam account, settings and save games for this client.")),
+  warn,
   el("div", { class: "m-actions" }, go,
     el("button", { type: "button", "data-focus": true, "data-back": true,
       onclick: () => closeDialog(layer) }, t("Cancel"))));
@@ -485,7 +488,7 @@ function fieldLabel(key) {
     case "name": return t("Name");
     case "resolution": return t("Resolution");
     case "dynamic_resolution": return t("Follow the client's resolution");
-    case "sunshine_port_base": return t("moonlight port");
+    case "sunshine_port_base": return t("Moonlight port");
     case "backend": return t("Backend");
     case "moonshine_keyboard_layout": return t("Keyboard");
     case "moonshine_keyboard_variant": return t("Keyboard variant");
@@ -564,11 +567,20 @@ async function openEditor(sb) {
       return;
     }
   }
+  // Bases of removed sandboxes: Moonlight may still hold their host at
+  // that port (sandboxes.port_base_retired). Without the list no warning.
+  let retired = [];
+  try {
+    retired = (await api.get("settings")).retired_port_bases || [];
+  } catch (_err) {
+    retired = [];
+  }
   // The sandbox being edited; null until a new one is created.
   let original = sb ? sb.name : null;
   const name = el("input", { type: "text", maxlength: String(NAME_MAX), autocomplete: "off",
     spellcheck: "false", "data-focus": true, required: true,
     placeholder: t("e.g. deck, laptop, livingroom") });
+  if (sb) name.title = t("Renaming keeps the directory and pairings.");
   name.value = sb ? sb.name : "";
 
   const presets = Object.keys(RESOLUTION_PRESETS);
@@ -592,6 +604,13 @@ async function openEditor(sb) {
   const port = el("input", { type: "number", min: String(PORT_MIN), max: String(PORT_MAX), step: "1",
     inputmode: "numeric", "data-focus": true, placeholder: sb ? "" : t("automatic") });
   if (sb) port.value = String(sb.sunshine_port_base);
+  const portNote = el("p", { class: "muted", hidden: true },
+    t("A removed sandbox used this port. If pairing fails, delete its old host in Moonlight."));
+  const syncPort = () => {
+    portNote.hidden = port.value.trim() === "" || !retired.includes(Number(port.value));
+  };
+  port.addEventListener("input", syncPort);
+  syncPort();
 
   const backend = el("select", { "data-focus": true },
     BACKENDS.map(([value, label]) => el("option", { value }, label)));
@@ -625,7 +644,7 @@ async function openEditor(sb) {
     if (asking) dynamic.checked = false;
     const moonshine = backend.value === "moonshine";
     keyboard.hidden = !moonshine;
-    backendNote.textContent = moonshine ? t("Needs Vulkan video encode (NVIDIA RTX, AMD RDNA2+, Intel Arc). Save the profile, then build its image on the Setup page.") : "";
+    backendNote.textContent = moonshine ? t("Needs Vulkan Video encode (RTX, RDNA2+, Arc) and its image (Setup).") : "";
   }
   resolution.addEventListener("change", sync);
   backend.addEventListener("change", sync);
@@ -686,8 +705,7 @@ async function openEditor(sb) {
       saving = false;
     }
     closeDialog(layer);
-    say(createdHere ? t("Sandbox {name} created. It needs a Steam login before it can stream.",
-      { name: data.name }) : t("Profile '{name}' saved.", { name: data.name }));
+    say(createdHere ? t("Sandbox {name} created.", { name: data.name }) : t("Profile '{name}' saved.", { name: data.name }));
     await refresh();
   }
 
@@ -706,17 +724,17 @@ async function openEditor(sb) {
     save();
   } },
   field(t("Name"), name),
-  sb ? el("p", { class: "muted" }, t("A renamed sandbox keeps its directory and pairings. Without a server name, Moonlight lists it under the new name.")) : null,
   field(t("Resolution"), resolution),
   custom,
   el("label", { class: "m-check" }, dynamic, t("Follow the client's resolution")),
-  field(t("moonlight port"), port),
+  field(t("Moonlight port"), port),
+  portNote,
   field(t("Backend"), backend),
   backendNote,
   keyboard,
   gamePick.node,
   field(t("Extra mounts"), mounts),
-  el("p", { class: "muted" }, t("One host directory per line, mounted at the same path in the session. Read-only overlay by default. Append ':rw' for launchers that update themselves in place.")),
+  el("p", { class: "muted" }, t("One folder per line, read-only overlay; ':rw' to write.")),
   el("label", { class: "m-check" }, libraryRw, t("Write game updates to the host library")),
   errors,
   el("div", { class: "m-actions" },

@@ -49,7 +49,7 @@ through Android's "advanced flow" (developer options and a 24 h wait).
 ## Use
 
 1. The first start asks for the host: `http://<host>:47800`, or an invite
-   link from `podstage web invite`, which opens the sign-in directly.
+   link (*Add device* on the host), which opens the sign-in directly.
    Android 17 then asks for access to devices on the local network; without
    it the host stays unreachable.
 2. Sign in with the invite code as in a browser ([web.md](web.md#devices)).

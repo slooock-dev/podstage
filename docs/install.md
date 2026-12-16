@@ -8,7 +8,7 @@ again. The client side (Steam Deck, other Linux PCs) is in
 
 - Linux with a Wayland desktop. Developed on Bazzite-DX (Fedora-based, KDE
   Plasma); other modern distros should work.
-- podman, rootless.
+- podman 4 or newer, rootless.
 - A GPU with hardware video encode: NVIDIA (NVENC, injected through CDI), AMD
   or Intel (VAAPI through `/dev/dri`, Broadwell+ on Intel). moonshine wants
   more, see [backends.md](backends.md).
@@ -21,6 +21,18 @@ again. The client side (Steam Deck, other Linux PCs) is in
   too, disable "Guide Button Focuses Steam" there.
 
 `podstage doctor` checks the machine and names a fix for every failed check.
+podman and Steam are the distribution's. After the install start Steam once,
+so it creates `~/.steam`:
+
+| Distribution | Install |
+|---|---|
+| Fedora | `sudo dnf install podman steam` (Steam from RPM Fusion nonfree) |
+| Fedora Atomic (Silverblue, Kinoite) | podman is included; layer the RPM Fusion repositories first, then `rpm-ostree install steam`. Bazzite ships Steam. |
+| Debian 12+, Ubuntu 24.04+ | `sudo apt install podman steam-installer` (Debian: contrib and i386; Ubuntu: multiverse); older releases ship podman below 4 |
+| Arch | `sudo pacman -S podman steam` (Steam from multilib) |
+
+The Steam flatpak is not found: podstage looks for a native Steam under
+`~/.steam` and `~/.local/share/Steam`.
 
 ## Install
 
@@ -68,30 +80,64 @@ them. Sandboxes are gigabytes large and hold logged-in Steam credentials.
 
 ## First setup with the desktop app
 
-Start the AppImage, `podstage-ui` (pipx) or `./ui.sh` (checkout), then work
-three pages top to bottom.
+Start the AppImage, `podstage-ui` (pipx) or `./ui.sh` (checkout). The window
+opens on Setup while a check fails.
 
-1. **Setup**: every red or amber check has a fix button; root-gated ones open
-   a pkexec prompt. Build the image, install the udev rules, open the
-   firewall: mDNS for discovery, the sandbox's Moonlight port block for the
-   stream, the web port for browsers and the Deck. Everything after this runs
-   without a password.
-2. **Sandboxes**: create a sandbox (name, resolution, port, backend), then
-   *Streamed login*: the sandbox boots into Big Picture's sign-in, you pair
-   Moonlight and log in over the stream, without a window on the host.
-   *Start Steam login* opens the isolated Steam on the desktop instead, for
-   settings Big Picture does not expose. Either way the library is provisioned
-   afterwards.
-3. **Session**: pick the sandbox, *Start*, then *Pair* with the PIN Moonlight
-   shows.
+1. **Setup**: *Fix all* runs the fixes of every red or amber check, the root
+   ones (udev rules, firewall: mDNS for discovery, the sandbox's Moonlight
+   port block for the stream, the web port for browsers and the Deck) behind
+   one pkexec prompt. *Build image* builds the runtime image; it takes some
+   minutes, once. Everything after this runs without a password.
+2. **Add device** (Setup, *Web service*) shows a one-time code and the
+   host's addresses.
+3. **On the Deck in Desktop Mode**: open the address, *Install client*, make
+   the file executable and start it. Host and code are in its file name; the
+   assistant signs in, then sets up Moonlight and the Steam shortcut
+   ([client.md](client.md)).
+4. **In Gaming Mode**: *podstage*, a sandbox tile (or *New sandbox*), *Steam
+   login*. The first connect pairs Moonlight; once Steam is signed in, the
+   session continues into the library by itself.
 
 <p align="center">
   <img src="images/app-setup.png" width="49%" alt="Setup page, every check green">
   <img src="images/app-session.png" width="49%" alt="Session page with a running session">
 </p>
 
-A new install runs the [web service](web.md) right away; an existing one asks
+From the desktop app instead: the Sandboxes page creates a sandbox (name,
+resolution, port, backend). *Streamed login* (also *Steam login* on the
+Session page) boots it into Big Picture's sign-in for any Moonlight; *Start
+Steam login* opens the isolated Steam on the desktop, for settings Big
+Picture does not expose. After the sign-in the Session page offers
+*Continue with your library*; later starts are *Start*, then *Pair* with the
+PIN Moonlight shows.
+
+The [web service](web.md) is on for a new install; an existing one asks
 once. The Setup page's *Web service* card switches it and adds devices.
+
+## Start at login
+
+Setup → *Desktop integration* → *At login*: *Do nothing*, *Start podstage in
+the tray* or *Open the podstage window*. It writes
+`~/.config/autostart/podstage.desktop`; `podstage desktop autostart
+tray|on|off` does the same. With a tray, the first start of the desktop app
+offers the tray entry once.
+
+- **Tray**: session state, load, start and stop per sandbox, the pairing
+  PIN, access requests, the web UI and *Add device*. Closing the window
+  hides it there; *Quit* asks whether a running session keeps streaming.
+  *Load in the tray*: *Always*, *While the window is open* or *Off*.
+- **Desktops**: KDE Plasma may put the icon in the tray's overflow; pin it
+  there. GNOME has no tray without the AppIndicator extension: the tray
+  option is disabled, and a tray start opens the window after 15 s.
+- **One instance**: a second start brings up the running window.
+- **AppImage updates**: the entries and the web unit name the AppImage
+  file. Start a new AppImage once: it moves autostart, menu entry and web
+  unit to itself. Deleted before that, the old file leaves entries that
+  start nothing; `podstage doctor` reports them (`desktop entries`). An older
+  AppImage given a tray entry starts nothing either.
+- **Keep the AppImage in ~/Applications** (Setup, or a checkbox in the login
+  offer for a file in Downloads) moves the file there and restarts from it.
+  A running session keeps streaming.
 
 ## Headless, from the CLI
 
@@ -99,6 +145,7 @@ once. The Setup page's *Web service* card switches it and adds devices.
 podstage doctor                              # what is missing
 podstage setup                               # prints the (sudo) setup commands
 podstage setup --applied                     # ...and records the ufw ones as done
+podstage setup --fix-all                     # runs the user fixes, prints the root ones as one sudo line
 podstage sandbox add deck
 podstage sandbox login deck                  # first Steam login, over the stream
 podstage session start deck

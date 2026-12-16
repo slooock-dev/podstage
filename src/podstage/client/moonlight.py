@@ -20,7 +20,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 FLATPAK_ID = "com.moonlight_stream.Moonlight"
 APP_NAME = "Steam Big Picture"
@@ -57,24 +57,37 @@ def find(run: Any = subprocess, which: Callable[[str], str | None] = shutil.whic
     return [path] if path else None
 
 
+class InstallResult(NamedTuple):
+    """``reason``: ``""`` for a success, ``no_flatpak`` (no ``flatpak`` on
+    ``PATH``), ``failed`` (a step failed or ran out of time) or
+    ``cancelled``. ``line``: the last non-empty output line, the only
+    trace of why flatpak failed."""
+    ok: bool
+    reason: str
+    line: str
+
+
 def install(on_line: Callable[[str], None] | None = None, run: Any = subprocess,
-            cancel: threading.Event | None = None, timeout: float = INSTALL_TIMEOUT) -> bool:
+            cancel: threading.Event | None = None, timeout: float = INSTALL_TIMEOUT) -> InstallResult:
     """Install the flatpak from Flathub for this user. ``on_line`` gets each
-    output line. False when a step fails, flatpak is missing, ``cancel`` is
-    set or the whole install takes longer than ``timeout`` seconds: the
+    output line. Not ok when flatpak is missing, a step fails, ``cancel``
+    is set or the whole install takes longer than ``timeout`` seconds: the
     running step is ended then (SIGTERM, SIGKILL after
     :data:`_INSTALL_GRACE_S`). A stalled download prints nothing, so a
     check between lines alone would never fire."""
     steps = (["flatpak", "remote-add", "--user", "--if-not-exists", "flathub", FLATHUB_REPO],
              ["flatpak", "install", "--user", "-y", "flathub", FLATPAK_ID])
     deadline = time.monotonic() + timeout
+    last = ""
     for argv in steps:
         if cancel is not None and cancel.is_set():
-            return False
+            return InstallResult(False, "cancelled", last)
         try:
             proc = run.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        except OSError:
-            return False
+        except FileNotFoundError:
+            return InstallResult(False, "no_flatpak", last)
+        except OSError as exc:
+            return InstallResult(False, "failed", str(exc))
         ended, stopped = threading.Event(), threading.Event()
         watch = threading.Thread(target=_watch_install,
                                  args=(proc, cancel, deadline, ended, stopped), daemon=True)
@@ -82,15 +95,21 @@ def install(on_line: Callable[[str], None] | None = None, run: Any = subprocess,
         try:
             with proc:
                 for line in proc.stdout:
+                    line = line.rstrip("\n")
+                    if line.strip():
+                        last = line.strip()
                     if on_line is not None:
-                        on_line(line.rstrip("\n"))
+                        on_line(line)
                 code = proc.wait()
         finally:
             ended.set()
             watch.join()
-        if code != 0 or stopped.is_set():
-            return False
-    return True
+        if stopped.is_set():
+            cancelled = cancel is not None and cancel.is_set()
+            return InstallResult(False, "cancelled" if cancelled else "failed", last)
+        if code != 0:
+            return InstallResult(False, "failed", last)
+    return InstallResult(True, "", last)
 
 
 def _watch_install(proc, cancel: threading.Event | None, deadline: float,
@@ -141,8 +160,11 @@ def is_paired(cmd: list[str], address: str, port: int, timeout: float = 15,
 def pair_process(cmd: list[str], address: str, port: int, pin: str, run: Any = subprocess):
     """Start ``pair`` with ``pin`` as a child of this process (see the
     module note). It saves the pairing and exits only once the user
-    confirms Moonlight's success dialog."""
-    return run.Popen(cmd + ["pair", f"{address}:{port}", "--pin", pin])
+    confirms Moonlight's success dialog. Its log comes on ``stdout`` (stderr
+    merged), which the caller must drain: a full pipe blocks Moonlight."""
+    return run.Popen(cmd + ["pair", f"{address}:{port}", "--pin", pin],
+                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                     errors="replace")
 
 
 def unique_id(cmd: list[str], home: Path | None = None) -> str:

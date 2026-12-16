@@ -99,6 +99,15 @@ def test_start_sends_the_answers(client, monkeypatch):
     assert seen[0].confirm_desktop_steam and seen[1].force and seen[1].sandbox == "deck"
 
 
+def test_finish_login_sends_the_answers(client, monkeypatch):
+    seen = []
+    monkeypatch.setattr(play, "finish_login_check", lambda req, cfg=None: seen.append(req) or [])
+    monkeypatch.setattr(play, "finish_login", lambda req, cfg=None: {"running": True})
+    job = _paired(client).finish_login("deck", force=True)
+    assert client.app.jobs.wait(job, 5).state == "done"
+    assert seen[0].force and seen[0].sandbox == "deck"
+
+
 def test_a_busy_lane_names_the_running_job(client, monkeypatch):
     gate = threading.Event()
     monkeypatch.setattr(play, "start_check", lambda req, cfg=None: [])
@@ -159,6 +168,28 @@ def test_connect_pairings_and_pair_reach_their_actions(client, monkeypatch):
     assert seen[0][0][:2] == ("deck", "1234") and seen[0][1]["pairing_id"] == "7"
     assert host.pair("tv", "1234", client_id="1a2b3c4d5e6f7a84") is True
     assert seen[1][1]["client_id"] == "1a2b3c4d5e6f7a84"
+
+
+def test_request_and_poll_paths(srv):
+    host = api.HostApi(_base(srv))
+    req = host.request_access("steamdeck")
+    assert set(req) == {"id", "poll", "check"} and 10 <= req["check"] <= 99
+    assert host.poll_access(req["id"], req["poll"]) == {"state": "pending"}
+    assert host.poll_access(req["id"], "wrong") == {"state": "unknown"}
+    assert auth.allow_request(req["id"])
+    got = host.poll_access(req["id"], req["poll"])
+    assert got["state"] == "allowed" and got["token"]
+    assert [d["name"] for d in auth.devices()] == ["steamdeck"]
+    assert not host.token                  # the caller decides what to keep
+
+
+def test_request_access_without_an_id_is_a_bad_response(web_server):
+    other = web_server([router.Route(
+        "POST", "/api/v1/auth/request", lambda _req: router.json_response({"check": 42}),
+        auth=False)])
+    with pytest.raises(api.ApiError) as exc:
+        api.HostApi(_base(other)).request_access("steamdeck")
+    assert exc.value.code == "bad_response"
 
 
 def test_pair_waits_longer_than_the_host_confirms():

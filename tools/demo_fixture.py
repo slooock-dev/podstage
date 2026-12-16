@@ -309,6 +309,7 @@ def freeze() -> None:
     rng = random.Random(0)
     auth.secrets = SimpleNamespace(
         choice=rng.choice,
+        randbelow=rng.randrange,
         token_hex=lambda n=32: rng.randbytes(n).hex(),
         token_urlsafe=lambda n=32: base64.urlsafe_b64encode(rng.randbytes(n))
         .rstrip(b"=").decode())
@@ -373,7 +374,7 @@ def doctor_results(failing: str = ""):
     out = []
     for name, detail, group in rows:
         if name == failing == "mdns firewall":
-            out.append(CheckResult(name, Status.WARN, "mDNS blocked, moonlight won't "
+            out.append(CheckResult(name, Status.WARN, "mDNS blocked, Moonlight won't "
                                    "auto-discover (add-by-IP still works)",
                                    fix="sudo firewall-cmd --permanent --add-service=mdns "
                                        "&& sudo firewall-cmd --reload", group=group))

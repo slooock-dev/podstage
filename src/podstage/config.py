@@ -545,27 +545,37 @@ class ConfigInvalid(RuntimeError):
 
 WEB_PORT = 47800
 
+# When the tray shows fps/GPU/CPU: always (also polling them while the window
+# is hidden), only while the window is open, or never.
+TRAY_LOAD = ("always", "window", "off")
+
 
 @dataclass
 class WebConfig:
     """The LAN web service. ``enabled`` None: not decided yet. ``bind`` is
-    ``"lan"`` or ``"127.0.0.1"``."""
+    ``"lan"`` or ``"127.0.0.1"``. ``access_requests``: a device may ask for
+    access without an invite code (``POST /api/v1/auth/request``)."""
 
     enabled: bool | None = None
     bind: str = "lan"
     port: int = WEB_PORT
+    access_requests: bool = True
 
     @classmethod
     def from_dict(cls, data: dict) -> "WebConfig":
-        """A non-bool ``enabled`` raises TypeError (ConfigInvalid through
-        :meth:`AppConfig.from_dict`): ``bool("false")`` is True and would
-        turn the LAN listener on."""
+        """A non-bool ``enabled`` or ``access_requests`` raises TypeError
+        (ConfigInvalid through :meth:`AppConfig.from_dict`): ``bool("false")``
+        is True and would turn the LAN listener or the open route on."""
         enabled = data.get("enabled")
         if enabled is not None and not isinstance(enabled, bool):
             raise TypeError(f"web.enabled must be true or false, not {enabled!r}")
+        requests = data.get("access_requests", True)
+        if not isinstance(requests, bool):
+            raise TypeError(f"web.access_requests must be true or false, not {requests!r}")
         return cls(enabled=enabled,
                    bind=str(data.get("bind", "lan")),
-                   port=int(data.get("port", WEB_PORT)))
+                   port=int(data.get("port", WEB_PORT)),
+                   access_requests=requests)
 
     def to_dict(self) -> dict:
         """TOML form: keys at their default left out."""
@@ -576,7 +586,17 @@ class WebConfig:
             out["bind"] = self.bind
         if self.port != WEB_PORT:
             out["port"] = self.port
+        if not self.access_requests:
+            out["access_requests"] = False
         return out
+
+
+def _port_bases(value: object) -> list[int]:
+    """``retired_port_bases`` as read: a list of integers, else TypeError."""
+    if not isinstance(value, list) or not all(
+            isinstance(b, int) and not isinstance(b, bool) for b in value):
+        raise TypeError(f"retired_port_bases must be a list of ports, not {value!r}")
+    return list(value)
 
 
 @dataclass
@@ -595,6 +615,9 @@ class AppConfig:
     # (different) Steam account run the stream while the desktop Steam keeps
     # running its own.
     close_desktop_steam: bool = True
+    # Answers the web and client start question "close the desktop Steam?"
+    # for good (only asked while close_desktop_steam is on).
+    close_desktop_steam_remote: bool = False
     # Keep the last preview frame during static scenes (wlr-screencopy only
     # delivers frames while the picture changes). Off hides it after ~45 s.
     preview_keep_last: bool = True
@@ -614,8 +637,17 @@ class AppConfig:
     # Enabled experimental features (keys from EXPERIMENTAL_FEATURES),
     # toggled on the Setup page, applied at the next session start.
     experimental: dict[str, bool] = field(default_factory=dict)
+    # One of TRAY_LOAD; see there.
+    tray_load: str = "always"
+    # The one-time "start at login in the tray" question was answered.
+    login_start_offered: bool = False
     # [web] in TOML; the table is left out while every key is at its default.
     web: WebConfig = field(default_factory=WebConfig)
+    # Moonlight base ports of removed sandboxes, oldest first. Moonlight keeps
+    # a removed server's host entry at its address and port; a new server
+    # there has another identity and Moonlight's pair does not reach it
+    # (core.actions.sandboxes). Top level: it outlives the profiles.
+    retired_port_bases: list[int] = field(default_factory=list)
 
     def experimental_env(self) -> dict[str, str]:
         """Container env for the enabled experimental features."""
@@ -657,9 +689,21 @@ class AppConfig:
         experimental = {k: bool(v)
                         for k, v in data.get("experimental", {}).items()
                         if k in EXPERIMENTAL_FEATURES}
+        tray_load = data.get("tray_load", "always")
+        if tray_load not in TRAY_LOAD:
+            raise ValueError(
+                f"tray_load must be one of {', '.join(TRAY_LOAD)}, not {tray_load!r}")
+        # bool("false") is True: a hand-edited string would silently skip the offer.
+        offered = data.get("login_start_offered", False)
+        if not isinstance(offered, bool):
+            raise TypeError(f"login_start_offered must be true or false, not {offered!r}")
         return cls(sessions=sessions, language=data.get("language", "auto"),
+                   tray_load=tray_load,
+                   login_start_offered=offered,
                    sessions_home_root=data.get("sessions_home_root", ""),
                    close_desktop_steam=data.get("close_desktop_steam", True),
+                   close_desktop_steam_remote=bool(
+                       data.get("close_desktop_steam_remote", False)),
                    preview_keep_last=data.get("preview_keep_last", True),
                    # Legacy experimental keys: still honoured when loading older configs.
                    mouse_keyboard=bool(data.get(
@@ -671,7 +715,8 @@ class AppConfig:
                    guide_hold_ms=int(data.get("guide_hold_ms", 2000)),
                    game_dirs=[str(d) for d in data.get("game_dirs", [])],
                    experimental=experimental,
-                   web=WebConfig.from_dict(data.get("web", {})))
+                   web=WebConfig.from_dict(data.get("web", {})),
+                   retired_port_bases=_port_bases(data.get("retired_port_bases", [])))
 
     @classmethod
     def load_or_seed(cls, path: Path | None = None) -> "AppConfig":
@@ -706,6 +751,8 @@ class AppConfig:
             data["sessions_home_root"] = self.sessions_home_root
         if not self.close_desktop_steam:
             data["close_desktop_steam"] = False
+        if self.close_desktop_steam_remote:
+            data["close_desktop_steam_remote"] = True
         if not self.preview_keep_last:
             data["preview_keep_last"] = False
         if self.mouse_keyboard:
@@ -714,6 +761,10 @@ class AppConfig:
             data["perf_metrics"] = False
         if self.guide_hold_ms != 2000:
             data["guide_hold_ms"] = self.guide_hold_ms
+        if self.tray_load != "always":
+            data["tray_load"] = self.tray_load
+        if self.login_start_offered:
+            data["login_start_offered"] = True
         enabled = {k: True for k, v in self.experimental.items() if v}
         if enabled:
             data["experimental"] = enabled
@@ -722,6 +773,8 @@ class AppConfig:
         web = self.web.to_dict()
         if web:
             data["web"] = web
+        if self.retired_port_bases:
+            data["retired_port_bases"] = list(self.retired_port_bases)
         data["sessions"] = []
         for s in self.sessions:
             entry = asdict(s)

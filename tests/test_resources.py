@@ -14,7 +14,8 @@ def test_both_layouts_carry_the_same_relative_files():
     for rel in ("containers/runtime/Containerfile",
                 "containers/moonshine/Containerfile",
                 "host/99-podstage-virtual-inputs.rules",
-                "assets/podstage.svg"):
+                "assets/podstage.svg",
+                "assets/podstage-symbolic.svg"):
         assert (resources.ROOT / rel).is_file(), rel
 
 

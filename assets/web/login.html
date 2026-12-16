@@ -17,7 +17,19 @@
   <button type="submit" data-text="sign-in" data-focus>Sign in</button>
   <p data-role="error" role="alert"></p>
 </form>
-<p><span data-text="get-code">Get a code:</span> <code>podstage web invite</code></p>
+<p class="muted" data-text="get-code">Get a code: Add device on the host.</p>
+<section id="request-access" class="request-access" hidden>
+  <p class="muted" data-text="no-code">No code? Ask the host for access with the device name above.</p>
+  <p class="request-actions">
+    <button type="button" data-role="request" data-text="request-access" data-focus>Request access</button>
+    <button type="button" data-role="cancel" data-text="cancel" data-focus hidden>Cancel</button>
+  </p>
+  <div role="status">
+    <p class="muted" data-role="waiting" hidden></p>
+    <p class="request-check mono" data-role="check" hidden></p>
+  </div>
+  <p data-role="request-error" role="alert"></p>
+</section>
 </main>
 </body>
 </html>

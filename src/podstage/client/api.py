@@ -211,6 +211,30 @@ class HostApi:
         self.token = token
         return token
 
+    def request_access(self, device: str) -> dict:
+        """Ask the host for access as ``device``, without a code:
+        ``{"id", "poll", "check"}``. Only the holder of ``poll`` picks up
+        the answer (:meth:`poll_access`); ``check`` is the number the host
+        shows beside the request."""
+        data = self._json("POST", _path("auth", "request"), {"device": device})
+        if not (isinstance(data.get("id"), str) and data["id"]
+                and isinstance(data.get("poll"), str) and data["poll"]
+                and isinstance(data.get("check"), int)):
+            raise ApiError(200, "bad_response", "no request in the answer")
+        return data
+
+    def poll_access(self, id: str, poll: str) -> dict:
+        """The answer to request ``id``: ``state`` ``pending``, ``allowed``
+        (with ``token``, once), ``denied``, ``expired`` or ``unknown``. The
+        token is not kept on this object."""
+        return self._json("POST", _path("auth", "request", "poll"), {"id": id, "poll": poll})
+
+    def cancel_access(self, id: str, poll: str, timeout: float = 2.0) -> None:
+        """Withdraw request ``id``; the host answers the same whether or
+        not it knew it."""
+        self._json("POST", _path("auth", "request", "cancel"), {"id": id, "poll": poll},
+                   timeout=timeout)
+
     def state(self) -> dict:
         return self._json("GET", _path("state"))
 
@@ -234,6 +258,11 @@ class HostApi:
 
     def login(self, sandbox: str, **answers) -> str:
         return self._job_id(self._json("POST", _path("session", "login"),
+                                       {"sandbox": sandbox, **answers}))
+
+    def finish_login(self, sandbox: str, **answers) -> str:
+        """Replace the running streamed login with the regular session."""
+        return self._job_id(self._json("POST", _path("session", "finish-login"),
                                        {"sandbox": sandbox, **answers}))
 
     def stop(self, sandbox: str) -> str:

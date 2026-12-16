@@ -112,5 +112,13 @@ body[data-mode="play"] [data-focus]:focus { outline-width: 4px; outline-offset: 
 .form-page form { display: grid; gap: calc(var(--grid) * 3); }
 .form-page label { display: grid; gap: var(--grid); color: var(--secondary); }
 .form-page [role="alert"] { color: var(--err); min-height: 1.4em; margin: 0; }
+.invite-code { margin: 0; font-size: 28px; letter-spacing: 4px; }
 .deck-install { margin-top: calc(var(--grid) * 6); }
+.invite-more .deck-install { margin-top: 0; }
 .deck-install pre { white-space: pre-wrap; word-break: break-all; }
+.invite-more { margin-top: calc(var(--grid) * 6); }
+.request-access { margin-top: calc(var(--grid) * 6); }
+.request-actions { display: flex; gap: calc(var(--grid) * 2); }
+.request-check { margin: 0; font-size: 28px; letter-spacing: 2px; }
+.invite-more summary { cursor: pointer; padding: var(--grid) 0; color: var(--secondary); }
+.invite-more[open] summary { margin-bottom: calc(var(--grid) * 3); }

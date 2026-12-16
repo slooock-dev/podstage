@@ -48,6 +48,19 @@ def test_failure_and_blockers_are_states_not_crashes():
     assert (j.state, j.blockers) == ("blocked", [{"code": "no_login"}])
 
 
+def test_a_failure_keeps_its_action_code():
+    from podstage.core.actions import ActionError
+
+    def refused(ctx):
+        raise ActionError("not_login_session", "replaced", 409)
+
+    r = jobs.JobRunner()
+    j = r.wait(r.submit("session", "finish_login", refused).id, 5)
+    assert (j.state, j.code, j.error) == ("failed", "not_login_session", "replaced")
+    assert j.to_dict()["code"] == "not_login_session"
+    assert r.wait(r.submit("session", "x", lambda c: 1 / 0).id, 5).to_dict()["code"] == ""
+
+
 def test_unknown_lane_is_refused_and_old_jobs_are_dropped():
     r = jobs.JobRunner()
     with pytest.raises(ValueError):

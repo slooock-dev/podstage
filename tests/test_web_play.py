@@ -37,6 +37,19 @@ def test_routes_always_ask_as_a_remote_caller(client, monkeypatch):
     assert seen[0].remote is True and seen[0].confirm_desktop_steam is True
 
 
+def test_start_accepts_always_close(client, monkeypatch):
+    seen = []
+    monkeypatch.setattr(play, "start_check", lambda req, cfg=None: seen.append(req) or [])
+    monkeypatch.setattr(play, "start", lambda req, cfg=None: {"running": True})
+    st, _, body = client.post("/api/v1/session/start",
+                              {"sandbox": "deck", "always_close_desktop_steam": True})
+    assert st == 202 and client.app.jobs.wait(body["job"], 5).state == "done"
+    assert seen[0].always_close_desktop_steam is True and seen[0].confirm_desktop_steam is False
+    st, _, body = client.post("/api/v1/session/start",
+                              {"sandbox": "deck", "always_close_desktop_steam": "yes"})
+    assert st == 422
+
+
 def test_leave_out_taken_over_is_an_answer(client, monkeypatch):
     seen = []
     monkeypatch.setattr(play, "start_check", lambda req, cfg=None: seen.append(req) or [])
@@ -120,6 +133,33 @@ def test_login_checks_its_own_gates_then_runs_a_job(client, monkeypatch):
                               {"sandbox": "deck", "confirm_desktop_steam": True})
     assert st == 202 and client.app.jobs.wait(body["job"], 5).state == "done"
     assert seen[0].remote is True and seen[0].confirm_desktop_steam is True
+
+
+def test_finish_login_route_submits_a_job(client, monkeypatch):
+    """Refusals and gates answer before the job, like session/start."""
+    seen = []
+
+    def refuse(req, cfg=None):
+        raise ActionError("not_login_session", "x", 409)
+
+    monkeypatch.setattr(play, "finish_login_check", refuse)
+    monkeypatch.setattr(play, "finish_login", lambda req, cfg=None: pytest.fail("ran"))
+    st, _, body = client.post("/api/v1/session/finish-login", {"sandbox": "deck"})
+    assert (st, body["error"]["code"]) == (409, "not_login_session")
+    monkeypatch.setattr(play, "finish_login_check",
+                        lambda req, cfg=None: [Blocker("desktop_steam", "x", True)])
+    st, _, body = client.post("/api/v1/session/finish-login", {"sandbox": "deck"})
+    assert st == 409 and body["error"]["blockers"][0]["code"] == "desktop_steam"
+    assert client.app.jobs.active() == []
+    monkeypatch.setattr(play, "finish_login_check", lambda req, cfg=None: seen.append(req) or [])
+    monkeypatch.setattr(play, "finish_login", lambda req, cfg=None: {"running": True})
+    st, _, body = client.post("/api/v1/session/finish-login",
+                              {"sandbox": "deck", "always_close_desktop_steam": True})
+    assert st == 202
+    job = client.app.jobs.wait(body["job"], 5)
+    assert (job.state, job.lane, job.kind, job.sandbox) == (
+        "done", "session", "finish_login", "deck")
+    assert seen[0].remote is True and seen[0].always_close_desktop_steam is True
 
 
 def test_login_check_uses_the_login_gates(monkeypatch):
@@ -502,3 +542,24 @@ def test_state_body_is_plain_json(client, monkeypatch):
     st, h, body = client.get("/api/v1/state")
     assert st == 200 and h["Content-Type"] == "application/json"
     assert json.loads(json.dumps(body))["jobs"] == []
+
+
+# -- invite ----------------------------------------------------------------------
+
+def test_invite_url_uses_lan_address(client, monkeypatch):
+    """Manage opened as ``localhost`` on the host: the address shown for the
+    new device is the first LAN URL, never loopback; ``urls`` lists all."""
+    from podstage.core.actions import app_config
+    from podstage.web import server, service
+    monkeypatch.setattr(runtime, "lan_ips", lambda: ["192.168.1.50", "10.88.0.1"])
+    server._hosts_cache_clear()
+    bases = service.base_urls(app_config().web)
+    for host in ("localhost:47800", f"127.0.0.1:{client.port}"):
+        st, _, body = client.post("/api/v1/auth/invite", headers={"Host": host})
+        code = body["code"]
+        assert st == 200 and body["url"] == f"{bases[0]}/i/{code}"
+        assert body["urls"] == [f"{b}/i/{code}" for b in bases]
+    # A LAN address the browser used reaches the host by definition: kept.
+    st, _, body = client.post("/api/v1/auth/invite", headers={"Host": "10.88.0.1:47800"})
+    assert st == 200 and body["url"] == f"http://10.88.0.1:47800/i/{body['code']}"
+    assert body["urls"] == [f"{b}/i/{body['code']}" for b in bases]

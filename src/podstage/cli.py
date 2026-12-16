@@ -20,6 +20,7 @@ from . import __version__, cli_games, config
 from .config import AppConfig
 from .core import (
     backends,
+    desktop,
     doctor,
     locks,
     log,
@@ -109,11 +110,32 @@ def _print_web_default(web: dict) -> None:
         print()
 
 
+def _setup_fix_all() -> int:
+    res = setup.fix_all(None)
+    for name in res["done"]:
+        print(_c(f"fixed: {name}", "32"))
+    for name, err in res["failed"].items():
+        print(_c(f"failed: {name}: {err}", "31"))
+    for name, why in res["skipped"].items():
+        print(f"skipped: {name} ({why})")
+    if res["root_shells"]:
+        print(_c("Run this as your user to finish (root steps: "
+                 + ", ".join(res["root_names"]) + "):", "1"))
+        print(f"  {setup.root_line(res['root_shells'])}")
+        print("Then verify with: podstage doctor")
+    elif not (res["done"] or res["failed"] or res["skipped"]):
+        print(_c("Nothing to fix.", "32"))
+    return 1 if res["failed"] else 0
+
+
 def cmd_setup(args: argparse.Namespace) -> int:
     """Guided setup: run the checks, stage the host udev rules (the one
     root-gated piece of podstage), and print ready-made commands for
     everything sudo-gated. Nothing is executed with elevated rights:
-    copy/paste and review."""
+    copy/paste and review. ``--fix-all`` runs the user-level fixes and
+    prints the root ones as one ``sudo`` line."""
+    if getattr(args, "fix_all", False):
+        return _setup_fix_all()
     plan = setup.setup_plan()
     _print_web_default(plan["web"])
     _render_checks(plan["checks"], "podstage setup: preflight")
@@ -125,6 +147,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
     print(f"  owner rule (generated): {staged['owner']}")
     print(f"  modules-load (cuse):    {staged['modules']}")
     print()
+    if desktop.autostart_mode() == "off":
+        print("Start at login: podstage desktop autostart tray")
+        print()
 
     # ufw keeps its rule list root-only, so these are the fixes podstage cannot
     # verify later. ``--applied`` is the user telling us they ran them.
@@ -185,7 +210,7 @@ def cmd_sandbox_list(_args: argparse.Namespace) -> int:
 def cmd_sandbox_add(args: argparse.Namespace) -> int:
     """Create a client profile headlessly (CLI counterpart of the Sandboxes
     page dialog). The checks are ``sandboxes.save_sandbox``'s."""
-    _load_or_seed_config()
+    before = _load_or_seed_config()
     try:
         app_ids = [int(a) for a in args.apps.split(",") if a.strip()] if args.apps else []
     except ValueError:
@@ -212,11 +237,16 @@ def cmd_sandbox_add(args: argparse.Namespace) -> int:
         res_note = f"client-driven, fallback {args.resolution}"
     print(f"Sandbox '{args.name}' created (resolution={res_note}, port={port}, "
           f"backend={args.backend}).")
+    if sandboxes.port_base_retired(before, port):
+        print(f"Warning: a removed sandbox used port {port}; Moonlight may still know "
+              "its host there. If pairing fails, delete that host in Moonlight.",
+              file=sys.stderr)
     spec = backends.get(args.backend)
     if spec.vulkan_video:
         print(f"  {spec.label} encodes with Vulkan Video (NVIDIA RTX, AMD "
               "RDNA2+ or Intel Arc); check with: podstage doctor")
-        print(f"  Build its image once: podstage runtime build --backend {spec.name}")
+        if not runtime.image_exists(spec.image):
+            print(f"  Build its image once: podstage runtime build --backend {spec.name}")
     print(f"Next: podstage sandbox login {args.name}   (streamed first Steam login)")
     return 0
 
@@ -317,13 +347,13 @@ def _pair_hints(name: str, cfg: AppConfig) -> list[str]:
     info = play.connect_info(name, cfg)
     # The name carries the backend, so a profile's two backends are two hosts
     # in the client with two pairings; say which one to pick.
-    lines = [f"  moonlight lists it as: {info['name']}"]
+    lines = [f"  Moonlight lists it as: {info['name']}"]
     if info["web_port"] is not None:
         lines.append(f"  Pair once at https://localhost:{info['web_port']}  (sunshine web UI)")
-        lines.append(f"  or: podstage session pair {name} <PIN>  (PIN shown by moonlight)")
+        lines.append(f"  or: podstage session pair {name} <PIN>  (PIN shown by Moonlight)")
     else:
         lines.append(f"  Pair once: podstage session pair {name} <PIN>  "
-                     "(PIN shown by moonlight)")
+                     "(PIN shown by Moonlight)")
     return lines
 
 
@@ -344,7 +374,7 @@ def cmd_sandbox_login(args: argparse.Namespace) -> int:
         print(f"login start failed: {e}", file=sys.stderr)
         return 1
     print(f"Login session for '{args.name}' started (container podstage-runtime).")
-    print("  Connect with moonlight; Big Picture shows the Steam sign-in")
+    print("  Connect with Moonlight; Big Picture shows the Steam sign-in")
     print("  (QR code via the Steam Mobile App, or the on-screen keyboard).")
     for line in _pair_hints(args.name, s.app_config()):
         print(line)
@@ -354,7 +384,7 @@ def cmd_sandbox_login(args: argparse.Namespace) -> int:
 
 
 def cmd_session_pair(args: argparse.Namespace) -> int:
-    """Complete a moonlight pairing, verified against the sandbox pairing
+    """Complete a Moonlight pairing, verified against the sandbox pairing
     state on both backends (see the pair_verified helpers). moonshine records
     no client names, so --device is sunshine-only there."""
     s = _resolve_session(args.name)
@@ -372,7 +402,7 @@ def cmd_session_pair(args: argparse.Namespace) -> int:
     if not ok:
         print("PIN submitted, but no new pairing appeared; wrong/expired PIN, "
               "or a stale pairing attempt swallowed it (the server answers the "
-              "oldest one). Restart pairing in moonlight and retry; if it "
+              "oldest one). Restart pairing in Moonlight and retry; if it "
               "keeps failing, restart the session.", file=sys.stderr)
         return 1
     if s.cfg.backend == backends.MOONSHINE.name:
@@ -457,8 +487,8 @@ def cmd_config(args: argparse.Namespace) -> int:
 def cmd_desktop(args: argparse.Namespace) -> int:
     """Install or remove the two user-level .desktop integrations headlessly
     (same files as the GUI's Desktop integration card): the application-menu
-    entry and the login autostart. Bare ``desktop`` prints both states."""
-    from .core import desktop
+    entry and the login autostart (``autostart tray``: tray only, no window).
+    Bare ``desktop`` prints both states."""
 
     ops = {
         "menu": (desktop.menu_is_installed, desktop.menu_install,
@@ -466,16 +496,34 @@ def cmd_desktop(args: argparse.Namespace) -> int:
         "autostart": (desktop.autostart_is_enabled, desktop.autostart_enable,
                       desktop.autostart_disable, desktop.AUTOSTART_FILE),
     }
+    if args.target == "refresh":
+        done = desktop.refresh_entries()
+        for path in done:
+            print(f"rewrote {path}")
+        if not done:
+            print("entries already start this install")
+        return 0
     if args.target == "status":
         for name, (is_on, _e, _d, path) in ops.items():
-            print(f"  {name:10} {'on ' if is_on() else 'off'}  ({path})")
+            state = "off"
+            if is_on():
+                state = "on (tray)" if (name == "autostart"
+                                        and desktop.autostart_mode() == "tray") else "on"
+            print(f"  {name:10} {state:3}  ({path})")
         return 0
     is_on, enable, disable, path = ops[args.target]
+    if args.value == "tray" and args.target != "autostart":
+        print("desktop: 'tray' applies to autostart only", file=sys.stderr)
+        return 2
     if args.value is None:
-        print("on" if is_on() else "off")
+        mode = desktop.autostart_mode() if args.target == "autostart" else ""
+        print("on" if mode == "window" else mode or ("on" if is_on() else "off"))
         return 0
     try:
-        enable() if args.value == "on" else disable()
+        if args.value == "tray":
+            desktop.autostart_enable(tray=True)
+        else:
+            enable() if args.value == "on" else disable()
     except (OSError, RuntimeError) as e:
         print(f"{args.target} {args.value} failed: {e}", file=sys.stderr)
         return 1
@@ -574,6 +622,53 @@ def cmd_web_revoke(args: argparse.Namespace) -> int:
         return 1
     print(f"Revoked {args.device}.")
     return 0
+
+
+def cmd_web_requests(_args: argparse.Namespace) -> int:
+    from .web import auth
+    pending = auth.pending_requests()
+    if not pending:
+        print("No device is asking for access.")
+    for r in pending:
+        created = time.strftime("%Y-%m-%d %H:%M", time.localtime(r["created"]))
+        print(f"  {r['id']}  {created}  {r['address']}  check {r['check']}  {r['name']}")
+    if pending:
+        print("Compare the check number with the device, then: podstage web allow <id>")
+    return 0
+
+
+def _access_requests_on() -> bool:
+    try:
+        return AppConfig.load(config.CONFIG_FILE).web.access_requests
+    except config.ConfigInvalid:
+        return False
+
+
+def _web_answer(args: argparse.Namespace, verb: str) -> int:
+    from .web import auth
+    if verb == "allow" and not _access_requests_on():
+        print("podstage web allow: [web] access_requests is off; "
+              "no request is allowed.", file=sys.stderr)
+        return 1
+    answer = auth.allow_request if verb == "allow" else auth.deny_request
+    try:
+        found = answer(args.id)
+    except locks.LockBusy as exc:
+        print(f"podstage web {verb}: {exc}", file=sys.stderr)
+        return 1
+    if not found:
+        print(f"No pending request with the id {args.id!r}.", file=sys.stderr)
+        return 1
+    print(f"{'Allowed' if verb == 'allow' else 'Denied'} {args.id}.")
+    return 0
+
+
+def cmd_web_allow(args: argparse.Namespace) -> int:
+    return _web_answer(args, "allow")
+
+
+def cmd_web_deny(args: argparse.Namespace) -> int:
+    return _web_answer(args, "deny")
 
 
 def cmd_web_fetch_client(_args: argparse.Namespace) -> int:
@@ -738,6 +833,8 @@ def build_parser() -> argparse.ArgumentParser:
     st = sub.add_parser("setup", help="guided setup: stage the udev rules + print the sudo commands")
     st.add_argument("--applied", action="store_true",
                     help="record the printed ufw fixes as already applied")
+    st.add_argument("--fix-all", action="store_true",
+                    help="run the user-level fixes, print the root ones as one sudo line")
     st.set_defaults(func=cmd_setup)
 
     un = sub.add_parser("uninstall", help="remove everything podstage set up (rules, image, data)")
@@ -795,9 +892,11 @@ def build_parser() -> argparse.ArgumentParser:
     dt = sub.add_parser("desktop",
                         help="application-menu entry and login autostart for the GUI")
     dt.add_argument("target", nargs="?", default="status",
-                    choices=["status", "menu", "autostart"])
-    dt.add_argument("value", nargs="?", choices=["on", "off"],
-                    help="omit to print the current state")
+                    choices=["status", "menu", "autostart", "refresh"])
+    dt.add_argument("value", nargs="?", choices=["on", "off", "tray"],
+                    help="omit to print the current state; tray (autostart "
+                         "only) starts the GUI without a window; refresh "
+                         "points existing entries at this install")
     dt.set_defaults(func=cmd_desktop)
 
     sv = sub.add_parser("serve", help="run the LAN web service in the foreground")
@@ -821,6 +920,14 @@ def build_parser() -> argparse.ArgumentParser:
     wr = wb_sub.add_parser("revoke", help="sign a device out for good")
     wr.add_argument("device", help="id or name from 'podstage web devices'")
     wr.set_defaults(func=cmd_web_revoke)
+    wb_sub.add_parser("requests", help="list devices asking for access without a code") \
+        .set_defaults(func=cmd_web_requests)
+    wa = wb_sub.add_parser("allow", help="let a device that asks for access in")
+    wa.add_argument("id", help="id from 'podstage web requests'")
+    wa.set_defaults(func=cmd_web_allow)
+    wd = wb_sub.add_parser("deny", help="turn a device that asks for access away")
+    wd.add_argument("id", help="id from 'podstage web requests'")
+    wd.set_defaults(func=cmd_web_deny)
     wb_sub.add_parser("fetch-client",
                       help="download this version's AppImage for clients (Linux, Steam Deck; needs internet)") \
         .set_defaults(func=cmd_web_fetch_client)
@@ -850,7 +957,7 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--resolution", default="1080p60", metavar="PRESET|WxH@R|ask",
                             help="pre-connect canvas + fallback size (default: 1080p60)")
             sp.add_argument("--port", type=int,
-                            help="moonlight base port (default: first free block)")
+                            help="Moonlight base port (default: first free block)")
             sp.add_argument("--backend", default=backends.DEFAULT,
                             choices=backends.names(),
                             help="streaming backend (default: "
@@ -906,7 +1013,7 @@ def build_parser() -> argparse.ArgumentParser:
                             choices=["pipeline", "desktop", "steam", "probe", "shell"],
                             help="container mode (default: pipeline)")
         if action == "pair":
-            sp.add_argument("pin", help="4-digit PIN shown by moonlight")
+            sp.add_argument("pin", help="4-digit PIN shown by Moonlight")
             sp.add_argument("--device",
                             help="client name recorded by sunshine (default: profile name)")
         sp.set_defaults(func=handler)

@@ -110,8 +110,9 @@ class Proc:
 class FakeRun:
     """``run`` stand-in for Moonlight ``["m", <verb>, ...]``: ``lists`` are
     the answers of each ``list``, ``pairs`` the run time of each ``pair``
-    (an exception: Popen raises it), ``streams`` the run time of each
-    ``stream`` (a pair: run time and :class:`Output` lines)."""
+    (an exception: Popen raises it; a pair: run time and :class:`Output`
+    lines), ``streams`` the run time of each ``stream`` (a pair as for
+    ``pairs``)."""
 
     def __init__(self, calls, clock, lists=(), pairs=(), streams=()) -> None:
         self.calls, self.clock = calls, clock
@@ -129,7 +130,8 @@ class FakeRun:
             ends = self.pairs.pop(0)
             if isinstance(ends, BaseException):
                 raise ends
-            proc = Proc(self.clock, self.calls, ends_after=ends)
+            ends, output = ends if isinstance(ends, tuple) else (ends, ())
+            proc = Proc(self.clock, self.calls, ends_after=ends, output=output)
         else:
             ends = self.streams.pop(0)
             ends, output = ends if isinstance(ends, tuple) else (ends, ())
@@ -147,9 +149,21 @@ class FakeApi:
     def __init__(self, calls, *, running=None, blockers=(), start_errors=(), job="done",
                  job_blockers=(), backend="sunshine", addresses=("192.0.2.99", "192.0.2.10"),
                  pairings=(), pair=(True,), connect_error=None, wait_error=None,
-                 clock=None, ends_at=None, state_error=None, script=None) -> None:
+                 clock=None, ends_at=None, state_error=None, script=None,
+                 login_session=False, logged_in_at=None, first_frame_at=None) -> None:
         self.calls = calls
+        # The session's first frame lands at ``first_frame_at`` on ``clock``;
+        # None: a host that does not say.
+        self.first_frame_at = first_frame_at
         self.running = running
+        # The running session is a streamed login (a login job sets it, a
+        # finish_login job clears it); its Steam login lands at
+        # ``logged_in_at`` on ``clock``.
+        self.login_session, self.logged_in_at = login_session, logged_in_at
+        self.kind = ""
+        # (code, regular): a finish_login job fails with ``code``; ``regular``:
+        # this sandbox's regular session runs afterwards.
+        self.job_failure: tuple[str, bool] | None = None
         # The session stops at ``ends_at`` on ``clock``; past the start
         # ``state`` raises ``state_error`` when set. ``script(now)``, when
         # set, answers the polls after the first instead: the sandbox the
@@ -159,6 +173,8 @@ class FakeApi:
         self.blockers = list(blockers)
         self.start_errors = list(start_errors)
         self.job_state, self.job_blockers = job, list(job_blockers)
+        self.job_log: list[str] = []
+        self.job_error = "boom"
         self.backend, self.addresses = backend, list(addresses)
         self.pairings_script = list(pairings)
         self.pair_script = list(pair)
@@ -176,37 +192,59 @@ class FakeApi:
         if self.script is not None and self.calls.count("state") > 1:
             named = self.script(self.clock.now)
             return {"session": {"running": named is not None, "sandbox": named}}
-        return {"session": {"running": self.running is not None, "sandbox": self.running}}
+        login = self.running is not None and self.login_session
+        logged_in = (login and self.logged_in_at is not None
+                     and self.clock.now >= self.logged_in_at)
+        session = {"running": self.running is not None, "sandbox": self.running,
+                   "login": login, "logged_in": logged_in}
+        if self.first_frame_at is not None and self.running is not None:
+            session["first_frame"] = self.clock.now >= self.first_frame_at
+        return {"session": session}
 
     def check(self, sandbox, **answers):
         self.calls.append("check")
         return self.blockers
 
     def start(self, sandbox, **answers):
-        self.calls.append("start")
-        self.starts.append(answers)
-        self.starting = sandbox
-        if self.start_errors:
-            raise self.start_errors.pop(0)
-        return "job-1"
+        self.kind = "start"
+        return self._start("start", sandbox, answers, "job-1")
 
     def login(self, sandbox, **answers):
-        self.calls.append("login")
+        self.kind = "login"
+        return self._start("login", sandbox, answers, "job-2")
+
+    def finish_login(self, sandbox, **answers):
+        self.kind = "finish_login"
+        return self._start("finish_login", sandbox, answers, "job-3")
+
+    def _start(self, verb, sandbox, answers, job):
+        self.calls.append(verb)
         self.starts.append(answers)
         self.starting = sandbox
         if self.start_errors:
             raise self.start_errors.pop(0)
-        return "job-2"
+        return job
 
     def wait_job(self, job, on_update=None, poll=1.0, timeout=600):
         self.calls.append("wait_job")
         if self.wait_error:
             raise self.wait_error
         on_update({"state": "running", "progress": {"step": "provision"}})
-        final = {"state": self.job_state, "blockers": self.job_blockers, "error": "boom"}
+        if self.job_failure is not None and self.kind == "finish_login":
+            # Another front end won the race inside this job.
+            code, regular = self.job_failure
+            self.login_session = False
+            self.running = self.starting if regular else None
+            final = {"state": "failed", "blockers": [], "error": "replaced", "code": code}
+            on_update(final)
+            return final
+        final = {"state": self.job_state, "blockers": self.job_blockers, "error": self.job_error}
+        if self.job_log:
+            final["log"] = list(self.job_log)
         on_update(final)
         if self.job_state == "done":
             self.running = self.starting
+            self.login_session = self.kind == "login"
         return final
 
     def connect(self, sandbox):
@@ -240,11 +278,13 @@ class FakeUi:
         self.offered: list[list[str]] = []
         self.pins: list[str] = []
         self.jobs: list[dict] = []
+        self.cancelled = lambda: False
 
     def ui(self) -> flow.Ui:
         return flow.Ui(status=self.status, ask=self.ask, pick_resolution=self.pick,
                        show_pin=self.pins.append, hide_window=lambda: self.calls.append("hide"),
-                       show_window=lambda: self.calls.append("show"), job=self.jobs.append)
+                       show_window=lambda: self.calls.append("show"), job=self.jobs.append,
+                       cancelled=lambda: self.cancelled())
 
     def status(self, key, **vars):
         assert key in flow.STATUS_KEYS
@@ -340,6 +380,21 @@ def test_desktop_steam_accepted_confirms_on_start():
     assert w.api.starts == [{"confirm_desktop_steam": True}]
 
 
+def test_always_close_answer_is_sent():
+    w = World(blockers=[{"code": "desktop_steam", "overridable": True}],
+              answers={"desktop_steam": flow.ALWAYS})
+    assert w.connect() == "returned"
+    assert w.api.starts == [{"confirm_desktop_steam": True,
+                             "always_close_desktop_steam": True}]
+
+
+def test_always_close_is_not_taken_for_the_account_question():
+    w = World(blockers=[{"code": "desktop_steam_account", "overridable": True}],
+              answers={"desktop_steam_account": flow.ALWAYS})
+    assert w.connect() == "returned"
+    assert w.api.starts == [{"confirm_desktop_steam": True}]
+
+
 def test_desktop_steam_account_accepted_closes_desktop_steam():
     w = World(blockers=[{"code": "desktop_steam_account", "overridable": True}],
               answers={"desktop_steam_account": True})
@@ -412,6 +467,38 @@ def test_a_job_that_is_not_done_is_blocked():
     assert w.ui.statuses[-1] == ("blocked", {"code": "image_missing"})
 
 
+def test_a_failed_job_names_its_last_log_line():
+    w = World(job="failed")
+    w.api.job_log = ["[podstage] provisioned: 3 games, 0 steam tools", "x" * 300]
+    assert w.connect() == "blocked"
+    assert w.ui.statuses[-1] == ("start_failed", {"error": "boom", "log": "x" * flow._LOG_LINE_MAX})
+
+
+def test_a_failed_job_skips_a_log_line_its_error_holds():
+    w = World(job="failed")
+    w.api.job_log = ["ERROR moonshine::webserver: Failed to bind"]
+    w.api.job_error = "the session container exited: ERROR moonshine::webserver: Failed to bind"
+    assert w.connect() == "blocked"
+    assert w.ui.statuses[-1] == ("start_failed", {"error": w.api.job_error})
+
+
+@pytest.mark.parametrize("log, step", [
+    (["[podstage] provisioned: 71 games, 10 steam tools, 18 custom compat tools",
+      "[podstage] 8 compat mapping(s) kept, host value not applied"], ("library", {"games": 71})),
+    (["[podstage] provisioned: 1 games, 0 steam tools"], ("library", {"games": 1})),
+    (["Launching isolated Steam under HOME=/tmp/x …", "anything else"], ("", {})),
+    ([], ("", {})),
+])
+def test_job_step_names_known_phases_only(log, step):
+    assert flow.job_step({"state": "running", "log": log}) == step
+
+
+def test_job_step_is_empty_once_the_job_ended():
+    log = ["[podstage] provisioned: 71 games, 10 steam tools"]
+    assert flow.job_step({"state": "done", "log": log}) == ("", {})
+    assert flow.job_step(None) == ("", {})
+
+
 def test_running_session_of_this_sandbox_skips_the_start():
     w = World(running="deck")
     assert w.connect() == "returned"
@@ -454,6 +541,128 @@ def test_login_with_another_sandboxs_session_is_blocked():
     assert w.connect(login=True) == "blocked"
     assert w.calls == ["state"]
     assert w.ui.statuses == [("blocked", {"code": "other_session"})]
+
+
+def test_login_stream_continues_into_the_library():
+    """The login lands 4 s into the stream; once it held for the settle
+    delay the flow ends Moonlight, finishes the login and streams the
+    library session without pairing again."""
+    w = World(lists=[PAIRED, PAIRED], streams=[None, 600], logged_in_at=4.0)
+    assert w.connect(login=True) == "returned"
+    first, second = [p for p, argv in zip(w.run.procs, w.run.argvs) if argv[1] == "stream"]
+    assert first.signals == [signal.SIGTERM] and second.signals == []
+    assert 4 + flow.LOGIN_SETTLE_S <= first.end <= 4 + flow.LOGIN_SETTLE_S + flow.STREAM_POLL_S
+    assert w.verbs("finish_login") == 1 and w.verbs("login") == 1
+    # The library session is probed before its stream: no pairing.
+    assert w.verbs("stream") == 2 and w.verbs("pair") == 0 and w.verbs("list") == 2
+    assert w.calls.index("signal") < w.calls.index("finish_login") < (
+        len(w.calls) - w.calls[::-1].index("list") - 1)
+    keys = w.ui.status_keys()
+    assert keys.index("login") < keys.index("login_done")
+    assert "session_ended" not in keys
+
+
+def test_login_quit_after_sign_in_finishes_without_reconnect():
+    w = World(streams=[9.0], logged_in_at=4.0)
+    assert w.connect(login=True) == "returned"
+    assert w.verbs("finish_login") == 1 and w.verbs("stream") == 1
+    assert w.run.procs[-1].signals == []
+    assert "login_done" in w.ui.status_keys() and w.api.login_session is False
+
+
+def test_login_stream_without_login_does_not_finish():
+    w = World(streams=[600])
+    assert w.connect(login=True) == "returned"
+    assert w.verbs("finish_login") == 0 and w.verbs("stream") == 1
+    assert w.run.procs[-1].signals == [] and "login_done" not in w.ui.status_keys()
+
+
+def test_finish_login_gates_are_asked_like_a_start():
+    late = ApiError(409, "blocked", blockers=[{"code": "desktop_steam", "overridable": True}])
+    w = World(lists=[PAIRED, PAIRED], streams=[None, 600], logged_in_at=4.0,
+              answers={"desktop_steam": flow.ALWAYS})
+    real, refused = w.api.finish_login, [late]
+
+    def finish(sandbox, **answers):
+        w.api.starts.append(answers)
+        if refused:
+            raise refused.pop()
+        return real(sandbox, **answers)
+
+    w.api.finish_login = finish
+    assert w.connect(login=True) == "returned"
+    assert w.api.starts[1:3] == [{}, {"confirm_desktop_steam": True,
+                                      "always_close_desktop_steam": True}]
+    assert w.ui.asked == ["desktop_steam"] and w.verbs("stream") == 2
+
+
+def test_library_stream_waits_for_the_server_after_the_switch():
+    """runtime.start returns once podman ran: the first probe of the new
+    session can find no server yet."""
+    w = World(lists=[PAIRED, DOWN, PAIRED], streams=[None, 600], logged_in_at=4.0)
+    assert w.connect(login=True) == "returned"
+    assert w.verbs("list") == 3 and w.verbs("stream") == 2 and w.verbs("pair") == 0
+    assert flow.PROBE_INTERVAL_S in w.clock.slept
+
+
+def test_login_that_landed_already_finishes_before_any_stream():
+    w = World(running="deck", login_session=True, logged_in_at=0.0, streams=[600])
+    assert w.connect() == "returned"
+    assert w.calls.index("finish_login") < w.calls.index("stream")
+    assert w.verbs("stream") == 1 and w.run.procs[-1].signals == []
+    assert "login_done" in w.ui.status_keys()
+
+
+def _continued_elsewhere(w, regular):
+    """finish_login refused: another front end replaced the login session,
+    with this sandbox's regular one (``regular``) or none."""
+    def finish(sandbox, **answers):
+        w.calls.append("finish_login")
+        w.api.login_session = False
+        if not regular:
+            w.api.running = None
+        raise ApiError(409, "not_login_session", "x")
+    w.api.finish_login = finish
+
+
+def test_a_login_continued_elsewhere_streams_the_regular_session():
+    w = World(lists=[PAIRED, PAIRED], streams=[None, 600], logged_in_at=4.0)
+    _continued_elsewhere(w, regular=True)
+    assert w.connect(login=True) == "returned"
+    assert w.verbs("finish_login") == 1 and w.verbs("stream") == 2
+
+
+def test_a_login_continued_elsewhere_without_a_session_ends_with_a_status():
+    w = World(streams=[None], logged_in_at=4.0)
+    _continued_elsewhere(w, regular=False)
+    assert w.connect(login=True) == "ended"
+    assert w.ui.statuses[-1] == ("session_ended", {}) and w.verbs("stream") == 1
+
+
+def test_a_continue_that_lost_the_race_inside_its_job_streams_the_regular_session():
+    w = World(lists=[PAIRED, PAIRED], streams=[None, 600], logged_in_at=4.0)
+    w.api.job_failure = ("not_login_session", True)
+    assert w.connect(login=True) == "returned"
+    assert w.verbs("stream") == 2 and "start_failed" not in w.ui.status_keys()
+
+
+def test_a_continue_that_lost_the_race_without_a_session_ends_with_a_status():
+    w = World(streams=[None], logged_in_at=4.0)
+    w.api.job_failure = ("not_login_session", False)
+    assert w.connect(login=True) == "ended"
+    assert w.ui.statuses[-1] == ("session_ended", {})
+
+
+def test_a_continue_that_failed_otherwise_says_so():
+    w = World(streams=[None], logged_in_at=4.0)
+    w.api.job_failure = ("", False)
+    assert w.connect(login=True) == "blocked"
+    assert w.ui.statuses[-1] == ("start_failed", {"error": "replaced"})
+
+
+def test_login_settle_outlasts_stale_answers():
+    """A stale login answer after the switch never ends the library stream."""
+    assert flow.LOGIN_SETTLE_S > flow.HOST_MAX_AGE_S
 
 
 def test_host_errors_propagate():
@@ -594,6 +803,34 @@ def test_no_request_within_the_window_stops_pair_and_fails():
     assert w.verbs("api_pair") == 20                     # every second for 20 s
     assert w.run.procs[1].signals == [signal.SIGTERM]
     assert w.calls[-3:] == ["signal", "show", "list"] and w.calls.count("hide") == 1
+
+
+# Moonlight polls its saved entry for this address and port; the server
+# that answers there now is another one (FakeApi.connect's name).
+STALE = (0.5, 'Qt Info: Found unexpected PC "living-room-pc-deck" looking for "old-pc-deck"\n')
+
+
+def test_pair_failure_with_a_stale_host_entry_names_the_old_host():
+    pending = ApiError(409, "pair_failed", "no pairing attempt pending")
+    w = World(backend="moonshine", lists=[UNPAIRED, UNPAIRED], pairs=[(None, [STALE])],
+              pair=[pending] * 30)
+    assert w.connect() == "pair_failed"
+    assert w.ui.statuses[-1] == ("stale_host", {"name": "old-pc-deck"})
+
+
+def test_a_stale_entry_of_another_server_keeps_pair_failed():
+    other = (0.5, 'Qt Info: Found unexpected PC "other-pc-deck" looking for "old-pc-deck"\n')
+    w = World(lists=[UNPAIRED, UNPAIRED], pairs=[(5, [other])],
+              pairings=[[{"id": "req-7", "address": "192.0.2.50"}]])
+    assert w.connect() == "pair_failed"
+    assert w.ui.statuses[-1] == ("pair_failed", {})
+
+
+def test_a_pairing_that_completes_ignores_a_stale_entry():
+    w = World(lists=[UNPAIRED, PAIRED], pairs=[(30, [STALE])],
+              pairings=[[{"id": "req-7", "address": "192.0.2.50"}]])
+    assert w.connect() == "returned"
+    assert "stale_host" not in w.ui.status_keys()
 
 
 def test_unconfirmed_dialog_is_stopped_after_two_minutes():
@@ -824,6 +1061,113 @@ def test_moonlight_that_ended_after_the_host_session_says_so():
     assert w.connect() == "ended"
     assert w.run.procs[-1].signals == []
     assert w.ui.statuses[-1] == ("session_ended", {})
+
+
+# -- a session that draws nothing yet --------------------------------------------
+
+# Moonlight's end of a stream that got no picture (ML_ERROR_NO_VIDEO_TRAFFIC):
+# its dialog waits behind Steam's UI, the teardown line is printed.
+NO_VIDEO = [(12, "00:00:12 - SDL Error (0): Connection terminated: -100\n"),
+            (12, "00:00:12 - SDL Info (0): Cleaning up platform...\n")]
+
+
+def test_a_stream_without_a_first_frame_waits_for_it_and_streams_again():
+    """Steam updates on the first start and draws nothing for minutes."""
+    w = World(running="deck", first_frame_at=200, streams=[(None, NO_VIDEO), 600])
+    assert w.connect() == "returned"
+    assert w.verbs("stream") == 2 and w.verbs("list") == 1
+    assert "getting_ready" in w.ui.status_keys()
+    second = [i for i, c in enumerate(w.calls) if c == "stream"][1]
+    assert w.clock.now >= 200 and "stream_failed" not in w.ui.status_keys()
+    assert w.calls.index("show") < second
+
+
+@pytest.mark.parametrize("line", [
+    "00:00:12 - SDL Error (0): Connection terminated: -100\n",
+    ("00:00:12 - Qt Warning: No video received from host. Check your firewall and port "
+     "forwarding rules for port(s): UDP 47998, UDP 48000\n")])
+def test_both_no_video_lines_count(line):
+    out = flow._Output(iter([line]))
+    out.join()
+    assert out.no_video
+
+
+def test_a_clean_quit_while_the_first_frame_lags_returns():
+    """The host reports a frame up to a capture interval plus the snapshot
+    age late: a quit without Moonlight's no-picture line is a quit."""
+    w = World(running="deck", first_frame_at=100, streams=[12])
+    assert w.connect() == "returned"
+    assert w.verbs("stream") == 1 and "getting_ready" not in w.ui.status_keys()
+
+
+def test_a_stream_that_never_started_still_repairs_without_a_first_frame():
+    """A failure other than no picture keeps its own handling."""
+    w = World(running="deck", first_frame_at=10_000, lists=[PAIRED, UNPAIRED, PAIRED],
+              pairs=[30], streams=[(None, NOT_STARTED), 600],
+              pairings=[[{"id": "req-7", "address": "192.0.2.50"}]])
+    assert w.connect() == "returned"
+    assert w.verbs("pair") == 1 and "getting_ready" not in w.ui.status_keys()
+
+
+def test_a_session_with_a_frame_or_without_a_preview_does_not_wait():
+    for first_frame_at in (0, None):
+        w = World(running="deck", first_frame_at=first_frame_at, streams=[30])
+        assert w.connect() == "returned"
+        assert w.verbs("stream") == 1 and "getting_ready" not in w.ui.status_keys()
+
+
+def test_the_wait_ends_at_its_cap_with_a_hint():
+    w = World(running="deck", first_frame_at=10_000, streams=[(None, NO_VIDEO)])
+    assert w.connect() == "ended"
+    assert w.verbs("stream") == 1
+    assert w.ui.statuses[-1] == ("not_ready", {})
+    assert w.clock.now >= flow.READY_WAIT_S
+
+
+def test_cancel_ends_the_wait_and_keeps_the_session():
+    w = World(running="deck", first_frame_at=10_000, streams=[(None, NO_VIDEO)])
+    w.ui.cancelled = lambda: w.clock.now >= 60
+    assert w.connect() == "returned"
+    assert w.verbs("stream") == 1 and w.clock.now < 120
+
+
+def test_a_session_that_ends_during_the_wait_says_so():
+    w = World(running="deck", first_frame_at=10_000, ends_at=100,
+              streams=[(None, NO_VIDEO)])
+    assert w.connect() == "ended"
+    assert w.ui.statuses[-1] == ("session_ended", {}) and w.verbs("stream") == 1
+
+
+def test_the_relaunch_happens_once():
+    """A second stream that ends without a picture ends with its error."""
+    w = World(running="deck", first_frame_at=200, lists=[PAIRED, PAIRED],
+              streams=[(None, NO_VIDEO), (None, NO_VIDEO)])
+    w.api.first_frame_at = 200
+    real = w.api.state
+
+    def state():
+        out = real()
+        if w.verbs("stream") == 2 and out["session"].get("running"):
+            out["session"]["first_frame"] = False       # drawn, then lost again
+        return out
+    w.api.state = state
+    assert w.connect() == "ended"
+    assert w.verbs("stream") == 2 and w.ui.status_keys().count("getting_ready") == 1
+    assert w.ui.statuses[-1] == ("stream_ended", {"error": "Connection terminated: -100"})
+
+
+def test_a_login_waits_for_the_sign_in_screen_then_switches_as_before():
+    """The first login bootstraps Steam behind the stream; the settle switch
+    to the library still follows the sign-in."""
+    w = World(lists=[PAIRED, PAIRED], first_frame_at=200, logged_in_at=300,
+              streams=[(None, NO_VIDEO), None, 600])
+    assert w.connect(login=True) == "returned"
+    keys = w.ui.status_keys()
+    assert keys.index("getting_ready") < keys.index("login_done")
+    assert w.verbs("stream") == 3 and w.verbs("finish_login") == 1
+    streams = [p for p, a in zip(w.run.procs, w.run.argvs, strict=True) if a[1] == "stream"]
+    # Torn down without a picture, ended by the login switch, quit by the user.
+    assert [p.signals for p in streams] == [[signal.SIGTERM], [signal.SIGTERM], []]
 
 
 def test_resolutions_are_the_host_presets():

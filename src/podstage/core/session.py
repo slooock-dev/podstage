@@ -396,6 +396,7 @@ class Session:
         locked = frozenset(h.game.id for h in games.host_lock_hits(self.cfg.games))
         opts = self._options(resolution, locked=locked)
         opts.provision = False
+        opts.login = True
         (self.home / ".cache/podstage/client-mode").unlink(missing_ok=True)
         self.close_host_steam()
         return runtime.start(opts)  # raises if another session already runs
@@ -477,11 +478,11 @@ class Session:
         self.close_host_steam()
         return runtime.start(opts)  # raises if another session already runs
 
-    def stop(self) -> bool:
+    def stop(self, *, started: int | None = None) -> bool:
         """Stop the container; first end games still open and push their
         saves, and those of games that ended without their game-end hook
         (:meth:`reconcile_saves` with ``final``). Games whose ``host_lock``
-        matches are left alone.
+        matches are left alone. ``started``: see :func:`runtime.stop`.
 
         A sync failure is printed and never blocks the stop.
         """
@@ -491,6 +492,11 @@ class Session:
                 f"the running session belongs to '{st.client}' — "
                 f"stop it with: podstage session stop {st.client}"
             )
+        # Before the final reconcile: it ends the open games, which must not
+        # happen to a session that replaced the checked one. runtime.stop
+        # checks again under the lock.
+        if started is not None and (runtime.load_state() or {}).get("started") != started:
+            raise runtime.SessionChanged("the session was replaced since it was checked")
         if st.running and any(g.saves for g in self.cfg.games):
             try:
                 out = self.reconcile_saves(final=True)
@@ -498,7 +504,7 @@ class Session:
                     _log.info(out)
             except Exception as e:  # noqa: BLE001 - the stop must go on
                 _log.info(f"[podstage] save sync before stop failed, stopping anyway: {e}")
-        return runtime.stop()
+        return runtime.stop(started=started) if started is not None else runtime.stop()
 
     # -- save sync (core.savesync, run in the container) -------------------
 

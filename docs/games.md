@@ -57,6 +57,10 @@ podstage game copy deck example-game tv       # same entry in another sandbox
   prefix are mounted on their own; more with `--mount PATH[:rw]`. Read-only
   folders are per-sandbox overlays, writes stay in the sandbox. `:rw` folders
   and a umu prefix go through to the host.
+- **Variables.** Paths, arguments and environment values take `~` and
+  `${HOST_HOME}` (your home on the desktop) and `${SANDBOX_HOME}` (the
+  sandbox's home in the session, `$HOME` there). Host paths keep their
+  location inside the session.
 - **Host lock** (`--host-lock REGEX`, *Warn if this runs on the desktop*) is
   matched against the desktop's process command lines at session start. A
   match means the game or its prefix is in use there: the app and the web ask
@@ -101,9 +105,12 @@ its Wine prefix). Set them in the editor, with `--save HOST[=SANDBOX]` and
   sync for that session, and stop, `sync`, `resolve` and `restore` leave it
   alone. A host game started after the session start is not detected, only
   its effect: changes on both sides become a conflict.
-- **Find save folder** lists the user folders of a Wine prefix, newest first.
-  A folder from a host prefix fills both sides of a pair, one from the
-  sandbox's own prefix only the session side.
+- **Find save folder** lists the user folders of a Wine prefix (documents,
+  saved games, AppData), newest change first: a prefix usually belongs to
+  one game, so the folder it saves to is among them. Windows defaults,
+  caches and Wine's links to your own folders are left out. A folder from a
+  host prefix fills both sides of a pair, one from the sandbox's own prefix
+  only the session side.
 
 Sync runs at game start and end; there is no live sharing. Do not share
 saves through `:rw` mounts: a pair inside one is rejected, and two sides
@@ -173,7 +180,7 @@ podstage game takeover deck "ExampleList"
 
 ## Own copies
 
-Own copies keep chosen files of a taken-over game per sandbox, the client
+Own copies keep chosen files of a game per sandbox, the client
 resolution in `gameprefs.ini` for example: the session sees the sandbox's
 copy at the desktop path, the desktop file stays as it is.
 
@@ -183,6 +190,9 @@ podstage game own deck examplelist path 1         # where the sandbox's copy is
 podstage game own deck examplelist reset 1        # copy the desktop file again
 ```
 
+- *Add file …* in the game editor (desktop and web) lists a file; it must
+  lie in a folder the session shares live (`:rw`, the shared or umu
+  prefix). Save stores the list.
 - The copy is made from the desktop file once; later edits of the desktop
   file never reach it, only *Reset from desktop* (`own … reset`).
 - *Edit* changes the sandbox's copy (in the web editor: text files up to

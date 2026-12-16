@@ -14,6 +14,7 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
 from ...ui.i18n import tr
+from .. import flow
 from . import Layer, button, deliberate, label
 
 # Seconds before each automatic retry; the last one repeats.
@@ -167,20 +168,23 @@ class UpdatePrompt(Overlay):
 
 class Question(Overlay):
     """Yes or no; B answers no. Every yes closes a Steam or forces a start,
-    so it is :func:`deliberate` and the focus starts on no."""
+    so it is :func:`deliberate` and the focus starts on no. ``always`` adds
+    a third answer, passed on as that text."""
 
     def __init__(self, title: str, text: str, yes: str, no: str,
-                 on_answer: Callable[[bool], None]) -> None:
+                 on_answer: Callable[[bool | str], None], always: str = "") -> None:
         super().__init__(title, text)
         self._on_answer = on_answer
         self._answered = False
         deliberate(self.add_button(yes, lambda: self._answer(True), main=True))
+        if always:
+            deliberate(self.add_button(always, lambda: self._answer(flow.ALWAYS)))
         self.no_button = self.add_button(no, lambda: self._answer(False))
 
     def default_focus(self) -> QWidget | None:
         return self.no_button
 
-    def _answer(self, value: bool) -> None:
+    def _answer(self, value: bool | str) -> None:
         if self._answered:
             return
         self._answered = True              # before dismiss: it calls cancel

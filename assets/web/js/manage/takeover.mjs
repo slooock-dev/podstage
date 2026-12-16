@@ -38,7 +38,7 @@ function sizeText(n) {
 export function confirmQuestion(code, extra, name) {
   switch (code) {
     case "new_shortcut_id":
-      return [t("New shortcut id"), t("With this change Steam sees a new game: play time and the Steam Input layout start over, the Proton prefix with the saves moves along. Save anyway?")];
+      return [t("New shortcut id"), t("Steam then sees a new game: play time and Steam Input layout reset; prefix and saves move along. Save anyway?")];
     case "autostart_moves":
       return [t("Start with the session"), t("'{other}' starts with the session now. Start '{name}' instead?",
         { other: extra.autostart_from || "", name })];
@@ -212,7 +212,7 @@ export function openTakeover({ sandbox, gameId = "", target = "" }) {
         summary(p).map((line) => el("p", {}, line)),
         p.lines.slice(1).map((line) => el("p", { class: "muted" }, line)),
         p.needs_library_rw ? el("p", {}, t("Take over also switches this sandbox to library_rw.")) : null,
-        el("p", { class: "warn" }, t("Never run it on both sides at once. podstage checks at session start."))));
+        el("p", { class: "warn" }, t("Never run it on both sides at once."))));
     }
 
     function apply() {
@@ -221,7 +221,7 @@ export function openTakeover({ sandbox, gameId = "", target = "" }) {
 
     layer = openDialog([
       el("h2", {}, t("Take over from the desktop")),
-      el("p", { class: "muted" }, t("Non-Steam shortcuts of the desktop's Steam that start a Windows game. The sandbox uses the game folder and the Wine prefix in place.")),
+      el("p", { class: "muted" }, t("Desktop Steam shortcuts to Windows games. Folder and prefix are used in place.")),
       list, footer, detail,
       el("div", { class: "m-actions" }, take, cancel)]);
     layer.node.querySelector(".m-dialog-box").classList.add("m-dialog-wide");
@@ -283,11 +283,10 @@ export async function openOwnEditor({ sandbox, gameId, host, max, onError }) {
       el("h2", {}, name),
       el("p", { class: "mono m-wrap muted" }, file.path),
       file.source === "desktop"
-        ? el("p", { class: "muted" }, t("Not copied yet: Save makes this sandbox's copy from this text; the desktop file stays."))
+        ? el("p", { class: "muted" }, t("Desktop file. Save creates this sandbox's copy."))
         : null,
       text,
-      el("p", { class: "muted" }, t("Up to {size}; edit a larger file on the host. Changes apply at the next session start.",
-        { size: sizeText(file.max) })),
+      el("p", { class: "muted" }, t("Applies at the next session start.")),
       errors,
       el("div", { class: "m-actions" },
         el("button", { type: "button", class: "primary", "data-focus": true, onclick: () => save() }, t("Save")),

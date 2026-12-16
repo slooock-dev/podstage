@@ -25,11 +25,19 @@ Setup page): most problems show up there with a fix.
   which Setup checks separately.
 - **moonshine pairing ends with *pairing not completed*.** moonshine takes
   the PIN only together with the id of the Moonlight that asks, and Moonlight
-  6.2 keeps a random id per install. The podstage client reads its
-  Moonlight's id and sends it along. The desktop app, the web UI and
-  `podstage session pair` cannot know it and submit the legacy id
-  `0123456789ABCDEF`, so they pair only a Moonlight that still sends that id;
-  pair any other Moonlight from the podstage client.
+  6 keeps a random id per install. The podstage client sends its
+  Moonlight's id. The desktop app, the web UI and `podstage session pair`
+  take the id of the newest Moonlight waiting in the session's moonshine log:
+  with two waiting, the newest wins, so pair one at a time. Without such a
+  line they submit the legacy id `0123456789ABCDEF`, which a Moonlight with
+  its own id never matches.
+- **Pairing over `127.0.0.1` ends with "Incorrect PIN".** Moonlight already
+  knows another sandbox at `127.0.0.1`. Pair with the host's LAN address.
+- **"Found unexpected PC", or a new sandbox never pairs.** Moonlight still
+  holds a removed sandbox's host at that address and port. A new sandbox
+  avoids the ports of removed ones, and the editors warn on such a port;
+  where it happens, delete the old host in Moonlight (*Delete PC*). The
+  podstage client names it.
 - **Steam's UI or a 32-bit game falls back to Mesa on NVIDIA.** The runtime
   binds the host's 32-bit NVIDIA GL libraries into `/usr/lib32`. Install them
   (`lib32-nvidia-utils` on Arch, the i386 multiarch packages on
@@ -40,12 +48,35 @@ Setup page): most problems show up there with a fix.
 - **The preview stays blank.** On sunshine the capture only produces a frame
   while the picture changes; on moonshine there is nothing to capture until a
   client connects. The placeholder shows until the first frame arrives.
+- **Moonlight shows "No video received from host" on the first start.**
+  Steam updates itself on a new sandbox's first start and draws nothing for
+  minutes. On moonshine, and on sunshine with dynamic resolution (the
+  default), Steam starts only once a client connects; on sunshine with a
+  fixed resolution it starts with the session. The podstage client shows
+  *Steam is getting ready*, waits up to 10 minutes for the first frame and
+  connects again by itself; with another Moonlight, connect again once the
+  preview shows Steam.
+- **A start is refused: a stream port is in use** (`port_busy`, with the
+  port). The sandbox's ports sit in the range the kernel hands out for
+  outgoing connections, which can hold one for a moment; the start waits
+  5 s for it. Start again; when it repeats, move the sandbox's port base.
 - **A game re-downloads the same update in every session.** Sandbox-side
   updates live in per-sandbox overlay storage and are purged once the host
   updates the game past the sandbox. Update games on the host, or enable the
   sandbox's `library_rw` option.
 - **A taken-over game starts on an empty prefix**, its progress looks lost:
   see [games.md](games.md#take-over-from-the-desktop), last point.
+
+## Desktop app
+
+- **No tray icon.** KDE Plasma may put it in the system tray's overflow;
+  pin it there. GNOME shows none without the AppIndicator extension; the
+  Setup page then disables the tray option, closing the window asks and
+  stops a running session, and a tray start opens the window after 15 s.
+- **Nothing starts at login.** The autostart entry names an AppImage that
+  is gone (`podstage doctor`: `desktop entries`), or an AppImage older than
+  its tray entry. Start the current AppImage once, or run `podstage desktop
+  refresh` (*Fix* on the Setup page).
 
 ## Web service
 
@@ -59,8 +90,14 @@ Setup page): most problems show up there with a fix.
   not know as its own. Use the host's address or name from `podstage web
   invite`; a new address (DHCP, a second interface) is picked up within 30 s.
 - **The code is refused.** A code is single use, valid 15 minutes, and void
-  after five wrong tries; a new invite replaces the previous one. Create a
-  new one.
+  after five wrong tries; a new invite replaces the previous one. A code
+  used to sign in a browser is spent for the client too. Create a new one
+  (*Add device*).
+- **`curl … | sh` prints "this invite code expired or was used".** The
+  invite is gone; create a new one (*Add device*) and use its console line.
+- **No question appears for an access request.** The desktop app asks only
+  while it runs. Answer in Manage → Devices, or with `podstage web requests`
+  and `podstage web allow <id>`.
 - **The invite page offers no client install.** The host has no client
   package: `podstage web fetch-client`, or `tools/build_appimage.sh` in a
   checkout.
@@ -68,16 +105,20 @@ Setup page): most problems show up there with a fix.
   display: it was started outside your graphical session, or outlived a
   logout. Use the streamed login, or restart the unit from the desktop
   session (`systemctl --user restart podstage-web`).
-- **A change in `config.toml` does not show.** The unit reads `[web]` at
-  start: `systemctl --user restart podstage-web`.
+- **A change in `config.toml` does not show.** The unit reads `bind` and
+  `port` at start: `systemctl --user restart podstage-web`.
+  `access_requests` applies at once.
 
 ## Client
 
 - **The client finds no host.** mDNS is blocked on the host's firewall or the
   service is off; type the host's address instead.
-- **"Moonlight is not installed"** at a start through the shortcut or menu
-  entry. Start the downloaded client by hand (on the Deck in Desktop Mode);
-  the assistant installs the flatpak from Flathub.
+- **"Moonlight is missing. Set it up in Desktop Mode."** at a start through
+  the shortcut or menu entry. Start the downloaded client by hand (on the
+  Deck in Desktop Mode); the assistant installs the flatpak from Flathub.
+- **"Another device is waiting for an answer."** One access request waits
+  at a time, for up to 5 minutes; a client killed while waiting leaves its
+  request until then. Deny it on the host, or sign in with a code.
 - **"Steam did not close within a minute."** The shortcut cannot be written
   while Steam runs. Close Steam and try again; with
   `steamos-add-to-steam` present the client adds the shortcut through the

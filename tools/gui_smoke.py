@@ -12,6 +12,7 @@ real one.
 """
 
 import atexit
+import dataclasses
 import os
 import shutil
 import sys
@@ -27,6 +28,9 @@ _CFG_HOME = tempfile.mkdtemp(prefix="podstage-gui-smoke-")
 atexit.register(shutil.rmtree, _CFG_HOME, True)
 os.environ["XDG_CONFIG_HOME"] = _CFG_HOME
 os.environ["XDG_DATA_HOME"] = os.path.join(_CFG_HOME, "data")
+# No check may touch the live GUI's ui.lock or ui.sock.
+os.environ["XDG_RUNTIME_DIR"] = os.path.join(_CFG_HOME, "run")
+os.makedirs(os.environ["XDG_RUNTIME_DIR"], mode=0o700)
 os.environ["PS_LANG"] = "en"
 
 from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, Qt, pyqtSignal
@@ -36,12 +40,34 @@ from PyQt6.QtWidgets import (
     QApplication,
     QComboBox,
     QLabel,
+    QSystemTrayIcon,
 )
 
 from podstage import config
-from podstage.core import backends, monitor
+from podstage.core import backends, desktop, monitor
+from podstage.ui import app as app_module
 from podstage.ui.app import AppContext, MainWindow
 from podstage.ui.pages.sandbox_page import COL, SandboxPage
+
+# Before any check: no check may move a file into the real ~/Applications,
+# take the real Downloads folder for a match, or start a new podstage.
+desktop.APPLICATIONS = Path(_CFG_HOME) / "Applications"
+desktop.downloads_dir = lambda: Path(_CFG_HOME) / "Downloads"
+_SPAWNED: list = []
+
+
+class _NoSpawn:
+    """Stands in for QProcess in ui.app: records ``startDetached`` and
+    reports ``result`` (a failed start unless a check sets otherwise)."""
+    result = (False, 0)
+
+    @staticmethod
+    def startDetached(program, arguments=(), *_a):
+        _SPAWNED.append((program, list(arguments)))
+        return _NoSpawn.result
+
+
+app_module.QProcess = _NoSpawn
 
 
 class _StubCtx(QObject):
@@ -291,16 +317,22 @@ def check_session_card_per_backend(win) -> bool:
                 print(f"gui smoke: FAILED ({backend}: preview interval disabled)")
                 ok = False
             # This sandbox streams (state file, read-only stub) and has no
-            # thumb.png yet: the honest placeholder, not a refusal.
-            runtime.load_state = lambda b=backend: {"client": b, "started": 0}
-            try:
-                page._update_thumbnail(True)
-            finally:
-                runtime.load_state = original_state
-            if page._thumb.text() != "waiting for preview …":
-                print(f"gui smoke: FAILED ({backend}: unexpected preview "
-                      f"placeholder {page._thumb.text()!r})")
-                ok = False
+            # thumb.png yet: the honest placeholder, not a refusal. A client
+            # mode written since the start says a client launched the app.
+            for started, placeholder in (
+                    (time.time() + 60, "waiting for preview …"),
+                    (0, ("Steam is getting ready. The first start can take several "
+                         "minutes."))):
+                runtime.load_state = lambda b=backend, t=started: {"client": b,
+                                                                   "started": t}
+                try:
+                    page._update_thumbnail(True)
+                finally:
+                    runtime.load_state = original_state
+                if page._thumb.text() != placeholder:
+                    print(f"gui smoke: FAILED ({backend}: unexpected preview "
+                          f"placeholder {page._thumb.text()!r})")
+                    ok = False
 
             page._update_resolution(True)
             text = page._resolution._value.text()
@@ -441,7 +473,7 @@ def check_pair_dialog_names_the_announced_host(win) -> bool:
             dlg = built[-1]
             announced = backends.get(backend).advertised_name(name)
             hint = next((w.text() for w in dlg.findChildren(QLabel)
-                         if "moonlight" in w.text()), "")
+                         if "Moonlight" in w.text()), "")
             if announced not in hint:
                 print(f"gui smoke: FAILED (pairing hint {hint!r} does not name "
                       f"the announced host {announced!r})")
@@ -491,7 +523,7 @@ def check_desktop_warnings(win) -> bool:
                                           desktop_games=["Example Modlist"]))
         text = page._desktop_text.text()
         if (page._desktop_bar.isHidden() or "same account" not in text
-                or "Example Modlist runs on the desktop" not in text):
+                or "Example Modlist also runs on the desktop" not in text):
             print(f"gui smoke: FAILED (desktop warning bar: hidden="
                   f"{page._desktop_bar.isHidden()}, text {text!r})")
             ok = False
@@ -582,8 +614,10 @@ def _check_start_routing(page, sp) -> bool:
     }
     originals = {k: getattr(sp, k) for k in stubs}
     original_profile = page._profile
+    original_select = page._select
     sc = config.SessionConfig(name="probe")
     page._profile = lambda: sc
+    page._select = lambda name: True  # "probe" is no combo entry
     # codes start_check reports, choice, expected calls, expected answers
     # (confirm_desktop_steam, leave_out_taken_over) of the submitted start.
     cases = (
@@ -633,7 +667,799 @@ def _check_start_routing(page, sp) -> bool:
         for name, value in originals.items():
             setattr(sp, name, value)
         page._profile = original_profile
+        page._select = original_select
         page._last_error = ""
+    return ok
+
+
+def _hook_page_actions(sp, page, play_stub: dict):
+    """Swap the session page's play module and worker launcher for stubs.
+    Returns (workers, restore): workers collects (fn, done) per launched
+    action, run by the check; restore puts the page back."""
+    workers: list = []
+    stubs = {
+        "start_action": lambda pool, fn, label, done: workers.append((fn, done)),
+        "play": type("_Play", (), {k: staticmethod(v) for k, v in
+                                   {"needs_login": lambda sc: False,
+                                    **play_stub}.items()}),
+    }
+    originals = {k: getattr(sp, k) for k in stubs}
+    for name, value in stubs.items():
+        setattr(sp, name, value)
+
+    def restore() -> None:
+        for name, value in originals.items():
+            setattr(sp, name, value)
+        page._pending = None
+        page._last_error = ""
+        page.own_stop = False
+
+    return workers, restore
+
+
+def check_start_sandbox_by_name(win) -> bool:
+    """The tray starts a sandbox by name: the combo follows, the window is
+    raised once before the dialog, the answer reaches play.start."""
+    from podstage.core.actions import Blocker, StartRequest
+    from podstage.ui.pages import session_page as sp
+
+    page = win._session_page
+    if not _seed_profiles(win, config.SessionConfig(name="a"),
+                          config.SessionConfig(name="b")):
+        return False
+    started: list = []
+
+    def start_check(req, cfg=None):
+        return [] if req.resolution else [Blocker("resolution_needed", "x", True)]
+
+    workers, restore = _hook_page_actions(sp, page, {
+        "start_check": start_check,
+        "start": lambda req, cfg=None: started.append(req)})
+    revealed: list = []
+    original_reveal, original_ask = page.reveal, page._ask_resolution
+    page.reveal = lambda: revealed.append(1)
+    page._ask_resolution = lambda name: "1920x1080@60"
+    ok = True
+    try:
+        page._client.setCurrentIndex(page._client.findText("a"))
+        page.start_sandbox("b")
+        for fn, _done in workers:
+            fn()
+        if page._client.currentText() != "b":
+            print(f"gui smoke: FAILED (combo shows {page._client.currentText()!r})")
+            ok = False
+        if len(revealed) != 1:
+            print(f"gui smoke: FAILED (reveal called {len(revealed)}x before the dialog)")
+            ok = False
+        if started != [StartRequest("b", resolution="1920x1080@60")]:
+            print(f"gui smoke: FAILED (play.start got {started})")
+            ok = False
+        page._pending = None
+        # An unknown name starts nothing.
+        before = len(workers)
+        page.start_sandbox("nope")
+        if len(workers) != before:
+            print("gui smoke: FAILED (an unknown sandbox started)")
+            ok = False
+    finally:
+        page.reveal, page._ask_resolution = original_reveal, original_ask
+        restore()
+    return ok
+
+
+def check_stop_confirm(win) -> bool:
+    """stop_sandbox(confirm=True) asks first (Cancel default) and stops only on
+    Yes; a worker error reaches action_failed; own_stop is a latch that
+    survives the worker and only a later session clears."""
+    from podstage.core import monitor
+    from podstage.ui.pages import session_page as sp
+
+    page = win._session_page
+    if win._ctx.config.get("b") is None and not _seed_profiles(
+            win, config.SessionConfig(name="b")):
+        return False
+    stopped: list = []
+    fail = {"on": False}
+
+    def stop(name, cfg=None):
+        stopped.append(name)
+        if fail["on"]:
+            raise RuntimeError("boom")
+
+    workers, restore = _hook_page_actions(sp, page, {"stop": stop, "preview": lambda *a, **k: None})
+    box = sp.QMessageBox
+    original_question = box.question
+    asked: list = []
+    answer = {"v": box.StandardButton.Cancel}
+
+    def question(parent, title, text, buttons, default):
+        asked.append((text, default))
+        return answer["v"]
+
+    box.question = staticmethod(question)
+    failures: list = []
+    page.action_failed.connect(failures.append)
+    ok = True
+    try:
+        page.stop_sandbox("b", confirm=True)
+        if stopped or workers or page.own_stop:
+            print("gui smoke: FAILED (Cancel still stopped)")
+            ok = False
+        if not asked or "'b'" not in asked[0][0] or asked[0][1] != box.StandardButton.Cancel:
+            print(f"gui smoke: FAILED (stop question {asked})")
+            ok = False
+        answer["v"] = box.StandardButton.Yes
+        page.stop_sandbox("b", confirm=True)
+        for fn, done in workers:
+            fn()
+            done(True, "")
+        if stopped != ["b"] or not page.own_stop or page.busy():
+            print(f"gui smoke: FAILED (Yes: stopped {stopped}, own_stop {page.own_stop})")
+            ok = False
+        # The worker is done, the latch stays: the stopped snapshot comes
+        # later and a still-running one before it must not clear it.
+        page.on_snapshot(monitor.Snapshot(running=True))
+        page.on_snapshot(monitor.Snapshot(running=False))
+        if not page.own_stop:
+            print("gui smoke: FAILED (own_stop cleared before the tray saw stopped)")
+            ok = False
+        page.on_snapshot(monitor.Snapshot(running=True))
+        if page.own_stop:
+            print("gui smoke: FAILED (a new session left own_stop set)")
+            ok = False
+        # A failing stop reports and releases the latch.
+        workers.clear()
+        fail["on"] = True
+        page.stop_sandbox("b")
+        for fn, done in workers:
+            try:
+                fn()
+            except RuntimeError as e:
+                done(False, str(e))
+        if failures != ["boom"] or page.own_stop:
+            print(f"gui smoke: FAILED (failed stop: signal {failures}, "
+                  f"own_stop {page.own_stop})")
+            ok = False
+    finally:
+        box.question = original_question
+        page.action_failed.disconnect(failures.append)
+        restore()
+        page.on_snapshot(monitor.Snapshot(running=False))
+    return ok
+
+
+def _login_setup(tmp: Path, tray: bool):
+    """A Setup page over a stub config, autostart/menu files in ``tmp`` and a
+    fake launcher via APPIMAGE; returns (page, restore)."""
+    from podstage.core import desktop
+    from podstage.ui.pages.setup_page import SetupPage
+
+    launcher = tmp / "podstage.AppImage"
+    launcher.write_text("")
+    saved = (desktop.AUTOSTART_FILE, desktop.MENU_DIR, desktop.MENU_FILE,
+             desktop.ICON_DEST, os.environ.get("APPIMAGE"))
+    desktop.AUTOSTART_FILE = tmp / "autostart/podstage.desktop"
+    desktop.MENU_DIR = tmp / "applications"
+    desktop.MENU_FILE = desktop.MENU_DIR / "podstage.desktop"
+    desktop.ICON_DEST = tmp / "icons/podstage.svg"
+    os.environ["APPIMAGE"] = str(launcher)
+
+    def restore() -> None:
+        (desktop.AUTOSTART_FILE, desktop.MENU_DIR, desktop.MENU_FILE,
+         desktop.ICON_DEST) = saved[:4]
+        if saved[4] is None:
+            os.environ.pop("APPIMAGE", None)
+        else:
+            os.environ["APPIMAGE"] = saved[4]
+
+    page = SetupPage(_StubCtx(config.AppConfig()), tray_available=lambda: tray)
+    _wait_pool(page)
+    return page, restore
+
+
+def check_at_login() -> bool:
+    """The At login combo writes the autostart entry (off/tray/window); a
+    desktop without a tray disables the tray entry and says why; a missing
+    launcher is reported, not raised. Offscreen has no tray, so the tray
+    case injects one."""
+    from podstage.core import desktop
+
+    ok = True
+    with tempfile.TemporaryDirectory(prefix="podstage-gui-smoke-login-") as tmp:
+        page, restore = _login_setup(Path(tmp), True)
+        try:
+            combo = page._login
+            for mode in ("tray", "window", "off"):
+                combo.setCurrentIndex(combo.findData(mode))
+                combo.activated.emit(combo.currentIndex())
+                if desktop.autostart_mode() != mode:
+                    print(f"gui smoke: FAILED (At login {mode}: file state "
+                          f"{desktop.autostart_mode()})")
+                    ok = False
+            page.sync_login()
+            if combo.currentData() != "off":
+                print("gui smoke: FAILED (combo does not show the file state)")
+                ok = False
+            desktop.autostart_enable(tray=True)
+            page.sync_login()
+            if combo.currentData() != "tray":
+                print("gui smoke: FAILED (combo ignores an existing tray entry)")
+                ok = False
+            os.environ["APPIMAGE"] = str(Path(tmp) / "gone")
+            combo.setCurrentIndex(combo.findData("window"))
+            combo.activated.emit(combo.currentIndex())
+            if ("At login" not in page._action_status.text()
+                    or combo.currentData() != "tray"):
+                print(f"gui smoke: FAILED (missing launcher: "
+                      f"{page._action_status.text()!r}, {combo.currentData()})")
+                ok = False
+            page.hide()
+            _wait_pool(page)
+        finally:
+            restore()
+        page, restore = _login_setup(Path(tmp), False)
+        try:
+            item = page._login.model().item(page._login.findData("tray"))
+            if item.isEnabled() or page._login_note.isHidden() \
+                    or "No tray on this desktop" not in page._login_note.text():
+                print("gui smoke: FAILED (no-tray state: entry "
+                      f"{item.isEnabled()}, note {page._login_note.text()!r})")
+                ok = False
+        finally:
+            restore()
+    return ok
+
+
+def _answering(answer, boxes: list):
+    """A QMessageBox.exec that clicks ``answer`` and records the state of the
+    box's checkbox (None without one): the box is gone after the call."""
+    def fake_exec(box):
+        check = box.checkBox()
+        boxes.append(None if check is None else check.isChecked())
+        box.button(answer).click()
+        return int(answer.value)
+    return fake_exec
+
+
+def check_login_offer(win) -> bool:
+    """The one-time login question: Yes writes the tray entry and stores the
+    flag; a second call asks nothing; No keeps an existing window entry. An
+    AppImage under Downloads adds a checked move box, honoured on Yes and No
+    and after a running window worker. Dialogs are stubbed: a failure
+    reports instead of blocking."""
+    from PyQt6.QtWidgets import QMessageBox
+
+    ok = True
+    Btn = QMessageBox.StandardButton
+    boxes: list = []
+    dialogs: list = []
+    restarts: list = []
+    originals = (QMessageBox.exec, QMessageBox.warning, QMessageBox.information)
+    saved_env = os.environ.get("APPIMAGE")
+    QMessageBox.warning = staticmethod(lambda *a, **k: dialogs.append(a))
+    QMessageBox.information = staticmethod(lambda *a, **k: dialogs.append(a))
+    with tempfile.TemporaryDirectory(prefix="podstage-gui-smoke-offer-") as tmp:
+        _page, restore = _login_setup(Path(tmp), True)
+        win._tray_available = lambda: True
+        win._ctx.config.login_start_offered = False
+        try:
+            for answer, flag, want_mode, want_calls in (
+                    (Btn.No, False, "window", 1), (Btn.Yes, False, "tray", 1),
+                    (Btn.Yes, True, "window", 0)):
+                boxes.clear()
+                win._ctx.config.login_start_offered = flag
+                desktop.autostart_enable()
+                QMessageBox.exec = _answering(answer, boxes)
+                win.offer_login_start()
+                if (len(boxes) != want_calls or desktop.autostart_mode() != want_mode
+                        or not win._ctx.config.login_start_offered):
+                    print(f"gui smoke: FAILED (login offer {answer}: asked "
+                          f"{len(boxes)}, mode {desktop.autostart_mode()})")
+                    ok = False
+                if boxes and boxes[0] is not None:
+                    print("gui smoke: FAILED (move box offered outside Downloads)")
+                    ok = False
+            win.restart_from = restarts.append
+            src = desktop.downloads_dir() / "podstage-x86_64.AppImage"
+            new = desktop.APPLICATIONS / src.name
+            for answer, want_mode in ((Btn.No, "window"), (Btn.Yes, "tray")):
+                src.parent.mkdir(parents=True, exist_ok=True)
+                src.write_bytes(b"image")
+                os.environ["APPIMAGE"] = str(src)
+                desktop.autostart_enable()
+                boxes.clear()
+                restarts.clear()
+                dialogs.clear()
+                win._ctx.config.login_start_offered = False
+                QMessageBox.exec = _answering(answer, boxes)
+                win.offer_login_start()
+                _wait_pool(win)
+                if (boxes != [True] or src.exists() or not new.exists()
+                        or restarts != [new] or dialogs
+                        or desktop.autostart_mode() != want_mode):
+                    print(f"gui smoke: FAILED (offer move on {answer}: box {boxes}, "
+                          f"moved {new.exists()}, restarts {restarts}, dialogs "
+                          f"{dialogs}, mode {desktop.autostart_mode()})")
+                    ok = False
+                new.unlink(missing_ok=True)
+            # The web service question's worker still runs in the window
+            # pool: the ticked move waits for it instead of being refused.
+            src.write_bytes(b"image")
+            os.environ["APPIMAGE"] = str(src)
+            boxes.clear()
+            restarts.clear()
+            dialogs.clear()
+            win._ctx.config.login_start_offered = False
+            desktop.autostart_enable()
+            QMessageBox.exec = _answering(Btn.No, boxes)
+            gate = _blocking_worker(win._pool)
+            win.offer_login_start()
+            early = (list(restarts), src.exists())
+            gate.set()
+            deadline = time.monotonic() + 5
+            while not restarts and time.monotonic() < deadline:
+                _wait_pool(win)
+                time.sleep(0.05)
+            if (boxes != [True] or early != ([], True) or restarts != [new]
+                    or src.exists() or dialogs):
+                print(f"gui smoke: FAILED (offer move behind a window worker: "
+                      f"before {early}, restarts {restarts}, dialogs {dialogs})")
+                ok = False
+            new.unlink(missing_ok=True)
+        finally:
+            QMessageBox.exec, QMessageBox.warning, QMessageBox.information = originals
+            vars(win).pop("restart_from", None)
+            restore()
+            if saved_env is None:
+                os.environ.pop("APPIMAGE", None)
+            else:
+                os.environ["APPIMAGE"] = saved_env
+            win._tray_available = QSystemTrayIcon.isSystemTrayAvailable
+    return ok
+
+
+def _blocking_worker(pool: list):
+    """A running ActionWorker in ``pool``; set the returned event to end it."""
+    import threading
+
+    from podstage.ui.workers import start_action
+
+    gate = threading.Event()
+    start_action(pool, lambda: gate.wait(10) and "", "Smoke", lambda *_: None)
+    return gate
+
+
+def check_appimage_checkbox(win) -> bool:
+    """Setup's ~/Applications box: hidden without an AppImage; a click moves
+    the file and restarts from the new path; refused (box unticked, nothing
+    moved) during a Setup, Sandbox or Games action and for a different file
+    of that name; inside ~/Applications it is checked and locked.
+    restart_from releases lock and socket before the start; a failed start
+    or workers past the wait keep this process on the moved file, lock,
+    socket, entries and web unit following it."""
+    from PyQt6.QtWidgets import QMessageBox
+
+    from podstage.ui import instance
+    from podstage.ui.app import serve_instance
+    from podstage.web import service
+
+    page = win._setup_page
+    box = page._keep_app
+    ok = True
+    restarts: list = []
+    warnings: list = []
+    infos: list = []
+    saved_env = os.environ.get("APPIMAGE")
+    original_warning = QMessageBox.warning
+    original_info = QMessageBox.information
+
+    def fail(text: str) -> None:
+        nonlocal ok
+        print(f"gui smoke: FAILED ({text})")
+        ok = False
+
+    def refused(what: str) -> None:
+        if (len(infos) != 1 or "still running" not in infos[0][2] or restarts
+                or not src.exists() or box.isChecked() or not box.isEnabled()):
+            fail(f"~/Applications box during a {what}: infos {infos}, "
+                 f"box {box.isChecked()}, restarts {restarts}")
+        infos.clear()
+
+    src = desktop.downloads_dir() / "podstage-0.9.3-x86_64.AppImage"
+    new = desktop.APPLICATIONS / src.name
+    QMessageBox.warning = staticmethod(lambda *a, **k: warnings.append(a))
+    QMessageBox.information = staticmethod(lambda *a, **k: infos.append(a))
+    win.restart_from = restarts.append
+    try:
+        os.environ.pop("APPIMAGE", None)
+        page.sync_appimage()
+        if not box.isHidden():
+            fail("~/Applications box shown without an AppImage")
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_bytes(b"image")
+        src.chmod(0o755)
+        os.environ["APPIMAGE"] = str(src)
+        page.sync_appimage()
+        if box.isHidden() or box.isChecked() or not box.isEnabled():
+            fail(f"~/Applications box for a downloaded AppImage: hidden "
+                 f"{box.isHidden()}, checked {box.isChecked()}")
+        page._busy = True
+        box.click()
+        page._busy = False
+        _wait_pool(win)
+        refused("Setup action")
+        for name, owner in (("Sandbox action", win._sandbox_page),
+                            ("Games action", win._games_page)):
+            gate = _blocking_worker(owner._pool)
+            box.click()
+            gate.set()
+            _wait_pool(owner)
+            _wait_pool(win)
+            refused(name)
+        new.parent.mkdir(parents=True, exist_ok=True)
+        new.write_bytes(b"another build")
+        box.click()
+        _wait_pool(win)
+        if not warnings or restarts or not src.exists() or box.isChecked():
+            fail(f"different file in ~/Applications: warned {len(warnings)}, "
+                 f"restarts {restarts}, box {box.isChecked()}")
+        new.unlink()
+        box.click()
+        _wait_pool(win)
+        if src.exists() or not new.exists() or restarts != [new]:
+            fail(f"~/Applications box: moved {new.exists()}, restarts {restarts}")
+        os.environ["APPIMAGE"] = str(new)
+        page.sync_appimage()
+        if not box.isChecked() or box.isEnabled():
+            fail("~/Applications box not checked and locked for a moved AppImage")
+    finally:
+        vars(win).pop("restart_from", None)
+        new.unlink(missing_ok=True)
+        src.unlink(missing_ok=True)
+        if saved_env is None:
+            os.environ.pop("APPIMAGE", None)
+        else:
+            os.environ["APPIMAGE"] = saved_env
+        page.sync_appimage()
+
+    quits: list = []
+    followed: list = []
+    originals = (desktop.refresh_entries, service.ensure_default)
+    desktop.refresh_entries = lambda: followed.append(
+        ("entries", os.environ.get("APPIMAGE"))) or []
+    service.ensure_default = lambda: followed.append(("unit", "")) or "ok"
+    win._quit_keeping = lambda: quits.append(1)
+    win.instance_fd = instance.acquire()
+    win.instance_server = serve_instance(win)
+    try:
+        _SPAWNED.clear()
+        _NoSpawn.result = (True, 4242)
+        win.restart_from(new)
+        free = instance.acquire()
+        if (win.instance_fd is not None or win.instance_server is not None
+                or free is None or _SPAWNED != [(str(new), [])] or quits != [1]
+                or followed):
+            fail(f"restart_from: fd {win.instance_fd}, server "
+                 f"{win.instance_server}, lock free {free is not None}, "
+                 f"spawned {_SPAWNED}, quit {quits}, followed {followed}")
+        if free is not None:
+            instance.release(free)
+        expect = [("entries", str(new)), ("unit", "")]
+        for case in ("failed start", "workers past the wait"):
+            win.instance_fd = win.instance_fd or instance.acquire()
+            win.instance_server = win.instance_server or serve_instance(win)
+            _SPAWNED.clear()
+            quits.clear()
+            warnings.clear()
+            followed.clear()
+            os.environ["APPIMAGE"] = str(src)
+            _NoSpawn.result = (False, 0)
+            if case == "workers past the wait":
+                _NoSpawn.result = (True, 4242)
+                win._games_page.wait_workers = lambda _ms: False
+            win.restart_from(new)
+            vars(win._games_page).pop("wait_workers", None)
+            taken = instance.acquire()
+            spawned_ok = (_SPAWNED == [] if case == "workers past the wait"
+                          else len(_SPAWNED) == 1)
+            if (win.instance_fd is None or win.instance_server is None
+                    or taken is not None or quits or len(warnings) != 1
+                    or str(new) not in warnings[0][2] or followed != expect
+                    or os.environ.get("APPIMAGE") != str(new) or not spawned_ok):
+                fail(f"restart_from, {case}: fd {win.instance_fd}, lock held "
+                     f"{taken is None}, quit {quits}, warned {warnings}, "
+                     f"followed {followed}, spawned {_SPAWNED}")
+            if taken is not None:
+                instance.release(taken)
+    finally:
+        _SPAWNED.clear()
+        _NoSpawn.result = (False, 0)
+        desktop.refresh_entries, service.ensure_default = originals
+        QMessageBox.warning = original_warning
+        QMessageBox.information = original_info
+        vars(win).pop("_quit_keeping", None)
+        if saved_env is None:
+            os.environ.pop("APPIMAGE", None)
+        else:
+            os.environ["APPIMAGE"] = saved_env
+        page.sync_appimage()
+        if win.instance_server is not None:
+            win.instance_server.close()
+            win.instance_server = None
+        if win.instance_fd is not None:
+            instance.release(win.instance_fd)
+            win.instance_fd = None
+    return ok
+
+
+def check_setup_checked_signal(win) -> bool:
+    """SetupPage.checked fires once per check run with the result counts."""
+    from podstage.core import doctor
+    from podstage.ui.pages import setup_page as setup
+
+    page = win._setup_page
+    _wait_pool(page)
+    rows = [doctor.CheckResult("a", doctor.Status.FAIL, "x"),
+            doctor.CheckResult("b", doctor.Status.WARN, "x"),
+            doctor.CheckResult("c", doctor.Status.WARN, "x"),
+            doctor.CheckResult("d", doctor.Status.OK, "x")]
+    original = setup.doctor.run_all
+    setup.doctor.run_all = lambda: rows
+    got: list = []
+    page.checked.connect(lambda f, w: got.append((f, w)))
+    try:
+        page.run_checks()
+        _wait_pool(page)
+    finally:
+        setup.doctor.run_all = original
+    if got != [(1, 2)]:
+        print(f"gui smoke: FAILED (checked signal {got}, expected [(1, 2)])")
+        return False
+    return True
+
+
+def check_setup_badge_and_landing(win) -> bool:
+    """A failing check puts a dot on the Setup nav item and opens Setup once,
+    unless the user (click or key, not code) already picked a page."""
+    from PyQt6.QtTest import QTest
+
+    from podstage.ui.tray import SETUP_PAGE
+
+    nav, item = win._nav, win._nav.item(SETUP_PAGE)
+    win._user_moved_nav = win._landed = False
+    win.show_page(0)
+    ok = True
+
+    def fail(text: str) -> None:
+        nonlocal ok
+        print(f"gui smoke: FAILED ({text})")
+        ok = False
+
+    win._setup_page.checked.emit(0, 1)
+    if not item.icon().isNull() or nav.currentRow() != 0:
+        fail("no failing check shows a badge or leaves the page")
+    win._setup_page.checked.emit(1, 0)
+    win._setup_page.checked.emit(1, 0)
+    if item.icon().isNull():
+        fail("Setup nav item has no badge for a failing check")
+    if nav.currentRow() != SETUP_PAGE:
+        fail(f"first failing check left the page at row {nav.currentRow()}")
+    if win._user_moved_nav:
+        fail("the landing counted as the user's move")
+    win._setup_page.checked.emit(0, 0)
+    if not item.icon().isNull():
+        fail("the badge outlives the failing check")
+
+    # Code-driven row changes are not the user's; a key press is.
+    win._landed = False
+    win.show_page(1)
+    if win._user_moved_nav:
+        fail("setCurrentRow set the user flag")
+    nav.setFocus()
+    QTest.keyClick(nav, Qt.Key.Key_Up)
+    if not win._user_moved_nav:
+        fail("a key press did not set the user flag")
+    row = nav.currentRow()
+    win._setup_page.checked.emit(1, 0)
+    if nav.currentRow() != row or item.icon().isNull():
+        fail("a failing check moved the page after the user chose one")
+    win._setup_page.checked.emit(0, 0)
+    win._user_moved_nav = win._landed = False
+    win.show_page(0)
+    return ok
+
+
+def check_session_login_button(win) -> bool:
+    """The Steam login button shows while the sandbox needs a login and
+    starts it through play.login; a ready sandbox hides it."""
+    from podstage.core import monitor
+    from podstage.core.actions import play
+    from podstage.ui.pages import sandbox_page as sbp
+
+    page = win._session_page
+    if not _seed_profiles(win, config.SessionConfig(name="probe")):
+        return False
+    page._client.setCurrentIndex(page._client.findText("probe"))
+    needs = {"probe": True}
+    logins: list = []
+    workers: list = []
+    originals = (play.needs_login, play.login, sbp.start_action)
+    play.needs_login = lambda sc: needs[sc.name]
+    play.login = lambda req, cfg=None: logins.append(req.sandbox) or {}
+    sbp.start_action = lambda pool, fn, label, done: workers.append((fn, done))
+    ok = True
+    try:
+        page.on_snapshot(monitor.Snapshot(running=False))
+        if page._login_btn.isHidden() or not page._login_btn.isEnabled():
+            print("gui smoke: FAILED (login button hidden for a sandbox without login)")
+            ok = False
+        page._login_btn.click()
+        busy = page._pending == "start" and not page._start_btn.isEnabled()
+        for fn, done in workers:
+            done(True, fn())
+        if logins != ["probe"] or not busy or page._pending is not None:
+            print(f"gui smoke: FAILED (login clicked: {logins}, busy {busy}, "
+                  f"pending {page._pending})")
+            ok = False
+        needs["probe"] = False
+        page.on_snapshot(monitor.Snapshot(running=False))
+        if not page._login_btn.isHidden():
+            print("gui smoke: FAILED (login button shown for a ready sandbox)")
+            ok = False
+    finally:
+        play.needs_login, play.login, sbp.start_action = originals
+        page._pending = None
+        page._last_error = ""
+    return ok
+
+
+def check_session_continue_button(win) -> bool:
+    """Continue with your library shows for a running login session of the
+    selected sandbox once Steam has the login, and runs play.finish_login
+    through the start's answer loop with own_stop latched for its stop."""
+    from podstage.core import monitor
+    from podstage.core.actions import play
+    from podstage.ui.pages import session_page as sp
+
+    page = win._session_page
+    if not _seed_profiles(win, config.SessionConfig(name="probe2")):
+        return False
+    page._client.setCurrentIndex(page._client.findText("probe2"))
+    finished: list = []
+    workers: list = []
+    originals = (play.needs_login, play.finish_login_check, play.finish_login, sp.start_action)
+    play.needs_login = lambda sc: False
+    play.finish_login_check = lambda req, cfg=None: []
+    play.finish_login = lambda req, cfg=None: finished.append(req.sandbox) or {}
+    sp.start_action = lambda pool, fn, label, done: workers.append((fn, done))
+    ok = True
+
+    def login(landed: bool, client: str = "probe2") -> monitor.Snapshot:
+        return monitor.Snapshot(True, client_profile=client, login=True, logged_in=landed)
+
+    try:
+        for snap, shown in ((login(False), False), (login(True, "other"), False),
+                            (monitor.Snapshot(True, client_profile="probe2"), False),
+                            (login(True), True)):
+            page.on_snapshot(snap)
+            if page._continue_btn.isHidden() == shown:
+                print(f"gui smoke: FAILED (continue button shown={not shown} for "
+                      f"login={snap.login} logged_in={snap.logged_in} {snap.client_profile})")
+                ok = False
+        page._continue_btn.click()
+        busy = page._pending == "continue" and not page._continue_btn.isEnabled()
+        latched = page.own_stop
+        for fn, done in workers:
+            done(True, fn())
+        page.on_snapshot(monitor.Snapshot(True, client_profile="probe2"))
+        if finished != ["probe2"] or not busy or not latched or page.own_stop:
+            print(f"gui smoke: FAILED (continue clicked: {finished}, busy {busy}, "
+                  f"latched {latched}, own_stop after {page.own_stop})")
+            ok = False
+        if not page._continue_btn.isHidden():
+            print("gui smoke: FAILED (continue button shown for the regular session)")
+            ok = False
+        # A refusal from a state older than the session: translated, short.
+        from podstage.core.actions import ActionError
+        from podstage.ui.i18n import tr
+
+        def replaced(req, cfg=None):
+            raise ActionError("not_login_session", "English detail", 409)
+
+        play.finish_login_check = replaced
+        page.continue_sandbox("probe2")
+        if page._last_error != tr("The login session is no longer running."):
+            print(f"gui smoke: FAILED (continue refusal shown as {page._last_error!r})")
+            ok = False
+    finally:
+        (play.needs_login, play.finish_login_check, play.finish_login,
+         sp.start_action) = originals
+        page._pending = None
+        page._last_error = ""
+        page.own_stop = page._own_stop_continue = False
+        page.on_snapshot(monitor.Snapshot(running=False))
+    return ok
+
+
+def check_remote_close_checkbox(win) -> bool:
+    """The remote switch follows the main one: enabled only with it, and a
+    toggle lands in the config."""
+    page = win._setup_page
+    cfg = win._ctx.config
+    saved = (cfg.close_desktop_steam, cfg.close_desktop_steam_remote)
+    ok = True
+    try:
+        page._close_steam.setChecked(True)
+        if not page._close_steam_remote.isEnabled():
+            print("gui smoke: FAILED (remote close switch disabled with the main one on)")
+            ok = False
+        page._close_steam_remote.setChecked(True)
+        if not cfg.close_desktop_steam_remote:
+            print("gui smoke: FAILED (remote close switch not stored)")
+            ok = False
+        page._close_steam.setChecked(False)
+        if page._close_steam_remote.isEnabled():
+            print("gui smoke: FAILED (remote close switch enabled with the main one off)")
+            ok = False
+    finally:
+        page._close_steam.setChecked(saved[0])
+        page._close_steam_remote.setChecked(saved[1])
+    return ok
+
+
+def check_fix_all(win) -> bool:
+    """Fix all: shown for two runnable fixes, labelled pkexec with a root
+    fix, one runner call for every root fix, the status names the count."""
+    from podstage.core import desktop, doctor, elevate
+    from podstage.ui.pages import setup_page as setup
+
+    page = win._setup_page
+    _wait_pool(page)
+    W = doctor.Status.WARN
+    rows = [doctor.CheckResult("ntsync", W, "x", fix="sudo modprobe ntsync"),
+            doctor.CheckResult("cuse", W, "x", fix="sudo modprobe cuse"),
+            doctor.CheckResult("desktop entries", W, "x",
+                               fix=doctor.DESKTOP_ENTRIES_FIX),
+            doctor.CheckResult("image", doctor.Status.FAIL, "x",
+                               fix="podstage runtime build")]
+    runs: list[str] = []
+
+    def run_root(shell: str, timeout: int = 600):
+        runs.append(shell)
+        import re
+        nonce = re.search(r"@@podstage-fix-(\w+) 0 ", shell).group(1)
+        return 0, "\n".join(f"@@podstage-fix-{nonce} {i} 0" for i in range(2))
+
+    saved = (setup.doctor.run_all, elevate.run_root, elevate.available,
+             desktop.refresh_entries)
+    setup.doctor.run_all = lambda: rows
+    elevate.run_root = run_root
+    elevate.available = lambda: True
+    desktop.refresh_entries = list
+    ok = True
+    try:
+        page.run_checks()
+        _wait_pool(page)
+        btn = page._fix_all_btn
+        if btn.isHidden() or "pkexec" not in btn.text():
+            print(f"gui smoke: FAILED (Fix all hidden or unlabelled: {btn.text()!r})")
+            ok = False
+        btn.click()
+        _wait_pool(page)
+        if len(runs) != 1 or "Fixed 3." not in page._action_status.text():
+            print(f"gui smoke: FAILED (Fix all: {len(runs)} runner calls, "
+                  f"status {page._action_status.text()!r})")
+            ok = False
+        page._results = rows[2:]
+        page._render_results()
+        if not btn.isHidden():
+            print("gui smoke: FAILED (Fix all shown for one runnable fix)")
+            ok = False
+    finally:
+        (setup.doctor.run_all, elevate.run_root, elevate.available,
+         desktop.refresh_entries) = saved
+        page.run_checks()
+        _wait_pool(page)
     return ok
 
 
@@ -782,6 +1608,7 @@ def check_games_stream_login(win) -> bool:
     from podstage.core import runtime
     from podstage.core.actions import Blocked, Blocker
     from podstage.ui.pages import games_page as gp
+    from podstage.ui.pages import sandbox_page as sbp
 
     page = win._games_page
     sc = config.SessionConfig(name="probe")
@@ -796,20 +1623,21 @@ def check_games_stream_login(win) -> bool:
             raise Blocked([Blocker(code, "probe") for code in gates])
         return {}
 
+    # The shared helper lives in sandbox_page: its worker launcher and
+    # play module are the ones to stub.
     stubs = {
         "start_action": lambda pool, fn, label, done: launched.append((fn, done)),
         "play": SimpleNamespace(login=login),
-        "runtime": SimpleNamespace(status=lambda: runtime.RuntimeStatus(False)),
     }
-    originals = {k: getattr(gp, k) for k in stubs}
-    question, warning = gp.QMessageBox.question, gp.QMessageBox.warning
+    originals = {k: getattr(sbp, k) for k in stubs}
+    runtime_original = gp.runtime
+    gp.runtime = SimpleNamespace(status=lambda: runtime.RuntimeStatus(False))
+    warning = gp.QMessageBox.warning
     current = page._current
     ok = True
     try:
         for name, value in stubs.items():
-            setattr(gp, name, value)
-        gp.QMessageBox.question = staticmethod(
-            lambda *a, **k: gp.QMessageBox.StandardButton.Yes)
+            setattr(sbp, name, value)
         gp.QMessageBox.warning = staticmethod(
             lambda _parent, _title, text, *a, **k: warned.append(text))
         page._current = lambda: sc
@@ -830,8 +1658,9 @@ def check_games_stream_login(win) -> bool:
             ok = False
     finally:
         for name, value in originals.items():
-            setattr(gp, name, value)
-        gp.QMessageBox.question, gp.QMessageBox.warning = question, warning
+            setattr(sbp, name, value)
+        gp.runtime = runtime_original
+        gp.QMessageBox.warning = warning
         page._current = current
     return ok
 
@@ -864,6 +1693,22 @@ def check_extra_mount_picker() -> bool:
     lines = dlg._mounts.toPlainText().splitlines()
     if lines != ["/srv/games", "/srv/launcher:rw"]:
         print(f"gui smoke: FAILED (extra-mount picker produced {lines})")
+        return False
+    return True
+
+
+def check_profile_dialog_warns_on_a_retired_port() -> bool:
+    """The port note shows only while the field holds a base a removed
+    sandbox used."""
+    from podstage.ui.pages import sandbox_page
+
+    dlg = sandbox_page.ProfileDialog(None, config.AppConfig(retired_port_bases=[48289]))
+    hidden_first = dlg._port_note.isHidden() and dlg._port.value() == 47989
+    dlg._port.setValue(48289)
+    shown = not dlg._port_note.isHidden()
+    dlg._port.setValue(48589)
+    if not (hidden_first and shown and dlg._port_note.isHidden()):
+        print("gui smoke: FAILED (retired-port note does not follow the port field)")
         return False
     return True
 
@@ -993,6 +1838,18 @@ def _check_games_page(root: Path) -> bool:
         return False
     if editor.is_dirty():
         print("gui smoke: FAILED (freshly loaded entry with a save pair is dirty)")
+        return False
+    # Every artwork slot the config knows has its picture, as on the web.
+    if tuple(editor._art) != config.ART_SLOTS:
+        print(f"gui smoke: FAILED (editor art slots {tuple(editor._art)})")
+        return False
+    editor._art["icon"].set_path("~/Pictures/icon.png")
+    if editor.entry().art.get("icon") != "~/Pictures/icon.png":
+        print(f"gui smoke: FAILED (icon slot not saved: {editor.entry().art})")
+        return False
+    editor._art["icon"].set_path("")
+    if "icon" in editor.entry().art:
+        print("gui smoke: FAILED (cleared icon slot still saved)")
         return False
 
     # Open conflict: banner in the editor, marker on the cover (only there).
@@ -1615,7 +2472,7 @@ def _scan_takeover_steps(page, games_page, sc, steam, answers, verdicts, shown,
     rows = _scan_rows(dlg)
     dropped = rows["Some Game"]
     if (shown or dlg.added or dlg.result() or dropped[0] or not dropped[1].startswith(
-            "Not taken over: an overlay sandbox")):
+            "Not taken over: needs library_rw")):
         print(f"gui smoke: FAILED (No to library_rw: summary {len(shown)}, "
               f"added {dlg.added}, row {dropped})")
         return False
@@ -1716,7 +2573,8 @@ def _check_shared_captions(page, games_page, editor, g, shots) -> bool:
         page.grab().save(f"{shots}/games-page-takeover.png")
     if (editor._find_saves.isEnabled() or editor._add_pair_btn.isEnabled()
             or editor._saves_shared.isHidden() or not editor._saves_note.isHidden()
-            or editor._lock_note.isHidden()):
+            or not editor._lock.toolTip()
+            or not editor._shared_label.toolTip()):
         print("gui smoke: FAILED (saves and lock cards of a shared prefix entry)")
         return False
     return True
@@ -2050,11 +2908,1043 @@ def check_web_service_card(win, app) -> bool:
     return True
 
 
+def check_web_listen_and_port(win, app) -> bool:
+    """The Web card's *Listen on* and *Port* save through
+    ``setup.update_settings`` like the web's settings PATCH: the file holds
+    them, the card says a restart applies them, and a refused value is
+    named and leaves the file as it was."""
+    page = win._setup_page
+    before = config.AppConfig.load(config.CONFIG_FILE).web
+    page._web_bind.setCurrentIndex(page._web_bind.findData("127.0.0.1"))
+    page._web_port.setValue(47900)
+    page._web_save.click()
+    app.processEvents()
+    web = config.AppConfig.load(config.CONFIG_FILE).web
+    if (web.bind, web.port) != ("127.0.0.1", 47900):
+        print(f"gui smoke: FAILED (Listen on/Port saved {web.bind}:{web.port})")
+        return False
+    if page._web_saved.text() != "Saved. Applies after a restart of the web service.":
+        print(f"gui smoke: FAILED (Port save says {page._web_saved.text()!r})")
+        return False
+    from podstage.core.actions import setup
+    real = setup.update_settings
+
+    def refuse(_patch):
+        raise setup.FieldErrors({"web.port": "must be 1024 to 65535"})
+
+    setup.update_settings = refuse
+    try:
+        page._web_save.click()
+        app.processEvents()
+    finally:
+        setup.update_settings = real
+    if page._web_saved.text() != "Not saved: web.port: must be 1024 to 65535":
+        print(f"gui smoke: FAILED (refused port says {page._web_saved.text()!r})")
+        return False
+    setup.update_settings({"web": {"bind": before.bind, "port": before.port}})
+    page._ctx.reload_if_changed()
+    return _check_web_listen_keeps_odd_values(page, app, before)
+
+
+def _check_web_listen_keeps_odd_values(page, app, before) -> bool:
+    """A hand-edited bind the combo does not offer and a port below the
+    spin range: the card names them, Save keeps each one until its field
+    changes."""
+    def odd(c):
+        c.web.bind, c.web.port = "192.168.1.50", 80
+
+    config.update(odd, config.CONFIG_FILE)
+    page._ctx.reload_if_changed()
+    app.processEvents()
+    ok = True
+    note = page._web_odd.text()
+    if page._web_odd.isHidden() or '"192.168.1.50"' not in note or "80" not in note:
+        print(f"gui smoke: FAILED (odd Listen on/Port not named: {note!r})")
+        ok = False
+    page._web_save.click()
+    app.processEvents()
+    web = config.AppConfig.load(config.CONFIG_FILE).web
+    if (web.bind, web.port) != ("192.168.1.50", 80):
+        print(f"gui smoke: FAILED (Save rewrote the odd values to {web.bind}:{web.port})")
+        ok = False
+    page._web_port.setValue(47900)
+    page._web_save.click()
+    app.processEvents()
+    web = config.AppConfig.load(config.CONFIG_FILE).web
+    if (web.bind, web.port) != ("192.168.1.50", 47900):
+        print(f"gui smoke: FAILED (a changed port saved {web.bind}:{web.port})")
+        ok = False
+    from podstage.core.actions import setup
+    config.update(lambda c: setattr(c.web, "bind", before.bind), config.CONFIG_FILE)
+    setup.update_settings({"web": {"port": before.port}})
+    page._ctx.reload_if_changed()
+    app.processEvents()
+    if not page._web_odd.isHidden():
+        print("gui smoke: FAILED (the odd-value note stays after the file is back)")
+        ok = False
+    return ok
+
+
+def _until(app, cond, ms: int = 3000) -> bool:
+    """Process events until ``cond()`` or ``ms`` passed; the file watcher
+    delivers through the event loop."""
+    deadline = time.monotonic() + ms / 1000
+    while time.monotonic() < deadline:
+        app.processEvents()
+        if cond():
+            return True
+        time.sleep(0.02)
+    return cond()
+
+
+def check_access_request_dialog(win, app) -> bool:
+    """A request written into the (throwaway) web dir reaches the user:
+    without a tray the dialog opens over the window, with one a message
+    and a menu entry; the dialog names the number to compare and its
+    answer is written. Switched off, nothing is offered. Add device names
+    the /client download."""
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtGui import QKeyEvent
+    from PyQt6.QtWidgets import QDialog
+
+    from podstage.ui import traytext
+    from podstage.ui.i18n import tr
+    from podstage.ui.pages import setup_page as sp
+    from podstage.web import auth, clientpkg, service
+
+    page = win.setup_page
+    dialogs: list[tuple[str, str]] = []
+    answers: list = []
+    calls: list[tuple[str, str]] = []
+
+    def fake_exec(dlg):
+        dialogs.append((dlg.text.text(), dlg.check.text()))
+        return answers.pop(0)
+
+    saved = (sp.AccessRequestDialog.exec, auth.allow_request, auth.deny_request,
+             sp.WebDevicesDialog.exec, service.base_urls, clientpkg.candidates)
+    real_allow, real_deny = auth.allow_request, auth.deny_request
+    sp.AccessRequestDialog.exec = fake_exec
+    auth.allow_request = lambda i, now=None: calls.append(("allow", i)) or real_allow(i, now)
+    auth.deny_request = lambda i, now=None: calls.append(("deny", i)) or real_deny(i, now)
+    ok = True
+
+    def failed(text: str) -> None:
+        nonlocal ok
+        print(f"gui smoke: FAILED (access request: {text})")
+        ok = False
+
+    tray = None
+    try:
+        if win.tray is not None:
+            failed("a tray is left over from an earlier check")
+            return False
+        win.show()
+        # No tray: the dialog opens over the window.
+        answers.append(QDialog.DialogCode.Accepted)
+        req = auth.request_access("steamdeck", "192.168.1.50")
+        if not _until(app, lambda: bool(calls)):
+            failed(f"no dialog without a tray (dialogs {dialogs})")
+            return False
+        want = tr("'{name}' at {address} asks for access. Allowed, it controls podstage like any "
+                  "signed-in device.", name="steamdeck", address="192.168.1.50")
+        if dialogs != [(want, tr("Allow only if the device shows {check}.", check=req["check"]))]:
+            failed(f"dialog texts {dialogs}")
+        if calls != [("allow", req["id"])]:
+            failed(f"answer written as {calls}")
+        if auth.poll_access(req["id"], req["poll"]).get("state") != "allowed":
+            failed("the allow did not reach the request")
+        # With a tray: a message and a menu entry; the click opens the dialog.
+        tray, messages = _tray(win, app, True)
+        dialogs.clear()
+        calls.clear()
+        req = auth.request_access("notebook", "192.168.1.51")
+        if not _until(app, lambda: bool(messages)):
+            failed("no tray message")
+        want = "\n".join((tr("Allow device '{name}' ({address})?", name="notebook",
+                             address="192.168.1.51"),
+                          tr("Allow only if the device shows {check}.", check=req["check"])))
+        if messages != [want] or dialogs:
+            failed(f"tray messages {messages}, dialogs {dialogs}")
+        entry = tr("Allow device '{name}' …", name="notebook")
+        tray._on_menu()
+        if entry not in [a.text() for a in tray._menu.actions()]:
+            failed("the tray menu has no entry for the request")
+        if traytext.icon_state(tray._input()) != "attention":
+            failed("the tray icon does not ask for attention")
+        line = tr("Device '{name}' asks for access.", name="notebook")
+        if not page._request_line.isVisible() or page._request_line.text() != line:
+            failed(f"the Setup web card shows {page._request_line.text()!r}")
+        answers.append(QDialog.DialogCode.Rejected)
+        tray._on_message_clicked()
+        if calls != [("deny", req["id"])] or len(dialogs) != 1:
+            failed(f"message click wrote {calls}")
+        _until(app, lambda: not page._request_line.isVisible())
+        tray._on_menu()
+        if page._request_line.isVisible() or entry in [a.text() for a in tray._menu.actions()]:
+            failed("the answered request is still offered")
+        # A '&' typed on the device is no mnemonic in the menu entry.
+        req = auth.request_access("R&D", "192.168.1.54")
+        _until(app, lambda: bool(win.requests))
+        tray._on_menu()
+        amp = tr("Allow device '{name}' …", name="R&&D")
+        if amp not in [a.text() for a in tray._menu.actions()]:
+            failed(f"menu entry for 'R&D': {[a.text() for a in tray._menu.actions()]}")
+        # Switching off is final: the pending request is denied at once.
+        messages.clear()
+        dialogs.clear()
+        calls.clear()
+        page._requests_switch.setChecked(False)
+        if auth.poll_access(req["id"], req["poll"]) != {"state": "denied"}:
+            failed("switching off left the pending request open")
+        # Switched off: no message, no dialog, nothing on the card.
+        req = auth.request_access("laptop", "192.168.1.52")
+        _until(app, lambda: bool(messages) or bool(dialogs), 500)
+        if messages or dialogs or page._request_line.isVisible() or win.requests:
+            failed(f"offered while switched off: {messages}, {dialogs}")
+        # An Allow answered while the switch is off is refused and denied.
+        answers.append(QDialog.DialogCode.Accepted)
+        told: list = []
+        real_info = sp.QMessageBox.information
+        sp.QMessageBox.information = staticmethod(lambda *a, **k: told.append(a[2]))
+        try:
+            page.answer_request(req)
+        finally:
+            sp.QMessageBox.information = real_info
+        if calls != [("deny", req["id"])]:
+            failed(f"Allow while off wrote {calls}")
+        if told != [tr("Access requests are switched off. The request was denied.")]:
+            failed(f"Allow while off said {told}")
+        page._requests_switch.setChecked(True)
+        if win.ctx.config.web.access_requests is not True:
+            failed("the switch did not write web.access_requests")
+        # The dialog's safe default: Enter and Escape both deny.
+        real_exec = saved[0]
+        for key in (Qt.Key.Key_Escape, Qt.Key.Key_Return):
+            dlg = sp.AccessRequestDialog(win, {"id": "x", "name": "tv", "address": "192.168.1.55",
+                                               "check": 12})
+            if not dlg.deny_button.isDefault() or dlg.allow_button.autoDefault():
+                failed("Deny is not the default button")
+            # Timers owned by the dialog: none fires after it is gone. The
+            # second ends a dialog the key did not close, as Allow.
+            for ms, fn in ((50, lambda d=dlg, k=key: QApplication.sendEvent(
+                    d.focusWidget() or d,
+                    QKeyEvent(QEvent.Type.KeyPress, k, Qt.KeyboardModifier.NoModifier))),
+                           (2000, lambda d=dlg: d.done(QDialog.DialogCode.Accepted))):
+                timer = QTimer(dlg)
+                timer.setSingleShot(True)
+                timer.timeout.connect(fn)
+                timer.start(ms)
+            if real_exec(dlg) != QDialog.DialogCode.Rejected:
+                failed(f"{key.name} in the dialog did not deny")
+            dlg.deleteLater()
+        # Add device names the download for a request.
+        shown: list = []
+        sp.WebDevicesDialog.exec = lambda dlg: shown.append(
+            dlg.client_line.text() if dlg.client_line is not None else None)
+        service.base_urls = lambda web: ["http://192.0.2.10:47800"]
+        served = Path(_CFG_HOME) / "podstage-client.AppImage"
+        clientpkg.candidates = lambda: [("checkout build", served)]
+        page.add_device()                         # no package: no /client line
+        served.write_bytes(b"client")
+        page.add_device()
+        if shown != [None, tr("Or download the client from {url} and request access there.",
+                              url="http://192.0.2.10:47800/client")]:
+            failed(f"Add device line {shown}")
+    finally:
+        (sp.AccessRequestDialog.exec, auth.allow_request, auth.deny_request,
+         sp.WebDevicesDialog.exec, service.base_urls, clientpkg.candidates) = saved
+        if tray is not None:
+            tray.dispose()
+    return ok
+
+
+def check_devices_page(win, app) -> bool:
+    """The Devices page, last in the navigation as on the web, lists the
+    signed-in devices and the pending requests of the (throwaway) web dir;
+    Allow, Deny and Revoke reach web.auth, Revoke only after its question.
+    Add device opens the Setup page's dialog; a web service that is off
+    and switched-off requests each say so in one line."""
+    from PyQt6.QtWidgets import QPushButton
+
+    from podstage.ui.i18n import tr
+    from podstage.ui.pages import devices_page as dp
+    from podstage.ui.tray import SETUP_PAGE
+    from podstage.web import auth
+
+    ok = True
+
+    def failed(text: str) -> None:
+        nonlocal ok
+        print(f"gui smoke: FAILED (devices page: {text})")
+        ok = False
+
+    def buttons(row) -> dict:
+        return {b.text(): b for b in row.findChildren(QPushButton)}
+
+    def texts(row) -> list[str]:
+        return [label.text() for label in row.findChildren(QLabel)]
+
+    page = getattr(win, "_devices_page", None)
+    if not isinstance(page, dp.DevicesPage):
+        failed("the window has no Devices page")
+        return False
+    row = win._nav.count() - 1
+    if win._nav.item(row).text() != tr("Devices") or win._stack.widget(row) is not page:
+        failed(f"Devices is not the last navigation row ({win._nav.item(row).text()!r})")
+    calls: list[tuple[str, str]] = []
+    opened: list[int] = []
+    saved = (auth.allow_request, auth.deny_request, auth.revoke, page.confirm,
+             win.ctx.config.web.enabled, win.ctx.config.web.access_requests)
+    real_allow, real_deny, real_revoke = saved[:3]
+    auth.allow_request = lambda i, now=None: calls.append(("allow", i)) or real_allow(i, now)
+    auth.deny_request = lambda i, now=None: calls.append(("deny", i)) or real_deny(i, now)
+    auth.revoke = lambda i: calls.append(("revoke", i)) or real_revoke(i)
+    # No answer dialog over the window: the page answers here.
+    win.answer_request = lambda req: None
+    win.setup_page.add_device = lambda: opened.append(1)
+    try:
+        auth.deny_all_requests()
+        for d in auth.devices():
+            real_revoke(d["id"])
+        win.ctx.config.web.enabled = True
+        win.ctx.config.web.access_requests = True
+        auth.redeem(auth.create_invite()["code"], "phone")
+        phone = auth.devices()[0]
+        req = auth.request_access("steamdeck", "192.168.1.60")
+        win.show()
+        win.show_page(row)
+        if not _until(app, lambda: req["id"] in page.request_rows and phone["id"] in page.device_rows):
+            failed(f"rows {list(page.request_rows)}, {list(page.device_rows)}")
+            return False
+        app.processEvents()
+        if win.grab().isNull():
+            failed("empty grab")
+        want = [tr("'{name}' at {address} asks for access. Allowed, it controls podstage like "
+                   "any signed-in device.", name="steamdeck", address="192.168.1.60"),
+                tr("Allow only if the device shows {check}.", check=req["check"])]
+        if not set(want) <= set(texts(page.request_rows[req["id"]])):
+            failed(f"request row {texts(page.request_rows[req['id']])}")
+        if "phone" not in texts(page.device_rows[phone["id"]]):
+            failed(f"device row {texts(page.device_rows[phone['id']])}")
+        if page.web_line.isVisible() or page.requests_line.isVisible():
+            failed("a note shows while the web service and the requests are on")
+        buttons(page.request_rows[req["id"]])[tr("Allow")].click()
+        if calls != [("allow", req["id"])] or page.status.text() != "'steamdeck' allowed.":
+            failed(f"Allow wrote {calls}, said {page.status.text()!r}")
+        calls.clear()
+        req = auth.request_access("notebook", "192.168.1.61")
+        _until(app, lambda: req["id"] in page.request_rows)
+        buttons(page.request_rows[req["id"]])[tr("Deny")].click()
+        if calls != [("deny", req["id"])] or auth.poll_access(req["id"], req["poll"]) != {"state": "denied"}:
+            failed(f"Deny wrote {calls}")
+        _until(app, lambda: not page.request_rows)
+        if page.request_rows:
+            failed("the answered requests are still listed")
+        calls.clear()
+        asked: list = []
+        page.confirm = lambda title, text: asked.append((title, text)) or False
+        buttons(page.device_rows[phone["id"]])[tr("Revoke")].click()
+        if calls or asked != [(tr("Revoke '{name}'?", name="phone"),
+                               tr("'{name}' has to sign in again with a new code.", name="phone"))]:
+            failed(f"Revoke without a yes wrote {calls}, asked {asked}")
+        page.confirm = lambda title, text: True
+        buttons(page.device_rows[phone["id"]])[tr("Revoke")].click()
+        _until(app, lambda: not page.device_rows)
+        if calls != [("revoke", phone["id"])] or page.device_rows or auth.devices():
+            failed(f"Revoke wrote {calls}, rows {list(page.device_rows)}")
+        page.add.click()
+        if opened != [1]:
+            failed("Add device did not open the Setup page's dialog")
+        # Switched off: one line, no request offered.
+        win.ctx.config.web.access_requests = False
+        auth.request_access("laptop", "192.168.1.62")
+        win.check_requests()
+        if page.request_rows or page.requests_line.text() != tr(
+                "Access requests are switched off: devices sign in with a code."):
+            failed(f"switched off shows {list(page.request_rows)}, {page.requests_line.text()!r}")
+        auth.deny_all_requests()
+        # Web service off: one line and the way to Setup.
+        win.ctx.config.web.enabled = False
+        page.refresh()
+        if not page.web_line.isVisible() or page.add.isEnabled():
+            failed("web service off: no note, or Add device stays enabled")
+        page.open_setup_button.click()
+        if win._nav.currentRow() != SETUP_PAGE:
+            failed("the note's button did not open Setup")
+        # A store error shows while it lasts and goes once the store reads.
+        real_listing = dp.access.listing
+        dp.access.listing = lambda: ([], "store_invalid")
+        try:
+            page.refresh()
+        finally:
+            dp.access.listing = real_listing
+        if page.status.text() != "store_invalid" or page.status.isHidden():
+            failed(f"a store error shows {page.status.text()!r}")
+        page.refresh()
+        if not page.status.isHidden():
+            failed(f"the store error stays after the store reads: {page.status.text()!r}")
+    finally:
+        (auth.allow_request, auth.deny_request, auth.revoke, page.confirm,
+         win.ctx.config.web.enabled, win.ctx.config.web.access_requests) = saved
+        del win.answer_request
+        del win.setup_page.add_device
+        page.refresh()
+    return ok
+
+
+def check_single_instance(win, app) -> bool:
+    """A message from a second start raises the hidden window; a tray start
+    leaves it hidden."""
+    from PyQt6.QtNetwork import QLocalSocket
+
+    from podstage.ui import instance
+    from podstage.ui.app import serve_instance
+
+    server = serve_instance(win)
+
+    def send(data: bytes) -> None:
+        sock = QLocalSocket()
+        sock.connectToServer(str(instance.socket_path()))
+        if not sock.waitForConnected(2000):
+            return
+        sock.write(data)
+        sock.waitForBytesWritten(2000)
+        sock.disconnectFromServer()
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+
+    ok = True
+    win.hide()
+    send(instance.encode("tray"))
+    if win.isVisible():
+        print("gui smoke: FAILED (tray message showed the window)")
+        ok = False
+    send(instance.encode("show"))
+    if not win.isVisible():
+        print("gui smoke: FAILED (show message did not raise the window)")
+        ok = False
+    server.close()
+    return ok
+
+
+def _exec_for(app, ms: int, step=None) -> bool:
+    """Run the real event loop for ``ms``, ``step`` first. False when the
+    loop ended on its own (the app quit). Qt quits on the last closed window
+    only inside exec(), so a processEvents loop cannot see that quit."""
+    from PyQt6.QtCore import QTimer
+
+    state = {"ours": False, "early": False}
+
+    def about() -> None:
+        if not state["ours"]:
+            state["early"] = True
+
+    def finish() -> None:
+        state["ours"] = True
+        app.exit(0)
+
+    timer = QTimer()
+    timer.setSingleShot(True)
+    timer.timeout.connect(finish)
+    app.aboutToQuit.connect(about)
+    if step is not None:
+        QTimer.singleShot(0, step)
+    timer.start(ms)
+    app.exec()
+    timer.stop()
+    app.aboutToQuit.disconnect(about)
+    return not state["early"]
+
+
+def _tray(win, app, available: bool):
+    """A TrayController on ``win`` whose messages land in the returned list.
+    Offscreen has no tray host, so availability is injected; the icon never
+    reaches a panel (the offscreen platform has no tray icon backend)."""
+    from podstage.ui.tray import TrayController
+
+    tray = TrayController(win, app, available=lambda: available)
+    messages: list[str] = []
+    if tray._icon is not None:
+        tray._icon.showMessage = lambda _title, text, *a: messages.append(text)
+    return tray, messages
+
+
+def _wm_close(win) -> None:
+    """Close as the window manager does (the X button). The no-tray quit
+    path closes again from inside closeEvent; that nested close only takes
+    effect for a close that did not start with QWidget.close()."""
+    from PyQt6.QtGui import QCloseEvent
+
+    QApplication.sendEvent(win.windowHandle(), QCloseEvent())
+
+
+def _gui_thread_status(status):
+    """A runtime.status stub that answers ``status`` on the GUI thread only.
+    The poll thread keeps seeing no session: a running one there samples the
+    GPU and lets the tray probe call the sandbox's live sunshine API."""
+    import threading
+
+    from podstage.core import runtime
+
+    main = threading.main_thread()
+    return lambda: (status if threading.current_thread() is main
+                    else runtime.RuntimeStatus(False))
+
+
+def _running(name: str = "b") -> monitor.Snapshot:
+    return monitor.Snapshot(running=True, client_profile=name, backend="sunshine",
+                            perf=monitor.GamePerf(samples=10, fps=60.0))
+
+
+def check_tray(win, app) -> bool:
+    """Review Focus 1: close hides only with a tray, a dialog closed over the
+    hidden window does not end the app, quit keys off _quitting and
+    _teardown_done (F2), logout closes without question or stop."""
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QMessageBox
+
+    from podstage.core import runtime
+    from podstage.ui import traytext
+
+    ok = True
+
+    def fail(msg: str) -> None:
+        nonlocal ok
+        print(f"gui smoke: FAILED (tray: {msg})")
+        ok = False
+
+    win.show()
+    app.processEvents()
+    tray, messages = _tray(win, app, True)
+    original_status, original_stop = runtime.status, runtime.stop
+    box = QMessageBox
+    originals = {k: getattr(box, k) for k in ("warning", "question", "information")}
+    dialogs: list = []
+    stops: list = []
+    quits: list = []
+    try:
+        if not tray.active or win.tray is not tray or app.quitOnLastWindowClosed():
+            fail(f"active {tray.active}, quitOnLastWindowClosed {app.quitOnLastWindowClosed()}")
+        # 1. The menu lists Open, one start per sandbox, Quit.
+        tray._on_menu()
+        _wait_pool(tray)
+        app.processEvents()
+        texts = [a.text() for a in tray._menu.actions()]
+        starts = [a.text() for a in tray._start_menu.actions()]
+        names = [sc.name for sc in win.ctx.config.sessions]
+        if "Open podstage" not in texts or "Quit" not in texts or not names \
+                or starts != names:
+            fail(f"menu {texts}, start {starts}, sandboxes {names}")
+        # 2. A running snapshot updates the status line.
+        snap = _running(names[0] if names else "b")
+        win._on_snapshot(snap)
+        want = traytext.status_lines(traytext.from_snapshot(snap, load=True))
+        got = [a.text() for a in tray._status_actions]
+        if got != want or not got[0].startswith("●"):
+            fail(f"status lines {got}, expected {want}")
+        if f"Stop {snap.client_profile}" not in [a.text() for a in tray._menu.actions()]:
+            fail("no Stop entry while running")
+        win._on_snapshot(monitor.Snapshot(False))
+        win._on_snapshot(monitor.Snapshot(False))   # the held "ended" message
+        messages.clear()
+        # 3. Close hides, the app keeps running, once per process a message.
+        fired: list = []
+        closed = win.close()
+        stayed = _exec_for(app, 300, lambda: QTimer.singleShot(50, lambda: fired.append(1)))
+        if closed or win.isVisible() or not stayed or not fired or win._quitting:
+            fail(f"close: accepted {closed}, visible {win.isVisible()}, loop kept "
+                 f"{stayed}, timer {fired}, _quitting {win._quitting}")
+        win.show()
+        win.close()
+        if messages != ["podstage keeps running in the tray."]:
+            fail(f"hide messages {messages}")
+        # 4. A dialog closed over the hidden window does not quit.
+        def dialog() -> None:
+            msg = QMessageBox(QMessageBox.Icon.Information, "podstage", "x")
+            msg.show()
+            QTimer.singleShot(50, msg.close)
+            dialogs.append(msg)
+
+        if not _exec_for(app, 300, dialog) or not dialogs:
+            fail("closing a dialog over the hidden window quit the app")
+        # Control: without the tray's setting the same dialog quits, so the
+        # assertion above can fail.
+        app.setQuitOnLastWindowClosed(True)
+        control = _exec_for(app, 300, dialog)
+        app.setQuitOnLastWindowClosed(False)
+        if control:
+            fail("control: the dialog did not quit without the tray setting")
+        # 7. Logout: close accepts, no dialog, no stop, also with a session.
+        runtime.status = _gui_thread_status(runtime.RuntimeStatus(True, client="b"))
+        runtime.stop = lambda *a, **k: stops.append(1)
+        for name in originals:
+            setattr(box, name, staticmethod(lambda *a, **k: dialogs.append(a) or
+                                            box.StandardButton.Cancel))
+        dialogs.clear()
+        win.show()
+        win.allow_session_end()
+        closed = win.close()
+        if not closed or win.isVisible() or dialogs or stops:
+            fail(f"logout close: accepted {closed}, dialogs {len(dialogs)}, stops {stops}")
+        if win.poll is None or win.poll.isFinished():
+            fail("logout close stopped the poll (a cancelled logout freezes the tray)")
+        # A cancelled logout: the next show takes the flag back.
+        win.show()
+        if win._session_ending:
+            fail("show after a logout request left _session_ending set")
+        app.quit = lambda: quits.append(1)
+        # The tray host is gone for good: close takes the no-tray path and
+        # ends the app instead of hiding it unreachably.
+        runtime.status = _gui_thread_status(runtime.RuntimeStatus(False))
+        tray._available = lambda: False
+        _wm_close(win)
+        tray._available = lambda: True
+        if win.isVisible() or quits != [1] or dialogs or stops:
+            fail(f"close with the tray host gone: visible {win.isVisible()}, "
+                 f"quit {quits}, dialogs {len(dialogs)}")
+        win._quitting = win._teardown_done = False
+        runtime.status = _gui_thread_status(runtime.RuntimeStatus(True, client="b"))
+        # Quit with a running session: "keep" quits without a stop, Cancel
+        # does nothing.
+        for choice, want_quit in (("", False), ("keep", True)):
+            quits.clear()
+            win._quitting = win._teardown_done = False
+            win._ask_quit_running = lambda st, c=choice: c
+            win.request_quit()
+            if bool(quits) != want_quit or stops or win._quitting != want_quit:
+                fail(f"quit with session, choice {choice!r}: quit {quits}, "
+                     f"stops {stops}, _quitting {win._quitting}")
+        del win._ask_quit_running
+        # 5. Quit without a session sets the flags and quits.
+        runtime.status = lambda: runtime.RuntimeStatus(False)
+        quits.clear()
+        win._quitting = win._teardown_done = False
+        win.request_quit()
+        if not quits or not win._quitting or not win._teardown_done:
+            fail(f"quit without session: quit {quits}, _quitting {win._quitting}, "
+                 f"_teardown_done {win._teardown_done}")
+        # 6. With the flags from request_quit the close event is accepted.
+        win.show()
+        if not win.close():
+            fail("close after request_quit was refused (quit would abort)")
+        if dialogs or stops:
+            fail(f"quit paths opened {len(dialogs)} dialog(s), stopped {stops}")
+        # "Stop the session and quit": the teardown worker stops the
+        # container, then the app quits past the tray.
+        win._quitting = win._teardown_done = False
+        win.show()
+        runtime.status = _gui_thread_status(runtime.RuntimeStatus(True, client="b"))
+        win._ask_quit_running = lambda st: "stop"
+        quits.clear()
+        win.request_quit()
+        for _ in range(3):
+            for worker in list(win._pool):
+                worker.wait(10000)
+            app.processEvents()
+        del win._ask_quit_running
+        if stops != [1] or quits != [1] or not win._teardown_done or win.isVisible():
+            fail(f"stop and quit: stops {stops}, quit {quits}, "
+                 f"_teardown_done {win._teardown_done}, visible {win.isVisible()}")
+    finally:
+        runtime.status, runtime.stop = original_status, original_stop
+        for name, fn in originals.items():
+            setattr(box, name, fn)
+        if "quit" in vars(app):
+            del app.quit
+        tray.dispose()
+        win._quitting = win._teardown_done = win._session_ending = False
+    return ok
+
+
+def _icon_pixels(icon, px: int) -> list:
+    from PyQt6.QtGui import QImage
+
+    img = icon.pixmap(px, px).toImage().convertToFormat(QImage.Format.Format_ARGB32)
+    return [img.pixelColor(x, y) for y in range(img.height()) for x in range(img.width())]
+
+
+def check_tray_icon(win, app) -> bool:
+    """The tray mark is monochrome in the palette's text colour, the three
+    states differ by shape only, and a palette change repaints them."""
+    from PyQt6.QtGui import QColor, QPalette
+
+    from podstage.ui import tray as tray_mod
+
+    if not tray_mod.SYMBOLIC_SRC.is_file():
+        print(f"gui smoke: FAILED (no {tray_mod.SYMBOLIC_SRC})")
+        return False
+    tray, _messages = _tray(win, app, True)
+    original = app.palette()
+    ok = True
+
+    def one_hue(icon, color: QColor, what: str) -> None:
+        nonlocal ok
+        for px in (16, 22, 64):
+            pixels = [c for c in _icon_pixels(icon, px) if c.alpha() >= 96]
+            off = [c.name() for c in pixels
+                   if max(abs(c.red() - color.red()), abs(c.green() - color.green()),
+                          abs(c.blue() - color.blue())) > 12]
+            if not pixels or off:
+                print(f"gui smoke: FAILED (tray icon {what} at {px} px: "
+                      f"{len(pixels)} opaque pixels, {len(off)} off-colour, "
+                      f"e.g. {off[:3]})")
+                ok = False
+
+    try:
+        text = app.palette().color(QPalette.ColorRole.WindowText)
+        icons = {state: tray._state_icon(state)
+                 for state in ("idle", "running", "attention")}
+        for px in (16, 22):
+            images = {state: icon.pixmap(px, px).toImage() for state, icon in icons.items()}
+            if images["idle"] == images["running"] or \
+                    images["running"] == images["attention"] or \
+                    images["idle"] == images["attention"]:
+                print(f"gui smoke: FAILED (tray state icons equal at {px} px)")
+                ok = False
+        for state, icon in icons.items():
+            one_hue(icon, text, state)
+        # A theme switch: the hidden window passes the palette change on.
+        win.hide()
+        red = QPalette(original)
+        red.setColor(QPalette.ColorRole.WindowText, QColor("#ff0000"))
+        app.setPalette(red)
+        app.processEvents()
+        one_hue(tray._state_icon("running"), QColor("#ff0000"), "after palette change")
+    finally:
+        app.setPalette(original)
+        app.processEvents()
+        tray.dispose()
+    return ok
+
+
+def check_close_without_tray(win, app) -> bool:
+    """Without a tray, close asks and would stop as before: one question."""
+    from PyQt6.QtWidgets import QMessageBox
+
+    from podstage.core import runtime
+
+    tray, _messages = _tray(win, app, False)
+    asked: list = []
+    original_status, original_warning = runtime.status, QMessageBox.warning
+    ok = True
+    try:
+        runtime.status = _gui_thread_status(runtime.RuntimeStatus(True, client="b"))
+        QMessageBox.warning = staticmethod(
+            lambda *a, **k: asked.append(a) or QMessageBox.StandardButton.Cancel)
+        win.show()
+        closed = win.close()
+        if (tray.active or not app.quitOnLastWindowClosed() or closed
+                or len(asked) != 1 or not win.isVisible() or win._quitting):
+            print(f"gui smoke: FAILED (no-tray close: active {tray.active}, "
+                  f"accepted {closed}, asked {len(asked)}, visible {win.isVisible()})")
+            ok = False
+    finally:
+        runtime.status, QMessageBox.warning = original_status, original_warning
+        tray.dispose()
+    return ok
+
+
+def _restart_poll(win) -> None:
+    """A fresh poll thread after a check that ran a quit path."""
+    if win.poll is not None:
+        win.poll.stop()
+        win.poll.wait(5000)
+    win._start_poll()
+    win.apply_poll_mode()
+
+
+def check_quit_stops_threads(win, app) -> bool:
+    """connect_app: any quit stops the poll thread, also with the window
+    hidden (no close event reaches it then)."""
+    from podstage.ui.app import connect_app
+
+    win.hide()
+    connect_app(win, app)
+    try:
+        _exec_for(app, 100)
+        win.poll.wait(3000)
+        stopped = win.poll.isFinished()
+    finally:
+        for signal, slot in ((app.commitDataRequest, win.allow_session_end),
+                             (app.aboutToQuit, win._stop_background)):
+            try:
+                signal.disconnect(slot)
+            except TypeError:
+                pass        # not connected: the check below reports it
+    _restart_poll(win)
+    if not stopped:
+        print("gui smoke: FAILED (quit left the poll thread running)")
+        return False
+    return True
+
+
+def check_tray_wait(win, app) -> bool:
+    """A --tray start without a tray host retries, then shows the window; a
+    host that registers in time activates the tray instead."""
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QMessageBox
+
+    from podstage.ui import tray as tray_mod
+
+    saved = (tray_mod.TRAY_WAIT_MS, tray_mod.TRAY_WAIT_TRIES)
+    ok = True
+    try:
+        # During the wait no window is visible: a dialog closed then must
+        # not end the app; after the timeout the no-tray close returns.
+        tray_mod.TRAY_WAIT_MS, tray_mod.TRAY_WAIT_TRIES = 200, 3
+        win.hide()
+        ctl = tray_mod.TrayController(win, app, available=lambda: False)
+        shown: list = []
+        dialogs: list = []
+        ctl.wait_for_tray(lambda: shown.append(1))
+
+        def dialog() -> None:
+            msg = QMessageBox(QMessageBox.Icon.Critical, "podstage", "x")
+            msg.show()
+            QTimer.singleShot(50, msg.close)
+            dialogs.append(msg)
+
+        kept = _exec_for(app, 300, dialog)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and not shown:
+            app.processEvents()
+            time.sleep(0.005)
+        if not kept or not dialogs or not shown or not app.quitOnLastWindowClosed():
+            print(f"gui smoke: FAILED (tray wait: dialog kept the app {kept}, "
+                  f"window shown {bool(shown)}, quit on last close afterwards "
+                  f"{app.quitOnLastWindowClosed()})")
+            ok = False
+        ctl.dispose()
+        # The window shown (second start) and closed during the wait: the app
+        # ends, the wait stops, nothing re-shows the closed window.
+        tray_mod.TRAY_WAIT_MS, tray_mod.TRAY_WAIT_TRIES = 100, 5
+        win.hide()
+        ctl = tray_mod.TrayController(win, app, available=lambda: False)
+        reshown: list = []
+        ctl.wait_for_tray(lambda: reshown.append(1))
+
+        def show_and_close() -> None:
+            win.show()
+            QTimer.singleShot(50, lambda: _wm_close(win))
+
+        kept = _exec_for(app, 400, show_and_close)
+        deadline = time.monotonic() + 0.8
+        while time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.005)
+        if kept or reshown or ctl.active or win.isVisible():
+            print(f"gui smoke: FAILED (closed during the tray wait: app kept {kept}, "
+                  f"re-shown {bool(reshown)}, tray active {ctl.active})")
+            ok = False
+        ctl.dispose()
+        win._quitting = win._teardown_done = False
+        _restart_poll(win)
+        tray_mod.TRAY_WAIT_MS, tray_mod.TRAY_WAIT_TRIES = 10, 3
+        for late, want_active in ((False, False), (True, True)):
+            tries: list = []
+
+            def available(late=late, tries=tries) -> bool:
+                tries.append(1)
+                return late and len(tries) > 2
+
+            ctl = tray_mod.TrayController(win, app, available=available)
+            shown: list = []
+            ctl.wait_for_tray(lambda shown=shown: shown.append(1))
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline and not (shown or ctl.active):
+                app.processEvents()
+                time.sleep(0.005)
+            if ctl.active != want_active or bool(shown) == want_active:
+                print(f"gui smoke: FAILED (tray wait, late host {late}: active "
+                      f"{ctl.active}, window shown {bool(shown)})")
+                ok = False
+            ctl.dispose()
+    finally:
+        tray_mod.TRAY_WAIT_MS, tray_mod.TRAY_WAIT_TRIES = saved
+    return ok
+
+
+def check_deferred_questions(win, app) -> bool:
+    """A tray start asks the web question only once the window is shown,
+    never over the hidden window, and never offers the login entry; a
+    window start asks both at once."""
+    from podstage.ui.app import schedule_questions
+
+    asked: list = []
+    win.ask_web_service = lambda: asked.append("web")
+    win.offer_login_start = lambda: asked.append("login")
+    ok = True
+
+    def settle() -> None:
+        for _ in range(3):
+            app.processEvents()
+
+    try:
+        win.hide()
+        schedule_questions(win, "ask", True)
+        settle()
+        hidden = list(asked)
+        win.show()
+        settle()
+        win.hide()
+        win.show()
+        settle()
+        if hidden or asked != ["web"]:
+            print(f"gui smoke: FAILED (tray start questions: hidden {hidden}, "
+                  f"after shows {asked})")
+            ok = False
+        asked.clear()
+        schedule_questions(win, "ask", False)
+        settle()
+        if asked != ["web", "login"]:
+            print(f"gui smoke: FAILED (window start questions {asked})")
+            ok = False
+    finally:
+        del win.ask_web_service
+        del win.offer_login_start
+    return ok
+
+
+def check_tray_notifications(win, app) -> bool:
+    """One message per pairing id, a click opens the PIN dialog for that
+    device; "ended" only without the user's own stop (F15); tray start and
+    stop refusals are said, never a silent no-op."""
+    from podstage.ui.pages import session_page as sp
+
+    page = win.session_page
+    if win.ctx.config.get("b") is None and not _seed_profiles(
+            win, config.SessionConfig(name="b")):
+        return False
+    tray, messages = _tray(win, app, True)
+    paired: list = []
+    original_pair = page.pair_sandbox
+    page.pair_sandbox = lambda name, device="": paired.append((name, device))
+    workers, restore = _hook_page_actions(sp, page, {
+        "stop": lambda name, cfg=None: None, "preview": lambda *a, **k: None})
+    original_question = sp.QMessageBox.question
+    sp.QMessageBox.question = staticmethod(
+        lambda *a, **k: sp.QMessageBox.StandardButton.Yes)
+    ok = True
+
+    def expect(what: str, want: list[str]) -> None:
+        nonlocal ok
+        if messages != want:
+            print(f"gui smoke: FAILED (tray {what}: messages {messages}, expected {want})")
+            ok = False
+        messages.clear()
+
+    try:
+        win.show()
+        win._on_snapshot(_running())
+        messages.clear()
+        pending = [{"id": "1", "name": "steamdeck", "address": "192.168.1.50"}]
+        win.poll.probed.emit(pending)
+        win.poll.probed.emit(pending)
+        expect("pairing", ["Moonlight client 'steamdeck' waits for pairing."])
+        tray._on_message_clicked()
+        if paired != [("b", "steamdeck")]:
+            print(f"gui smoke: FAILED (pairing click opened {paired})")
+            ok = False
+        gone = monitor.Snapshot(False)
+        win._on_snapshot(gone)
+        expect("ended held", [])
+        win._on_snapshot(gone)
+        expect("ended", ["The session of 'b' ended."])
+        # The user's own stop through the tray: worker done, then stopped.
+        win._on_snapshot(_running())
+        tray._stop("b")
+        for fn, done in workers:
+            fn()
+            done(True, "")
+        win._on_snapshot(_running())
+        win._on_snapshot(gone)
+        win._on_snapshot(gone)
+        expect("own stop", [])
+        if page.own_stop:
+            print("gui smoke: FAILED (tray left own_stop set after the stopped snapshot)")
+            ok = False
+        # The same sandbox running again on the next poll (login handover,
+        # Deck or web restart): no "ended". A later real end still ends.
+        login = monitor.Snapshot(running=True, client_profile="b", backend="sunshine",
+                                 login=True, logged_in=True)
+        win._on_snapshot(login)
+        win._on_snapshot(gone)
+        win._on_snapshot(dataclasses.replace(login, login=False))
+        win._on_snapshot(gone)
+        expect("same sandbox restart", [])
+        win._on_snapshot(gone)
+        expect("end after restart", ["The session of 'b' ended."])
+        # Remote-supplied names reach the message escaped (markup bodies).
+        win._on_snapshot(_running())
+        win.poll.probed.emit([{"id": "2", "name": "<a href='x'>deck</a>"}])
+        expect("escaped pairing",
+               ["Moonlight client '&lt;a href='x'&gt;deck&lt;/a&gt;' waits for pairing."])
+        tray.notify_request({"id": "r", "name": "<b>deck</b>", "address": "a&b",
+                             "check": 42})
+        expect("escaped request", ["Allow device '&lt;b&gt;deck&lt;/b&gt;' (a&amp;b)?\n"
+                                   + "Allow only if the device shows 42."])
+        win._on_snapshot(monitor.Snapshot(False))
+        messages.clear()
+        # Refusals are said.
+        tray._start("nope")
+        expect("unknown sandbox", ["There is no sandbox 'nope'."])
+        page._pending = "start"
+        tray._start("b")
+        expect("busy", ["A session is starting or stopping."])
+        page._pending = None
+        # A failing start from the tray is said; the same from the button
+        # is not (the page shows it).
+        def fail_start(req, cfg=None):
+            raise RuntimeError("boom")
+
+        sp.play.start_check = staticmethod(lambda req, cfg=None: [])
+        sp.play.start = staticmethod(fail_start)
+        for start in (lambda: tray._start("b"), lambda: page.start_sandbox("b")):
+            workers.clear()
+            start()
+            for fn, done in workers:
+                try:
+                    fn()
+                except RuntimeError as e:
+                    done(False, str(e))
+        expect("failed start", ["boom"])
+    finally:
+        sp.QMessageBox.question = original_question
+        page.pair_sandbox = original_pair
+        restore()
+        tray.dispose()
+    return ok
+
+
 def main() -> int:
     from podstage.web import service
 
     # The window must never create the user unit; only ui.app.main does.
     unit_before = service.UNIT_FILE.exists()
+    from podstage.core import runtime
+
+    # The poll thread must not reach rootless podman through the temp
+    # XDG_RUNTIME_DIR.
+    runtime.status = lambda: runtime.RuntimeStatus(False)
+    # Nothing here may reach the user manager or logind (systemctl,
+    # systemd-run, loginctl through service._run and doctor._run): the live
+    # web unit is not the smoke's. Status reads then see "inactive".
+    from podstage.core import doctor
+
+    blocked = {"systemctl", "systemd-run", "loginctl"}
+
+    def no_systemctl(run):
+        def guarded(cmd, *a, **k):
+            if cmd and os.path.basename(cmd[0]) in blocked:
+                return 1, f"gui smoke: {cmd[0]} blocked"
+            return run(cmd, *a, **k)
+        return guarded
+
+    service._run = no_systemctl(service._run)
+    doctor._run = no_systemctl(doctor._run)
     app = QApplication(sys.argv)
     if not check_sandbox_sorting():
         return 1
@@ -2083,21 +3973,47 @@ def main() -> int:
     ok = check_session_card_per_backend(win) and ok
     ok = check_extra_mount_picker() and ok
     ok = check_profile_dialog_saves_through_the_action() and ok
+    ok = check_profile_dialog_warns_on_a_retired_port() and ok
     ok = check_backend_switch(win) and ok
     ok = check_load_card_is_host_wide(win) and ok
     ok = check_pair_dialog_names_the_announced_host(win) and ok
     ok = check_desktop_warnings(win) and ok
+    ok = check_start_sandbox_by_name(win) and ok
+    ok = check_stop_confirm(win) and ok
+    ok = check_setup_checked_signal(win) and ok
+    ok = check_setup_badge_and_landing(win) and ok
+    ok = check_session_login_button(win) and ok
+    ok = check_session_continue_button(win) and ok
+    ok = check_remote_close_checkbox(win) and ok
+    ok = check_fix_all(win) and ok
+    ok = check_at_login() and ok
+    ok = check_login_offer(win) and ok
+    ok = check_appimage_checkbox(win) and ok
     ok = check_sandbox_logins(win) and ok
     ok = check_games_stream_login(win) and ok
     ok = check_games_page() and ok
     ok = check_config_reload() and ok
     ok = check_web_service_card(win, app) and ok
+    ok = check_web_listen_and_port(win, app) and ok
+    ok = check_access_request_dialog(win, app) and ok
+    ok = check_devices_page(win, app) and ok
+    ok = check_single_instance(win, app) and ok
+    ok = check_tray_icon(win, app) and ok
+    ok = check_close_without_tray(win, app) and ok
+    ok = check_tray_wait(win, app) and ok
+    ok = check_quit_stops_threads(win, app) and ok
+    ok = check_deferred_questions(win, app) and ok
+    ok = check_tray_notifications(win, app) and ok
+    ok = check_tray(win, app) and ok   # last: its quit paths stop the poll
+    if _SPAWNED:
+        print(f"gui smoke: FAILED (a check started a process: {_SPAWNED})")
+        ok = False
     if service.UNIT_FILE.exists() and not unit_before:
         print("gui smoke: FAILED (building the window created the web service unit)")
         ok = False
-    if win._poll is not None:
-        win._poll.stop()
-        win._poll.wait(5000)
+    if win.poll is not None:
+        win.poll.stop()
+        win.poll.wait(5000)
     win._logs_page.shutdown()
     print("gui smoke: ok" if ok else "gui smoke: FAILED")
     return 0 if ok else 1

@@ -12,10 +12,18 @@ from collections.abc import Callable
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QPixmap
-from PyQt6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QLayout,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
 from ...ui import codes
 from ...ui.i18n import tr
+from .. import flow
 from . import Layer, button, deliberate, label, legend, set_role, settled
 from .hold import HoldButton
 
@@ -30,7 +38,7 @@ _OWN_SCREEN = ("resolution_needed", *_QUESTIONS)
 # Answered by "Start anyway" (flow sets the start field).
 _OVERRIDABLE = ("sandbox_steam_open", "host_lock")
 # Secondary actions that take a deliberate press (``deliberate``).
-_DELIBERATE = ("start_anyway",)
+_DELIBERATE = ("start_anyway", "always")
 # Cleared by the streamed login; with a gate present the login is refused too.
 _LOGIN_FIXES = ("no_login", "not_set_up")
 _LOGIN_GATES = ("seat_rule", "other_session", "image_missing", "busy")
@@ -53,13 +61,16 @@ def shown_blockers(sandbox: dict) -> list[dict]:
 def screen_for(state: dict, sandbox: dict, local: dict) -> tuple[str, str, tuple[str, ...]]:
     """``(state, main action, secondary actions)`` of the session screen.
 
-    Precedence: a flow of this client, a start or login running on the
+    Precedence: a flow of this client (its wait for the session's first
+    frame offers Cancel), a start or login running on the
     host, another sandbox's session, this sandbox's session, a failure of
     the last own action, the blockers (blocked > resolution > question).
     """
     session = state.get("session") or {}
     name = sandbox.get("name")
     if local.get("busy"):
+        if local.get("getting_ready"):
+            return "getting_ready", "cancel_wait", ()
         return "busy", "", ()
     if session_job(state, str(name)):
         return "starting", "", ()
@@ -86,6 +97,8 @@ def screen_for(state: dict, sandbox: dict, local: dict) -> tuple[str, str, tuple
         return "resolution", "start", ()
     if "desktop_steam_account" in codes_:
         return "question", "start", ("leave_out", "cancel")
+    if "desktop_steam" in codes_:
+        return "question", "start", ("always", "cancel")
     if any(c in _QUESTIONS for c in codes_):
         return "question", "start", ("cancel",)
     return "ready", "start", ()
@@ -100,24 +113,13 @@ def question_code(sandbox: dict) -> str:
 def desktop_warning(session: dict) -> str:
     """The desktop page's warning bar as one line: what runs on the desktop
     next to the session (``desktop_steam``, ``desktop_games``)."""
-    lines = [tr("Desktop Steam is running with the same account. Desktop game "
-                "starts fail until it is restarted after the session.")
+    lines = [tr("Desktop Steam uses the same account: restart it after the "
+                "session.")
              ] if session.get("desktop_steam") else []
-    lines += [tr("{name} runs on the desktop and is available in this session. "
-                 "Quit one side now.", name=str(name))
+    lines += [tr("{name} also runs on the desktop. Quit one side.",
+                 name=str(name))
               for name in session.get("desktop_games") or []]
     return " ".join(lines)
-
-
-def blocked_text(code: str, detail: str = "") -> str:
-    """The blocker sentence on the Deck. The shared texts of the login
-    blockers send the user to a desktop page that Gaming Mode cannot
-    reach; here the Steam login button fixes them in place."""
-    if code == "no_login":
-        return tr("This sandbox has no Steam login yet.")
-    if code == "not_set_up":
-        return tr("This sandbox is not set up yet. The Steam login sets it up.")
-    return codes.blocker_text(code, detail)
 
 
 def _short(code: str) -> str:
@@ -138,7 +140,7 @@ def tile_status(state: dict, sandbox: dict, local: dict) -> tuple[str, str]:
     session = state.get("session") or {}
     if session.get("running") and session.get("sandbox") == sandbox.get("name"):
         return tr("running"), "ok"
-    if kind in ("busy", "starting"):
+    if kind in ("busy", "starting", "getting_ready"):
         return tr("starting"), "warn"
     if kind == "error":
         return tr("start failed"), "error"
@@ -176,6 +178,38 @@ def pointer_text(mode: str) -> str:
     return tr("Pointer: {mode}", mode=tr("Desktop") if mode == "desktop" else tr("Games"))
 
 
+def pointer_hint(mode: str) -> str:
+    """The line next to the pointer switch, only for the Desktop mode (the
+    default Games mode is a plain relative mouse)."""
+    return tr("Taps hit windows.") if mode == "desktop" else ""
+
+
+def step_text(job: dict | None) -> str:
+    """The step a running start or login reached (:func:`flow.job_step`),
+    worded; "" for none. The raw job log is for web and desktop."""
+    key, v = flow.job_step(job)
+    if key == "library":
+        # Logged once provisioning finished; it stays while the container
+        # starts, so it names the result, not the work.
+        return tr("Library ready: {n} games", n=v["games"])
+    return ""
+
+
+class _TextBox(QWidget):
+    """A box that takes the height its layout leaves it: no height for
+    width (a box layout takes an item's height for width as its minimum,
+    whatever the size policy), Ignored policy, no size constraint (which
+    copies the labels' height into the minimum). A text taller than the
+    box is cut at its bottom."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Ignored)
+
+    def hasHeightForWidth(self) -> bool:
+        return False
+
+
 class SessionScreen(Layer):
     """``act(sandbox, action)`` runs an action (``pointer`` switches the
     pointer mode); ``on_back`` leaves; ``pointer_of(sandbox)`` names the
@@ -193,7 +227,9 @@ class SessionScreen(Layer):
         self._other = ""
         outer = QVBoxLayout(self)
         outer.setContentsMargins(32, 24, 32, 20)
-        outer.setSpacing(16)
+        # 12, not 16: a failed start's three lines (sentence, error, last
+        # log line) fit below the preview at 800 px with the main action.
+        outer.setSpacing(12)
 
         head = QHBoxLayout()
         self.back_button = button("‹  " + tr("Back"), on_back)
@@ -211,9 +247,10 @@ class SessionScreen(Layer):
 
         body = QHBoxLayout()
         body.setSpacing(32)
-        self.preview = label(tr("Preview appears here while streaming."), "preview", wrap=True)
+        self.preview = label("", "preview", wrap=True)
         self.preview.setFixedSize(PREVIEW_W, PREVIEW_H)
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview.hide()  # no empty box: shown with the first frame
         body.addWidget(self.preview, 0, Qt.AlignmentFlag.AlignTop)
         info = QVBoxLayout()
         info.setSpacing(8)
@@ -232,13 +269,24 @@ class SessionScreen(Layer):
         body.addLayout(info, 1)
         outer.addLayout(body)
 
+        # The texts below the preview take the height left above the
+        # switches and no more (_TextBox). Counted into the layout's demand,
+        # a long text squeezes the preview's row, and the fixed-size preview
+        # draws over the texts. _fit_texts makes room for a long text by
+        # hiding the switches.
+        self.texts = texts = _TextBox()
+        text_lay = QVBoxLayout(texts)
+        text_lay.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        text_lay.setContentsMargins(0, 0, 0, 0)
+        text_lay.setSpacing(8)
         self.state_text = label("", "", wrap=True)
-        outer.addWidget(self.state_text)
+        text_lay.addWidget(self.state_text)
         self.message = label("", "muted", wrap=True)
-        outer.addWidget(self.message)
-        self.job_lines = label("", "mono", wrap=True)
-        outer.addWidget(self.job_lines)
-        outer.addStretch(1)
+        text_lay.addWidget(self.message)
+        self.step_line = label("", "muted", wrap=True)
+        text_lay.addWidget(self.step_line)
+        text_lay.addStretch(1)
+        outer.addWidget(texts, 1)
 
         # The sandbox's backend for its next start; locked while its session
         # runs. Pairings are per backend: the next connect pairs again.
@@ -258,10 +306,10 @@ class SessionScreen(Layer):
         pointer.setSpacing(24)
         self.pointer_button = button("", lambda: self._act(self.name, "pointer"))
         self.pointer_button.setMinimumWidth(SWITCH_W)
-        pointer.addWidget(self.pointer_button)
-        self.pointer_hint = label(tr("Desktop: taps and trackpad clicks hit windows; "
-                                     "Moonlight warns about games at every connect."),
-                                  "muted", wrap=True)
+        # Left-aligned: without its hint (Games) the button keeps its width
+        # and stays above the main action for Up and Down.
+        pointer.addWidget(self.pointer_button, 0, Qt.AlignmentFlag.AlignLeft)
+        self.pointer_hint = label("", "muted", wrap=True)
         pointer.addWidget(self.pointer_hint, 1)
         outer.addLayout(pointer)
 
@@ -286,6 +334,9 @@ class SessionScreen(Layer):
         outer.addLayout(self.legend_box)
         self._legend: QWidget | None = None
         self._legend_hold = False
+        # The switch rows the state shows; _fit_texts hides them while a
+        # long text needs the room.
+        self._rows = {"pointer": False, "backend": False}
 
     # -- content ---------------------------------------------------------------
 
@@ -300,6 +351,7 @@ class SessionScreen(Layer):
         # Until the host's state names this sandbox: no action of another one.
         self.state_label.setText("")
         self.state_text.setText("")
+        self._rows = {"pointer": False, "backend": False}
         for b in (self.main_button, *self.secondary, self.stop_button, self.pointer_button,
                   self.pointer_hint, self.backend_button, self.backend_hint):
             b.hide()
@@ -308,11 +360,15 @@ class SessionScreen(Layer):
         self.message.setText(text)
         set_role(self.message, role)
         self.message.setVisible(bool(text))
+        self._fit_texts()
 
     def set_job(self, job: dict | None) -> None:
-        log = [str(x) for x in (job or {}).get("log") or []][-3:]
-        self.job_lines.setText("\n".join(log))
-        self.job_lines.setVisible(bool(log))
+        """The job's step line; cleared once the job ended (its final
+        update), so no step outlives the start into the stream."""
+        text = step_text(job)
+        self.step_line.setText(text)
+        self.step_line.setVisible(bool(text))
+        self._fit_texts()
 
     def show_pin(self, pin: str) -> None:
         self.pin.setText(tr("PIN {pin}", pin=pin) if pin else "")
@@ -325,9 +381,10 @@ class SessionScreen(Layer):
             self.preview.setPixmap(pix.scaled(PREVIEW_W, PREVIEW_H,
                                               Qt.AspectRatioMode.KeepAspectRatio,
                                               Qt.TransformationMode.SmoothTransformation))
+            self.preview.show()
         else:
             self.preview.setPixmap(QPixmap())
-            self.preview.setText(tr("Preview appears here while streaming."))
+            self.preview.hide()
 
     def update_state(self, state: dict, local: dict) -> bool:
         """Fill the screen from ``state``; True when its state changed."""
@@ -371,14 +428,58 @@ class SessionScreen(Layer):
             b.setText(self._label(action))
             b.setVisible(bool(action))
         if self._pointer_of is not None:
-            self.pointer_button.setText(pointer_text(self._pointer_of(sandbox)))
-        self.pointer_button.setVisible(self._pointer_of is not None)
-        self.pointer_hint.setVisible(self._pointer_of is not None)
+            mode = self._pointer_of(sandbox)
+            self.pointer_button.setText(pointer_text(mode))
+            self.pointer_hint.setText(pointer_hint(mode))
+        self._rows["pointer"] = self._pointer_of is not None
         self._fill_backend(sandbox, session if here else None, kind)
-        self.stop_button.setText(tr("Hold to stop {name}", name=self.name))
-        self.stop_button.setVisible(here and kind != "busy")
-        self._set_legend(here and kind != "busy")
+        # The footer names the hold (Y); the button is its touch target.
+        self.stop_button.setText(tr("Stop {name}", name=self.name))
+        own_flow = kind in ("busy", "getting_ready")
+        self.stop_button.setVisible(here and not own_flow)
+        self._set_legend(here and not own_flow)
+        self._fit_texts()
         return changed
+
+    def _texts_need(self) -> int:
+        """Height the shown texts below the preview take at their width."""
+        lay = self.texts.layout()
+        assert lay is not None
+        shown = [w for w in (self.state_text, self.message, self.step_line) if not w.isHidden()]
+        width = self.texts.width()
+        return (sum(w.heightForWidth(width) for w in shown)
+                + lay.spacing() * max(0, len(shown) - 1))
+
+    def _fit_texts(self) -> None:
+        """Hide the pointer switch, then the backend switch, while the texts
+        below the preview need their room (a failed start's reason must be
+        read whole); show them again once the texts fit without."""
+        rows = {"pointer": (self.pointer_button, self.pointer_hint),
+                "backend": (self.backend_button, self.backend_hint)}
+        for key, widgets in rows.items():
+            for w in widgets:
+                # An empty hint (the Games pointer) takes no room.
+                w.setVisible(self._rows[key] and (not isinstance(w, QLabel) or bool(w.text())))
+        lay = self.layout()
+        if not self.isVisible() or lay is None:
+            return
+        lay.activate()
+        for key in ("pointer", "backend"):
+            if self.texts.height() >= self._texts_need():
+                break
+            if not self._rows[key]:
+                continue
+            for w in rows[key]:
+                if w.hasFocus():
+                    target = self.default_focus()
+                    if target is not None:
+                        target.setFocus()
+                w.hide()
+            lay.activate()
+
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        self._fit_texts()
 
     def _fill_backend(self, sandbox: dict, session: dict | None, kind: str) -> None:
         """The backend switch: the running backend while this sandbox
@@ -386,17 +487,15 @@ class SessionScreen(Layer):
         runs or starts."""
         name = str((session or {}).get("backend") or sandbox.get("backend") or "")
         self.backend_button.setText(tr("Backend: {name}", name=name))
-        locked = session is not None or kind in ("busy", "starting")
+        locked = session is not None or kind in ("busy", "starting", "getting_ready")
         if locked and self.backend_button.hasFocus():
             target = self.default_focus()
             if target is not None and target is not self.backend_button:
                 target.setFocus()
         self.backend_button.setEnabled(not locked)
-        self.backend_hint.setText(tr("Stop the session to switch the backend.") if locked else
-                                  tr("Applies at the next session start. Each backend keeps "
-                                     "its own pairings."))
-        self.backend_button.show()
-        self.backend_hint.show()
+        self.backend_hint.setText(tr("Locked while running.") if locked else
+                                  tr("Each backend pairs separately."))
+        self._rows["backend"] = True
 
     def _fill_info(self, sandbox: dict, session: dict | None) -> None:
         if session is not None:
@@ -418,7 +517,7 @@ class SessionScreen(Layer):
 
     def _state_text(self, kind: str, sandbox: dict, session: dict, local: dict) -> str:
         if kind == "blocked":
-            return "\n".join(blocked_text(str(b.get("code")), str(b.get("detail") or ""))
+            return "\n".join(codes.blocker_text(str(b.get("code")), str(b.get("detail") or ""))
                              for b in shown_blockers(sandbox))
         if kind == "resolution":
             return codes.blocker_text("resolution_needed")
@@ -446,9 +545,11 @@ class SessionScreen(Layer):
             "retry": tr("Try again"),
             "check_again": tr("Check again"),
             "start_anyway": tr("Start anyway"),
+            "always": tr("Always close"),
             "leave_out": tr("Start without the taken-over games"),
             "login": tr("Steam login"),
             "cancel": tr("Cancel"),
+            "cancel_wait": tr("Cancel"),
             "view_other": tr("View {name}", name=self._other),
         }.get(action, "")
 

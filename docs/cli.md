@@ -8,11 +8,16 @@ An overview of the `podstage` commands, one line each, grouped by task.
 ```
 podstage doctor                    # validate the machine, name the fixes
 podstage setup [--applied]         # stage the udev rules, print the (sudo) commands
+podstage setup --fix-all           # run the user fixes, print the root ones as one sudo line
 podstage uninstall [--keep-sandboxes] [--all] [--dry-run] [--yes]
 podstage experimental [list | enable <feature> | disable <feature>]
 podstage config mouse-keyboard|perf-metrics [on|off]
-podstage desktop [status|menu|autostart] [on|off]
+podstage desktop [status|menu|autostart] [on|off|tray]   # tray: autostart only
+podstage desktop refresh           # point the entries at this install
 ```
+
+`desktop autostart tray` starts the desktop app hidden in the tray at login;
+`on` opens the window. Details: [install.md](install.md#start-at-login).
 
 ## Images and the container
 
@@ -80,6 +85,8 @@ podstage web enable|disable|status
 podstage web invite
 podstage web devices
 podstage web revoke <id|name>
+podstage web requests             # devices asking for access, with their check number
+podstage web allow|deny <id>      # allow is refused while [web] access_requests is off
 podstage web fetch-client          # the release AppImage for clients
 ```
 

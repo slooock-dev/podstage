@@ -271,7 +271,10 @@ def test_unauthenticated_surface_is_exactly_the_listed_routes(srv):
     assert open_routes == {("GET", "/api/v1/hello"), ("POST", "/api/v1/auth/pair"), ("GET", "/i/{code}"),
                            ("GET", "/i/{code}/install.sh"), ("GET", "/login"), ("GET", "/static/{name}"), ("GET", "/static/{dir}/{name}"),
                            ("GET", "/static/{dir}/{sub}/{name}"), ("GET", "/client/podstage.AppImage"),
-                           ("GET", "/client/podstage-client.AppImage")}
+                           ("GET", "/client/podstage-client.AppImage"), ("GET", "/i/{code}/client"),
+                           ("GET", "/client"), ("POST", "/api/v1/auth/request"),
+                           ("POST", "/api/v1/auth/request/poll"),
+                           ("POST", "/api/v1/auth/request/cancel")}
 
 
 def test_auth_routes_are_group_core(srv):
@@ -321,11 +324,16 @@ def test_install_script_names_host_and_code_once_and_parses(srv, tmp_path):
     assert auth.redeem(code, "steamdeck")
 
 
+def _dead(text: str) -> bool:
+    """The script for a code that is not the live invite: no download."""
+    return "exit 1" in text and "curl" not in text
+
+
 @pytest.mark.parametrize("code", ["abc", "abcde1", "ABCDE", "ABCDEFG", "ABC-EF", "ABC.EF"])
-def test_install_script_for_a_malformed_code_is_404(srv, code):
+def test_install_script_for_a_malformed_code_is_the_dead_script(srv, code):
     auth.create_invite()
-    st, _, body = _script(srv, code)
-    assert st == 404 and "#!/bin/sh" not in json.dumps(body)
+    st, _, text = _script(srv, code)
+    assert st == 200 and _dead(text) and code not in text
 
 
 def test_install_script_takes_the_code_in_lower_case(srv):
@@ -336,19 +344,19 @@ def test_install_script_takes_the_code_in_lower_case(srv):
 
 
 def test_install_script_needs_the_live_invite(srv):
-    st, _, _ = _script(srv, "ABCDEF")
-    assert st == 404
+    st, _, text = _script(srv, "ABCDEF")
+    assert st == 200 and _dead(text)
     inv = auth.create_invite(now=1000)                # long expired
-    assert _script(srv, inv["code"])[0] == 404
+    assert _dead(_script(srv, inv["code"])[2])
 
 
 def test_install_script_guesses_spend_the_invites_tries(srv):
     code = auth.create_invite()["code"]
     wrong = "ZZZZZZ" if code != "ZZZZZZ" else "YYYYYY"
     for _ in range(auth.MAX_TRIES):
-        assert _script(srv, wrong)[0] == 404
+        assert _dead(_script(srv, wrong)[2])
     # A count-free check would be an oracle for the code; five guesses burn it.
-    assert _script(srv, code)[0] == 404
+    assert _dead(_script(srv, code)[2])
     with pytest.raises(auth.AuthError):
         auth.redeem(code, "steamdeck")
 
@@ -368,12 +376,19 @@ def test_install_script_never_takes_a_port_it_did_not_check(srv):
 
 def test_invite_page_offers_the_client_download_before_the_console_line(srv):
     code = auth.create_invite()["code"]
-    st, _, page = srv.call("GET", f"/i/{code}")
+    st, _, page = srv.call("GET", f"/i/{code.lower()}")
     text = page.decode()
     assert st == 200
-    download = text.index('href="/client/podstage-client.AppImage" download="podstage-client.AppImage"')
-    console = text.index(f"curl -fsSL http://127.0.0.1:{srv.port}/i/{code}/install.sh | sh")
+    # The download that names host and code, then the console line; -S
+    # prints curl's own errors, the dead-code script prints the rest.
+    download = text.index(f'href="/i/{code}/client" download ')
+    console = text.index(f"curl -fSsL http://127.0.0.1:{srv.port}/i/{code}/install.sh | sh")
     assert download < console
+    # The code as text, upper case like the host shows it, and one line on
+    # the single use; the device field suggests the default name.
+    assert f'<p class="invite-code mono" data-role="code">{code}</p>' in text
+    assert "Use the client or this browser: the code works once." in text
+    assert 'placeholder="steamdeck"' in text
 
 
 # -- link invites ----------------------------------------------------------------
@@ -484,6 +499,171 @@ def test_logout_keeps_the_linked_client(srv):
     assert auth.check(browser) is None and auth.check(client)["name"] == "notebook"
 
 
+# -- access requests ---------------------------------------------------------------
+
+def test_access_request_allow_then_poll_yields_token_once():
+    req = auth.request_access("steamdeck", "192.0.2.20", now=1000)
+    assert set(req) == {"id", "poll", "check"}
+    assert auth.poll_access(req["id"], req["poll"], now=1001) == {"state": "pending"}
+    assert auth.devices() == []                        # no device before the pickup
+    assert auth.allow_request(req["id"], now=1001) and not auth.allow_request(req["id"], now=1001)
+    got = auth.poll_access(req["id"], req["poll"], now=1002)
+    assert got["state"] == "allowed" and set(got) == {"state", "token"}
+    assert auth.check(got["token"])["name"] == "steamdeck"
+    assert auth.poll_access(req["id"], req["poll"], now=1003) == {"state": "unknown"}
+    assert [d["name"] for d in auth.devices()] == ["steamdeck"]
+
+
+def test_access_request_name_is_made_unique_at_pickup():
+    _token("steamdeck")
+    req = auth.request_access(" steamdeck ", "192.0.2.20", now=1000)
+    assert auth.pending_requests(now=1001)[0]["name"] == "steamdeck"
+    auth.allow_request(req["id"], now=1001)
+    tok = auth.poll_access(req["id"], req["poll"], now=1002)["token"]
+    assert auth.check(tok)["name"] == "steamdeck 2"
+
+
+def test_access_request_wrong_poll_secret_reveals_nothing():
+    """A wrong secret answers as an unknown id does, whatever the state: the
+    id is shown on the host and is no proof of the requester."""
+    req = auth.request_access("steamdeck", "192.0.2.20", now=1000)
+    unknown = {"state": "unknown"}
+    assert auth.poll_access(req["id"], "x" * 32, now=1001) == unknown
+    assert auth.poll_access("ffffffff", req["poll"], now=1001) == unknown
+    assert auth.poll_access(req["id"], "", now=1001) == unknown
+    assert auth.poll_access(req["id"], None, now=1001) == unknown  # type: ignore[arg-type]
+    auth.allow_request(req["id"], now=1001)
+    assert auth.poll_access(req["id"], req["poll"][:-1], now=1002) == unknown
+    assert auth.devices() == []
+    assert auth.poll_access(req["id"], req["poll"], now=1003)["state"] == "allowed"
+
+
+def test_access_request_deny_and_expiry_yield_no_token():
+    a = auth.request_access("steamdeck", "192.0.2.20", now=1000)
+    assert auth.deny_request(a["id"], now=1000) and not auth.deny_request(a["id"], now=1000)
+    assert not auth.allow_request(a["id"], now=1000)
+    assert auth.poll_access(a["id"], a["poll"], now=1001) == {"state": "denied"}
+    assert auth.poll_access(a["id"], a["poll"], now=1002) == {"state": "unknown"}
+    b = auth.request_access("notebook", "192.0.2.21", now=2000)
+    assert auth.poll_access(b["id"], b["poll"], now=2000 + auth.REQUEST_TTL) == {"state": "expired"}
+    assert auth.poll_access(b["id"], b["poll"], now=2001 + auth.REQUEST_TTL) == {"state": "unknown"}
+    c = auth.request_access("laptop", "192.0.2.22", now=3000)
+    assert not auth.allow_request(c["id"], now=3000 + auth.REQUEST_TTL)
+    assert not auth.deny_request(c["id"], now=3000 + auth.REQUEST_TTL)
+    d = auth.request_access("tv", "192.0.2.23", now=4000)
+    assert auth.allow_request(d["id"], now=4001)
+    assert auth.poll_access(d["id"], d["poll"], now=4000 + auth.REQUEST_TTL) == {"state": "expired"}
+    assert auth.devices() == []
+
+
+def test_access_request_one_pending_at_a_time():
+    a = auth.request_access("steamdeck", "192.0.2.20", now=1000)
+    with pytest.raises(auth.AuthError) as exc:
+        auth.request_access("notebook", "192.0.2.21", now=1001)
+    assert (exc.value.code, exc.value.status) == ("request_pending", 409)
+    assert [r["id"] for r in auth.pending_requests(now=1001)] == [a["id"]]
+    auth.deny_request(a["id"], now=1001)                          # an answered one frees the slot
+    b = auth.request_access("notebook", "192.0.2.21", now=1002)
+    auth.allow_request(b["id"], now=1002)
+    c = auth.request_access("laptop", "192.0.2.22", now=1003)
+    assert [r["id"] for r in auth.pending_requests(now=1003)] == [c["id"]]
+    # Expired, the slot is free again without any answer.
+    d = auth.request_access("tv", "192.0.2.23", now=1003 + auth.REQUEST_TTL)
+    assert [r["id"] for r in auth.pending_requests(now=1004 + auth.REQUEST_TTL)] == [d["id"]]
+
+
+def test_access_request_rate_limit_per_address():
+    a = auth.request_access("steamdeck", "192.0.2.20", now=1000)
+    assert auth.cancel_request(a["id"], a["poll"], now=1000)
+    with pytest.raises(auth.AuthError) as exc:
+        auth.request_access("steamdeck", "192.0.2.20", now=1000 + auth.REQUEST_INTERVAL - 1)
+    assert (exc.value.code, exc.value.status) == ("too_many", 429)
+    b = auth.request_access("notebook", "192.0.2.21", now=1001)    # another address
+    auth.cancel_request(b["id"], b["poll"], now=1001)
+    auth.request_access("steamdeck", "192.0.2.20", now=1000 + auth.REQUEST_INTERVAL)
+
+
+def test_a_denied_address_waits_out_the_request_lifetime():
+    a = auth.request_access("steamdeck", "192.0.2.20", now=1000)
+    assert auth.deny_request(a["id"], now=1010)
+    assert auth.poll_access(a["id"], a["poll"], now=1011) == {"state": "denied"}
+    for late in (1010 + auth.REQUEST_INTERVAL, 1010 + auth.REQUEST_TTL - 1):
+        with pytest.raises(auth.AuthError) as exc:
+            auth.request_access("steamdeck", "192.0.2.20", now=late)
+        assert (exc.value.code, exc.value.status) == ("too_many", 429)
+    b = auth.request_access("notebook", "192.0.2.21", now=1020)    # another address
+    auth.cancel_request(b["id"], b["poll"], now=1020)
+    auth.request_access("steamdeck", "192.0.2.20", now=1010 + auth.REQUEST_TTL)
+
+
+def test_deny_all_does_not_block_the_address():
+    """Switching requests off is no verdict on the device."""
+    auth.request_access("steamdeck", "192.0.2.20", now=1000)
+    auth.deny_all_requests(now=1001)
+    auth.request_access("steamdeck", "192.0.2.20", now=1000 + auth.REQUEST_INTERVAL)
+
+
+def test_an_allow_survives_a_corrupt_device_store():
+    a = auth.request_access("steamdeck", "192.0.2.20", now=1000)
+    assert auth.allow_request(a["id"], now=1001)
+    (auth.WEB_DIR / "devices.json").write_text("{")
+    with pytest.raises(auth.AuthError) as exc:
+        auth.poll_access(a["id"], a["poll"], now=1002)
+    assert exc.value.code == "store_invalid"
+    (auth.WEB_DIR / "devices.json").unlink()
+    got = auth.poll_access(a["id"], a["poll"], now=1003)
+    assert got["state"] == "allowed" and got["token"]
+    assert [d["name"] for d in auth.devices()] == ["steamdeck"]
+
+
+@pytest.mark.parametrize("name", ["", " ", "x" * 41, "a\nb", "a\u202eb", None])
+def test_access_request_refuses_a_bad_name_and_stores_nothing(name):
+    with pytest.raises(auth.AuthError) as exc:
+        auth.request_access(name, "192.0.2.20", now=1000)  # type: ignore[arg-type]
+    assert exc.value.code == "bad_device"
+    assert not (auth.WEB_DIR / "requests.json").exists()
+    auth.request_access("steamdeck", "192.0.2.20", now=1001)       # no rate-limit hit
+
+
+def test_access_request_files_are_private():
+    req = auth.request_access("steamdeck", "192.0.2.20", now=1000)
+    path = auth.WEB_DIR / "requests.json"
+    raw = path.read_text()
+    assert req["poll"] not in raw and hashlib.sha256(req["poll"].encode()).hexdigest() in raw
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(auth.WEB_DIR.stat().st_mode) == 0o700
+    auth.allow_request(req["id"], now=1000)
+    tok = auth.poll_access(req["id"], req["poll"], now=1001)["token"]
+    assert tok not in path.read_text() and tok not in (auth.WEB_DIR / "devices.json").read_text()
+
+
+def test_access_request_carries_a_check_number():
+    req = auth.request_access("steamdeck", "192.0.2.20", now=1000)
+    assert isinstance(req["check"], int) and 10 <= req["check"] <= 99
+    assert auth.pending_requests(now=1001) == [
+        {"id": req["id"], "name": "steamdeck", "address": "192.0.2.20", "created": 1000,
+         "check": req["check"]}]
+
+
+def test_pending_requests_read_without_writing():
+    """The desktop calls it from a file watcher on the GUI thread: no lock,
+    no write, expired entries left out only."""
+    auth.request_access("steamdeck", "192.0.2.20", now=1000)
+    path = auth.WEB_DIR / "requests.json"
+    before = path.read_bytes(), path.stat().st_mtime_ns
+    assert auth.pending_requests(now=1000 + auth.REQUEST_TTL) == []
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+    path.write_text("{")
+    assert auth.pending_requests() == []
+
+
+def test_a_corrupt_request_store_is_replaced_on_the_next_request():
+    auth._dir()
+    (auth.WEB_DIR / "requests.json").write_text("[1, 2")
+    req = auth.request_access("steamdeck", "192.0.2.20", now=1000)
+    assert [r["id"] for r in auth.pending_requests(now=1001)] == [req["id"]]
+
+
 # -- CLI -------------------------------------------------------------------------
 
 def test_cli_invite_devices_revoke(capsys, monkeypatch):
@@ -508,3 +688,41 @@ def test_cli_invite_on_loopback_prints_the_loopback_url(capsys, monkeypatch):
     assert cli.main(["web", "invite"]) == 0
     out = capsys.readouterr().out
     assert "http://127.0.0.1:47801/i/" in out and "192.0.2.10" not in out
+
+
+def test_a_late_allow_leaves_time_for_the_pickup():
+    a = auth.request_access("steamdeck", "192.0.2.20", now=1000)
+    assert auth.allow_request(a["id"], now=999 + auth.REQUEST_TTL)
+    late = 999 + auth.REQUEST_TTL + auth.PICKUP_GRACE - 1
+    got = auth.poll_access(a["id"], a["poll"], now=late)
+    assert got["state"] == "allowed" and got["token"]
+    b = auth.request_access("notebook", "192.0.2.21", now=2000)
+    assert auth.deny_request(b["id"], now=1999 + auth.REQUEST_TTL)
+    assert auth.poll_access(b["id"], b["poll"], now=2000 + auth.REQUEST_TTL) == {"state": "expired"}
+
+
+def test_cancel_frees_the_slot_and_ends_the_request():
+    a = auth.request_access("steamdeck", "192.0.2.20", now=1000)
+    assert auth.cancel_request(a["id"], a["poll"], now=1001)
+    assert auth.pending_requests(now=1001) == []
+    assert auth.poll_access(a["id"], a["poll"], now=1002) == {"state": "unknown"}
+    assert not auth.allow_request(a["id"], now=1002)
+    assert not auth.cancel_request(a["id"], a["poll"], now=1002)
+    # The same device asks again once the interval passed: no 409.
+    b = auth.request_access("steamdeck", "192.0.2.20", now=1000 + auth.REQUEST_INTERVAL)
+    assert [r["id"] for r in auth.pending_requests(now=1031)] == [b["id"]]
+
+
+def test_cancel_with_a_wrong_secret_leaves_the_request():
+    a = auth.request_access("steamdeck", "192.0.2.20", now=1000)
+    assert not auth.cancel_request(a["id"], "wrong", now=1001)
+    assert not auth.cancel_request("nope", a["poll"], now=1001)
+    assert [r["id"] for r in auth.pending_requests(now=1001)] == [a["id"]]
+
+
+def test_deny_all_requests_ends_every_pending_one():
+    a = auth.request_access("steamdeck", "192.0.2.20", now=1000)
+    assert auth.deny_all_requests(now=1001) == 1
+    assert auth.pending_requests(now=1001) == []
+    assert auth.poll_access(a["id"], a["poll"], now=1002) == {"state": "denied"}
+    assert auth.deny_all_requests(now=1003) == 0

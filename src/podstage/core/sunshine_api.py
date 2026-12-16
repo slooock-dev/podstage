@@ -94,7 +94,7 @@ def pending_pairings(web_port: int = DEFAULT_WEB_PORT) -> list[dict]:
 
 def pair(pin: str, name: str, web_port: int = DEFAULT_WEB_PORT,
          pairing_id: str = "") -> bool:
-    """Complete a moonlight pairing: the client shows a 4-digit PIN, this
+    """Complete a Moonlight pairing: the client shows a 4-digit PIN, this
     submits it (what the web UI's PIN form does). sunshine must be running.
 
     POST /api/pin carries the pending request's ``pairing_id`` next to the PIN;
@@ -106,7 +106,7 @@ def pair(pin: str, name: str, web_port: int = DEFAULT_WEB_PORT,
     ``pairing_id`` picks one of the pending requests; an id that is not
     pending raises. Without it, nothing pending means no POST at all: the
     endpoint answers 400 without a pairing_id, and that error would replace
-    the caller's "start it in moonlight first" with an HTTP code. Several
+    the caller's "start it in Moonlight first" with an HTTP code. Several
     pending requests raise instead of guessing: the PIN belongs to exactly one
     of them, and a miss costs that client its attempt.
     """
@@ -159,7 +159,7 @@ def pair_verified(pin: str, name: str, home: Path,
     before = sandbox.paired_device_ids(home)
     if not pair(pin, name, web_port, pairing_id):
         raise SunshineApiError("no pairing attempt pending; start it in "
-                               "moonlight first")
+                               "Moonlight first")
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if sandbox.paired_device_ids(home) - before:

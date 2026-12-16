@@ -146,7 +146,7 @@ def test_tr_formats_named_fields():
 # rest are open. The set only shrinks: a new string needs its de.py entry
 # (identical text included), and a key leaving this state must leave here.
 MISSING_DE = {
-    "Autostart", "Autostart: {e}", "DualSense (PS5)", "DualShock 4 (PS4)", "Gamepad",
+    "Autostart", "DualSense (PS5)", "DualShock 4 (PS4)", "Gamepad",
     "Host", "Host | {path}", "Linux", "Login", "Logo", "Logs", "Name", "Overlay",
     "Pairings", "Pause", "Performance", "Port", "Proton", "Sandbox",
     "Sandbox {name} | {path}", "Session", "Setup", "Snapshots", "Start", "Stop",
@@ -179,3 +179,70 @@ def test_no_orphan_translations():
 def test_placeholders_match_across_languages():
     for src, dst in de.TEXTS.items():
         assert _fields(src) == _fields(dst), f"placeholder mismatch for {src!r}"
+
+
+# -- shared text rules (R4, R5) ---------------------------------------------
+
+def test_blocker_texts_name_no_pages():
+    """The blocker sentence states the state; the button beside it carries
+    the action. A page name does not exist on the web and Deck surfaces."""
+    named = {c: t for c, t in codes.BLOCKER_TEXT.items() if "page" in t.lower()}
+    assert not named, named
+
+
+def test_blocker_texts_are_short():
+    long = {c: t for c, t in codes.BLOCKER_TEXT.items() if len(t) > 90}
+    assert not long, long
+
+
+def test_no_cli_as_only_way_out():
+    bad = {k for k in _source_keys()
+           if "podstage web invite" in k or "podstage sandbox setup" in k}
+    assert not bad, bad
+
+
+# -- German terms --------------------------------------------------------------
+
+# One German word per concept, matching the desktop: Session (compounds:
+# Session-Start), Präfix, Konto, anmelden. Whole words, any case; the
+# placeholders ({prefix}) are English field names, not text.
+# Suffixes count (eingeloggte, Prefixe, Accountdaten); Sitzung also as the
+# end of a compound (Spielsitzung). No leading part for prefix: WINEPREFIX
+# is the variable's name.
+_OFF_TERMS = re.compile(r"\b(?:\w*sitzung\w*|prefix\w*|account\w*|einlogg\w*|eingeloggt\w*)\b",
+                        re.IGNORECASE)
+
+
+def test_german_uses_one_term_per_concept():
+    bad = {k: v for k, v in de.TEXTS.items()
+           if _OFF_TERMS.search(re.sub(r"\{\w*\}", "", v))}
+    assert not bad, bad
+
+
+def test_german_term_guard_matches_words_not_parts():
+    words = ("Sitzung", "Sitzungsstart", "Login-Sitzung", "Spielsitzung", "Prefix", "Prefixe",
+             "Account", "Accountdaten", "einloggen", "Eingeloggt", "eingeloggte",
+             "WINEPREFIX", "{prefix}", "Konto", "Präfix", "Session-Start", "anmelden")
+    hits = [w for w in words if _OFF_TERMS.search(re.sub(r"\{\w*\}", "", w))]
+    assert hits == list(words[:11])
+
+
+_LOWER_MOONLIGHT = re.compile(r"\bmoonlight\b")
+_CODE_SPAN = re.compile(r"`moonlight (?:pair|list)\b[^`]*`")
+
+
+def _lower_moonlight(text: str) -> bool:
+    return bool(_LOWER_MOONLIGHT.search(_CODE_SPAN.sub("", text)))
+
+
+def test_moonlight_is_capitalised():
+    """The product is "Moonlight"; lowercase appears only in backticked commands."""
+    bad = [k for k in _source_keys() | set(de.TEXTS.values()) if _lower_moonlight(k)]
+    assert not bad, bad
+
+
+def test_moonlight_guard_matches_prose_not_commands():
+    assert _lower_moonlight("PIN from moonlight")
+    assert _lower_moonlight("Run `moonlight` first")
+    assert not _lower_moonlight("Run `moonlight pair` first")
+    assert not _lower_moonlight("PIN from Moonlight")

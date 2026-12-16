@@ -127,7 +127,7 @@ def test_find_falls_back_to_path_then_none():
 def test_install_adds_flathub_then_installs_and_forwards_lines():
     run = FakeRun(procs=[FakeProc(out="added\n"), FakeProc(out="Installing 1/1\nDone\n")])
     lines = []
-    assert moonlight.install(lines.append, run=run) is True
+    assert moonlight.install(lines.append, run=run) == moonlight.InstallResult(True, "", "Done")
     assert run.argvs == [
         ["flatpak", "remote-add", "--user", "--if-not-exists", "flathub",
          "https://dl.flathub.org/repo/flathub.flatpakrepo"],
@@ -137,9 +137,21 @@ def test_install_adds_flathub_then_installs_and_forwards_lines():
 
 def test_install_stops_at_a_failed_step():
     run = FakeRun(procs=[FakeProc(returncode=1, out="no network\n")])
-    assert moonlight.install(run=run) is False
+    assert moonlight.install(run=run).ok is False
     assert len(run.argvs) == 1
-    assert moonlight.install(run=FakeRun(procs=[FileNotFoundError("flatpak")])) is False
+
+
+def test_install_without_flatpak_reports_no_flatpak():
+    result = moonlight.install(run=FakeRun(procs=[FileNotFoundError("flatpak")]))
+    assert result == moonlight.InstallResult(False, "no_flatpak", "")
+
+
+def test_install_failure_keeps_the_last_line():
+    out = "Looking for matches…\nerror: Unable to load summary from remote flathub\n\n"
+    run = FakeRun(procs=[FakeProc(), FakeProc(returncode=1, out=out)])
+    result = moonlight.install(run=run)
+    assert result == moonlight.InstallResult(
+        False, "failed", "error: Unable to load summary from remote flathub")
 
 
 class BlockingProc(FakeProc):
@@ -173,14 +185,16 @@ def test_install_cancel_ends_the_running_step():
     def on_line(line):
         lines.append(line)
         cancel.set()
-    assert moonlight.install(on_line, run=run, cancel=cancel) is False
+    assert moonlight.install(on_line, run=run, cancel=cancel) == \
+        moonlight.InstallResult(False, "cancelled", "Downloading 1/2")
     assert proc.signals[:1] == [signal.SIGTERM] and lines == ["Downloading 1/2"]
     assert len(run.argvs) == 1
 
 
 def test_install_time_limit_ends_the_running_step():
     proc = BlockingProc()
-    assert moonlight.install(run=FakeRun(procs=[proc]), timeout=0) is False
+    assert moonlight.install(run=FakeRun(procs=[proc]), timeout=0) == \
+        moonlight.InstallResult(False, "failed", "Downloading 1/2")
     assert proc.signals[:1] == [signal.SIGTERM]
 
 
@@ -188,7 +202,7 @@ def test_install_cancelled_before_a_step_starts_nothing():
     cancel = threading.Event()
     cancel.set()
     run = FakeRun(procs=[FakeProc()])
-    assert moonlight.install(run=run, cancel=cancel) is False
+    assert moonlight.install(run=run, cancel=cancel) == moonlight.InstallResult(False, "cancelled", "")
     assert run.argvs == []
 
 
@@ -213,6 +227,8 @@ def test_pair_process_runs_pair_with_the_pin_as_a_child():
     run = FakeRun(procs=[proc])
     assert moonlight.pair_process(["m"], "192.0.2.10", 47989, "0420", run=run) is proc
     assert run.argvs == [["m", "pair", "192.0.2.10:47989", "--pin", "0420"]]
+    # Its log is read: a stale host entry shows only there.
+    assert run.kws[0]["stdout"] == subprocess.PIPE and run.kws[0]["stderr"] == subprocess.STDOUT
 
 
 # -- unique_id -----------------------------------------------------------------

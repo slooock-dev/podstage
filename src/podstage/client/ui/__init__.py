@@ -8,6 +8,8 @@ them as key events (``app.py``), touch as mouse clicks, so every action is
 a clickable widget. PyQt6 lives here and below only.
 """
 
+import contextlib
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -110,6 +112,13 @@ def settled(b: QPushButton) -> bool:
     if not b.property("deliberate"):
         return True
     return time.monotonic() - float(b.property("armed_at") or 0.0) >= SETTLE_S
+
+
+def log_detail(line: str) -> None:
+    """A failure's technical detail (paths, raw errors) for the journal; the
+    screen shows a short translated sentence. A closed stderr is no error."""
+    with contextlib.suppress(OSError, ValueError):
+        print(line, file=sys.stderr, flush=True)
 
 
 def legend(items: list[tuple[str, str]]) -> QWidget:

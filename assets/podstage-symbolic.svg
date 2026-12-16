@@ -1,0 +1,9 @@
+<svg width="256" height="256" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+  <!-- Tray mark: one colour, no tile. The tray tints it at runtime, so only
+       the alpha shape counts. Lamp, light cone with the play cut out, stage
+       floor; gaps of 12 units or more survive the scale to 16 px. -->
+  <circle cx="128" cy="38" r="20" fill="#000"/>
+  <path fill="#000" fill-rule="evenodd"
+        d="M128 70 L196 176 L60 176 Z M116 112 L116 156 L152 134 Z"/>
+  <ellipse cx="128" cy="214" rx="104" ry="22" fill="#000"/>
+</svg>

@@ -1,6 +1,8 @@
 """The web service user unit, its default-on rule and the mDNS publisher.
 systemctl, loginctl and avahi are recorded by conftest, never run."""
 
+import json
+import os
 import socket
 from unittest.mock import ANY
 
@@ -297,6 +299,165 @@ def test_serve_publishes_while_listening_and_stops_on_exit(monkeypatch):
     assert events == [("mdns", 47801, "lan"), "serving", "closed", ("stop", 77)]
 
 
+# -- the served build ----------------------------------------------------------
+
+@pytest.fixture
+def image_file(tmp_path, monkeypatch):
+    """A real launcher file behind APPIMAGE: its identity is its stat."""
+    path = tmp_path / "podstage.AppImage"
+    path.write_bytes(b"build one")
+    monkeypatch.setenv("APPIMAGE", str(path))
+    return path
+
+
+def _rebuild(path) -> None:
+    """Replace the file at the same path, as a build script does."""
+    st = path.stat()
+    tmp = path.with_name(path.name + ".new")
+    tmp.write_bytes(b"build two, same version")
+    os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    os.replace(tmp, path)
+
+
+def test_enable_records_the_launcher_it_started(image_file, web_service_calls):
+    service.enable()
+    assert json.loads(service.SERVED_FILE.read_text())["identity"] == \
+        service.launcher_identity()
+
+
+def test_ensure_default_restarts_a_unit_whose_launcher_was_rebuilt(image_file,
+                                                                   web_service_calls):
+    """Same path, same version: only the file's identity tells the builds apart."""
+    assert service.ensure_default() == "enabled"
+    web_service_calls.calls.clear()
+    assert service.ensure_default() == "ok"
+    assert ["systemctl", "--user", "restart", service.UNIT_NAME] \
+        not in web_service_calls.calls
+    _rebuild(image_file)
+    assert service.ensure_default() == "updated"
+    assert web_service_calls.calls[-1] == ["systemctl", "--user", "restart", service.UNIT_NAME]
+    web_service_calls.calls.clear()
+    assert service.ensure_default() == "ok"
+    assert ["systemctl", "--user", "restart", service.UNIT_NAME] \
+        not in web_service_calls.calls
+
+
+def test_enable_restarts_a_running_unit_on_a_rebuilt_launcher(image_file, web_service_calls):
+    service.enable()
+    _rebuild(image_file)
+    web_service_calls.calls.clear()
+    service.enable()
+    assert web_service_calls.calls[-1] == ["systemctl", "--user", "restart", service.UNIT_NAME]
+
+
+def test_a_stopped_unit_is_not_restarted(image_file, web_service_calls):
+    service.enable()
+    _rebuild(image_file)
+    web_service_calls.reply = lambda argv: (3, "inactive") if "is-active" in argv else (0, "")
+    web_service_calls.calls.clear()
+    assert service.ensure_default() == "ok"
+    assert ["systemctl", "--user", "restart", service.UNIT_NAME] \
+        not in web_service_calls.calls
+
+
+def test_a_running_unit_without_a_record_is_restarted(image_file, web_service_calls):
+    """A unit started by a build that records nothing serves an unknown build."""
+    service.enable()
+    service.SERVED_FILE.unlink()
+    assert service.ensure_default() == "updated"
+
+
+def test_the_record_of_a_live_unit_process_counts(image_file, web_service_calls, monkeypatch):
+    """The served process records itself; a process outside the unit does not count."""
+    service.enable()
+    in_unit = {os.getpid(): True}
+    monkeypatch.setattr(service, "_in_unit", lambda pid: in_unit.get(pid, False))
+    service.record_served()
+    assert json.loads(service.SERVED_FILE.read_text())["pid"] == os.getpid()
+    assert not service.served_is_stale()
+    _rebuild(image_file)
+    assert service.served_is_stale()
+    in_unit[os.getpid()] = False
+    service.SERVED_FILE.write_text(json.dumps({"pid": os.getpid(),
+                                               "identity": service.launcher_identity()}))
+    assert service.served_is_stale()
+
+
+def test_record_served_writes_nothing_outside_the_unit(image_file, monkeypatch):
+    monkeypatch.setattr(service, "_in_unit", lambda pid: False)
+    service.record_served()
+    assert not service.SERVED_FILE.exists()
+
+
+def test_checkout_identity_follows_the_sources(checkout, monkeypatch, tmp_path):
+    """In a checkout the unit runs the source tree, whichever Python starts it."""
+    src = tmp_path / "src" / "podstage"
+    src.mkdir(parents=True)
+    (src / "a.py").write_text("")
+    monkeypatch.setattr(resources, "ROOT", tmp_path)
+    first = service.launcher_identity()
+    monkeypatch.setattr(service.sys, "executable", "/usr/bin/python3")
+    assert service.launcher_identity() == first
+    st = (src / "a.py").stat()
+    os.utime(src / "a.py", ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    assert service.launcher_identity() != first
+    second = service.launcher_identity()
+    (src / "b.py").write_text("")
+    os.utime(src / "b.py", ns=(1, 1))
+    assert service.launcher_identity() != second
+
+
+def test_checkout_unit_restarts_on_changed_sources(checkout, monkeypatch, tmp_path,
+                                                   web_service_calls):
+    src = tmp_path / "src" / "podstage"
+    src.mkdir(parents=True)
+    (src / "a.py").write_text("")
+    monkeypatch.setattr(resources, "ROOT", tmp_path)
+    assert service.ensure_default() == "enabled"
+    assert service.ensure_default() == "ok"
+    st = (src / "a.py").stat()
+    os.utime(src / "a.py", ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    assert service.ensure_default() == "updated"
+
+
+def test_an_entry_script_reached_through_a_link_is_one_build(tmp_path, monkeypatch,
+                                                             web_service_calls):
+    """pipx: the desktop resolves ~/.local/bin/podstage (a link), the unit's
+    PATH the venv's script. One file, one identity, no restart."""
+    monkeypatch.delenv("APPIMAGE", raising=False)
+    monkeypatch.setattr(resources, "IS_CHECKOUT", False)
+    script = tmp_path / "venv" / "bin" / "podstage"
+    script.parent.mkdir(parents=True)
+    script.write_text("#!/bin/sh\n")
+    link = tmp_path / "local-bin" / "podstage"
+    link.parent.mkdir()
+    link.symlink_to(script)
+    found = {"podstage": str(script)}
+    monkeypatch.setattr(service.shutil, "which", lambda name: found.get(name))
+    unit_side = service.launcher_identity()
+    found["podstage"] = str(link)
+    assert service.launcher_identity() == unit_side
+    service._write_served(unit_side, None)
+    assert not service.served_is_stale()
+
+
+def test_serve_records_the_served_build(monkeypatch):
+    seen = []
+
+    class FakeHttpd:
+        def serve_forever(self):
+            raise KeyboardInterrupt
+
+        def server_close(self):
+            pass
+
+    monkeypatch.setattr(server, "make_server", lambda addr, port: FakeHttpd())
+    monkeypatch.setattr(service, "start_mdns", lambda port, bind: None)
+    monkeypatch.setattr(service, "record_served", lambda: seen.append("recorded"))
+    assert server.serve("127.0.0.1", 47801) == 0
+    assert seen == ["recorded"]
+
+
 # -- CLI -----------------------------------------------------------------------
 
 def _ok_check():
@@ -351,3 +512,62 @@ def test_cli_setup_creates_the_unit_for_a_new_install(appimage, monkeypatch, cap
     assert cli.cmd_setup(argparse.Namespace(applied=False)) == 0
     assert "Web service enabled" in capsys.readouterr().out
     assert service.UNIT_FILE.exists()
+
+
+# -- a restart waits for actions in flight ---------------------------------------
+
+def _hold_session(monkeypatch):
+    from podstage.core import locks
+    monkeypatch.setattr(locks, "session_busy", lambda: True)
+
+
+RESTART = ["systemctl", "--user", "restart", service.UNIT_NAME]
+
+
+def test_ensure_default_defers_a_stale_restart_while_the_session_is_busy(
+        image_file, web_service_calls, monkeypatch):
+    """A Deck start, stop or login holds the session lock: the restart would
+    kill its web process. The next call after the lock is free restarts."""
+    assert service.ensure_default() == "enabled"
+    _rebuild(image_file)
+    web_service_calls.calls.clear()
+    with monkeypatch.context() as m:
+        _hold_session(m)
+        assert service.ensure_default() == "ok"
+    assert RESTART not in web_service_calls.calls
+    assert service.ensure_default() == "updated"
+    assert web_service_calls.calls[-1] == RESTART
+
+
+def test_ensure_default_defers_a_stale_restart_while_a_web_job_runs(
+        image_file, web_service_calls):
+    import threading
+
+    from podstage.core import jobs
+    assert service.ensure_default() == "enabled"
+    _rebuild(image_file)
+    web_service_calls.calls.clear()
+    release, held = threading.Event(), threading.Event()
+    runner = jobs.JobRunner()
+    job = runner.submit("maintenance", "move", lambda ctx: held.set() or release.wait(5))
+    assert held.wait(5)
+    assert service.ensure_default() == "ok"
+    assert RESTART not in web_service_calls.calls
+    release.set()
+    runner.wait(job.id, 5)
+    assert service.ensure_default() == "updated"
+    assert web_service_calls.calls[-1] == RESTART
+
+
+def test_enable_defers_the_restart_and_leaves_it_to_the_next_call(
+        image_file, web_service_calls, monkeypatch):
+    service.enable()
+    _rebuild(image_file)
+    web_service_calls.calls.clear()
+    with monkeypatch.context() as m:
+        _hold_session(m)
+        service.enable()
+    assert RESTART not in web_service_calls.calls
+    assert not service.SERVED_FILE.exists()
+    service.enable()
+    assert web_service_calls.calls[-1] == RESTART

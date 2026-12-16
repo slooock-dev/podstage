@@ -30,6 +30,15 @@ def _client() -> dict | None:
     return {"version": pkg.version, "sha256": pkg.sha256, "size": pkg.size}
 
 
+def access_requests_on() -> bool:
+    """``[web] access_requests`` for hello; False for an unreadable config,
+    on which the request route answers 500."""
+    try:
+        return app_config().web.access_requests
+    except config.ConfigInvalid:
+        return False
+
+
 def hello(_req: Request) -> Response:
     return json_response({
         "product": "podstage",
@@ -39,6 +48,7 @@ def hello(_req: Request) -> Response:
         "host": socket.gethostname(),
         "client": _client(),
         "lang": _desktop_language(),
+        "access_requests": access_requests_on(),
     })
 
 
@@ -65,9 +75,10 @@ def login(req: Request) -> Response:
 
 
 def invite_page(req: Request) -> Response:
-    """The invite page with the code and the address the client used. It
-    neither checks nor counts the code: a link preview fetching it cannot
-    spend a try or burn the invite; only the POST to ``auth/pair`` does."""
+    """The invite page with the code (upper case, as the host shows it) and
+    the address the client used. It neither checks nor counts the code: a
+    link preview fetching it cannot spend a try or burn the invite; only the
+    POST to ``auth/pair`` does."""
     hit = req.app.static.get("invite.html")
     if hit is None or hit.path is None:
         return error(404, "not_found")
@@ -75,7 +86,7 @@ def invite_page(req: Request) -> Response:
         text = hit.path.read_text()
     except OSError:
         return error(404, "not_found")
-    text = (text.replace("{{code}}", html.escape(req.params["code"]))
+    text = (text.replace("{{code}}", html.escape(req.params["code"].upper()))
                 .replace("{{host}}", html.escape(host_port(req))))
     # no-store: the page carries a live code.
     return Response(body=text.encode(), ctype=hit.ctype, headers=[("Cache-Control", "no-store")])
@@ -87,18 +98,36 @@ def invite_page(req: Request) -> Response:
 # can reach the script.
 _SCRIPT_CODE = re.compile(r"[A-Z2-9]{6}")
 _SCRIPT_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?|\[[0-9a-f:.]+\]):[0-9]{1,5}")
+# install.sh for a code that is not the live invite. Answered with 200: a
+# 404 under `curl -fsSL … | sh` hands sh an empty script, which ends with 0
+# and nothing printed. Carries neither the code nor the host.
+_DEAD_SCRIPT = (
+    "#!/bin/sh\n"
+    "echo 'podstage: this invite code expired or was used. "
+    "Create a new invite on the host (Add device).' >&2\n"
+    "exit 1\n")
+_SCRIPT_TYPE = "text/x-shellscript; charset=utf-8"
+
+
+def _live_code(req: Request) -> str:
+    """The request's code in upper case when it is the live invite's, else
+    ``""``. A wrong code of the right shape spends a try like a sign-in
+    (``auth.invite_live``); the live code spends nothing. Taken in any
+    case, as sign-in takes it: a link may carry it in lower case."""
+    code = req.params["code"].upper()
+    return code if _SCRIPT_CODE.fullmatch(code) and auth.invite_live(code) else ""
 
 
 def install_script(req: Request) -> Response:
     """``install.sh`` for the live invite: downloads the client package and
-    starts its assistant with host and code filled in. 404 for a code of
-    another shape or one that is not the live invite's; a wrong code
-    spends a try like a sign-in. Fetching it does not spend the invite.
-    The code is taken in any case, as sign-in takes it: the invite page
-    renders it as the link carried it."""
-    code = req.params["code"].upper()
-    if not _SCRIPT_CODE.fullmatch(code) or not auth.invite_live(code):
-        return error(404, "not_found")
+    starts its assistant with host and code filled in. Any other code gets
+    a script that names the dead invite on stderr and exits 1. Fetching it
+    does not spend the invite."""
+    code = _live_code(req)
+    # no-store: the script carries a live code.
+    no_store = [("Cache-Control", "no-store")]
+    if not code:
+        return Response(body=_DEAD_SCRIPT.encode(), ctype=_SCRIPT_TYPE, headers=no_store)
     host = host_port(req)
     if not _SCRIPT_HOST.fullmatch(host):
         return error(421, "wrong_host")
@@ -107,9 +136,7 @@ def install_script(req: Request) -> Response:
     except OSError:
         return error(404, "not_found")
     text = text.replace("{{host}}", host, 1).replace("{{code}}", code, 1)
-    # no-store: the script carries a live code.
-    return Response(body=text.encode(), ctype="text/x-shellscript; charset=utf-8",
-                    headers=[("Cache-Control", "no-store")])
+    return Response(body=text.encode(), ctype=_SCRIPT_TYPE, headers=no_store)
 
 
 def client_package(_req: Request) -> Response:
@@ -125,6 +152,27 @@ def client_package(_req: Request) -> Response:
                     headers=[("Content-Disposition", f'attachment; filename="{clientpkg.DOWNLOAD_NAME}"')])
 
 
+def invite_client(req: Request) -> Response:
+    """The client package named after host, port and the live invite's code
+    (:func:`clientpkg.invite_name`): the downloaded client signs in without
+    typing either. 404 for any other code, which spends a try like
+    ``install.sh``; without a package the code is not looked at. The host
+    part is the address the browser used, which reaches this host."""
+    pkg = clientpkg.locate()
+    if pkg is None:
+        return error(404, "no_client_package")
+    code = _live_code(req)
+    if not code:
+        return error(404, "not_found")
+    host, _, port = host_port(req).rpartition(":")
+    # host_port keeps any run of digits; invite_name refuses a port past 5.
+    name = clientpkg.invite_name(host, int(port) if len(port) <= 5 else 0, code)
+    # no-store: the file name carries a live code.
+    return Response(ctype="application/octet-stream", file=pkg.path,
+                    headers=[("Content-Disposition", f'attachment; filename="{name}"'),
+                             ("Cache-Control", "no-store")])
+
+
 def static_file(req: Request) -> Response:
     p = req.params
     return _file(req, "/".join(p[k] for k in ("dir", "sub", "name") if k in p))
@@ -136,10 +184,12 @@ ROUTES = [
     Route("GET", "/login", login, auth=False, group="core"),
     Route("GET", "/i/{code}", invite_page, auth=False, group="core"),
     Route("GET", "/i/{code}/install.sh", install_script, auth=False, group="core"),
+    Route("GET", "/i/{code}/client", invite_client, auth=False, group="core"),
     Route("GET", "/static/{name}", static_file, auth=False, group="core"),
     Route("GET", "/static/{dir}/{name}", static_file, auth=False, group="core"),
     Route("GET", "/static/{dir}/{sub}/{name}", static_file, auth=False, group="core"),
     # The first is the clients' update and install.sh path.
     Route("GET", "/client/podstage.AppImage", client_package, auth=False, group="core"),
     Route("GET", f"/client/{clientpkg.DOWNLOAD_NAME}", client_package, auth=False, group="core"),
+    Route("GET", "/client", client_package, auth=False, group="core"),
 ]

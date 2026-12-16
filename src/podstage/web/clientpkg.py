@@ -29,10 +29,25 @@ DOWNLOAD_NAME = "podstage-client.AppImage"
 CHUNK = 65536
 _TIMEOUT = 30
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+# What client.setup.prefill_from_name reads back: a host of these
+# characters (no IPv6, no "_", the field separator) and a code of the
+# invite alphabet (auth.ALPHABET).
+_NAME_HOST = re.compile(r"[A-Za-z0-9.-]+")
+_NAME_CODE = re.compile(r"[A-HJKMNP-Z2-9]{6}")
 
 
 def asset_name(version: str) -> str:
     return f"podstage-{version}-x86_64.AppImage"
+
+
+def invite_name(host: str, port: int, code: str) -> str:
+    """``podstage-client_<host>_<port>_<CODE>.AppImage``: the download of an
+    invite, whose client fills in host and code from its own file name.
+    :data:`DOWNLOAD_NAME` for a host, port or code the client cannot read
+    back (IPv6, ``_``): the user then types them."""
+    if not (_NAME_HOST.fullmatch(host) and 0 < port < 65536 and _NAME_CODE.fullmatch(code)):
+        return DOWNLOAD_NAME
+    return f"podstage-client_{host}_{port}_{code}.AppImage"
 
 
 @dataclass(frozen=True)

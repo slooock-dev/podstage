@@ -567,6 +567,32 @@ def test_own_reset_copies_the_desktop_file_again(home):
         ga.own_reset("deck", g.id, str(home / "other.ini"))
 
 
+def test_own_add_checks_a_file_like_the_desktop_editor(home):
+    g = _taken_over(home)
+    g.own_files = []
+    _cfg(SessionConfig(name="deck", games=[g]))
+    ini = home / "Games/Example/settings.ini"
+    assert ga.own_add("deck", {}, str(ini), g.id) == {
+        "line": "~/Games/Example/settings.ini", "host": str(ini)}
+    # Checked against the entry as the editor holds it, not as stored.
+    with pytest.raises(FieldErrors) as e:
+        ga.own_add("deck", {"mounts": [], "shared_prefix": ""}, str(ini), g.id)
+    assert e.value.fields["path"].startswith("Own file") and "read-only" in e.value.fields["path"]
+    with pytest.raises(FieldErrors) as e:
+        ga.own_add("deck", {"own_files": ["~/Games/Example/settings.ini"]}, str(ini), g.id)
+    assert e.value.fields == {"path": f"{ini} is listed already"}
+    with pytest.raises(FieldErrors):
+        ga.own_add("deck", {}, "", g.id)
+    with pytest.raises(FieldErrors):
+        ga.own_add("deck", {"nope": 1}, str(ini), g.id)
+    with pytest.raises(NotFound):
+        ga.own_add("deck", {}, str(ini), "other")
+    # A new entry: the form's fields alone.
+    out = ga.own_add("deck", {"name": "New", "target": str(home / "Games/Example/game.exe"),
+                              "mounts": [f"{ini.parent}:rw"]}, str(ini))
+    assert out["host"] == str(ini)
+
+
 # -- scan ----------------------------------------------------------------------
 
 def test_scan_inside_the_roots_with_entries(home):

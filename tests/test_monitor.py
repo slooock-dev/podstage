@@ -217,3 +217,71 @@ def test_snapshot_desktop_failure_keeps_running_state(monkeypatch):
     snap = monitor.snapshot()
     assert snap.running and snap.client_profile == "deck"
     assert (snap.desktop_steam, snap.desktop_games) == (False, [])
+
+
+def _boom(*a, **kw):
+    raise AssertionError("stat call")
+
+
+def _patch_stats(monkeypatch, running: bool):
+    from podstage.core import runtime
+    for name in ("gpu_stats", "host_stats", "_desktop_conflicts"):
+        monkeypatch.setattr(monitor, name, _boom)
+    monkeypatch.setattr(monitor, "active_game", lambda: None)
+    monkeypatch.setattr(monitor, "game_perf", lambda: monitor.GamePerf(3, 59.0))
+    monkeypatch.setattr(runtime, "status",
+                        lambda: runtime.RuntimeStatus(running, client="deck"))
+
+
+def test_light_snapshot_skips_stats(monkeypatch):
+    _patch_stats(monkeypatch, True)
+    snap = monitor.snapshot(light=True, conflicts=False)
+    assert snap.running is True
+    assert snap.gpu is None and snap.host is None
+    assert snap.perf is not None and snap.perf.fps == 59.0
+    assert (snap.desktop_steam, snap.desktop_games) == (False, [])
+
+
+def test_snapshot_without_session_calls_no_stats(monkeypatch):
+    _patch_stats(monkeypatch, False)
+    assert monitor.snapshot().running is False
+    assert monitor.snapshot(light=True, conflicts=False).running is False
+
+
+def test_snapshot_reads_the_login_session_while_running(monkeypatch, tmp_path):
+    """``login`` from the state file, ``logged_in`` only for a login session;
+    light or not, nothing while stopped."""
+    from podstage.core import runtime, sandbox
+    _patch_stats(monkeypatch, True)
+    home = tmp_path / "deck"
+    seen: list = []
+    monkeypatch.setattr(sandbox, "steam_logged_in", lambda h: seen.append(h) or True)
+    monkeypatch.setattr(runtime, "load_state",
+                        lambda: {"client": "deck", "home_dir": str(home), "login": True})
+    monkeypatch.setattr(monitor, "_desktop_conflicts", lambda client: None)
+    for snap in (monitor.snapshot(light=True, conflicts=False),
+                 monitor.snapshot(light=True)):
+        assert (snap.login, snap.logged_in) == (True, True)
+    assert seen == [home, home]
+    monkeypatch.setattr(runtime, "load_state",
+                        lambda: {"client": "deck", "home_dir": str(home)})
+    snap = monitor.snapshot(light=True, conflicts=False)
+    assert (snap.login, snap.logged_in) == (False, False) and len(seen) == 2
+    _patch_stats(monkeypatch, False)
+    snap = monitor.snapshot()
+    assert (snap.login, snap.logged_in) == (False, False) and len(seen) == 2
+
+
+def test_snapshot_reads_the_first_frame_while_running(monkeypatch, tmp_path):
+    from podstage.core import runtime
+    _patch_stats(monkeypatch, True)
+    state = {"client": "deck", "home_dir": str(tmp_path), "started": 1, "preview": True}
+    monkeypatch.setattr(runtime, "load_state", lambda: state)
+    monkeypatch.setattr(monitor, "_desktop_conflicts", lambda client: None)
+    assert monitor.snapshot(light=True, conflicts=False).first_frame is False
+    thumb = tmp_path / ".cache/podstage/thumb.png"
+    thumb.parent.mkdir(parents=True)
+    thumb.write_text("x")
+    assert monitor.snapshot(light=True, conflicts=False).first_frame is True
+    _patch_stats(monkeypatch, False)
+    assert monitor.snapshot().first_frame is None

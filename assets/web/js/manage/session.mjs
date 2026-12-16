@@ -234,9 +234,15 @@ function build() {
     patch({ preview_interval_s: Number.isNaN(value) ? -1 : value });
   });
   f.canvas = el("canvas", { class: "m-preview-img", width: "1280", height: "800", hidden: true });
-  f.previewMsg = el("p", { class: "muted" }, t("Preview appears here while streaming."));
+  f.previewMsg = el("p", { class: "muted", hidden: true });
+  // No empty box: shown with a frame or a message.
+  f.previewBox = el("div", { class: "m-preview", hidden: true }, f.canvas, f.previewMsg);
 
   f.fps = el("span", { class: "mono" });
+  // NVIDIA only, like the desktop row: the other drivers expose no count.
+  f.nvencSessions = el("span", { class: "mono", "data-role": "nvenc-sessions" });
+  f.nvencRow = info("NVENC", f.nvencSessions);
+  f.nvencRow.hidden = true;
   f.load = {};
   for (const key of ["gpu", "vram", "cpu", "ram"]) {
     f.load[key] = { bar: meter(), text: el("span", { class: "mono" }) };
@@ -298,12 +304,13 @@ function build() {
       el("div", { class: "m-row" }, field(t("Server name"), f.streamName), f.streamHint)));
   const previewCard = card(t("Preview"),
     el("div", { class: "m-row" }, field(t("Refresh every"), f.interval, "s")),
-    el("div", { class: "m-preview" }, f.canvas, f.previewMsg));
+    f.previewBox);
   const perfCard = card(t("Performance"),
     el("div", { class: "m-grid" },
       info("FPS", f.fps),
       ["gpu", "vram", "cpu", "ram"].map((key) =>
-        info(key.toUpperCase(), el("span", { class: "m-meter" }, f.load[key].bar, f.load[key].text)))));
+        info(key.toUpperCase(), el("span", { class: "m-meter" }, f.load[key].bar, f.load[key].text))),
+      f.nvencRow));
   const qualityCard = card(t("Stream quality"),
     f.sunshine, f.moonshine,
     el("div", { class: "m-row" }, f.hint, f.apply, f.login),
@@ -487,6 +494,9 @@ function updatePerf() {
   setLoad("cpu", h.cpu_pct, h.cpu_pct === null || h.cpu_pct === undefined ? "" : `${Math.round(h.cpu_pct)} %`);
   setLoad("ram", h.mem_used_mb && h.mem_total_mb ? (h.mem_used_mb * 100) / h.mem_total_mb : null,
     h.mem_used_mb && h.mem_total_mb ? `${h.mem_used_mb} / ${h.mem_total_mb} MB` : "");
+  f.nvencRow.hidden = !ui.state || ui.state.encoder !== "nvenc";
+  const n = g.encoder_sessions;
+  f.nvencSessions.textContent = n === null || n === undefined ? "–" : t("{n} session(s)", { n });
 }
 
 function update() {
@@ -525,7 +535,7 @@ function update() {
   if (here && s.backend && document.activeElement !== f.backend) f.backend.value = s.backend;
   f.backend.disabled = Boolean(s.running);
   f.backend.title = s.running ? t("Stop the session to switch the backend.")
-    : t("Applies at the next session start. Each backend keeps its own pairings.");
+    : t("Each backend pairs separately.");
 
   const backend = here && s.backend ? s.backend : sc.backend;
   const sunshine = backend === "sunshine";
@@ -539,12 +549,11 @@ function update() {
   f.login.hidden = !sunshine;
   if (!sunshine) hideLogin();
   f.hint.textContent = ui.hint || (sunshine
-    ? t("Moonlight picks bitrate and codec; the maximum bitrate only caps it. The rest is the server-side quality.")
-    : t("Bitrate & codec come from the moonlight client. {backend} applies this at the next session start.",
-      { backend }));
+    ? t("Moonlight picks bitrate and codec; the maximum only caps it.")
+    : t("Bitrate and codec: set in Moonlight."));
   f.hint.className = `m-hint ${ui.hint && ui.hintError ? "error" : "muted"}`;
   updatePerf();
-  if (!here) showPreviewMessage(t("Preview appears here while streaming."));
+  if (!here) showPreviewMessage("");
 }
 
 // -- saving --------------------------------------------------------------------
@@ -623,7 +632,7 @@ async function saveQuality() {
   try {
     const extra = await freshExtra();
     await patch({ sunshine_extra: { ...extra, ...qualityChanges(extra) } },
-      t("Saved. Applies from the next stream start. Use 'Apply live' for a running session."));
+      t("Saved. 'Apply live' applies it now."));
   } catch (err) {
     hint(savedError(err), true);
   }
@@ -637,7 +646,7 @@ async function saveGamepad() {
     if (ui.f.gamepad.value === "auto") delete extra.gamepad;
     else extra.gamepad = ui.f.gamepad.value;
     await patch({ sunshine_extra: extra },
-      t("Saved. The pad applies from the next stream start: the device bind is fixed when the container starts."));
+      t("Saved. Applies at the next session start."));
   } catch (err) {
     hint(savedError(err), true);
   }
@@ -665,7 +674,7 @@ async function applyLive() {
       { changes: qualityChanges(sc && sc.sunshine_extra) });
     if (res.applied) hint(t("Applied live. The stream is reconnecting."));
     else if (res.error) hint(t("Saved. Live apply failed: {msg}", { msg: res.error }), true);
-    else hint(t("No running session. The setting is saved and applies from the next start."));
+    else hint(t("Saved. No session running."));
   } catch (err) {
     hint(savedError(err), true);
   } finally {
@@ -877,7 +886,7 @@ async function openPair() {
   let closed = false;
   const abort = new AbortController();
   const pin = el("input", { type: "text", inputmode: "numeric", maxlength: "4", autocomplete: "off",
-    placeholder: t("PIN from moonlight, e.g. 1234"), "data-focus": true });
+    placeholder: t("PIN from Moonlight, e.g. 1234"), "data-focus": true });
   const device = sunshine ? text(64, () => {}) : null;
   if (device) device.value = name;
   const requests = el("div", { class: "m-requests" });
@@ -931,9 +940,9 @@ async function openPair() {
       try {
         const res = await api.post("session/pair",
           { sandbox: name, pin: pin.value, name: label, pairing_id: chosen }, { signal: abort.signal });
-        if (!res.paired) result = t("PIN submitted but no pairing completed. Restart the pairing in moonlight.");
-        else if (sunshine) result = t("Client '{name}' paired. moonlight can stream now.", { name: label || name });
-        else result = t("Paired. moonlight can stream now.");
+        if (!res.paired) result = t("PIN submitted but no pairing completed. Restart the pairing in Moonlight.");
+        else if (sunshine) result = t("Client '{name}' paired. Moonlight can stream now.", { name: label || name });
+        else result = t("Paired. Moonlight can stream now.");
         break;
       } catch (err) {
         if (err.name === "AbortError") return;
@@ -959,7 +968,7 @@ async function openPair() {
     event.preventDefault();
     send();
   } },
-  el("p", {}, t("Select '{server}' in moonlight and enter the 4-digit PIN it shows here.", { server })),
+  el("p", {}, t("Select '{server}' in Moonlight and enter the 4-digit PIN it shows here.", { server })),
   field("PIN", pin),
   device ? field(t("Device name"), device) : null,
   requests,
@@ -981,8 +990,9 @@ function showPreviewMessage(text) {
   const f = ui.f;
   ui.preview.etag = "";
   f.canvas.hidden = true;
-  f.previewMsg.hidden = false;
+  f.previewMsg.hidden = !text;
   f.previewMsg.textContent = text;
+  f.previewBox.hidden = !text;
 }
 
 // Fetched with the last ETag; a 304 keeps the frame. Drawn on a canvas:
@@ -1013,7 +1023,10 @@ async function loadPreview() {
     const data = await resp.json().catch(() => null);
     const reason = data && data.error && data.error.detail;
     showPreviewMessage(reason === "off" ? t("Preview is off")
-      : reason === "waiting" ? t("waiting for preview …") : t("Preview appears here while streaming."));
+      : reason === "getting_ready"
+        ? t("Steam is getting ready. The first start can take several minutes.")
+        : reason === "waiting" ? t("waiting for preview …")
+          : "");
     return;
   }
   let bitmap;
@@ -1033,6 +1046,7 @@ async function loadPreview() {
   p.etag = resp.headers.get("ETag") || "";
   f.canvas.hidden = false;
   f.previewMsg.hidden = true;
+  f.previewBox.hidden = false;
 }
 
 // -- mount ---------------------------------------------------------------------

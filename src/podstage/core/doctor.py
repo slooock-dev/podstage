@@ -714,7 +714,7 @@ def check_mdns() -> CheckResult:
             return CheckResult("mdns firewall", Status.OK,
                                "mDNS allowed (auto-discovery works)")
         return CheckResult("mdns firewall", Status.WARN,
-                           "mDNS blocked, moonlight won't auto-discover "
+                           "mDNS blocked, Moonlight won't auto-discover "
                            "(add-by-IP still works)", fix=fix)
     if ufw_enabled():
         fix = f"sudo ufw allow {MDNS_PORT}/udp"
@@ -731,7 +731,7 @@ def check_mdns() -> CheckResult:
             return CheckResult("mdns firewall", Status.OK,
                                "mDNS allowed (auto-discovery works)")
         return CheckResult("mdns firewall", Status.WARN,
-                           "mDNS blocked by ufw, moonlight won't auto-discover "
+                           "mDNS blocked by ufw, Moonlight won't auto-discover "
                            "(add-by-IP still works)", fix=fix)
     return CheckResult("mdns firewall", Status.OK, "no host firewall running")
 
@@ -1024,7 +1024,7 @@ def _stream_fw_verdict(ranges: dict[str, list[tuple[int, int]]],
     missing_udp = [p for p in udp if not _fw_covered(p, "udp", ranges)]
     if not missing_tcp and not missing_udp:
         bases = stream_port_bases()
-        detail = "moonlight stream ports open"
+        detail = "Moonlight stream ports open"
         if bases != [runtime.DEFAULT_STREAM_PORT]:
             detail += " (base " + ", ".join(str(b) for b in bases) + ")"
         return CheckResult("stream firewall", Status.OK, detail)
@@ -1068,7 +1068,7 @@ def check_stream_firewall() -> CheckResult:
                                    "verifiable without root")
             return CheckResult("stream firewall", Status.WARN,
                                "ufw is active and its rule list is not readable, "
-                               "so the moonlight ports cannot be verified",
+                               "so the Moonlight ports cannot be verified",
                                fix=_stream_fw_fix_ufw(tcp, udp))
         try:
             rules_text = UFW_USER_RULES.read_text(errors="replace")
@@ -1091,7 +1091,7 @@ def check_avahi() -> CheckResult:
         return CheckResult("avahi", Status.OK,
                            "not needed, moonshine announces itself")
     return CheckResult("avahi", Status.WARN,
-                       "avahi-publish-service missing, no moonlight auto-discovery")
+                       "avahi-publish-service missing, no Moonlight auto-discovery")
 
 
 def check_cdi() -> CheckResult:
@@ -1348,6 +1348,32 @@ def check_web_firewall() -> CheckResult:
                        "no host firewall running (ports unrestricted)")
 
 
+DESKTOP_ENTRIES_FIX = "podstage desktop refresh"
+
+
+def check_desktop_entries() -> CheckResult:
+    """Autostart and menu entries start a file that exists, and this
+    install's. A dead entry fails silently at login or on click."""
+    from . import desktop
+    current = desktop._launcher()
+    found = [(label, path, desktop.entry_launcher(path))
+             for label, path in (("autostart", desktop.AUTOSTART_FILE),
+                                 ("menu", desktop.MENU_FILE)) if path.exists()]
+    for label, _path, launcher in found:
+        if launcher is not None and not launcher.exists():
+            return CheckResult("desktop entries", Status.WARN,
+                               f"{label} starts {launcher}, which is gone",
+                               fix=DESKTOP_ENTRIES_FIX)
+    for label, _path, launcher in found:
+        if launcher is not None and launcher != current:
+            return CheckResult("desktop entries", Status.INFO,
+                               f"{label} starts {launcher}, another podstage install")
+    if not found:
+        return CheckResult("desktop entries", Status.OK, "no entries installed")
+    return CheckResult("desktop entries", Status.OK,
+                       f"entries start {found[0][2] or 'this install'}")
+
+
 def check_web_unit() -> CheckResult:
     """The user unit exists, runs this install's launcher and is active."""
     if off := _web_off("web unit"):
@@ -1415,6 +1441,7 @@ ALL_CHECKS: list[tuple[Callable[[], CheckResult], str]] = [
     (check_steam, GROUP_HOST),
     (check_stale_images, GROUP_HOST),
     (check_games, GROUP_HOST),
+    (check_desktop_entries, GROUP_HOST),
     (check_mdns, GROUP_STREAMING),
     (check_stream_firewall, GROUP_STREAMING),
     (check_avahi, GROUP_STREAMING),

@@ -267,3 +267,333 @@ def test_file_body_is_exactly_content_length_in_chunks():
     h = SimpleNamespace(wfile=_Writes(), close_connection=False)
     server._Handler._send_file(h, io.BytesIO(data[:10]), len(data))
     assert b"".join(h.wfile) == data[:10] and h.close_connection
+
+
+# -- client download, install script, bootstrap contract ----------------------
+
+def _package(data: bytes = b"\x7fELF client package") -> bytes:
+    from podstage import __version__
+    from podstage.web import clientpkg
+    path = clientpkg.DIST_DIR / clientpkg.asset_name(__version__)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return data
+
+
+def _lan(monkeypatch, *ips: str) -> None:
+    monkeypatch.setattr(server.runtime, "lan_ips", lambda: list(ips))
+    server._hosts_cache_clear()
+
+
+def test_invite_client_download_names_host_and_code(srv, monkeypatch):
+    _lan(monkeypatch, "192.168.1.50")
+    data = _package()
+    code = auth.create_invite()["code"]
+    st, h, body = srv.call("GET", f"/i/{code.lower()}/client", headers={"Host": "192.168.1.50:47800"})
+    assert st == 200 and body == data
+    assert h["Content-Disposition"] == f'attachment; filename="podstage-client_192.168.1.50_47800_{code}.AppImage"'
+    assert h["Cache-Control"] == "no-store" and h["Content-Type"] == "application/octet-stream"
+    # The download spends nothing: the client signs in with the code.
+    assert auth.redeem(code, "steamdeck")
+
+
+def test_invite_client_download_refuses_a_dead_code(srv):
+    _package()
+    assert srv.call("GET", "/i/ABCDEF/client")[0] == 404           # no invite
+    for bad in ("abc", "ABCDEFG", "ABC-EF"):
+        auth.create_invite()
+        assert srv.call("GET", f"/i/{bad}/client")[0] == 404
+    expired = auth.create_invite(now=1000)["code"]
+    assert srv.call("GET", f"/i/{expired}/client")[0] == 404
+    code = auth.create_invite()["code"]
+    wrong = "ZZZZZZ" if code != "ZZZZZZ" else "YYYYYY"
+    for _ in range(auth.MAX_TRIES):
+        assert srv.call("GET", f"/i/{wrong}/client")[0] == 404
+    # Each wrong code spent a try: the live code is burned.
+    assert srv.call("GET", f"/i/{code}/client")[0] == 404
+    with pytest.raises(auth.AuthError):
+        auth.redeem(code, "steamdeck")
+
+
+def test_invite_client_download_without_a_package_keeps_the_invite(srv):
+    code = auth.create_invite()["code"]
+    st, _, body = srv.call("GET", f"/i/{code}/client")
+    assert st == 404 and body["error"]["code"] == "no_client_package"
+    assert auth.redeem(code, "steamdeck")
+
+
+def test_plain_client_route(srv):
+    assert srv.call("GET", "/client")[2]["error"]["code"] == "no_client_package"
+    data = _package()
+    st, h, body = srv.call("GET", "/client")
+    assert st == 200 and body == data
+    assert h["Content-Disposition"] == 'attachment; filename="podstage-client.AppImage"'
+
+
+@pytest.mark.parametrize("make", ["none", "expired", "malformed", "used"])
+def test_install_script_for_a_dead_code_exits_1(srv, tmp_path, make):
+    code = "ABCDEF"
+    if make == "expired":
+        code = auth.create_invite(now=1000)["code"]
+    elif make == "malformed":
+        code = "abc"
+    elif make == "used":
+        code = auth.create_invite()["code"]
+        auth.redeem(code, "steamdeck")
+    st, h, body = srv.call("GET", f"/i/{code}/install.sh")
+    text = body.decode()
+    assert st == 200 and h["Content-Type"].startswith("text/x-shellscript")
+    assert h["Cache-Control"] == "no-store"
+    assert "exit 1" in text and code not in text and "curl" not in text
+    script = tmp_path / "install.sh"
+    script.write_text(text)
+    run = subprocess.run(["sh", str(script)], capture_output=True, text=True, check=False, timeout=10)
+    assert run.returncode == 1 and run.stdout == ""
+    assert run.stderr.strip() == ("podstage: this invite code expired or was used. "
+                                  "Create a new invite on the host (Add device).")
+
+
+def test_bootstrap_contract_for_09_clients(srv):
+    """What every 0.9.x client reads to update itself, without a token:
+    ``hello`` with ``product``, ``version``, ``api`` and
+    ``client{version, sha256, size}`` (``selfupdate.decide``), and the
+    package at ``/client/podstage.AppImage`` (``selfupdate.PACKAGE_PATH``)
+    whose size and sha256 match. The 0.10 API break must keep both, or
+    installed clients can never update to it."""
+    import hashlib
+
+    from podstage import __version__
+    from podstage.client import selfupdate
+    data = _package(os.urandom(4096))
+    st, _, hello = srv.call("GET", "/api/v1/hello")
+    assert st == 200 and hello["product"] == "podstage" and hello["version"] == __version__
+    assert isinstance(hello["api"], int)
+    assert hello["client"] == {"version": __version__, "sha256": hashlib.sha256(data).hexdigest(),
+                               "size": len(data)}
+    assert selfupdate.PACKAGE_PATH == "/client/podstage.AppImage"
+    st, _, body = srv.call("GET", selfupdate.PACKAGE_PATH)
+    assert st == 200 and len(body) == hello["client"]["size"]
+    assert hashlib.sha256(body).hexdigest() == hello["client"]["sha256"]
+    # 0.9.3 clients ask for access without a code when hello announces it;
+    # both request routes answer without a token.
+    assert hello["access_requests"] is True
+    st, _, req = srv.call("POST", "/api/v1/auth/request", body={"device": "steamdeck"})
+    assert st == 200 and set(req) >= {"id", "poll", "check"}
+    st, _, got = srv.call("POST", "/api/v1/auth/request/poll", body={"id": req["id"], "poll": req["poll"]})
+    assert st == 200 and got == {"state": "pending"}
+    st, _, got = srv.call("POST", "/api/v1/auth/request/cancel", body={"id": req["id"], "poll": req["poll"]})
+    assert st == 200 and got == {}
+
+
+# -- access requests -----------------------------------------------------------
+
+def _device_token(name: str = "phone") -> str:
+    return auth.redeem(auth.create_invite()["code"], name)
+
+
+def _bearer(tok: str) -> dict:
+    return {"Authorization": f"Bearer {tok}"}
+
+
+def test_access_request_routes_open_and_authenticated(srv):
+    st, _, req = srv.call("POST", "/api/v1/auth/request", body={"device": "steamdeck"})
+    assert st == 200 and set(req) == {"id", "poll", "check"}
+    st, _, got = srv.call("POST", "/api/v1/auth/request/poll", body={"id": req["id"], "poll": "x"})
+    assert st == 200 and got == {"state": "unknown"}
+    for method, path in [("GET", "/api/v1/auth/requests"),
+                         ("POST", f"/api/v1/auth/requests/{req['id']}/allow"),
+                         ("POST", f"/api/v1/auth/requests/{req['id']}/deny")]:
+        st, _, body = srv.call(method, path, body={} if method == "POST" else None)
+        assert st == 401 and body["error"]["code"] == "unauthorized"
+    assert [r["id"] for r in auth.pending_requests()] == [req["id"]]
+
+
+def test_access_request_route_refusals(srv):
+    st, _, body = srv.call("POST", "/api/v1/auth/request", body={"device": 7})
+    assert st == 403 and body["error"]["code"] == "bad_device"
+    other = auth.request_access("notebook", "192.0.2.21")
+    st, _, body = srv.call("POST", "/api/v1/auth/request", body={"device": "steamdeck"})
+    assert st == 409 and body["error"]["code"] == "request_pending"
+    auth.deny_request(other["id"])
+    assert srv.call("POST", "/api/v1/auth/request", body={"device": "steamdeck"})[0] == 200
+    auth.deny_request(auth.pending_requests()[0]["id"])
+    st, _, body = srv.call("POST", "/api/v1/auth/request", body={"device": "steamdeck"})
+    assert st == 429 and body["error"]["code"] == "too_many"      # same address, 127.0.0.1
+    st, _, body = srv.call("POST", "/api/v1/auth/request/poll", body={"id": 1, "poll": []})
+    assert st == 200 and body == {"state": "unknown"}
+
+
+def test_access_request_routes_full_round_trip(srv, monkeypatch):
+    import logging
+    lines: list[str] = []
+
+    class _List(logging.Handler):
+        def emit(self, record):
+            lines.append(record.getMessage())
+
+    logger = logging.getLogger("podstage.web")
+    handler = _List(logging.DEBUG)
+    monkeypatch.setattr(logger, "level", logging.DEBUG)
+    logger.addHandler(handler)
+    try:
+        host = _bearer(_device_token("phone"))
+        st, _, req = srv.call("POST", "/api/v1/auth/request", body={"device": "steamdeck"})
+        assert st == 200
+        st, _, listed = srv.call("GET", "/api/v1/auth/requests", headers=host)
+        assert st == 200 and listed == {"enabled": True, "requests": [
+            {"id": req["id"], "name": "steamdeck", "address": "127.0.0.1",
+             "created": listed["requests"][0]["created"], "check": req["check"]}]}
+        st, _, _ = srv.call("POST", f"/api/v1/auth/requests/{req['id']}/allow", headers=host, body={})
+        assert st == 200
+        poll = {"id": req["id"], "poll": req["poll"]}
+        st, h, got = srv.call("POST", "/api/v1/auth/request/poll", body=poll)
+        assert st == 200 and got["state"] == "allowed" and "Location" not in h
+        assert srv.call("GET", "/api/v1/state", headers=_bearer(got["token"]))[0] == 200
+        assert srv.call("POST", "/api/v1/auth/request/poll", body=poll)[2] == {"state": "unknown"}
+        st, _, _ = srv.call("POST", f"/api/v1/auth/requests/{req['id']}/allow", headers=host, body={})
+        assert st == 404
+    finally:
+        logger.removeHandler(handler)
+    assert lines and not [x for x in lines if req["poll"] in x or got["token"] in x]
+
+
+def test_access_request_poll_with_cookie_keeps_the_token_out_of_the_body(srv):
+    """A browser polls with ``cookie: true``: the token leaves in the
+    HttpOnly cookie only, once; a second poll answers as without it."""
+    host = _bearer(_device_token("phone"))
+    st, _, req = srv.call("POST", "/api/v1/auth/request", body={"device": "steamdeck"})
+    poll = {"id": req["id"], "poll": req["poll"], "cookie": True}
+    st, h, got = srv.call("POST", "/api/v1/auth/request/poll", body=poll)
+    assert st == 200 and got == {"state": "pending"} and "Set-Cookie" not in h
+    assert srv.call("POST", f"/api/v1/auth/requests/{req['id']}/allow", headers=host, body={})[0] == 200
+    st, h, got = srv.call("POST", "/api/v1/auth/request/poll", body=poll)
+    assert st == 200 and got == {"state": "allowed"} and "Location" not in h
+    cookie = h["Set-Cookie"]
+    assert cookie.startswith(f"{auth.COOKIE}=") and "HttpOnly" in cookie
+    token = cookie.split(";", 1)[0].split("=", 1)[1]
+    assert srv.call("GET", "/api/v1/state", headers={"Cookie": f"{auth.COOKIE}={token}"})[0] == 200
+    st, h, got = srv.call("POST", "/api/v1/auth/request/poll", body=poll)
+    assert st == 200 and got == {"state": "unknown"} and "Set-Cookie" not in h
+
+
+def test_cookie_poll_is_refused_cross_site_and_logs_no_secret(srv, monkeypatch):
+    """The cookie-setting poll rests on the generic body guard: a foreign
+    Origin answers 403, a form type 415, neither sets a cookie or uses up
+    the pickup. No log line carries the poll secret or the token."""
+    import logging
+    lines: list[str] = []
+
+    class _List(logging.Handler):
+        def emit(self, record):
+            lines.append(record.getMessage())
+
+    logger = logging.getLogger("podstage.web")
+    handler = _List(logging.DEBUG)
+    monkeypatch.setattr(logger, "level", logging.DEBUG)
+    logger.addHandler(handler)
+    try:
+        host = _bearer(_device_token("phone"))
+        st, _, req = srv.call("POST", "/api/v1/auth/request", body={"device": "steamdeck"})
+        srv.call("POST", f"/api/v1/auth/requests/{req['id']}/allow", headers=host, body={})
+        poll = {"id": req["id"], "poll": req["poll"], "cookie": True}
+        st, h, _ = srv.call("POST", "/api/v1/auth/request/poll", body=poll,
+                            headers={"Origin": "http://evil.example"})
+        assert st == 403 and "Set-Cookie" not in h
+        st, h, _ = srv.call("POST", "/api/v1/auth/request/poll",
+                            raw=json.dumps(poll).encode(), headers={"Content-Type": "text/plain"})
+        assert st == 415 and "Set-Cookie" not in h
+        st, h, got = srv.call("POST", "/api/v1/auth/request/poll", body=poll)
+        assert st == 200 and got == {"state": "allowed"}
+        token = h["Set-Cookie"].split(";", 1)[0].split("=", 1)[1]
+    finally:
+        logger.removeHandler(handler)
+    assert lines and not [x for x in lines if req["poll"] in x or token in x]
+
+
+def test_access_request_poll_without_cookie_flag_sets_no_cookie(srv):
+    host = _bearer(_device_token("phone"))
+    st, _, req = srv.call("POST", "/api/v1/auth/request", body={"device": "steamdeck"})
+    srv.call("POST", f"/api/v1/auth/requests/{req['id']}/allow", headers=host, body={})
+    for flag in ({}, {"cookie": False}, {"cookie": "yes"}):
+        st, h, got = srv.call("POST", "/api/v1/auth/request/poll",
+                              body={"id": req["id"], "poll": "x", **flag})
+        assert got == {"state": "unknown"} and "Set-Cookie" not in h
+    st, h, got = srv.call("POST", "/api/v1/auth/request/poll",
+                          body={"id": req["id"], "poll": req["poll"], "cookie": "yes"})
+    assert st == 200 and set(got) == {"state", "token"} and "Set-Cookie" not in h
+
+
+def test_access_request_denied_poll_with_cookie_sets_no_cookie(srv):
+    host = _bearer(_device_token("phone"))
+    st, _, req = srv.call("POST", "/api/v1/auth/request", body={"device": "steamdeck"})
+    srv.call("POST", f"/api/v1/auth/requests/{req['id']}/deny", headers=host, body={})
+    st, h, got = srv.call("POST", "/api/v1/auth/request/poll",
+                          body={"id": req["id"], "poll": req["poll"], "cookie": True})
+    assert st == 200 and got == {"state": "denied"} and "Set-Cookie" not in h
+
+
+def test_access_request_deny_route(srv):
+    host = _bearer(_device_token("phone"))
+    st, _, req = srv.call("POST", "/api/v1/auth/request", body={"device": "steamdeck"})
+    assert srv.call("POST", f"/api/v1/auth/requests/{req['id']}/deny", headers=host, body={})[0] == 200
+    assert srv.call("POST", f"/api/v1/auth/requests/{req['id']}/deny", headers=host, body={})[0] == 404
+    st, _, got = srv.call("POST", "/api/v1/auth/request/poll", body={"id": req["id"], "poll": req["poll"]})
+    assert st == 200 and got == {"state": "denied"} and [d["name"] for d in auth.devices()] == ["phone"]
+
+
+def test_access_request_refused_when_off(srv):
+    from podstage import config
+    config.CONFIG_FILE.write_text("[web]\naccess_requests = false\n")
+    st, _, body = srv.call("POST", "/api/v1/auth/request", body={"device": "steamdeck"})
+    assert (st, body["error"]["code"]) == (403, "requests_off")
+    assert not (auth.WEB_DIR / "requests.json").exists()
+
+
+def test_access_request_listing_hides_requests_when_off(srv):
+    """Switched off, no surface offers a request filed before: the listing
+    is empty and says so; allow by id still works (CLI)."""
+    from podstage import config
+    host = _bearer(_device_token("phone"))
+    req = auth.request_access("steamdeck", "192.0.2.20")
+    config.CONFIG_FILE.write_text("[web]\naccess_requests = false\n")
+    st, _, listed = srv.call("GET", "/api/v1/auth/requests", headers=host)
+    assert st == 200 and listed == {"enabled": False, "requests": []}
+    assert [r["id"] for r in auth.pending_requests()] == [req["id"]]
+
+
+def test_access_request_cancel_route(srv):
+    """Open; the poll secret proves the caller made the request. A wrong
+    secret, an unknown id and a malformed body answer the same and remove
+    nothing."""
+    host = _bearer(_device_token("phone"))
+    st, _, req = srv.call("POST", "/api/v1/auth/request", body={"device": "steamdeck"})
+    for body in ({"id": req["id"], "poll": "wrong"}, {"id": "nope", "poll": req["poll"]},
+                 {"id": 1, "poll": None}):
+        st, _, got = srv.call("POST", "/api/v1/auth/request/cancel", body=body)
+        assert st == 200 and got == {}
+    assert srv.call("GET", "/api/v1/auth/requests", headers=host)[2]["requests"] != []
+    st, _, got = srv.call("POST", "/api/v1/auth/request/cancel", body={"id": req["id"], "poll": req["poll"]})
+    assert st == 200 and got == {}
+    assert srv.call("GET", "/api/v1/auth/requests", headers=host)[2]["requests"] == []
+    assert srv.call("POST", f"/api/v1/auth/requests/{req['id']}/allow", headers=host, body={})[0] == 404
+
+
+def test_allow_route_refused_when_off(srv):
+    from podstage import config
+    host = _bearer(_device_token("phone"))
+    req = auth.request_access("steamdeck", "192.0.2.20")
+    config.CONFIG_FILE.write_text("[web]\naccess_requests = false\n")
+    st, _, body = srv.call("POST", f"/api/v1/auth/requests/{req['id']}/allow", headers=host, body={})
+    assert (st, body["error"]["code"]) == (403, "requests_off")
+    assert auth.poll_access(req["id"], req["poll"]) == {"state": "pending"}
+    assert srv.call("POST", f"/api/v1/auth/requests/{req['id']}/deny", headers=host, body={})[0] == 200
+
+
+def test_hello_announces_access_requests_per_setting(srv):
+    from podstage import config
+    assert srv.call("GET", "/api/v1/hello")[2]["access_requests"] is True
+    config.CONFIG_FILE.write_text("[web]\naccess_requests = false\n")
+    assert srv.call("GET", "/api/v1/hello")[2]["access_requests"] is False
+    config.CONFIG_FILE.write_text("[web]\naccess_requests = \"no\"\n")
+    st, _, body = srv.call("GET", "/api/v1/hello")
+    assert st == 200 and body["access_requests"] is False

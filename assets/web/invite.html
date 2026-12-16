@@ -12,19 +12,27 @@
 <main>
 <h1 data-text="add-device">Add this device</h1>
 <p data-text="host-line" data-host="{{host}}">podstage at {{host}}</p>
+<p class="invite-code mono" data-role="code">{{code}}</p>
+<p class="muted" data-text="code-once">Use the client or this browser: the code works once.</p>
+<section id="deck-install" class="deck-install" hidden>
+  <h2 data-text="deck-title">Linux / Steam Deck (Desktop Mode)</h2>
+  <p><a class="button primary" href="/i/{{code}}/client" download data-text="install-client" data-focus>Install client</a></p>
+  <p class="muted" data-text="executable">Make it executable, then start it.</p>
+  <p class="muted" data-text="console">Or in a console:</p>
+  <pre><code>curl -fSsL http://{{host}}/i/{{code}}/install.sh | sh</code></pre>
+</section>
+<details id="browser-details" class="invite-more" hidden>
+  <summary data-text="use-browser" data-focus>Use this browser instead</summary>
+</details>
 <form id="invite-form" method="post" autocomplete="off">
   <input type="hidden" name="code" value="{{code}}">
-  <label><span data-text="device">Device name</span> <input name="device" required maxlength="40" data-focus></label>
+  <label><span data-text="device">Device name</span> <input name="device" required maxlength="40" placeholder="steamdeck" data-focus></label>
   <button type="submit" data-text="sign-in" data-focus>Sign in</button>
   <p data-role="error" role="alert"></p>
 </form>
-<section id="deck-install" class="deck-install" hidden>
-  <h2 data-text="deck-title">Linux / Steam Deck (Desktop Mode)</h2>
-  <p><a class="button primary" href="/client/podstage-client.AppImage" download="podstage-client.AppImage" data-text="install-client" data-focus>Install client</a></p>
-  <p class="muted" data-text="console">Or in a console:</p>
-  <pre><code>curl -fsSL http://{{host}}/i/{{code}}/install.sh | sh</code></pre>
-</section>
-<p id="deck-none" class="muted" data-text="no-package" hidden>This host serves no client for Linux / Steam Deck.</p>
+<details id="deck-details" class="invite-more" hidden>
+  <summary data-text="deck-title" data-focus>Linux / Steam Deck (Desktop Mode)</summary>
+</details>
 </main>
 </body>
 </html>

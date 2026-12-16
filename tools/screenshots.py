@@ -43,6 +43,7 @@ IMAGES = {
     "app-session.png": "app", "app-sandboxes.png": "app", "app-games.png": "app",
     "app-game-editor.png": "app", "app-takeover.png": "app",
     "app-save-conflict.png": "app", "app-setup.png": "app", "app-setup-fix.png": "app",
+    "app-devices.png": "app",
     "web-login.png": "web", "web-invite.png": "web", "web-play-tiles.png": "web",
     "web-play-session.png": "web", "web-play-phone.png": "web",
     "web-manage-session.png": "web", "web-manage-games.png": "web",
@@ -412,9 +413,20 @@ def app_shots(shots: Shots, home: Path) -> None:
     shots.widget("app-setup-fix.png", win)
     fx_failing.clear()
 
-    if win._poll is not None:
-        win._poll.stop()
-        win._poll.wait(5000)
+    # A pending request on the Devices page, withdrawn after the shot: the
+    # web shots show none. The page answers here, no dialog opens.
+    from podstage.web import auth
+    win.answer_request = lambda req: None
+    req = auth.request_access("steamdeck", "192.168.1.50")
+    win.check_requests()
+    page(5)
+    shots.widget("app-devices.png", win)
+    auth.cancel_request(req["id"], req["poll"])
+    win.check_requests()
+
+    if win.poll is not None:
+        win.poll.stop()
+        win.poll.wait(5000)
     win._logs_page.shutdown()
     win.hide()
     QApplication.processEvents()

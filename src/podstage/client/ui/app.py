@@ -3,7 +3,9 @@ connect flow on a worker thread and the version check.
 
 Pad events become Qt key events posted to the focus widget; one event
 filter turns arrows, Return, Escape, Menu and Y into focus moves and layer
-actions, so the pad and a keyboard drive the same code. While the window
+actions, so the pad and a keyboard drive the same code. One difference:
+in a text entry a keyboard's Enter confirms it, while pad A (marked with
+:data:`PAD_KEY`) presses the focused key. While the window
 is hidden (Moonlight pairs or streams) pad keys are dropped: Moonlight owns
 the pad then, and a key reaching the hidden window could start or stop
 something.
@@ -34,10 +36,10 @@ from .. import flow, moonlight, selfupdate, setup
 from ..api import API_LEVEL, BACKENDS, ApiError, HostApi, HostUnreachable, Unauthorized
 from ..gamepad import JsPadSource, Mapper, PadSource
 from ..state import ClientState
-from . import STYLE, Bridge, Layer, in_thread, label, move_focus, reveal
+from . import STYLE, Bridge, Layer, in_thread, label, log_detail, move_focus, reveal
 from .overlays import Choice, Menu, Overlay, Question, Unreachable, UpdatePrompt
-from .session import SessionScreen, blocked_text, question_code, shown_blockers
-from .tiles import NameEntry, TilesScreen
+from .session import SessionScreen, question_code, shown_blockers
+from .tiles import NameEntry, TextEntry, TilesScreen
 from .wizard import Assistant, MissingScreen, bare_host, real_ops
 
 DEFAULT_SCREEN = (1280, 800, 60)
@@ -52,26 +54,38 @@ _KEYS = {"Up": Qt.Key.Key_Up, "Down": Qt.Key.Key_Down, "Left": Qt.Key.Key_Left,
          "Right": Qt.Key.Key_Right, "Return": Qt.Key.Key_Return,
          "Escape": Qt.Key.Key_Escape, "Menu": Qt.Key.Key_Menu}
 _ARROWS = (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right)
+# nativeVirtualKey of the key events the pad posts. Above every X11 and
+# xkb keysym (those end at 0x1fffffff), so no keyboard sends it. Return
+# tells pad A (presses the focused key) from a keyboard's Enter (confirms
+# a text entry) by it alone: without the mark, one of them silently does
+# the other's job.
+PAD_KEY = 0x50AD0000
 
 
 def status_text(key: str, v: dict) -> tuple[str, str]:
-    """``(text, role)`` for a :data:`flow.STATUS_KEYS` key and its vars."""
+    """``(text, role)`` for a :data:`flow.STATUS_KEYS` key and its vars, and
+    for ``settling``, which only the window sets (:meth:`MainWindow._settling`)."""
     if key == "blocked":
-        return blocked_text(str(v.get("code") or ""), str(v.get("detail") or "")), "warn"
+        return codes.blocker_text(str(v.get("code") or ""), str(v.get("detail") or "")), "warn"
     if key == "start_failed":
-        error = str(v.get("error") or "")
-        return tr("The session did not start.") + ("\n" + error if error else ""), "error"
+        # The job's last log line is the only raw host line the client shows.
+        lines = [str(v.get(k) or "") for k in ("error", "log")]
+        return "\n".join([tr("The session did not start."), *filter(None, lines)]), "error"
     if key == "stream_ended":
         error = str(v.get("error") or "")
         return tr("The stream ended with an error.") + ("\n" + error if error else ""), "error"
     if key == "stream_failed":
         error = str(v.get("error") or "")
         return tr("The stream did not start.") + ("\n" + error if error else ""), "error"
+    if key == "stale_host":
+        return tr("Moonlight still has the older host {name} at this address. Select it in "
+                  "Moonlight, choose 'Delete PC', then try again.",
+                  name=str(v.get("name") or "")), "error"
     if key == "pin_at_host":
-        return tr("Several devices wait for pairing. Enter the PIN {pin} at the host.",
-                  pin=str(v.get("pin") or "")), "warn"
+        return tr("Enter PIN {pin} at the host.", pin=str(v.get("pin") or "")), "warn"
     return {
         "starting": (tr("Starting the session …"), "muted"),
+        "settling": (tr("Checking that the session runs …"), "muted"),
         "login": (tr("Starting the Steam login …"), "muted"),
         "connecting": (tr("Connecting to the stream …"), "muted"),
         "no_address": (tr("The host named no network address for the stream."), "error"),
@@ -81,14 +95,26 @@ def status_text(key: str, v: dict) -> tuple[str, str]:
         "pair_failed": (tr("Pairing did not complete. Try again."), "error"),
         "checking": (tr("Checking the session on the host …"), "muted"),
         "session_ended": (tr("The session ended on the host."), "warn"),
+        "login_done": (tr("Signed in. Starting your library …"), "muted"),
+        "getting_ready": (tr("Steam is getting ready. The first start can take several "
+                             "minutes."), "muted"),
+        "not_ready": (tr("Steam is still not ready. Connect when the preview shows Steam."),
+                      "warn"),
     }.get(key, (key, "muted"))
+
+
+def _entry_of(widget: QWidget | None) -> TextEntry | None:
+    """The text entry ``widget`` sits in, else None."""
+    while widget is not None and not isinstance(widget, TextEntry):
+        widget = widget.parentWidget()
+    return widget
 
 
 def error_text(exc: BaseException) -> str:
     if isinstance(exc, ApiError):
         return tr("The host refused: {detail}", detail=exc.detail or exc.code)
     if isinstance(exc, TimeoutError):
-        return tr("The start takes longer than expected; it goes on on the host.")
+        return tr("Still starting on the host.")
     return str(exc) or type(exc).__name__
 
 
@@ -163,8 +189,11 @@ class MainWindow(QWidget):
         self._postponed = ""
         self._deferred_hello: dict | None = None
         self._flow: FlowWorker | None = None
+        # Set to end the running flow's wait for the first frame.
+        self._flow_cancel: threading.Event | None = None
         self._waits: list[threading.Event] = []
         self._confirmed: set[str] = set()
+        self._enter_confirmed = False     # the held Enter confirmed a text entry
         self._switching: set[str] = set()
         self._polling = False
         self._etag = ""
@@ -470,10 +499,22 @@ class MainWindow(QWidget):
         for name, loc in self.local.items():
             if loc.get("returned") and not (session.get("running") and session.get("sandbox") == name):
                 loc["returned"] = False
+            self._settling(name, loc, session)
         self.tiles.update_state(self.state, self.local)
         if self.stack.currentWidget() is self.session:
             self._update_session()
             self._refresh_preview()
+
+    def _settling(self, name: str, loc: dict, session: dict) -> None:
+        """The host reports the session running before its start job ends
+        (it watches the container a few seconds): the start message follows
+        the state label instead of naming a start that already happened."""
+        # Only a live flow of this sandbox: stop() sets busy too, and a
+        # leftover status would replace its "Stopping …".
+        live = self._flow is not None and self._flow.sandbox == name
+        if (live and loc.get("status") in ("starting", "login")
+                and session.get("running") and session.get("sandbox") == name):
+            self._flow_status(name, "settling", {})
 
     def _refresh_preview(self) -> None:
         session = self.state.get("session") or {}
@@ -590,6 +631,10 @@ class MainWindow(QWidget):
             if error is not None:
                 if isinstance(error, HostUnreachable):
                     prompt.failed(tr("The host does not answer."))
+                elif isinstance(error, selfupdate.NoLauncher):
+                    log_detail(str(error))
+                    prompt.failed(tr("The update failed: launch.sh is missing. Start the "
+                                     "downloaded client once."))
                 else:
                     prompt.failed(tr("The update failed: {error}", error=error_text(error)))
                 return
@@ -614,6 +659,9 @@ class MainWindow(QWidget):
             self.refresh()
         elif action == "cancel":
             self.show_tiles()
+        elif action == "cancel_wait":
+            if self._flow_cancel is not None:
+                self._flow_cancel.set()
         elif action == "view_other":
             other = str((self.state.get("session") or {}).get("sandbox") or "")
             if other:
@@ -634,6 +682,9 @@ class MainWindow(QWidget):
             self.connect(name, confirmed={str(b.get("code")) for b in shown_blockers(sandbox)})
         elif action == "start" and self.session.kind == "question":
             self.connect(name, confirmed={question_code(self._sandbox(name))})
+        elif action == "always":
+            # flow.ALWAYS beside the code makes ask answer with it.
+            self.connect(name, confirmed={question_code(self._sandbox(name)), flow.ALWAYS})
         elif action == "leave_out":
             self.connect(name, answers={"leave_out_taken_over": True})
         elif action in ("start", "connect"):
@@ -706,7 +757,10 @@ class MainWindow(QWidget):
         self._confirmed = confirmed
         loc = self.local.setdefault(name, {})
         loc["busy"] = True
-        worker = FlowWorker(self.api, name, self._flow_ui(name), self._screen_mode, login,
+        loc["status"] = ""                # a key of the last flow is not this one's
+        self._flow_cancel = threading.Event()
+        worker = FlowWorker(self.api, name, self._flow_ui(name, self._flow_cancel),
+                            self._screen_mode, login,
                             self._find_moonlight,
                             answers, self.st.pointer_mode(self._sandbox(name)))
         # Queued: finished fires on the worker thread, _flow_done touches widgets.
@@ -719,9 +773,12 @@ class MainWindow(QWidget):
     def _flow_done(self, worker: FlowWorker) -> None:
         worker.wait()                     # past run(): dropping it now is safe
         self._flow = None
+        self._flow_cancel = None
         name = worker.sandbox
         loc = self.local.setdefault(name, {})
         loc["busy"] = False
+        loc["getting_ready"] = False
+        loc["status"] = ""
         message = loc.get("message")
         if worker.error is not None:
             if isinstance(worker.error, HostUnreachable | Unauthorized):
@@ -732,8 +789,7 @@ class MainWindow(QWidget):
             loc["returned"] = True
             loc["message"] = None
         elif worker.result == "no_moonlight":
-            loc["error"] = tr("Moonlight is not installed. To set it up, start the downloaded "
-                              "client by hand (on the Deck in Desktop Mode).")
+            loc["error"] = tr("Moonlight is missing. Set it up in Desktop Mode.")
         elif worker.result in (flow.PAIR_FAILED, flow.STREAM_FAILED):
             loc["error"] = message[0] if message else tr("The stream did not start.")
         elif worker.result == flow.CANCELLED:
@@ -779,7 +835,9 @@ class MainWindow(QWidget):
             if error is not None and isinstance(error, HostUnreachable | Unauthorized):
                 self.failed(error)
             elif error is not None or (final or {}).get("state") != "done":
-                detail = error_text(error) if error is not None else str((final or {}).get("error") or "")
+                detail = (tr("Still stopping on the host.") if isinstance(error, TimeoutError)
+                          else error_text(error) if error is not None
+                          else str((final or {}).get("error") or ""))
                 text = tr("The session did not stop.") + ("\n" + detail if detail else "")
                 if self.session.name == name:
                     self.session.set_message(text, "error")
@@ -804,8 +862,7 @@ class MainWindow(QWidget):
                 else:
                     self.name_entry.set_error(error_text(error))
                 return
-            self.local[name] = {"message": (tr("Sandbox {name} created. It needs a Steam login "
-                                               "before it can stream.", name=name), "muted")}
+            self.local[name] = {"message": (tr("Sandbox {name} created.", name=name), "muted")}
             self.refresh()
             self.open_session(name)
 
@@ -813,19 +870,20 @@ class MainWindow(QWidget):
 
     # -- flow callbacks ----------------------------------------------------------
 
-    def _flow_ui(self, name: str) -> flow.Ui:
+    def _flow_ui(self, name: str, cancel: threading.Event) -> flow.Ui:
         """The flow's callbacks; they run on the worker thread and hand
-        everything to the GUI thread."""
+        everything to the GUI thread. ``cancel`` ends its wait for the
+        first frame."""
         post = self.bridge.call.emit
         pin_at = [0.0]
 
         def status(key: str, **v) -> None:
             post(lambda: self._flow_status(name, key, v))
 
-        def ask(key: str, **v) -> bool:
+        def ask(key: str, **v) -> bool | str:
             if key in self._confirmed:
-                return True
-            return bool(self._wait(lambda answer: self._ask(name, key, v, answer), False))
+                return flow.ALWAYS if key == "desktop_steam" and flow.ALWAYS in self._confirmed else True
+            return self._wait(lambda answer: self._ask(name, key, v, answer), False)
 
         def pick(presets: list[str]) -> str | None:
             return self._wait(lambda answer: self._pick(presets, answer), None)
@@ -848,7 +906,7 @@ class MainWindow(QWidget):
             post(lambda: self.session.set_job(d) if self.session.name == name else None)
 
         return flow.Ui(status=status, ask=ask, pick_resolution=pick, show_pin=show_pin,
-                       hide_window=hide, show_window=show, job=job)
+                       hide_window=hide, show_window=show, job=job, cancelled=cancel.is_set)
 
     def _wait(self, open_: Callable[[Callable], None], default):
         """Open a question on the GUI thread and block the worker until it is
@@ -868,9 +926,17 @@ class MainWindow(QWidget):
 
     def _flow_status(self, name: str, key: str, v: dict) -> None:
         text, role = status_text(key, v)
-        self.local.setdefault(name, {})["message"] = (text, role)
+        loc = self.local.setdefault(name, {})
+        loc["message"] = (text, role)
+        loc["status"] = key
+        # The wait for the first frame offers Cancel; any other status ends it.
+        waiting = key == "getting_ready"
+        redraw = bool(loc.get("getting_ready")) != waiting
+        loc["getting_ready"] = waiting
         if self.session.name == name:
             self.session.set_message(text, role)
+        if redraw:
+            self._redraw()
 
     def _flow_pin(self, name: str, pin: str) -> None:
         if self.stack.currentWidget() is not self.session or self.session.name != name:
@@ -880,8 +946,9 @@ class MainWindow(QWidget):
     def _ask(self, name: str, key: str, v: dict, answer: Callable) -> None:
         yes = (tr("Close desktop Steam and start")
                if key in ("desktop_steam", "desktop_steam_account") else tr("Start anyway"))
+        always = tr("Always close") if key == "desktop_steam" else ""
         self.open_overlay(Question(name, codes.blocker_text(key, str(v.get("detail") or "")),
-                                   yes, tr("Cancel"), answer))
+                                   yes, tr("Cancel"), answer, always))
 
     def _pick(self, presets: list[str], answer: Callable) -> None:
         self.open_overlay(Choice(tr("Choose a resolution"), [(p, p) for p in presets], answer))
@@ -913,12 +980,26 @@ class MainWindow(QWidget):
         focused = self.focusWidget()
         current = focused if focused is not None and layer.isAncestorOf(focused) else None
         if key in _ARROWS:
+            entry = _entry_of(current)
+            if entry is not None:
+                entry.typed = False
             target = move_focus(layer, current, Qt.Key(key))
             if target is not None:
                 target.setFocus(Qt.FocusReason.TabFocusReason)
                 reveal(target)
             return True
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if ev.isAutoRepeat() and self._enter_confirmed:
+                # The held Enter that confirmed an entry: its repeats would
+                # press the field button the focus moved to and reopen it.
+                return True
+            self._enter_confirmed = False
+            entry = _entry_of(current)
+            if entry is not None and entry.typed and ev.nativeVirtualKey() != PAD_KEY:
+                if not ev.isAutoRepeat():
+                    self._enter_confirmed = True
+                    entry.done()
+                return True
             pressed = current if isinstance(current, QAbstractButton) else None
             if pressed is not None:
                 # A held Enter repeats onto the answer that replaced what it
@@ -944,13 +1025,14 @@ class MainWindow(QWidget):
             return
         target = self.focusWidget() or self
         if name in ("HoldDown", "HoldUp"):
-            kind = QEvent.Type.KeyPress if name == "HoldDown" else QEvent.Type.KeyRelease
-            QApplication.postEvent(target, QKeyEvent(kind, Qt.Key.Key_Y,
-                                                     Qt.KeyboardModifier.NoModifier))
-            return
-        key = _KEYS[name]
-        for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
-            QApplication.postEvent(target, QKeyEvent(kind, key, Qt.KeyboardModifier.NoModifier))
+            kinds = [QEvent.Type.KeyPress if name == "HoldDown" else QEvent.Type.KeyRelease]
+            key = Qt.Key.Key_Y
+        else:
+            kinds = [QEvent.Type.KeyPress, QEvent.Type.KeyRelease]
+            key = _KEYS[name]
+        for kind in kinds:
+            QApplication.postEvent(target, QKeyEvent(kind, key, Qt.KeyboardModifier.NoModifier,
+                                                     0, PAD_KEY, 0))
 
     def _attach_pad(self) -> None:
         if self.pad is None or self._notifier is not None:
@@ -1073,11 +1155,15 @@ def main(argv: list[str] | None = None) -> int:
             api = HostApi(st.host, st.token)
         except ValueError:
             api = None                       # a damaged host entry: set up again
-    mode, missing = setup.start_mode(st, args.host, args.code)
+    host, code = args.host, args.code
+    if not (host or code):
+        # An invite download names host and code (web.clientpkg.invite_name).
+        host, code = setup.prefill(st, os.environ.get("APPIMAGE", ""))
+    mode, missing = setup.start_mode(st, host, code)
     if mode == "tiles" and not os.environ.get("PODSTAGE_LAUNCHER"):
         setup.refresh_placed()
     win = MainWindow(st, api, screen=screen_mode(), pad=JsPadSource())
     win.show()
-    win.start(mode, missing, args.host, args.code)
+    win.start(mode, missing, host, code)
     return app.exec()
 

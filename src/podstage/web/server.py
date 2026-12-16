@@ -253,7 +253,7 @@ class _Handler(BaseHTTPRequestHandler):
         req = Request(method=self.command, path=path,
                       query=dict(parse_qsl(qs, keep_blank_values=True)),
                       headers=headers, body=body, params=params, device=device,
-                      app=self.srv.app)
+                      app=self.srv.app, peer=str(self.client_address[0]))
         return router.call(route, req)
 
     def _unauthorized(self, path: str) -> Response:
@@ -491,6 +491,7 @@ def serve(bind: str | None = None, port: int | None = None) -> int:
                   file=sys.stderr)
         return 1
     _log.info("podstage serve: listening on http://%s:%d", addr, port)
+    service.record_served()
     previous = signal.signal(signal.SIGTERM, _stop)
     mdns = None
     try:

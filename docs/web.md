@@ -37,8 +37,13 @@ podstage serve --bind 127.0.0.1 --port 47900
   it.
 - The unit starts `podstage serve` of the install that last enabled it; the
   desktop app and `podstage setup` move it to their own install when the
-  launcher moved (an AppImage update). A changed `[web]` setting applies
-  after `systemctl --user restart podstage-web`. A stop or restart of the
+  launcher moved (an AppImage update), and restart it when the launcher was
+  replaced in place (a rebuild, a self-update); `podstage web enable` does
+  the same. That restart waits while a session start, stop or login or a
+  web job runs; the next of these calls does it. A changed `bind` or `port`
+  (Setup, *Listen on* and *Port*, desktop or web) applies after
+  `systemctl --user restart podstage-web`; `access_requests`
+  applies at once. A stop or restart of the
   unit leaves a running session and its Moonlight announcement up (both
   run in scopes of their own); a host Steam login it opened closes.
 - In a container: [container.md](container.md).
@@ -54,20 +59,38 @@ podstage web revoke phone # by id or name; applies to the next request
 ```
 
 `web invite` prints a URL per host address, `http://<host>:47800/i/<code>`.
-Opening it shows *Add this device*: a device name, *Sign in*, and on a host
-with a client package the client install (see
-[client.md](client.md#install)). The AppImage is its own client
-package; a pipx or source install gets one with `podstage web fetch-client`
-(the release AppImage, checked against its `.sha256`). `/login` takes the code by hand.
-The desktop app's Setup page (*Add device*) and Manage → Devices create a
-code the same way and revoke devices. *Download client* on Manage → Devices
-downloads the client and shows a link invite: a client signing in with its
-code becomes another token of the browser's device, and a revoke of that
-device ends both.
+Opening it shows *Add this device*: on Linux with a client package the
+client install first and the browser sign-in behind *Use this browser
+instead*, elsewhere the sign-in with the client folded (see
+[client.md](client.md#install)). The AppImage is its own client package; a
+pipx or source install gets one with `podstage web fetch-client` (the
+release AppImage, checked against its `.sha256`). `/login` takes the code
+by hand, or asks for access without one (*Request access*, below).
+
+The desktop app's Setup page, tray and Devices page (*Add device*) and
+Manage → Devices create a code the same way and revoke devices. The desktop dialog lists a URL per host
+address; Manage shows the address the browser used, or for a browser on the
+host itself (`localhost`) the first LAN address. *Download client* on
+Manage → Devices opens a dialog with *Install client* (the client named
+after host, port and code: make it executable, then start it), the console
+line and a link invite: a client signing in with its code becomes another
+token of the browser's device, and a revoke of that device ends both.
+
+**Access requests**: a client, or a browser with *Request access* on
+`/login`, can ask for access without a code (see
+[security.md](security.md#access-requests)). Manage → Devices and the
+desktop Devices page list a pending request with its check number, *Allow*
+and *Deny*; the desktop app also asks in a dialog or a tray message;
+`podstage web requests` and `podstage web allow|deny <id>` do the same.
+*Allow access requests* on the Setup page
+(`[web] access_requests`) switches them off.
 
 <p align="center">
   <img src="images/web-invite.png" width="49%" alt="Invite page: add this device">
-  <img src="images/web-login.png" width="49%" alt="Sign-in with a code">
+  <img src="images/web-login.png" width="49%" alt="Sign-in with a code or an access request">
+</p>
+<p align="center">
+  <img src="images/app-devices.png" width="49%" alt="Desktop app: Devices page with a pending request">
 </p>
 
 - A code is 6 characters, letters and digits without look-alikes. One invite
@@ -114,9 +137,9 @@ Manage is the desktop app in the browser, page for page:
 | Session | start, stop, pair, gamepad reconnect, backend settings, preview, performance |
 | Sandboxes | create, edit, delete, clear overlay; Steam login over the stream or on the host |
 | Games | cover grid and editor, folder scan, copy, takeover, saves, own copies, art upload |
-| Setup | doctor checks with fixes, settings, experimental features, image builds, uninstall |
+| Setup | doctor checks with fixes and *Fix all*, settings, experimental features, image builds, uninstall |
 | Logs | the runtime container's journal |
-| Devices | invite a device, revoke one, download the client |
+| Devices | invite a device, answer access requests, revoke a device, download the client |
 
 <p align="center">
   <img src="images/web-manage-session.png" width="49%" alt="Manage: Session">
@@ -129,8 +152,8 @@ Manage is the desktop app in the browser, page for page:
 
 - **Takeover** lists the desktop Steam's shortcuts, previews the entry and
   takes it over in place, as in the desktop app.
-- **Own copies** of a taken-over game are editable in the browser, text files
-  up to 500 KiB.
+- **Own copies**: *Add file …* lists a file in a folder the session shares
+  live; the copies are editable in the browser, text files up to 500 KiB.
 - **Art** uploads take PNG or JPEG up to 16 MiB.
 - **Steam login on the host** opens the sandbox's Steam on the host's
   display. It needs a `DISPLAY` whose X socket exists, so the unit must run
@@ -141,7 +164,8 @@ Manage is the desktop app in the browser, page for page:
 
 - **Root steps are shown as commands.** udev rules and firewall fixes need
   root; the web UI prints the command to run on the host instead of opening
-  pkexec. The same applies to the root part of an uninstall.
+  pkexec. *Fix all* runs the other fixes and prints the root ones. The same
+  applies to the root part of an uninstall.
 - **Host file access is limited.** The folder picker lists only your home,
   the configured `game_dirs` and the host Steam libraries; sandbox HOMEs and
   dot folders are not listed. Artwork a game entry names is served from the
@@ -149,7 +173,8 @@ Manage is the desktop app in the browser, page for page:
   desktop Steam's grid folder.
 - **Host-only switches.** `[web] enabled` and the doctor fix that runs
   `podstage web enable` are refused from the web: the service would rewrite
-  or stop its own unit. Use the desktop app or the CLI.
+  or stop its own unit. Switch it off in the desktop app (Setup, *Web
+  service*) or with `podstage web disable`.
 - **One request body is at most 1 MiB**, an art upload at most 16 MiB.
 - **Plain http.** Use it on a LAN you trust; see
   [security.md](security.md).
@@ -163,6 +188,7 @@ Manage is the desktop app in the browser, page for page:
 | `enabled` | `true` on a new install | run the unit; unset means not decided yet |
 | `bind` | `"lan"` | `"lan"`: every interface; `"127.0.0.1"`: loopback only |
 | `port` | `47800` | TCP port of the service and the invite URLs |
+| `access_requests` | `true` | devices may ask for access without a code; switched off on the Setup page (desktop or web) it denies the pending requests, a hand edit leaves them until they expire |
 
 ## See also
 

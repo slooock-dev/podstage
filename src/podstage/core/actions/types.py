@@ -74,13 +74,16 @@ class StartRequest:
     ``force`` answers ``host_lock`` only. ``desktop_steam_account`` takes
     ``confirm_desktop_steam`` (close the desktop Steam first, whatever the
     setting) or ``leave_out_taken_over`` (start without the taken-over
-    games); the CLI's ``--force`` sets both ``force`` and the latter."""
+    games); the CLI's ``--force`` sets both ``force`` and the latter.
+    ``always_close_desktop_steam`` answers ``desktop_steam`` only and is
+    stored as ``close_desktop_steam_remote`` when the start proceeds."""
 
     sandbox: str
     resolution: str | None = None
     force: bool = False
     close_sandbox_steam: bool = False
     confirm_desktop_steam: bool = False
+    always_close_desktop_steam: bool = False
     leave_out_taken_over: bool = False
     remote: bool = False
     app: str = ""

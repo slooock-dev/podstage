@@ -98,9 +98,8 @@ class TakeoverDialog(QDialog):
         root = QVBoxLayout(self)
         root.setSpacing(10)
         root.addWidget(_caption(tr(
-            "Non-Steam shortcuts of the desktop's Steam that start a Windows "
-            "game. The sandbox uses the game folder and the Wine prefix in "
-            "place.")))
+            "Desktop Steam shortcuts to Windows games. Folder and prefix are "
+            "used in place.")))
 
         self._table = QTableWidget(0, 4)
         self._table.setHorizontalHeaderLabels(
@@ -272,8 +271,7 @@ class TakeoverSummaryDialog(QDialog):
         if any(t.needs_library_rw for t in items):
             root.addWidget(_caption(tr(
                 "Take over also switches this sandbox to library_rw.")))
-        warn = QLabel(tr("Never run it on both sides at once. podstage checks at "
-                         "session start."))
+        warn = QLabel(tr("Never run it on both sides at once."))
         warn.setWordWrap(True)
         warn.setProperty("status", "warn")
         root.addWidget(warn)
@@ -348,15 +346,15 @@ class DesktopSteamDialog(QDialog):
         self.setWindowTitle(tr("Desktop Steam is running"))
         self.setMinimumWidth(520)
         lay = QVBoxLayout(self)
-        text = QLabel(tr("Desktop Steam is running with the same account. "
-                         "Taken-over games fail on both sides while both run."))
+        text = QLabel(tr("Desktop Steam uses the same account: taken-over "
+                         "games fail while both run."))
         text.setWordWrap(True)
         lay.addWidget(text)
-        lay.addWidget(_caption(tr("Start anyway leaves the taken-over games "
-                                  "out of this session.")))
         row = QHBoxLayout()
         anyway = QPushButton(tr("Start anyway"))
         anyway.setProperty("danger", True)
+        anyway.setToolTip(tr("Leaves the taken-over games out of this "
+                             "session."))
         anyway.clicked.connect(lambda: self._pick("force"))
         close = QPushButton(tr("Close desktop Steam and start"))
         close.setProperty("primary", True)
@@ -408,8 +406,7 @@ class OwnCopiesCard(QFrame):
         row.addStretch(1)
         lay.addLayout(row)
         lay.addWidget(_caption(tr(
-            "The session sees these files instead of the desktop's. Changes "
-            "apply at the next session start.")))
+            "Used instead of the desktop files from the next session start.")))
         self._sandbox = ""
         self._files: list[str] = []
         self._saved: set[str] = set()

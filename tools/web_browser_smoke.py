@@ -8,6 +8,14 @@ Width: every page and dialog at a phone's 412x915 CSS px has no horizontal
 scroll, neither of the page nor inside a dialog. An element that crosses
 the edge is named; overflow-x hidden is allowed (ellipsis).
 
+Access request: the login page asks without a code, shows the check
+number, and once the host allows it lands signed in on the app, the token
+in the HttpOnly cookie only.
+
+Fix all: with two fixable checks the Setup page offers Fix all; the user
+fix runs on the host (a recorder in place of the shell), the root one comes
+back as its command to copy.
+
 Ghost activation: with the desktop Steam open a Play tile opens the
 question whose answer closes it. One tap on the tile, a double tap and a
 held Enter must not send a start; a deliberate tap on the answer must. The
@@ -66,9 +74,28 @@ MEASURE = r"""(() => {
   return bad;
 })()"""
 
+# The invite page's arrangement after hello (assets/web/js/invite.mjs).
+INVITE_LAYOUT = r"""(() => {
+  const shown = (n) => Boolean(n) && !n.closest("[hidden]") && n.getClientRects().length > 0;
+  const section = document.getElementById("deck-install");
+  const fold = document.getElementById("browser-details");
+  const form = document.getElementById("invite-form");
+  return {
+    client: shown(section),
+    folded: shown(fold) && !fold.open,
+    formInFold: fold.contains(form),
+    clientFirst: Boolean(section.compareDocumentPosition(fold) & Node.DOCUMENT_POSITION_FOLLOWING),
+    code: document.querySelector('[data-role="code"]').textContent,
+  };
+})()"""
+
 # The fetch the page makes for a start answers here: nothing starts.
+# Script errors of every page land in window.__errors.
 SPY = r"""(() => {
   window.__starts = [];
+  window.__errors = [];
+  window.addEventListener("error", (e) => window.__errors.push(String(e.message)));
+  window.addEventListener("unhandledrejection", (e) => window.__errors.push(String(e.reason)));
   const real = window.fetch;
   window.fetch = (url, init) => {
     if (init && init.method === "POST" && String(url).endsWith("/session/start")) {
@@ -80,6 +107,9 @@ SPY = r"""(() => {
   };
 })();"""
 
+# Clicks the picker entry or dialog button with this text.
+PICK = ("((text) => [...document.querySelectorAll('.m-dialog button')]"
+        ".find((b) => b.textContent === text).click())")
 GAMES = ("nav('games');",
          ("const pick = document.querySelector('.m-content select');"
           " pick.value = 'handheld'; pick.dispatchEvent(new Event('change'));"))
@@ -99,7 +129,11 @@ PAGES = [
                             "document.querySelector('[data-key=\"tile:guest\"]').click();"]),
     ("play new sandbox", ["location.reload();",
                           "document.querySelector('[data-key=\"tile:+\"]').click();"]),
-    ("manage session", ["localStorage.setItem('podstage.mode', 'manage'); location.reload();"]),
+    ("manage session", ["localStorage.setItem('podstage.mode', 'manage'); location.reload();",
+                        # The fixture's NVIDIA GPU holds one NVENC session.
+                        ("const n = document.querySelector('[data-role=\"nvenc-sessions\"]');"
+                         " if (!n || n.closest('[hidden]') || n.textContent !== '1 session(s)')"
+                         " throw new Error('NVENC row: ' + (n && n.textContent));")]),
     ("manage pair", ["document.querySelectorAll('.m-content button')[2].click();"]),
     ("manage sandboxes", ["location.reload();", "nav('sandboxes');"]),
     ("sandbox new", ["document.querySelector('.m-content button').click();"]),
@@ -120,6 +154,15 @@ PAGES = [
     ("games editor, shared prefix", ["location.reload();", *GAMES,
                                      "document.querySelectorAll('.m-tile')[3].click();"]),
     ("games own copy", ["document.querySelector('.m-own-row button:nth-of-type(2)').click();"]),
+    # Sample Quest has no own copies yet; its umu prefix is shared live.
+    ("games own add", ["location.reload();", *GAMES,
+                       "document.querySelectorAll('.m-tile')[2].click();",
+                       "document.querySelector('[data-key=\"own-add\"]').click();",
+                       f"{PICK}('Up');", f"{PICK}('prefixes/');", f"{PICK}('sample-quest/');",
+                       f"{PICK}('user.reg');",
+                       ("if (![...document.querySelectorAll('.m-own-row')]"
+                        ".some((r) => r.textContent.includes('user.reg')))"
+                        " throw new Error('no own copy row after Add file');")]),
     ("manage setup", ["location.reload();", "nav('setup');"]),
     ("manage logs", ["nav('logs');"]),
     ("manage devices", ["nav('devices');"]),
@@ -267,6 +310,8 @@ def run(root: Path, home: Path, width: int) -> list[str]:
     app = QApplication(sys.argv[:1])
     fx.freeze()
     fx.build(home)
+    # A file in Sample Quest's prefix for "games own add".
+    (home / "Games/prefixes/sample-quest/user.reg").write_text("REGEDIT4\n")
     stray = shots.refuse_real_paths(root)
     if stray:
         return ["paths outside the throwaway tree: " + ", ".join(stray)]
@@ -320,8 +365,19 @@ def run(root: Path, home: Path, width: int) -> list[str]:
     try:
         load("/login")
         failures += [f"login: {b}" for b in js(MEASURE) or []]
-        load(f"/i/{auth.create_invite()['code']}")
+        failures += request_flow(js, auth)
+        code = auth.create_invite()["code"]
+        load(f"/i/{code}")
         failures += [f"invite: {b}" for b in js(MEASURE) or []]
+        # QtWebEngine names Linux and the fixture serves a package: the
+        # client comes first, the browser sign-in is folded below it.
+        layout = js(INVITE_LAYOUT)
+        want = {"client": True, "folded": True, "formInFold": True, "clientFirst": True,
+                "code": code}
+        if layout != want:
+            failures.append(f"invite: layout {layout}, want {want}")
+        js("document.getElementById('browser-details').open = true;", 300)
+        failures += [f"invite opened: {b}" for b in js(MEASURE) or []]
         js("document.querySelector('[name=device]').value = 'phone';"
            "document.querySelector('#invite-form button[type=submit]').click();", 2500)
         for name, steps in PAGES:
@@ -332,6 +388,7 @@ def run(root: Path, home: Path, width: int) -> list[str]:
                 if err:
                     failures.append(f"{name}: step failed: {err}")
             failures += [f"{name}: {b}" for b in js(MEASURE) or []]
+        failures += fix_all_flow(js)
 
         # The desktop Steam is open, no session runs: a tile opens the
         # question whose answer closes the desktop Steam.
@@ -399,6 +456,112 @@ def run(root: Path, home: Path, width: int) -> list[str]:
         print("web browser smoke: refused host access (fixture gap, pages show an error): "
               + "; ".join(sorted(set(guard.violations))))
     return failures
+
+
+# The login page's access request section (assets/web/js/login.mjs).
+REQUEST_STATE = r"""(() => {
+  const s = document.getElementById("request-access");
+  const q = (r) => s.querySelector(`[data-role="${r}"]`);
+  return {
+    shown: !s.hidden, ask: !q("request").hidden, cancel: !q("cancel").hidden,
+    check: q("check").hidden ? "" : q("check").textContent,
+    error: q("request-error").textContent, path: location.pathname,
+    live: ["waiting", "check"].every((r) => Boolean(q(r).closest('[role="status"]'))),
+    errors: window.__errors || [],
+  };
+})()"""
+
+
+def request_flow(js, auth) -> list[str]:
+    """On /login: ask, cancel, ask again, the host allows, the page lands
+    on / signed in. No script error on the way."""
+    fails: list[str] = []
+    # Cancel removes a request; the same address may ask again only after
+    # REQUEST_INTERVAL, which this throwaway process does not wait out.
+    auth.REQUEST_INTERVAL = 0
+    got = js(REQUEST_STATE)
+    if not (got and got["shown"] and got["ask"] and not got["cancel"]):
+        return [f"login request: section not offered: {got}"]
+    if not got["live"]:
+        fails.append("login request: the waiting line and the check number are no live region")
+    js("document.querySelector('[name=device]').value = 'steamdeck';"
+       "document.querySelector('[data-role=request]').click();", 800)
+    got = js(REQUEST_STATE)
+    fails += [f"login request: {b}" for b in js(MEASURE) or []]
+    pending = auth.pending_requests()
+    if len(pending) != 1 or got["check"] != f"Compare on the host: {pending[0]['check']}" \
+            or not got["cancel"] or got["ask"]:
+        fails.append(f"login request: asking shows {got}, host has {pending}")
+    js("document.querySelector('[data-role=cancel]').click();", 800)
+    got = js(REQUEST_STATE)
+    if auth.pending_requests() or not got["ask"] or got["cancel"] or got["check"]:
+        fails.append(f"login request: cancel left {got}, host has {auth.pending_requests()}")
+    js("document.querySelector('[data-role=request]').click();", 800)
+    pending = auth.pending_requests()
+    if len(pending) != 1:
+        return fails + [f"login request: second ask filed {pending}, page {js(REQUEST_STATE)}"]
+    errors = js("window.__errors") or []
+    if errors:
+        fails.append(f"login request: script errors {errors}")
+    auth.allow_request(pending[0]["id"])
+    shots.wait(3500)
+    got = js("({path: location.pathname, errors: window.__errors})")
+    if not got or got["path"] != "/" or got["errors"]:
+        fails.append(f"login request: allowed, page shows {got}")
+    if not any(d["name"] == "steamdeck" for d in auth.devices()):
+        fails.append(f"login request: no device 'steamdeck' after the allow: {auth.devices()}")
+    return fails
+
+
+# The Setup page's checks card (assets/web/js/manage/setup.mjs).
+FIX_ALL_STATE = r"""(() => {
+  const b = document.querySelector('[data-key="fix-all"]');
+  const box = document.querySelector(".m-commands-panel textarea");
+  return {
+    shown: Boolean(b) && !b.hidden, enabled: Boolean(b) && !b.disabled,
+    commands: box ? box.value : "",
+    status: document.querySelector(".m-content > p[role=status]").textContent,
+    errors: window.__errors || [],
+  };
+})()"""
+
+
+def fix_all_flow(js) -> list[str]:
+    """Setup with a user and a root fix: Fix all runs the user fix, shows
+    the root command and the count. Nothing runs as root."""
+    import demo_fixture as fx
+
+    from podstage.core import doctor
+    from podstage.core.actions import setup
+
+    root_fix = "sudo modprobe ntsync"
+    rows = [*fx.doctor_results(),
+            doctor.CheckResult("web linger", doctor.Status.WARN, "off",
+                               fix="loginctl enable-linger", group=doctor.GROUP_WEB),
+            doctor.CheckResult("ntsync", doctor.Status.WARN, "not loaded", fix=root_fix,
+                               group=doctor.GROUP_HOST)]
+    ran: list[str] = []
+    real_run_all, real_shell = doctor.run_all, setup._shell
+    doctor.run_all = lambda: list(rows)
+    setup._shell = lambda line: ran.append(line) or (0, "")
+    fails: list[str] = []
+    try:
+        js("location.reload();", 2500)
+        js("document.querySelector('.m-nav [data-page=\"setup\"]').click();", 4000)
+        got = js(FIX_ALL_STATE)
+        if not (got and got["shown"] and got["enabled"]):
+            return [f"fix all: not offered: {got}"]
+        js("document.querySelector('[data-key=\"fix-all\"]').click();", 4000)
+        got = js(FIX_ALL_STATE)
+        if ran != ["loginctl enable-linger"]:
+            fails.append(f"fix all: ran {ran}")
+        if not got or got["commands"] != root_fix or got["status"] != "Fixed 1." \
+                or got["errors"]:
+            fails.append(f"fix all: page shows {got}")
+        fails += [f"fix all: {b}" for b in js(MEASURE) or []]
+    finally:
+        doctor.run_all, setup._shell = real_run_all, real_shell
+    return fails
 
 
 def main() -> int:

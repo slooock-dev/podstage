@@ -84,6 +84,31 @@ def test_close_desktop_steam_false_roundtrips(tmp_path: Path):
     assert AppConfig.load(path).close_desktop_steam is False
 
 
+def test_retired_port_bases_roundtrip_and_default(tmp_path: Path):
+    path = tmp_path / "config.toml"
+    AppConfig(sessions=[SessionConfig(name="s")]).save(path)
+    assert "retired_port_bases" not in path.read_text()
+    assert AppConfig.load(path).retired_port_bases == []
+    AppConfig(sessions=[SessionConfig(name="s")], retired_port_bases=[48289, 47989]).save(path)
+    assert AppConfig.load(path).retired_port_bases == [48289, 47989]
+
+
+def test_retired_port_bases_of_the_wrong_type_are_refused():
+    with pytest.raises(config.ConfigInvalid):
+        AppConfig.from_dict({"retired_port_bases": ["x"]})
+    with pytest.raises(config.ConfigInvalid):
+        AppConfig.from_dict({"retired_port_bases": 48289})
+
+
+def test_close_desktop_steam_remote_is_written_only_when_on(tmp_path: Path):
+    path = tmp_path / "config.toml"
+    AppConfig(sessions=[SessionConfig(name="s")]).save(path)
+    assert "close_desktop_steam_remote" not in path.read_text()
+    assert AppConfig.load(path).close_desktop_steam_remote is False
+    AppConfig(sessions=[SessionConfig(name="s")], close_desktop_steam_remote=True).save(path)
+    assert AppConfig.load(path).close_desktop_steam_remote is True
+
+
 def test_load_ignores_unknown_keys(tmp_path: Path):
     """A config written by another podstage version (with a since-removed field
     like `hdr`) must still load, not crash the app at startup."""
@@ -519,6 +544,19 @@ def test_web_table_round_trips_and_defaults_stay_out_of_the_file(tmp_path):
     assert (w.enabled, w.bind, w.port) == (False, "lan", 47800)
 
 
+def test_web_access_requests_round_trip(tmp_path):
+    p = tmp_path / "c.toml"
+    AppConfig().save(p)
+    assert AppConfig.load(p).web.access_requests is True
+    assert "access_requests" not in p.read_text()
+    config.update(lambda c: setattr(c.web, "access_requests", False), p)
+    assert "access_requests = false" in p.read_text()
+    assert AppConfig.load(p).web.access_requests is False
+    p.write_text('[web]\naccess_requests = "false"\n')
+    with pytest.raises(config.ConfigInvalid, match="web.access_requests"):
+        AppConfig.load(p)
+
+
 @pytest.mark.parametrize("value", ['"false"', "0", '""'])
 def test_a_non_bool_web_switch_is_refused(tmp_path, value):
     """bool("false") is True: a string must not turn the LAN listener on."""
@@ -648,3 +686,36 @@ def test_own_copy_path(tmp_path: Path):
         "deck", "example-modlist",
         "/var/home/user/mods/OtherList/profiles/Default/gameprefs.ini")
     assert other.name != p.name and other.name.endswith("-gameprefs.ini")
+
+
+def test_tray_load_round_trip_and_validation(tmp_path):
+    p = tmp_path / "c.toml"
+    AppConfig().save(p)
+    assert "tray_load" not in p.read_text()
+    assert AppConfig.load(p).tray_load == "always"
+    for mode in config.TRAY_LOAD:
+        config.update(lambda c, m=mode: setattr(c, "tray_load", m), p)
+        assert AppConfig.load(p).tray_load == mode
+    assert "tray_load" in p.read_text()
+    p.write_text('tray_load = "sometimes"\n')
+    with pytest.raises(config.ConfigInvalid, match="tray_load"):
+        AppConfig.load(p)
+
+
+def test_login_start_offered_round_trip(tmp_path):
+    p = tmp_path / "c.toml"
+    AppConfig().save(p)
+    assert "login_start_offered" not in p.read_text()
+    assert AppConfig.load(p).login_start_offered is False
+    config.update(lambda c: setattr(c, "login_start_offered", True), p)
+    assert "login_start_offered = true" in p.read_text()
+    assert AppConfig.load(p).login_start_offered is True
+
+
+@pytest.mark.parametrize("value", ['"false"', "0", '"true"'])
+def test_login_start_offered_must_be_a_bool(tmp_path, value):
+    """bool("false") is True: a hand-edited string must not skip the offer."""
+    p = tmp_path / "c.toml"
+    p.write_text(f"login_start_offered = {value}\n")
+    with pytest.raises(config.ConfigInvalid, match="login_start_offered"):
+        AppConfig.load(p)

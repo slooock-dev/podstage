@@ -12,11 +12,12 @@ the same file; editing it by hand works too.
 | `~/.local/share/podstage/homes/` | sandbox HOMEs (`homes/` in a checkout); `sessions_home_root` moves them |
 | `~/.local/share/podstage/overlays/` | per-sandbox overlay storage of the shared libraries and read-only folders |
 | `~/.local/share/podstage/saves/` | save sync snapshots and state |
-| `~/.local/share/podstage/own/` | own copies of taken-over games' files |
+| `~/.local/share/podstage/own/` | own copies of game files |
 | `~/.local/share/podstage/art/` | game artwork |
-| `~/.local/share/podstage/web/` | hashed invite and device tokens, the fetched client package |
+| `~/.local/share/podstage/web/` | hashed invite and device tokens, pending access requests, the fetched client package |
 | `~/.local/share/podstage/runtime/` | state of the running session (`state.json`), sunshine web credentials |
 | `$XDG_RUNTIME_DIR/podstage/` | the performance probe's fps sample of the running session |
+| `$XDG_RUNTIME_DIR/podstage-ui/` | the desktop app's single-instance lock and socket |
 
 Writes to `config.toml` hold a lock file next to it (`config.toml.lock`), so
 changes from the desktop app, the web service and the CLI do not overwrite
@@ -29,12 +30,16 @@ each other. A file that does not parse is refused, not replaced.
 | `language` | `"auto"` | desktop app language: `auto`, `en`, `de`; the web UI follows it when set |
 | `sessions_home_root` | `""` | where sandbox HOMEs live; empty is the default above |
 | `close_desktop_steam` | `true` | close the desktop Steam when a session starts; off lets a second account stream while the desktop Steam keeps running |
+| `close_desktop_steam_remote` | `false` | close it without asking on starts and logins from the web and the client (*Always close*); only with `close_desktop_steam` on |
 | `preview_keep_last` | `true` | keep the last preview frame during static scenes |
 | `mouse_keyboard` | `false` | stream the client's mouse and keyboard (sunshine) |
 | `perf_metrics` | `true` | game FPS from the compositor on the Session page |
 | `guide_hold_ms` | `2000` | hold Select/Back this long to press Guide; 0 disables |
 | `game_dirs` | `[]` | folders the non-Steam game scan looks through |
 | `experimental` | `{}` | enabled experimental features, see below |
+| `tray_load` | `"always"` | fps, GPU and CPU in the tray: `always`, `window` (while the window is open), `off` |
+| `login_start_offered` | `false` | the one-time *Start at login* offer was answered |
+| `retired_port_bases` | `[]` | Moonlight base ports of removed sandboxes, kept by podstage: a new sandbox avoids them, the editors warn on one; read-only in web Manage |
 
 ## `[web]`
 
@@ -43,6 +48,7 @@ each other. A file that does not parse is refused, not replaced.
 | `enabled` | `true` on a new install | run the web unit; unset means not decided |
 | `bind` | `"lan"` | `"lan"` or `"127.0.0.1"` |
 | `port` | `47800` | port of the web service |
+| `access_requests` | `true` | devices may ask for access without a code; switched off on the Setup page (desktop or web) it denies the pending requests, a hand edit leaves them until they expire |
 
 See [web.md](web.md).
 

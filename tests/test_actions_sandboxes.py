@@ -511,6 +511,16 @@ def test_cli_add_goes_through_save_sandbox(capsys):
     assert "port=48289" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("exists", [True, False])
+def test_cli_add_names_the_image_build_only_while_the_image_is_missing(monkeypatch, capsys,
+                                                                       exists):
+    seen = []
+    monkeypatch.setattr(runtime, "image_exists", lambda image: seen.append(image) or exists)
+    assert cli.cmd_sandbox_add(_add_args("deck", backend="moonshine")) == 0
+    assert seen == [backends.get("moonshine").image]
+    assert ("podstage runtime build --backend moonshine" in capsys.readouterr().out) is not exists
+
+
 def test_cli_add_prints_each_refusal(capsys):
     assert cli.cmd_sandbox_add(_add_args("deck", port=47990, mount=["rel"])) == 1
     err = capsys.readouterr().err
@@ -601,6 +611,101 @@ def test_free_port_base_is_what_a_new_profile_gets():
     sandboxes.save_sandbox({"name": "deck"})
     want = sandboxes.free_port_base(_on_disk(), backends.DEFAULT)
     assert want == 48289 and sandboxes.save_sandbox({"name": "tv"})["sunshine_port_base"] == want
+
+
+# -- retired port blocks -----------------------------------------------------------
+
+def _retired() -> list[int]:
+    return _on_disk().retired_port_bases
+
+
+def test_removing_a_sandbox_retires_its_block_and_new_profiles_skip_it(tmp_path):
+    for name in ("deck", "tv"):
+        sandboxes.save_sandbox({"name": name})
+    _home(tmp_path, "tv")
+    sandboxes.delete_sandbox("tv")
+    assert _retired() == [48289]
+    assert sandboxes.free_port_base(_on_disk(), backends.DEFAULT) == 48589
+    assert sandboxes.save_sandbox({"name": "guest"})["sunshine_port_base"] == 48589
+    assert sandboxes.port_base_retired(_on_disk(), 48289)
+    assert not sandboxes.port_base_retired(_on_disk(), 48589)
+
+
+def test_removing_with_data_retires_the_block(tmp_path):
+    sandboxes.save_sandbox({"name": "deck"})
+    _home(tmp_path, "deck")
+    sandboxes.delete_sandbox("deck", True)
+    assert _retired() == [47989]
+
+
+def test_a_sandbox_that_never_had_a_directory_retires_nothing():
+    """No directory: no server of it ever ran, Moonlight cannot know it."""
+    sandboxes.save_sandbox({"name": "deck"})
+    sandboxes.delete_sandbox("deck")
+    assert _retired() == []
+    assert sandboxes.save_sandbox({"name": "tv"})["sunshine_port_base"] == 47989
+
+
+def test_without_a_never_used_block_the_oldest_retired_one_is_reused(tmp_path, monkeypatch):
+    monkeypatch.setattr(sandboxes, "PORT_BASE_MAX", 49189)    # five blocks
+    for name in ("a", "b", "c", "d", "e"):
+        sandboxes.save_sandbox({"name": name})
+    for name in ("d", "c"):
+        _home(tmp_path, name)
+        sandboxes.delete_sandbox(name)
+    assert _retired() == [48889, 48589]
+    assert sandboxes.save_sandbox({"name": "f"})["sunshine_port_base"] == 48889
+    assert _retired() == [48589]
+    assert sandboxes.save_sandbox({"name": "g"})["sunshine_port_base"] == 48589
+    assert _retired() == []
+    assert "no free port block" in _fields({"name": "h"})["sunshine_port_base"]
+
+
+def test_an_explicit_retired_base_is_allowed_and_leaves_the_list(tmp_path):
+    sandboxes.save_sandbox({"name": "deck"})
+    _home(tmp_path, "deck")
+    sandboxes.delete_sandbox("deck")
+    out = sandboxes.save_sandbox({"name": "tv", "sunshine_port_base": 47989})
+    assert out["sunshine_port_base"] == 47989 and _retired() == []
+
+
+def test_a_block_left_again_goes_to_the_end_of_the_list(tmp_path):
+    for name in ("deck", "tv"):
+        sandboxes.save_sandbox({"name": name})
+        _home(tmp_path, name)
+    sandboxes.delete_sandbox("deck")
+    sandboxes.delete_sandbox("tv")
+    sandboxes.save_sandbox({"name": "guest", "sunshine_port_base": 47989})
+    _home(tmp_path, "guest")
+    sandboxes.delete_sandbox("guest")
+    assert _retired() == [48289, 47989]
+
+
+def test_moving_a_profile_to_another_base_retires_the_old_one(tmp_path):
+    sandboxes.save_sandbox({"name": "deck"})
+    _home(tmp_path, "deck")
+    sandboxes.save_sandbox({"sunshine_port_base": 48589}, original="deck")
+    assert _retired() == [47989]
+
+
+def test_rename_and_backend_switch_keep_the_block_and_retire_nothing(tmp_path):
+    sandboxes.save_sandbox({"name": "deck"})
+    _home(tmp_path, "deck")
+    assert sandboxes.save_sandbox({"name": "sofa"}, original="deck")["sunshine_port_base"] == 47989
+    out = sandboxes.save_sandbox({"backend": "moonshine"}, original="sofa")
+    assert out["sunshine_port_base"] == 47989 and _retired() == []
+
+
+def test_cli_add_on_a_retired_base_warns_and_creates(tmp_path, capsys):
+    cli.cmd_sandbox_add(_add_args("deck"))
+    _home(tmp_path, "deck")
+    sandboxes.delete_sandbox("deck")
+    capsys.readouterr()
+    assert cli.cmd_sandbox_add(_add_args("tv", port=48289)) == 0
+    io = capsys.readouterr()
+    assert "Moonlight may still know" in io.err and "port=48289" in io.out
+    assert cli.cmd_sandbox_add(_add_args("guest", port=48889)) == 0
+    assert "Moonlight may still know" not in capsys.readouterr().err
 
 
 # -- visible host login ------------------------------------------------------------
@@ -746,6 +851,35 @@ def test_host_login_asks_a_remote_caller_before_closing_desktop_steam(host):
                                       cfg=cfg) == []
     sandboxes.host_login_prepare("deck", remote=True, confirm_desktop_steam=True, cfg=cfg)
     assert host["calls"] == ["close"]
+
+
+def test_host_login_takes_the_remote_close_setting_as_the_answer(host):
+    host["steam"] = True
+    cfg = _login_cfg()
+    cfg.close_desktop_steam_remote = True
+    assert sandboxes.host_login_check("deck", remote=True, cfg=cfg) == []
+    sandboxes.host_login_prepare("deck", remote=True, cfg=cfg)
+    assert host["calls"] == ["close"]
+
+
+def test_host_login_always_close_answers_and_persists(host):
+    host["steam"] = True
+    _login_cfg().save(config.CONFIG_FILE)
+    assert sandboxes.host_login_check("deck", remote=True,
+                                      always_close_desktop_steam=True) == []
+    sandboxes.host_login_prepare("deck", remote=True, always_close_desktop_steam=True)
+    assert host["calls"] == ["close"]
+    assert config.AppConfig.load(config.CONFIG_FILE).close_desktop_steam_remote is True
+
+
+def test_host_login_remote_close_keeps_the_account_question(host):
+    host["steam"] = True
+    host["same_account"] = True
+    cfg = _login_cfg(close=False, taken=True)
+    cfg.close_desktop_steam_remote = True
+    assert [(b.code, b.overridable) for b in sandboxes.host_login_check(
+        "deck", remote=True, always_close_desktop_steam=True, cfg=cfg)] == [
+        ("desktop_steam_account", False)]
 
 
 def test_host_login_at_the_host_closes_desktop_steam_per_setting(host):

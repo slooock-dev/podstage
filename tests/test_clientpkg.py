@@ -253,3 +253,23 @@ def test_download_route_takes_no_path_from_the_request(srv):
     assert srv.call("GET", "/client/podstage-0.0.1-x86_64.AppImage")[0] == 404
     assert srv.call("GET", "/client/../static/index.html")[0] == 404
 
+
+
+@pytest.mark.parametrize("host,port,want", [
+    ("192.168.1.50", 47800, "podstage-client_192.168.1.50_47800_ABC234.AppImage"),
+    ("host.local", 8080, "podstage-client_host.local_8080_ABC234.AppImage"),
+    # Anything the client's file-name parser would refuse: the plain name.
+    ("[::1]", 47800, clientpkg.DOWNLOAD_NAME),
+    ("::1", 47800, clientpkg.DOWNLOAD_NAME),
+    ("my_host", 47800, clientpkg.DOWNLOAD_NAME),
+    ("", 47800, clientpkg.DOWNLOAD_NAME),
+    ("192.168.1.50", 0, clientpkg.DOWNLOAD_NAME),
+    ("192.168.1.50", 65536, clientpkg.DOWNLOAD_NAME),
+])
+def test_invite_name(host, port, want):
+    assert clientpkg.invite_name(host, port, "ABC234") == want
+
+
+def test_invite_name_refuses_a_code_outside_the_alphabet():
+    assert clientpkg.invite_name("192.168.1.50", 47800, "ABC23O") == clientpkg.DOWNLOAD_NAME
+    assert clientpkg.invite_name("192.168.1.50", 47800, "abc234") == clientpkg.DOWNLOAD_NAME

@@ -62,14 +62,14 @@ from ...core import (
     savesync,
     takeover,
 )
-from ...core.actions import ActionError, FieldErrors, StartRequest, app_config, play
+from ...core.actions import ActionError, FieldErrors, app_config
 from ...core.actions import games as game_actions
 from ...core.hostshortcuts import HostShortcut
 from .. import codes, tables, theme
 from ..i18n import tr
 from ..widgets import ComboBox, ElideLabel, card
-from ..workers import start_action
-from .sandbox_page import blocker_errors
+from ..workers import PoolOwner, start_action
+from .sandbox_page import start_streamed_login
 from .takeover import OwnCopiesCard, TakeoverDialog, TakeoverSummaryDialog, state_text
 
 COVER = QSize(120, 180)
@@ -401,8 +401,8 @@ class GameEditor(QWidget):
         self._conflict_title.setWordWrap(True)
         cl.addWidget(self._conflict_title)
         cl.addWidget(_caption(tr(
-            "Both sides changed since the last sync. Nothing was overwritten; "
-            "the sandbox plays its own copy until you choose.")))
+            "Both sides changed. Until you choose, the sandbox plays its own "
+            "copy.")))
         self._conflict_pending = _caption("")
         cl.addWidget(self._conflict_pending)
         row = QHBoxLayout()
@@ -415,7 +415,9 @@ class GameEditor(QWidget):
         row.addWidget(self._keep_sandbox)
         row.addStretch(1)
         cl.addLayout(row)
-        cl.addWidget(_caption(tr("The other state stays as a snapshot.")))
+        snap_tip = tr("The other state stays as a snapshot.")
+        self._keep_host.setToolTip(snap_tip)
+        self._keep_sandbox.setToolTip(snap_tip)
         self._conflict.hide()
         root.addWidget(self._conflict)
 
@@ -482,12 +484,13 @@ class GameEditor(QWidget):
         self._shared_path.setProperty("mono", True)
         col.addWidget(self._shared_path)
         row = QHBoxLayout()
-        row.addWidget(_caption(tr("(the desktop's, used in place)")), 1)
+        row.addStretch(1)
         detach = QPushButton(tr("Detach"))
         detach.clicked.connect(self._on_detach)
         row.addWidget(detach)
         col.addLayout(row)
         self._shared_label = QLabel(tr("Shared prefix"))
+        self._shared_label.setToolTip(tr("The desktop's prefix, used in place."))
         form.addRow(self._shared_label, self._shared_row)
         self._prefix = QLineEdit()
         self._prefix.setPlaceholderText(tr("WINEPREFIX, e.g. ~/Games/SomeGame/pfx"))
@@ -520,9 +523,8 @@ class GameEditor(QWidget):
         row.addStretch(1)
         lay.addLayout(row)
         lay.addWidget(_caption(tr(
-            "Folders the game reads stay read-only: its writes land in the "
-            "sandbox. Write access writes through to the host, needed for a "
-            "prefix shared with the desktop. For saves, use Saves below.")))
+            "Read: writes stay in the sandbox. Write: changes reach the "
+            "host.")))
         root.addWidget(frame)
 
         # OWN COPIES
@@ -551,9 +553,9 @@ class GameEditor(QWidget):
         row.addWidget(rm)
         row.addStretch(1)
         lay.addLayout(row)
-        lay.addWidget(_caption(tr(
+        self._env.setToolTip(tr(
             "${HOST_HOME} is your home on the desktop, ${SANDBOX_HOME} the "
-            "sandbox's home in the session ($HOME there).")))
+            "sandbox's home in the session ($HOME there)."))
         root.addWidget(frame)
 
         # LOCK / AUTOSTART
@@ -563,8 +565,7 @@ class GameEditor(QWidget):
         self._lock.setPlaceholderText(tr("process pattern (regex), e.g. [g]ame[.]exe"))
         form.addRow(tr("Warn if this runs on the desktop"), self._lock)
         lay.addLayout(form)
-        self._lock_note = _caption(tr("The shared prefix is always checked."))
-        lay.addWidget(self._lock_note)
+        self._lock.setToolTip(tr("The shared prefix is always checked."))
         self._autostart = QCheckBox(tr("Start with the session"))
         lay.addWidget(self._autostart)
         root.addWidget(frame)
@@ -577,12 +578,17 @@ class GameEditor(QWidget):
             "wide": ArtSlot(tr("Wide 92:43"), QSize(150, 70), self._art_dir),
             "hero": ArtSlot(tr("Hero 96:31"), QSize(186, 60), self._art_dir),
             "logo": ArtSlot(tr("Logo"), QSize(110, 60), self._art_dir),
+            "icon": ArtSlot(tr("Icon"), QSize(60, 60), self._art_dir),
         }
         row.addWidget(self._art["grid"], 0, Qt.AlignmentFlag.AlignTop)
         col = QVBoxLayout()
         col.addWidget(self._art["wide"])
         col.addWidget(self._art["hero"])
-        col.addWidget(self._art["logo"])
+        small = QHBoxLayout()
+        small.addWidget(self._art["logo"])
+        small.addWidget(self._art["icon"])
+        small.addStretch(1)
+        col.addLayout(small)
         row.addLayout(col)
         row.addStretch(1)
         lay.addLayout(row)
@@ -598,8 +604,7 @@ class GameEditor(QWidget):
         self._saves_state = QLabel("")
         head.addWidget(self._saves_state)
         self._sync_now = QPushButton(tr("Sync now"))
-        self._sync_now.setToolTip(tr("Push the saves of games that ended and "
-                                     "apply a pending choice (running session)"))
+        self._sync_now.setToolTip(tr("Sync ended games and apply a pending choice."))
         self._sync_now.clicked.connect(lambda: self.saves_action.emit("sync", ""))
         head.addWidget(self._sync_now)
         lay.insertLayout(0, head)
@@ -630,9 +635,8 @@ class GameEditor(QWidget):
         self._saves_details.hide()
         lay.addWidget(self._saves_details)
         self._saves_note = _caption(tr(
-            "Synced at every game start and end; the host holds the truth. "
-            "Before anything is overwritten, the old state goes into a "
-            "snapshot. Changed folders apply at the next session start."))
+            "Synced at game start and end; snapshot before every "
+            "overwrite."))
         lay.addWidget(self._saves_note)
         self._saves_shared = _caption(tr(
             "Shared prefix: saves are the desktop's, no sync"))
@@ -646,7 +650,7 @@ class GameEditor(QWidget):
         self._snapshot_names: list[str] = []
         lay.addLayout(self._snapshots)
         lay.addWidget(_caption(tr(
-            "The last {n} are kept, and both sides of an open conflict.",
+            "Last {n} kept.",
             n=savesync.KEEP_SNAPSHOTS)))
         self._snap_card.hide()
         root.addWidget(self._snap_card)
@@ -814,7 +818,6 @@ class GameEditor(QWidget):
                       # refuses a shared prefix there.
                       (self._shared_row, bool(shared)),
                       (self._shared_label, bool(shared)),
-                      (self._lock_note, proton and bool(shared)),
                       (self._saves_shared, proton and bool(shared)),
                       (self._saves_note, not (proton and bool(shared)))):
             w.setVisible(on)
@@ -877,8 +880,7 @@ class GameEditor(QWidget):
                 "library_rw?"))
             if answer != QMessageBox.StandardButton.Yes:
                 self._set_takeover_note(tr(
-                    "Not taken over: an overlay sandbox cannot share an "
-                    "official Proton prefix."))
+                    "Not taken over: needs library_rw."))
                 return False
         self.library_rw_pending = t.needs_library_rw
         g = GameEntry.from_dict(t.entry.to_dict())
@@ -886,9 +888,9 @@ class GameEditor(QWidget):
         g.autostart = self._autostart.isChecked()
         self._show(g)
         self._set_takeover_note(
-            tr("Filled from the desktop shortcut. Save keeps it and switches "
-               "this sandbox to library_rw.") if self.library_rw_pending
-            else tr("Filled from the desktop shortcut. Save keeps it."))
+            tr("From the desktop shortcut. Save also switches to "
+               "library_rw.") if self.library_rw_pending
+            else tr("Filled from the desktop shortcut."))
         return True
 
     def _on_detach(self) -> None:
@@ -1074,8 +1076,8 @@ class GameEditor(QWidget):
             return
         if self._folders.item(r, 0).data(Qt.ItemDataRole.UserRole) != "added":
             QMessageBox.information(self, tr("Remove folder"), tr(
-                "This folder comes from the start file, working folder or "
-                "prefix and is always mounted."))
+                "From the start file, working folder or prefix: always "
+                "mounted."))
             return
         self._folders.removeRow(r)
         self._check_saves()
@@ -1157,7 +1159,7 @@ class GameEditor(QWidget):
             host = r.host.text().strip()
             r.sandbox.setPlaceholderText(
                 games.default_sandbox_path(g, host) if host
-                else tr("path in the session, derived from the host folder"))
+                else tr("derived from the host folder"))
         self._render_saves_details(g)
 
     def set_saves_status(self, status: dict | None) -> None:
@@ -1244,8 +1246,8 @@ class GameEditor(QWidget):
     def _on_restore(self, name: str, when: str, side: str) -> None:
         target = tr("host") if side == "host" else self._sandbox_name
         answer = QMessageBox.question(self, tr("Restore snapshot"), tr(
-            "Restore the snapshot of {when} into {side}? The current state "
-            "there goes into a snapshot first.", when=when, side=target))
+            "Restore {when} into {side}? The current state is snapshotted "
+            "first.", when=when, side=target))
         if answer == QMessageBox.StandardButton.Yes:
             self.saves_action.emit("restore", name)
 
@@ -1278,8 +1280,8 @@ class GameEditor(QWidget):
                     lines.append(tr("Save folder {n}: {path} is created at the "
                                     "next session start", n=i + 1, path=host))
                 elif verdict == "pending":
-                    lines.append(tr("Pending: save folder {n} waits for its Wine "
-                                    "prefix on the host (no drive_c yet)", n=i + 1))
+                    lines.append(tr("Save folder {n}: waits for the host Wine prefix "
+                                    "(no drive_c yet)", n=i + 1))
                 else:
                     warn = True
                     lines.append(tr("Save folder {n}: {path} {reason}",
@@ -1301,9 +1303,8 @@ class GameEditor(QWidget):
         if self._orig is None:
             return
         answer = QMessageBox.question(self, tr("Remove game"), tr(
-            "Remove '{name}' from this sandbox? Its shortcut and pictures "
-            "disappear from Big Picture at the next session start; the game's "
-            "files stay.", name=self._orig.name))
+            "Remove '{name}' from this sandbox? Game files stay.",
+            name=self._orig.name))
         if answer == QMessageBox.StandardButton.Yes:
             self.removed.emit(self._orig)
 
@@ -1716,8 +1717,7 @@ class ScanDialog(QDialog):
                         self._table.item(row, self.COL_CHECK).setCheckState(
                             Qt.CheckState.Unchecked)
                         self._table.item(row, self.COL_HINT).setText(tr(
-                            "Not taken over: an overlay sandbox cannot share an "
-                            "official Proton prefix."))
+                            "Not taken over: needs library_rw."))
                 self._table.blockSignals(False)
                 self._update_count()
                 return
@@ -1815,10 +1815,6 @@ class SaveScanDialog(QDialog):
         self.resize(820, 520)
         root = QVBoxLayout(self)
         root.setSpacing(10)
-        root.addWidget(_caption(tr(
-            "A Wine prefix usually belongs to one game, so its user folders "
-            "show where it saves. Newest changes first.")))
-
         root.addWidget(QLabel(tr("Prefix to scan")))
         row = QHBoxLayout()
         self._prefix = ComboBox()
@@ -1848,9 +1844,11 @@ class SaveScanDialog(QDialog):
         self._table.doubleClicked.connect(self._on_use)
         tables.setup(self._table)
         root.addWidget(self._table, 1)
-        root.addWidget(_caption(tr(
-            "Hidden: Windows and Wine defaults (Microsoft, Temp, wine…), caches "
-            "(dxvk, NVIDIA, D3DSCache, shader caches) and empty folders.")))
+        hidden = _caption(tr("Hidden: Wine defaults, caches, empty folders."))
+        hidden.setToolTip(tr(
+            "Windows and Wine defaults (Microsoft, Temp, wine…), caches "
+            "(dxvk, NVIDIA, D3DSCache, shader caches) and empty folders."))
+        root.addWidget(hidden)
 
         preview = QFrame()
         preview.setProperty("card", True)
@@ -1886,9 +1884,8 @@ class SaveScanDialog(QDialog):
             self._add(label, path, side)
         if not self._prefixes:
             self._set_note(tr(
-                "This game has no Wine prefix yet: the sandbox creates it at "
-                "the first start. Pick a prefix on the host with Other prefix …, "
-                "or set the folders by hand with Browse … in the editor."))
+                "No Wine prefix yet, the first start creates it. Use Other "
+                "prefix … or set the folders by hand."))
         self._on_pick()
 
     def _set_note(self, text: str) -> None:
@@ -2058,9 +2055,8 @@ class HostLockDialog(QDialog):
         when forced (:func:`games.session_games`), so its saves line does
         not apply."""
         esc = html.escape
-        lines = [tr("<b>{name}</b> runs on the desktop. Its prefix or saves "
-                    "are shared with the sandbox; running it twice can "
-                    "damage them.", name=esc(h.game.name))]
+        lines = [tr("<b>{name}</b> runs on the desktop; running it twice can "
+                    "damage its shared prefix or saves.", name=esc(h.game.name))]
         if h.via == "prefix":
             lines.append(tr("Process {pid} uses the shared prefix "
                             "<code>{prefix}</code>",
@@ -2088,7 +2084,7 @@ class HostLockDialog(QDialog):
 # -- page ---------------------------------------------------------------------
 
 
-class GamesPage(QWidget):
+class GamesPage(PoolOwner, QWidget):
     def __init__(self, ctx) -> None:
         super().__init__()
         self._ctx = ctx
@@ -2130,8 +2126,7 @@ class GamesPage(QWidget):
         self._login_banner.setStyleSheet(f"QFrame {{ border-color: {theme.WARN}; }}")
         bl = QHBoxLayout(self._login_banner)
         bl.setContentsMargins(12, 8, 12, 8)
-        msg = QLabel(tr("This sandbox has no Steam login yet. Games stay saved "
-                        "and show up in Big Picture after the first login."))
+        msg = QLabel(tr("No Steam login yet. Games appear after the first login."))
         msg.setProperty("status", "warn")
         msg.setWordWrap(True)
         bl.addWidget(msg, 1)
@@ -2171,11 +2166,6 @@ class GamesPage(QWidget):
         self._grid.setSpacing(6)
         self._grid.currentItemChanged.connect(self._on_select)
         left.addWidget(self._grid, 1)
-        self._conflict_hint = _caption(tr(
-            "A marked cover: its saves differ between the host and the "
-            "sandbox. Open the game to choose."))
-        self._conflict_hint.hide()
-        left.addWidget(self._conflict_hint)
         ll.addLayout(left, 1)
 
         self._editor = GameEditor()
@@ -2201,11 +2191,6 @@ class GamesPage(QWidget):
         head_l.setStyleSheet("font-size: 15px; font-weight: 600;")
         head_l.setAlignment(Qt.AlignmentFlag.AlignCenter)
         el.addWidget(head_l)
-        sub = _caption(tr("podstage writes them into the sandbox's Steam: shortcut, "
-                          "pictures, compat tool and folders. Nothing to set up in "
-                          "Big Picture."))
-        sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        el.addWidget(sub)
         row = QHBoxLayout()
         row.addStretch(1)
         b = QPushButton(tr("Scan folders …"))
@@ -2260,12 +2245,10 @@ class GamesPage(QWidget):
         logged_in = sandbox.steam_logged_in(sc.home_dir())
         self._login_banner.setVisible(not logged_in)
         attention = 0
-        conflicts = 0
         for g in sc.games:
             status = games.entry_status(g, logged_in)
             conflict = bool(g.saves) and self._saves_status(sc, g)["status"] == "conflict"
             attention += status == "path_missing" or conflict
-            conflicts += conflict
             pix = cover_pixmap(g.name, _art_path(g, "grid"))
             desktop = bool(g.desktop_appid)
             item = QListWidgetItem(QIcon(mark_cover(pix, conflict, desktop)),
@@ -2273,14 +2256,15 @@ class GamesPage(QWidget):
             item.setData(Qt.ItemDataRole.UserRole, g.id)
             item.setData(CONFLICT_ROLE, conflict)
             item.setData(DESKTOP_ROLE, desktop)
-            item.setToolTip(games.target(g))
+            item.setToolTip(games.target(g) + (
+                "\n" + tr("Saves differ: open the game to choose.")
+                if conflict else ""))
             if status == "path_missing" or conflict:
                 item.setForeground(QColor(theme.WARN))
             self._grid.addItem(item)
             if g.id == self._editing_id:
                 self._grid.setCurrentItem(item)
         self._grid.blockSignals(False)
-        self._conflict_hint.setVisible(bool(conflicts))
         n = len(sc.games)
         self._count.setText(tr("{n} games | {k} need attention", n=n, k=attention)
                             if attention else tr("{n} games", n=n))
@@ -2360,9 +2344,8 @@ class GamesPage(QWidget):
         """The question for one ``confirm_needed`` code of the save."""
         if code == "new_shortcut_id":
             title, text = tr("New shortcut id"), tr(
-                "With this change Steam sees a new game: play time and the "
-                "Steam Input layout start over, the Proton prefix with the "
-                "saves moves along. Save anyway?")
+                "Steam then sees a new game: play time and Steam Input layout "
+                "reset; prefix and saves move along. Save anyway?")
         elif code == "autostart_moves":
             title, text = tr("Start with the session"), tr(
                 "'{other}' starts with the session now. Start '{name}' "
@@ -2479,8 +2462,7 @@ class GamesPage(QWidget):
                    if x["code"] == "library_rw"]
         if refused:
             QMessageBox.information(self, tr("Copy to sandbox"), tr(
-                "Not copied: {names}. An overlay sandbox cannot share an "
-                "official Proton prefix; switch {sandbox} to library_rw first.",
+                "Not copied: {names}. They need library_rw in {sandbox}.",
                 names=", ".join(refused), sandbox=dst.name))
         others = [x["detail"] for x in result["skipped"] if x["code"] != "library_rw"]
         if others:
@@ -2560,25 +2542,12 @@ class GamesPage(QWidget):
             return
         if runtime.status().running:
             QMessageBox.information(self, tr("Streamed login"), tr(
-                "Stop the running streaming session first. Steam can only run once."))
+                "Stop the running session first."))
             return
-        body = tr(
-            "The sandbox\n{home}\nboots into Big Picture's Steam sign-in over "
-            "the stream: connect with moonlight and log in with the QR code "
-            "(Steam Mobile App) or the on-screen keyboard.\n\nContinue?",
-            home=sc.home_dir())
-        if QMessageBox.question(self, tr("Streamed login"), body) != QMessageBox.StandardButton.Yes:
-            return
-        req, cfg = StartRequest(sc.name), self._ctx.config
-
-        def _launch() -> str:
-            # The Sandboxes page's login: play.login's gates and sentences.
-            blocker_errors(lambda: play.login(req, cfg))
-            return "started"
 
         def _done(ok: bool, msg: str) -> None:
             if not ok:
                 QMessageBox.warning(self, tr("Streamed login"),
                                     tr("Login session failed: {msg}", msg=msg))
 
-        start_action(self._pool, _launch, f"Streamed login {sc.name}", _done)
+        start_streamed_login(self, self._ctx, self._pool, sc.name, _done)

@@ -216,8 +216,11 @@ python tools/screenshots.py --check      # surfaces whose sources changed
 
 ## Releases
 
-1. Bump `__version__` in `src/podstage/__init__.py` (single source) and move
-   the `[Unreleased]` section of `CHANGELOG.md` under the new version.
+1. Bump `__version__` in `src/podstage/__init__.py` (single source), move
+   the `[Unreleased]` section of `CHANGELOG.md` under the new version and
+   add its `<release>` on top in
+   `host/io.github.slooock_dev.podstage.metainfo.xml` (same date;
+   `tests/test_metainfo.py` checks both).
 2. `tools/screenshots.py --check`; regenerate and review if stale.
 3. Commit, `git tag vX.Y.Z`, push both.
 4. Create the release with only that version's CHANGELOG section as notes:

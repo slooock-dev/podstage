@@ -1,6 +1,8 @@
 """Setup actions: doctor fixes, settings, images, sandbox location, update
 check and uninstall (core.actions.setup)."""
 
+import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -54,6 +56,20 @@ def test_doctor_groups_and_marks_root_fixes(monkeypatch):
     roots = {c["name"]: (c["root"], c["status"]) for g in groups for c in g["checks"]}
     assert roots == {"cdi": (True, "WARN"), "uhid": (True, "WARN"),
                      "ntsync": (True, "INFO"), "web linger": (False, "WARN")}
+
+
+def test_doctor_marks_the_rows_fix_all_handles_from_the_web(monkeypatch):
+    _checks(monkeypatch, _result("cdi", CDI_FIX),
+            _result("web linger", "loginctl enable-linger", group=doctor.GROUP_WEB),
+            _result("web unit", doctor.WEB_ENABLE_FIX, group=doctor.GROUP_WEB),
+            _result("desktop entries", doctor.DESKTOP_ENTRIES_FIX),
+            _result("image", "podstage runtime build", status=doctor.Status.FAIL),
+            _result("mixed", "sudo a | sudo b"),
+            _result("fine", CDI_FIX, status=doctor.Status.OK))
+    marked = {c["name"]: c["fix_all"] for g in setup.doctor() for c in g["checks"]}
+    assert marked == {"cdi": True, "web linger": True, "web unit": False,
+                      "desktop entries": False, "image": False, "mixed": False,
+                      "fine": False}
 
 
 def test_root_fix_without_runner_returns_the_commands(monkeypatch):
@@ -200,6 +216,39 @@ def test_web_enabled_switches_the_unit(monkeypatch):
     monkeypatch.setattr(service, "disable", lambda: calls.append("disable"))
     setup.update_settings({"web": {"enabled": False}})
     assert calls == ["disable"]
+
+
+def test_switching_access_requests_off_denies_the_pending_ones(monkeypatch):
+    from podstage.web import auth
+    req = auth.request_access("steamdeck", "192.0.2.20")
+    setup.update_settings({"web": {"access_requests": True}})
+    assert auth.poll_access(req["id"], req["poll"]) == {"state": "pending"}
+    setup.update_settings({"web": {"access_requests": False}})
+    assert auth.poll_access(req["id"], req["poll"]) == {"state": "denied"}
+
+
+def test_settings_carry_the_retired_port_bases():
+    """The web profile editor warns before it saves a retired base, like
+    the desktop editor; the list is read-only here."""
+    assert setup.settings()["retired_port_bases"] == []
+    config.update(lambda c: setattr(c, "retired_port_bases", [48089, 48389]))
+    assert setup.settings()["retired_port_bases"] == [48089, 48389]
+    with pytest.raises(FieldErrors) as e:
+        setup.update_settings({"retired_port_bases": []})
+    assert "retired_port_bases" in e.value.fields
+
+
+def test_settings_carry_web_access_requests(monkeypatch):
+    from podstage.web import service
+    monkeypatch.setattr(service, "enable", lambda: pytest.fail("no unit change"))
+    monkeypatch.setattr(service, "disable", lambda: pytest.fail("no unit change"))
+    assert setup.settings()["web"]["access_requests"] is True
+    out = setup.update_settings({"web": {"access_requests": False}})
+    assert out["web"]["access_requests"] is False and out["restart"] == []
+    assert config.AppConfig.load(config.CONFIG_FILE).web.access_requests is False
+    with pytest.raises(FieldErrors) as e:
+        setup.update_settings({"web": {"access_requests": "no"}})
+    assert "web.access_requests" in e.value.fields
 
 
 def test_languages_follow_the_catalogs():
@@ -362,3 +411,211 @@ def test_a_new_hidden_game_dir_is_refused(tmp_path, monkeypatch):
     config.update(lambda c: setattr(c, "game_dirs", ["~/.hidden"]))
     setup.update_settings({"game_dirs": ["~/.hidden", "~/Games"]})
     assert config.AppConfig.load(config.CONFIG_FILE).game_dirs == ["~/.hidden", "~/Games"]
+
+
+def test_desktop_entries_fix_refreshes_in_process(monkeypatch):
+    from podstage.core import desktop
+    _checks(monkeypatch, _result("desktop entries", doctor.DESKTOP_ENTRIES_FIX))
+    called = []
+    monkeypatch.setattr(desktop, "refresh_entries", lambda: called.append(1) or [])
+    assert setup.run_fix("desktop entries") == {"done": True, "output": ""}
+    assert called == [1]
+
+
+# -- fix all ---------------------------------------------------------------------
+
+MODPROBE_FIX = "sudo modprobe ntsync"
+
+
+def _nonce(script):
+    return re.search(r"@@podstage-fix-(\w+) 0 ", script).group(1)
+
+
+def _markers(script, *codes, outputs=()):
+    """A runner answer with one marker per root item, in order."""
+    nonce = _nonce(script)
+    lines = []
+    for i, rc in enumerate(codes):
+        if i < len(outputs):
+            lines.append(outputs[i])
+        lines.append(f"@@podstage-fix-{nonce} {i} {rc}")
+    return 0, "\n".join(lines)
+
+
+def test_fix_all_one_root_run_with_markers(monkeypatch):
+    _checks(monkeypatch, _result("cdi", CDI_FIX), _result("ntsync", MODPROBE_FIX))
+    seen = []
+    out = setup.fix_all(lambda shell: seen.append(shell) or _markers(shell, 0, 0))
+    assert len(seen) == 1
+    nonce = _nonce(seen[0])
+    assert seen[0].splitlines() == [
+        ('( nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml ) 2>&1; '
+         f"printf '\\n@@podstage-fix-{nonce} 0 %d\\n' \"$?\""),
+        f"( modprobe ntsync ) 2>&1; printf '\\n@@podstage-fix-{nonce} 1 %d\\n' \"$?\""]
+    assert out == {"done": ["cdi", "ntsync"], "failed": {}, "skipped": {}}
+
+
+def test_fix_all_attributes_a_failed_root_item(monkeypatch):
+    _checks(monkeypatch, _result("cdi", CDI_FIX), _result("ntsync", MODPROBE_FIX))
+    out = setup.fix_all(lambda s: _markers(s, 0, 1, outputs=("", "no such module")))
+    assert out["done"] == ["cdi"]
+    assert out["failed"] == {"ntsync": "no such module"}
+
+
+def test_fix_all_dismissed_marks_root_failed(monkeypatch):
+    _checks(monkeypatch, _result("mdns firewall", "sudo ufw allow 5353/udp"),
+            _result("ntsync", MODPROBE_FIX))
+    monkeypatch.setattr(doctor, "ufw_enabled", lambda: True)
+    monkeypatch.setattr(doctor, "record_ufw_fix",
+                        lambda c: pytest.fail("recorded " + c))
+    out = setup.fix_all(lambda _s: (126, "authorization dismissed"))
+    assert out["done"] == []
+    assert out["failed"] == {"mdns firewall": "authorization dismissed",
+                             "ntsync": "authorization dismissed"}
+
+
+def test_fix_all_runs_user_fixes_first_without_runner(monkeypatch):
+    _checks(monkeypatch, _result("cdi", CDI_FIX),
+            _result("web linger", "loginctl enable-linger", group=doctor.GROUP_WEB),
+            _result("web service", doctor.WEB_ENABLE_FIX, group=doctor.GROUP_WEB),
+            _result("desktop entries", doctor.DESKTOP_ENTRIES_FIX))
+    from podstage.core import desktop
+    from podstage.web import service
+    order = []
+    monkeypatch.setattr(service, "enable", lambda: order.append("web"))
+    monkeypatch.setattr(desktop, "refresh_entries",
+                        lambda: order.append("desktop") or [])
+
+    def shell(line):
+        order.append("shell " + line)
+        return 0, ""
+
+    def runner(line):
+        order.append("root")
+        return _markers(line, 0)
+
+    out = setup.fix_all(runner, shell)
+    assert order == ["shell loginctl enable-linger", "web", "desktop", "root"]
+    assert sorted(out["done"]) == ["cdi", "desktop entries", "web linger", "web service"]
+    assert out["failed"] == {}
+
+
+def test_fix_all_skips_image_and_stale(monkeypatch):
+    _checks(monkeypatch, _result("image", "podstage runtime build", status=doctor.Status.FAIL),
+            _result("stale images", doctor.STALE_IMAGE_FIX),
+            _result("ntsync", "sudo modprobe ntsync && echo ntsync | sudo tee /x"),
+            _result("fine", "podstage runtime build", status=doctor.Status.OK))
+    out = setup.fix_all(lambda _s: pytest.fail("ran"), lambda _s: pytest.fail("ran"))
+    assert out["done"] == [] and out["failed"] == {}
+    assert set(out["skipped"]) == {"image", "stale images", "ntsync"}
+
+
+def test_fix_all_records_ufw_only_on_success(monkeypatch):
+    _checks(monkeypatch, _result("mdns firewall", "sudo ufw allow 5353/udp"),
+            _result("web firewall", "sudo ufw allow 47800/tcp"))
+    monkeypatch.setattr(doctor, "ufw_enabled", lambda: True)
+    recorded = []
+    monkeypatch.setattr(doctor, "record_ufw_fix", recorded.append)
+    setup.fix_all(lambda s: _markers(s, 0, 1))
+    assert recorded == ["mdns firewall"]
+
+
+def test_fix_all_udev_staged_once(monkeypatch, staged):
+    _checks(monkeypatch, _result("uhid", doctor.UDEV_FIX),
+            _result("udev rules", doctor.UDEV_FIX), _result("cdi", CDI_FIX))
+    seen = []
+    out = setup.fix_all(lambda shell: seen.append(shell) or _markers(shell, 0, 0))
+    lines = seen[0].splitlines()
+    assert len(lines) == 2
+    assert udev.install_shell(staged) in lines[0]
+    assert out["done"] == ["uhid", "udev rules", "cdi"]
+
+
+def test_fix_all_without_runner_returns_the_root_shells(monkeypatch):
+    _checks(monkeypatch, _result("cdi", CDI_FIX))
+    out = setup.fix_all(None)
+    assert out["done"] == []
+    assert out["root_names"] == ["cdi"]
+    assert out["root_shells"] == ["nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml"]
+
+
+def test_fix_all_without_runner_lists_the_root_commands(monkeypatch, staged):
+    _checks(monkeypatch, _result("uhid", doctor.UDEV_FIX),
+            _result("udev rules", doctor.UDEV_FIX), _result("cdi", CDI_FIX))
+    out = setup.fix_all(None)
+    assert out["root"] == [
+        {"checks": ["uhid", "udev rules"], "commands": udev.install_commands(staged)},
+        {"checks": ["cdi"], "commands": [CDI_FIX]}]
+
+
+def test_fix_all_remote_skips_the_host_only_fixes(monkeypatch):
+    _checks(monkeypatch, _result("web unit", doctor.WEB_ENABLE_FIX, group=doctor.GROUP_WEB),
+            _result("desktop entries", doctor.DESKTOP_ENTRIES_FIX),
+            _result("web linger", "loginctl enable-linger", group=doctor.GROUP_WEB))
+    from podstage.core import desktop
+    from podstage.web import service
+    monkeypatch.setattr(service, "enable", lambda: pytest.fail("enable"))
+    monkeypatch.setattr(desktop, "refresh_entries", lambda: pytest.fail("refresh"))
+    ran = []
+    out = setup.fix_all(None, lambda line: ran.append(line) or (0, ""), remote=True)
+    assert ran == ["loginctl enable-linger"]
+    assert out["done"] == ["web linger"]
+    assert out["skipped"] == {"web unit": "run it on the host",
+                              "desktop entries": "run it on the host"}
+
+
+def test_fix_all_script_keeps_a_failed_items_stderr(monkeypatch, tmp_path):
+    """The built script through a real sh with stub commands: the runner
+    returns stdout then stderr, so an item's stderr must be merged before
+    its marker."""
+    bad = tmp_path / "bad"
+    bad.write_text("#!/bin/sh\necho 'modprobe: FATAL' >&2\nexit 1\n")
+    good = tmp_path / "good"
+    good.write_text("#!/bin/sh\necho fine\n")
+    for f in (bad, good):
+        f.chmod(0o755)
+    _checks(monkeypatch, _result("a", f"sudo {good}"), _result("b", f"sudo {bad}"))
+
+    def runner(script):
+        p = subprocess.run(["/bin/sh", "-c", script], check=False,
+                           capture_output=True, text=True)
+        return p.returncode, (p.stdout + p.stderr).strip()
+
+    out = setup.fix_all(runner)
+    assert out["done"] == ["a"]
+    assert out["failed"] == {"b": "modprobe: FATAL"}
+
+
+def test_fix_all_marker_survives_output_without_newline(monkeypatch, tmp_path):
+    """A fix whose last output line has no newline: the marker still starts
+    a line of its own, so the item counts as done with its exit code."""
+    bare = tmp_path / "bare"
+    bare.write_text("#!/bin/sh\nprintf 'loaded'\n")
+    bare.chmod(0o755)
+    _checks(monkeypatch, _result("a", f"sudo {bare}"), _result("b", f"sudo {bare}"))
+
+    def runner(script):
+        p = subprocess.run(["/bin/sh", "-c", script], check=False,
+                           capture_output=True, text=True)
+        return p.returncode, (p.stdout + p.stderr).strip()
+
+    out = setup.fix_all(runner)
+    assert out["done"] == ["a", "b"] and out["failed"] == {}
+
+
+def test_fix_all_ignores_a_fix_printing_a_marker(monkeypatch):
+    _checks(monkeypatch, _result("a", CDI_FIX))
+    out = setup.fix_all(lambda _s: (0, "@@podstage-fix-0000 0 0"))
+    assert out["done"] == [] and "a" in out["failed"]
+
+
+def test_fix_all_rows_splits_like_fix_all(monkeypatch):
+    rows = [_result("cdi", CDI_FIX), _result("linger", "loginctl enable-linger"),
+            _result("image", "podstage runtime build", status=doctor.Status.FAIL),
+            _result("ok", CDI_FIX, status=doctor.Status.OK),
+            _result("mixed", "sudo a | sudo b"), _result("info", CDI_FIX,
+                                                         status=doctor.Status.INFO)]
+    user, root, skipped = setup.fix_all_rows(rows)
+    assert [r.name for r in user] == ["linger"]
+    assert [r.name for r in root] == ["cdi"]
+    assert set(skipped) == {"image", "mixed"}

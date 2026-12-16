@@ -79,7 +79,7 @@ def test_login_skips_gates_and_provisioning(tmp_path, monkeypatch):
     st = s.login()
     assert st.running
     opts = captured["opts"]
-    assert opts.provision is False
+    assert opts.provision is False and opts.login is True
     assert opts.mode == "pipeline"
     assert (tmp_path / "fresh").is_dir()   # HOME created for the volume mount
 
@@ -478,6 +478,20 @@ def test_stop_continues_when_reconcile_fails(tmp_path, monkeypatch, capsys):
     assert s.stop() is True
     assert calls[-1] == ("stop",)
     assert "gone" in capsys.readouterr().out
+
+
+def test_stop_of_a_replaced_session_ends_no_game(tmp_path, monkeypatch):
+    """The stamp check comes before the final reconcile: a refused stop must
+    not end the open games of the session that replaced the checked one."""
+    import pytest
+
+    from podstage.core import games, runtime
+    monkeypatch.setattr(games, "host_lock_hits", lambda gs, proc=None: [])
+    s, calls, _ = _saves_session(tmp_path, monkeypatch)
+    monkeypatch.setattr(runtime, "load_state", lambda: {"client": "deck", "started": 200})
+    with pytest.raises(runtime.SessionChanged):
+        s.stop(started=100)
+    assert calls == []
 
 
 def test_stop_without_saves_runs_no_reconcile(monkeypatch):

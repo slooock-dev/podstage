@@ -10,29 +10,22 @@ The game texts are keyed by ``core.games.entry_status`` and
 from .i18n import tr
 
 BLOCKER_TEXT: dict[str, str] = {
-    "seat_rule": "The installed udev rules do not keep the client's input "
-                 "off the desktop. Install the current rules on the Setup "
-                 "page.",
-    "not_set_up": "This sandbox is not set up. Start the Steam login on the "
-                  "'Sandboxes' page.",
-    "no_login": "This sandbox has no Steam login yet. Log in via the "
-                "'Sandboxes' page first.",
-    "sandbox_steam_open": "The sandbox Steam is open on the desktop. It has to "
-                          "close before the stream starts.",
+    "seat_rule": "udev rules outdated: client input can reach the desktop. "
+                 "Fix on Setup.",
+    "not_set_up": "Not set up: needs a Steam login.",
+    "no_login": "No Steam login yet.",
+    "sandbox_steam_open": "The sandbox Steam is open on the desktop; "
+                          "starting closes it.",
     "resolution_needed": "This sandbox picks its resolution at startup. "
                          "Choose one.",
-    "host_lock": "A game of this sandbox runs on the desktop. Its prefix or "
-                 "saves are shared with the sandbox; quit it or start anyway.",
-    "desktop_steam": "Steam is running on the host. It will be closed for "
-                     "the session.",
-    "desktop_steam_account": "Desktop Steam is running with the same "
-                             "account. Taken-over games fail on both sides "
-                             "while both run.",
+    "host_lock": "A game of this sandbox runs on the desktop. Quit it or "
+                 "start anyway.",
+    "desktop_steam": "Desktop Steam closes for the session.",
+    "desktop_steam_account": "Desktop Steam uses the same account: "
+                             "taken-over games fail while both run.",
     "other_session": "A session is already running. Stop it first.",
-    "image_missing": "The streaming image is not built. Build it on the "
-                     "Setup page.",
-    "busy": "Another podstage process is starting or stopping the session. "
-            "Try again in a moment.",
+    "image_missing": "The streaming image is not built. Build it on Setup.",
+    "busy": "Another start or stop is running. Try again shortly.",
 }
 
 

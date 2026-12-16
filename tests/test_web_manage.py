@@ -249,6 +249,40 @@ def test_user_fix_is_a_job(client, monkeypatch):
     assert client.post("/api/v1/doctor/fix", {})[0] == 422
 
 
+def test_fix_all_runs_the_user_fixes_and_lists_the_root_ones(client, monkeypatch, no_root):
+    _checks(monkeypatch,
+            doctor.CheckResult("cdi", doctor.Status.WARN, "missing", fix=CDI_FIX),
+            doctor.CheckResult("web linger", doctor.Status.WARN, "off",
+                               fix="loginctl enable-linger"),
+            doctor.CheckResult("web unit", doctor.Status.WARN, "no unit",
+                               fix=doctor.WEB_ENABLE_FIX),
+            doctor.CheckResult("bad", doctor.Status.FAIL, "x", fix="false"))
+    monkeypatch.setattr(service, "enable", lambda *a, **kw: pytest.fail("enable"))
+    ran = []
+    monkeypatch.setattr(setup, "_shell", lambda line: ran.append(line) or (
+        (0, "") if line != "false" else (1, "broken")))
+    st, _, body = client.post("/api/v1/doctor/fix-all")
+    assert st == 202
+    job = _finished(client, body["job"])
+    assert (job["state"], job["lane"], job["kind"]) == ("done", "maintenance", "fix_all")
+    assert ran == ["loginctl enable-linger", "false"]
+    assert job["result"] == {
+        "done": ["web linger"], "failed": {"bad": "broken"},
+        "skipped": {"web unit": "run it on the host"},
+        "root": [{"checks": ["cdi"], "commands": [CDI_FIX]}]}
+
+
+def test_fix_all_while_the_maintenance_lane_is_busy(client, monkeypatch, no_root):
+    _checks(monkeypatch)
+    gate = threading.Event()
+    client.app.jobs.submit("maintenance", "build", lambda _ctx: gate.wait(JOB_WAIT_S))
+    try:
+        st, _, body = client.post("/api/v1/doctor/fix-all")
+        assert st == 409 and body["error"]["code"] == "busy"
+    finally:
+        gate.set()
+
+
 def test_mark_applied(client):
     assert client.post("/api/v1/doctor/applied", {"check": "mdns firewall"})[0] == 200
     assert doctor._ufw_fix_state()["mdns firewall"] is True
@@ -438,6 +472,17 @@ def test_web_enable_fix_is_refused(client, monkeypatch, no_root):
     assert client.app.jobs.active() == []
 
 
+def test_desktop_entries_fix_is_refused(client, monkeypatch, no_root):
+    from podstage.core import desktop
+    monkeypatch.setattr(desktop, "refresh_entries",
+                        lambda: pytest.fail("refresh"))
+    _checks(monkeypatch, doctor.CheckResult("desktop entries", doctor.Status.WARN, "gone",
+                                            fix=doctor.DESKTOP_ENTRIES_FIX))
+    st, _, body = client.post("/api/v1/doctor/fix", {"check": "desktop entries"})
+    assert st == 409 and body["error"]["code"] == "own_unit"
+    assert client.app.jobs.active() == []
+
+
 def test_show_commands_never_starts_a_fix(client, monkeypatch, no_root):
     _checks(monkeypatch, doctor.CheckResult("web linger", doctor.Status.WARN, "off",
                                             fix="loginctl enable-linger"))
@@ -515,6 +560,23 @@ def test_host_login_asks_before_closing_desktop_steam(client, spawned, monkeypat
     assert closed == [1] and len(spawned) == 1
 
 
+def test_host_login_accepts_always_close(client, spawned, monkeypatch):
+    seen = []
+    sandboxes.save_sandbox({"name": "deck"})
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setattr(sandboxes, "host_login_check",
+                        lambda name, **kw: seen.append(kw) or [])
+    monkeypatch.setattr(sandboxes, "host_login_prepare",
+                        lambda name, **kw: seen.append(kw) or {"argv": ["steam"], "env": {}})
+    st, _, body = client.post("/api/v1/sandboxes/deck/host-login",
+                              {"always_close_desktop_steam": True})
+    assert st == 202 and _finished(client, body["job"])["state"] == "done"
+    assert [kw.get("always_close_desktop_steam") for kw in seen] == [True, True]
+    st, _, body = client.post("/api/v1/sandboxes/deck/host-login",
+                              {"always_close_desktop_steam": "yes"})
+    assert st == 422
+
+
 def test_host_login_holds_the_session_lane_while_steam_runs(client, spawned, monkeypatch):
     from podstage.core.session import Session
     from podstage.web import routes_manage
@@ -567,6 +629,7 @@ def test_host_login_refusals(client, spawned, monkeypatch):
 
 def test_setup_routes_need_a_token(srv):
     for method, path in (("GET", "/api/v1/doctor"), ("POST", "/api/v1/doctor/fix"),
+                         ("POST", "/api/v1/doctor/fix-all"),
                          ("PATCH", "/api/v1/settings"), ("POST", "/api/v1/uninstall"),
                          ("POST", "/api/v1/image/build"), ("POST", "/api/v1/update")):
         assert srv.call(method, path, {} if method != "GET" else None)[0] == 401
@@ -782,6 +845,20 @@ def test_takeover_routes(client, home, monkeypatch):
     assert client.post(f"{base}/abc/takeover", {})[0] == 422
     assert client.post(f"{base}/{APPID}/takeover", {"game": 5})[0] == 422
     assert client.post(f"{base}/{APPID}/preview", {"name": 5})[0] == 422
+
+
+def test_own_add_route(client, home, monkeypatch):
+    sandboxes.save_sandbox({"name": "deck"})
+    _desktop(monkeypatch, home)
+    client.post(f"/api/v1/sandboxes/deck/desktop-shortcuts/{APPID}/takeover", {})
+    ini = home / "Games/Example/settings.ini"
+    url = "/api/v1/sandboxes/deck/games/own-add"
+    st, _, body = client.post(url, {"id": "example-game", "game": {}, "path": str(ini)})
+    assert st == 200 and body == {"line": "~/Games/Example/settings.ini", "host": str(ini)}
+    st, _, body = client.post(url, {"id": "example-game", "game": {}, "path": "/etc/x.ini"})
+    assert st == 422 and "path" in body["error"]["fields"]
+    assert client.post(url, {"id": 5, "game": {}, "path": str(ini)})[0] == 422
+    assert client.post(url, {"id": "nope", "game": {}, "path": str(ini)})[0] == 404
 
 
 def test_own_file_routes(client, home, monkeypatch):

@@ -25,11 +25,20 @@ def _outside_a_unit(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _free_session_ports(monkeypatch):
+    """A start probes the stream ports on this host, where the developer's
+    own session may hold them. test_runtime keeps the real probe for its
+    own sockets."""
+    monkeypatch.setattr(runtime, "busy_ports", lambda ports: [])
+
+
+@pytest.fixture(autouse=True)
 def _no_session_container(monkeypatch):
     """No session container runs unless a test says so. The real probe asks
     podman, which takes seconds on a cold CI runner (a client request then
     times out) and sees the developer's own running session."""
     monkeypatch.setattr(runtime, "_container_running", lambda: False)
+    monkeypatch.setattr(runtime, "_container_state", lambda: "gone")
 
 
 @pytest.fixture(autouse=True)
@@ -44,6 +53,8 @@ def _tmp_desktop_files(tmp_path, monkeypatch):
                         tmp_path / "autostart/podstage.desktop")
     monkeypatch.setattr(desktop, "ICON_DEST",
                         tmp_path / "icons/hicolor/scalable/apps/podstage.svg")
+    # The move target: a test moving an AppImage must not write ~/Applications.
+    monkeypatch.setattr(desktop, "APPLICATIONS", tmp_path / "Applications")
 
 
 @pytest.fixture(autouse=True)
@@ -126,6 +137,7 @@ def _tmp_session_state(tmp_path, monkeypatch):
     or stop under test takes the lock and clears the state, which kills the
     publisher pids it names: both must be tmp paths."""
     monkeypatch.setattr(locks, "SESSION_LOCK", tmp_path / "runtime" / "session.lock")
+    monkeypatch.setattr(locks, "JOBS_LOCK", tmp_path / "runtime" / "jobs.lock")
     monkeypatch.setattr(runtime, "STATE_FILE", tmp_path / "runtime" / "state.json")
 
 
@@ -199,6 +211,7 @@ def web_service_calls(tmp_path, monkeypatch) -> CommandRecorder:
     from podstage.web import service
     rec = CommandRecorder()
     monkeypatch.setattr(service, "UNIT_FILE", tmp_path / "systemd-user" / service.UNIT_NAME)
+    monkeypatch.setattr(service, "SERVED_FILE", tmp_path / "web-served.json")
     monkeypatch.setattr(service, "_run", rec.run)
     monkeypatch.setattr(service, "_spawn", rec.spawn)
     return rec
@@ -383,6 +396,15 @@ def _no_home_link(tmp_path, monkeypatch):
     monkeypatch.setattr(games, "home_link", lambda: None)
     monkeypatch.setattr(runtime, "HOME_ROOT", tmp_path / "home-root")
     monkeypatch.setattr(config, "SESSIONS_HOME_ROOT", tmp_path / "homes")
+
+
+@pytest.fixture(autouse=True)
+def _no_journal(monkeypatch):
+    """No test reads the host journal: the developer's own session logs would
+    make a pairing or bind probe pass or fail by host. A test that needs
+    journal output patches ``play._run_journal`` itself."""
+    from podstage.core.actions import play
+    monkeypatch.setattr(play, "_run_journal", lambda args: None)
 
 
 @pytest.fixture(autouse=True)

@@ -163,7 +163,7 @@ function tile(g) {
   },
   el("span", { class: "m-cover" }, cover(g),
     g.desktop ? el("span", { class: "m-badge" }, t("Desktop")) : null,
-    conflict ? el("span", { class: "m-badge warn" }, t("● Conflict")) : null),
+    conflict ? el("span", { class: "m-badge warn", title: t("Saves differ: open the game to choose.") }, t("● Conflict")) : null),
   el("span", { class: "m-tile-name" }, g.name),
   el("span", { class: "m-tile-sub muted" }, `${gameKindText(g.kind)} | ${gameStatusText(g.status)}`));
 }
@@ -192,7 +192,6 @@ function renderList() {
   f.count.textContent = attention
     ? t("{n} games | {k} need attention", { n: ui.games.length, k: attention })
     : t("{n} games", { n: ui.games.length });
-  f.conflictHint.hidden = !ui.games.some((g) => g.saves_status === "conflict");
   const active = document.activeElement;
   const hadFocus = f.grid.contains(active);
   const key = hadFocus ? active.dataset.key : null;
@@ -455,7 +454,7 @@ function openEditor(orig, filled = null) {
     el("div", { class: "m-field" }, el("span", { class: "m-caption" }, t("Shared prefix")),
       sharedPath,
       el("span", { class: "muted" }, t("(the desktop's, used in place)"))),
-    el("p", { class: "warn" }, t("Never run it on both sides at once. podstage checks at session start.")),
+    el("p", { class: "warn" }, t("Never run it on both sides at once.")),
     el("div", { class: "m-actions" }, button(t("Detach"), "", async () => {
       const yes = await ask(t("Detach the shared prefix"),
         [t("The sandbox then starts an empty prefix of its own.")], [[t("Detach"), "yes", true]]);
@@ -466,9 +465,39 @@ function openEditor(orig, filled = null) {
       sync();
     })));
   const ownRows = el("div", { class: "m-panel" });
+  // The host checks the file against the form as it stands (the desktop's
+  // Add file); Save stores the list.
+  const addOwn = button(t("Add file …"), "", async () => {
+    const path = await pickPath({ title: t("Add file …"), kind: "file", start: dirOf(target.value) });
+    if (!path) return;
+    try {
+      const res = await api.post(gamesPath(sandbox, "/own-add"),
+        { id: isNew ? "" : g.id, game: values(), path });
+      ownFiles = [...ownFiles, res.line];
+      errors.replaceChildren();
+      renderOwn();
+    } catch (err) {
+      errors.replaceChildren(el("p", {}, err && err.code === "invalid" && err.fields.path
+        ? err.fields.path : refusal(err)));
+    }
+  }, { "data-key": "own-add" });
   const own = el("div", { class: "m-panel m-sub-card" },
     el("h3", {}, t("Own copies in this sandbox")), ownRows,
-    el("p", { class: "muted" }, t("The session sees these files instead of the desktop's. Changes apply at the next session start.")));
+    el("div", { class: "m-actions" }, addOwn),
+    el("p", { class: "muted" }, t("Used instead of the desktop files from the next session start.")));
+
+  // A folder the session shares live, as the form stands: the umu prefix,
+  // the shared prefix or a :rw folder (games.game_mount_rows). Only a file
+  // in one gets an own copy, so the panel shows with one or with a file
+  // listed, like the desktop's.
+  function sharesLive() {
+    return (kind.value === "umu" && Boolean(prefix.value.trim())) || Boolean(sharedPrefix)
+      || lines(mounts.value).some((line) => line.endsWith(":rw"));
+  }
+
+  function showOwn() {
+    own.hidden = !ownFiles.length && !sharesLive();
+  }
 
   function renderOwn() {
     const states = new Map((g.own || []).map((o) => [o.path, o]));
@@ -507,7 +536,7 @@ function openEditor(orig, filled = null) {
         el("span", { class: "mono m-ellipsis", title: o ? o.host : line }, line),
         el("span", { class: cls }, text), edit, reset, drop);
     }));
-    own.hidden = !ownFiles.length;
+    showOwn();
   }
 
   // artwork
@@ -554,7 +583,7 @@ function openEditor(orig, filled = null) {
         fileInput.click();
       });
       upload.disabled = isNew;
-      if (isNew) upload.title = t("Save the game first");
+      upload.title = isNew ? t("Save the game first") : t("Up to {size}", { size: sizeText(UPLOAD_MAX) });
       const pick = button(t("Pick …"), "", async () => {
         const chosen = await pickPath({ title: slotLabel(slot), kind: "file", accept: IMAGES,
           start: dirOf(path || target.value) });
@@ -599,7 +628,7 @@ function openEditor(orig, filled = null) {
     pairRows.replaceChildren(...pairs.map((pair, i) => {
       const host = textInput(pair.host, { "aria-label": t("Host folder"), placeholder: t("Host folder") });
       const inside = textInput(pair.sandbox, { "aria-label": t("Path in the session"),
-        placeholder: t("path in the session, derived from the host folder") });
+        placeholder: t("derived from the host folder") });
       host.addEventListener("input", () => { pair.host = host.value; });
       inside.addEventListener("input", () => { pair.sandbox = inside.value; });
       for (const node of [host, inside]) node.addEventListener("focus", () => { selectedPair = i; });
@@ -739,7 +768,7 @@ function openEditor(orig, filled = null) {
       const found = job.result;
       note.textContent = found.length ? "" : (prefixPick.value
         ? t("No folder with files in this prefix's user folders.")
-        : t("This game has no Wine prefix yet: the sandbox creates it at the first start. Pick a prefix on the host with Other prefix …, or set the folders by hand with Browse … in the editor."));
+        : t("No Wine prefix yet, the first start creates it. Use Other prefix … or set the folders by hand."));
       rows.replaceChildren(...found.map((c) => button(
         `${c.rel}   ${c.files} | ${sizeText(c.size)} | ${when(c.newest)}`, "m-pick-item", () => {
           let pair = selectedPair >= 0 ? pairs[selectedPair] : null;
@@ -758,7 +787,6 @@ function openEditor(orig, filled = null) {
     prefixPick.addEventListener("change", scan);
     scanLayer = openDialog([
       el("h2", {}, t("Find save folder: {name}", { name: g.name || g.id })),
-      el("p", { class: "muted" }, t("A Wine prefix usually belongs to one game, so its user folders show where it saves. Newest changes first.")),
       el("div", { class: "m-row" }, prefixPick, other),
       note, rows,
       el("div", { class: "m-actions" }, el("button", { type: "button", "data-focus": true, "data-back": true,
@@ -783,9 +811,12 @@ function openEditor(orig, filled = null) {
     savesLocked.hidden = !locked;
     for (const node of [pairRows, addPair, findSaves]) node.hidden = locked;
     findSaves.disabled = k === "native" || isNew;
+    showOwn();
   }
   kind.addEventListener("change", sync);
   target.addEventListener("input", sync);
+  prefix.addEventListener("input", showOwn);
+  mounts.addEventListener("input", showOwn);
 
   // Fills the form from a takeover preview: every field but autostart (the
   // form's stays), as the desktop's apply_takeover. Nothing is written
@@ -905,7 +936,7 @@ function openEditor(orig, filled = null) {
   }
 
   async function remove() {
-    const yes = await ask(t("Remove game"), [t("Remove '{name}' from this sandbox? Its shortcut and pictures disappear from Big Picture at the next session start; the game's files stay.",
+    const yes = await ask(t("Remove game"), [t("Remove '{name}' from this sandbox? Game files stay.",
       { name: g.name })], [[t("Remove"), "yes", true]]);
     if (yes !== "yes") return;
     try {
@@ -954,14 +985,13 @@ function openEditor(orig, filled = null) {
   own,
   el("h3", {}, t("Folders in the session")),
   mounts,
-  el("p", { class: "muted" }, t("The folders of the start file, working folder and prefix are mounted on their own. One extra folder per line; append ':rw' for write access.")),
+  el("p", { class: "muted" }, t("Start file, working folder and prefix are mounted already. One folder per line; ':rw' to write.")),
   el("div", { class: "m-actions" }, addFolder),
   field(t("Environment"), env),
   field(t("Warn if this runs on the desktop"), lock),
   el("h3", {}, t("Artwork")),
   artRows,
   fileInput,
-  el("p", { class: "muted" }, t("Upload up to {size} per picture, or pick one on the host.", { size: sizeText(UPLOAD_MAX) })),
   el("h3", {}, t("Saves")),
   savesLocked,
   pairRows,
@@ -1182,7 +1212,7 @@ async function openScan() {
       const names = takes.map(label).join(", ");
       const yes = await ask(t("Take over from the desktop"), [
         t("{names} use the desktop's game folder and Wine prefix in place.", { names }),
-        t("Never run it on both sides at once. podstage checks at session start.")],
+        t("Never run it on both sides at once.")],
       [[t("Take over"), "yes", true]]);
       if (yes !== "yes") return;
     }
@@ -1271,20 +1301,17 @@ function mount(content, ctx) {
   f.scan = button(t("Scan folders …"), "primary", () => openScan(), { "data-key": "scan" });
   f.copyFrom = button(t("Copy from …"), "", () => copyFrom(), { "data-key": "copy-from" });
   f.banner = el("div", { class: "card m-row m-banner", hidden: true },
-    el("p", { class: "warn m-grow" }, t("This sandbox has no Steam login yet. Games stay saved and show up in Big Picture after the first login.")),
+    el("p", { class: "warn m-grow" }, t("No Steam login yet. Games appear after the first login.")),
     button(t("Streamed login"), "", streamedLogin));
   f.status = el("p", { class: "m-detail muted", role: "status" });
   f.filter = el("input", { type: "text", autocomplete: "off", spellcheck: "false", "data-focus": true,
     placeholder: t("Filter"), "aria-label": t("Filter"), oninput: () => renderList() });
   f.count = el("span", { class: "muted" });
   f.grid = el("div", { class: "m-covers" });
-  f.conflictHint = el("p", { class: "muted", hidden: true },
-    t("A marked cover: its saves differ between the host and the sandbox. Open the game to choose."));
   f.library = el("div", { class: "m-panel", hidden: true },
-    el("div", { class: "m-row" }, f.filter, f.count), f.grid, f.conflictHint);
+    el("div", { class: "m-row" }, f.filter, f.count), f.grid);
   f.empty = el("div", { class: "card m-panel", hidden: true },
-    el("h2", {}, t("No non-Steam games in this sandbox yet")),
-    el("p", { class: "muted" }, t("podstage writes them into the sandbox's Steam: shortcut, pictures, compat tool and folders. Nothing to set up in Big Picture.")));
+    el("h2", {}, t("No non-Steam games in this sandbox yet")));
   f.noSandbox = el("p", { class: "placeholder", hidden: true }, t("No sandbox yet."));
   ui.f = f;
   content.append(

@@ -16,7 +16,12 @@
 //                 start; they never outlive one submit. leave_out_taken_over
 //                 comes from the account question's second button
 //
-// A question screen also names its blocker in ``question``.
+// A question screen also names its blocker in ``question``. The desktop
+// Steam question adds ``always: "always_close"``, a third action that
+// closes it and stores the setting for every remote start. A running
+// streamed login whose Steam login landed (session.login, logged_in) offers
+// ``continue_with_library``: finish_login replaces it with the regular
+// session.
 //
 // Precedence: a running start or login of this sandbox, another
 // sandbox's session, this sandbox's session, own failed job, blockers.
@@ -51,7 +56,7 @@ export const ACCOUNT_CHOICES = [
 export const QUESTIONS = ["desktop_steam", "desktop_steam_account"];
 
 // Job kinds that end in this sandbox's session.
-const STARTING_KINDS = ["start", "login"];
+const STARTING_KINDS = ["start", "login", "finish_login"];
 
 // The blockers the blocked screen shows: every one but those with a screen
 // of their own (resolution, questions) while they can be answered.
@@ -135,11 +140,18 @@ export function screenFor(state, sandbox, local) {
   if (session.running && session.sandbox !== sandbox.name) {
     return screen("other_session", "view_other");
   }
+  // Own continue done, the state still from the login session: no stale
+  // Continue until the sampler sees the regular one.
+  if (session.running && session.login && job && job.kind === "finish_login"
+      && job.state === "done") {
+    return screen("starting", "none");
+  }
   if (session.running) {
     const waiting = (local && local.pairings) || [];
     if (!(local && local.pairedSeen) && waiting.length > 0) {
       return screen("running_unpaired", "pair");
     }
+    if (session.login && session.logged_in) return screen("running", "continue_with_library", "pair");
     return screen("running", "none", "pair");
   }
   if (job && job.state === "failed") return screen("error", "retry");
@@ -158,6 +170,9 @@ export function screenFor(state, sandbox, local) {
   if (question === "desktop_steam_account") {
     return { ...screen("question", "confirm_start", "leave_out"), question };
   }
+  if (question === "desktop_steam") {
+    return { ...screen("question", "confirm_start", "cancel"), question, always: "always_close" };
+  }
   if (question) return { ...screen("question", "confirm_start", "cancel"), question };
   return screen("ready", "start");
 }
@@ -174,4 +189,35 @@ export function moonlightBridge(scope) {
 export function moonlightOffered(screen, connect, bridge) {
   return Boolean(bridge) && screen.state === "running"
     && Boolean(connect && connect.name && connect.app);
+}
+
+// Blockers whose answer closes a Steam: the desktop's or the sandbox's.
+const CLOSES_STEAM = ["desktop_steam", "desktop_steam_account", "sandbox_steam_open"];
+
+// The one answer button of a login or finish_login refusal (gatesBlocked)
+// for the blockers ``closes`` it answers: "close_and_login" for a login,
+// "close_and_continue" when the answer closes a Steam, else
+// "continue_anyway". A button that closes Steam must say so.
+export function gateAnswer(kind, closes) {
+  if (kind === "login") return "close_and_login";
+  return closes.some((b) => CLOSES_STEAM.includes(b.code)) ? "close_and_continue"
+    : "continue_anyway";
+}
+
+// The session screen's buttons as [action, class], in order; "moonlight"
+// stands for Open in Moonlight (moonlightOffered). It leads the row while
+// the screen has no main action of its own and follows that action
+// otherwise. resolution_needed's presets are its main action, drawn in the
+// body.
+export function actionRow(screen, moonlight) {
+  const row = [];
+  const main = screen.main !== "none" && screen.main !== "pick_resolution";
+  if (main) row.push([screen.main, "primary main"]);
+  if (moonlight) row.push(["moonlight", main ? "secondary" : "primary main"]);
+  if (screen.always) row.push([screen.always, "secondary"]);
+  if (screen.secondary) {
+    row.push([screen.secondary,
+      screen.main === "none" && !moonlight ? "primary secondary" : "secondary"]);
+  }
+  return row;
 }

@@ -4,6 +4,118 @@ All notable changes to podstage are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.3] - 2026-12-16
+
+### Added
+
+- **Tray.** The desktop app keeps a tray icon with the session state and
+  load, start and stop per sandbox, the pairing PIN, access requests, the
+  web UI and *Add device*; closing the window hides it there. *At login* on
+  the Setup page, the tray menu and `podstage desktop autostart tray` start
+  it hidden at login ([install](docs/install.md#start-at-login)).
+- **Single instance.** A second start of the desktop app brings up the
+  running window instead of opening another one.
+- **Desktop entry check.** `podstage doctor` warns when the autostart or menu
+  entry starts a file that is gone, which a deleted AppImage leaves behind
+  silently; `podstage desktop refresh` points the entries at the running
+  install.
+- **Fix all.** The Setup page runs the fixes of every failing check with one
+  pkexec prompt and reports each item; image builds keep their own button.
+  `podstage setup --fix-all` runs the user fixes and prints the root ones as
+  one `sudo` line.
+- **Client download with host and code.** *Install client* on the invite
+  page and in Manage → Devices downloads
+  `podstage-client_<host>_<port>_<CODE>.AppImage`, whose assistant reads
+  host and code from the name. On Linux the invite page offers the client
+  first and folds the browser sign-in behind *Use this browser instead*.
+- **Approve a device without a code.** *Request access* in the client or
+  on the browser sign-in page asks the host, which answers in the desktop
+  app (dialog, tray message or Devices page), in Manage → Devices or with
+  `podstage web allow|deny`; both screens show a two-digit check number to
+  compare, and a browser gets its token as the HttpOnly cookie only.
+  *Allow access requests* (`[web] access_requests`, on by default, also
+  after an upgrade) switches it off and denies the pending requests
+  ([security](docs/security.md#access-requests)).
+- **Web and desktop on par.** Manage gains *Fix all* on Setup (the root
+  fixes come back as commands to copy), the NVENC session count on Session
+  and *Add file …* for own copies on Games. The desktop Web card sets
+  *Listen on* and *Port*, and the desktop game editor has the *Icon*
+  artwork slot.
+- **AppStream metadata.** The AppImage carries
+  `io.github.slooock_dev.podstage.appdata.xml` with description, screenshots
+  and release history, so software catalogs and AppImage tools list it with
+  its details instead of the bundled Python's.
+- **Devices page.** The desktop app lists the signed-in devices and the
+  pending access requests with *Revoke*, *Allow* and *Deny* as Manage →
+  Devices does, and opens *Add device* from there.
+- **Login continues into the library.** Once a streamed login's Steam login
+  settles, the client ends that stream, the host restarts the sandbox as its
+  regular session with the library provisioned, and the client connects to
+  it. The desktop app and the web UI offer *Continue with your library*.
+- **Always close for remote starts.** *Always close* on the desktop Steam
+  question of the web UI and the client stores `close_desktop_steam_remote`:
+  later starts and logins from there close it without asking. The Setup
+  page switches it back (*Also for remote starts, without asking*).
+- **Keep the AppImage in ~/Applications.** A Setup checkbox, and the
+  one-time login offer for an AppImage in Downloads, moves the file to
+  `~/Applications` and restarts from it; a running session keeps streaming.
+
+### Changed
+
+- **Shorter hints.** Hints in the desktop app, the web UI and the client
+  name the state and leave the action to its button, without mechanics and
+  without the CLI as the only way out. Moonlight is spelled as the product
+  name everywhere, and the German texts say *Session* throughout.
+- **Client assistant signs in before Moonlight.** The host step precedes the
+  Moonlight install, so the code does not expire during a flatpak download;
+  the done step names the stream exit (L1+R1+Select+Start).
+- **Setup first.** The desktop app opens on Setup while a check fails and
+  marks it in the sidebar; the Session page offers *Steam login* for a
+  sandbox without one.
+- **Client start texts.** The client's session screen shows one translated
+  step per start phase instead of the host's log lines; a failed start shows
+  the last raw line.
+
+### Fixed
+
+- **Text entry in the client.** Return confirms a picker after keyboard
+  typing, while pad A, which Steam's desktop layout sends as Return, types
+  the focused key. Ctrl+V and the context menu paste into the address, code
+  and name fields; a pasted URL leaves its host and port.
+- **Moonlight install errors.** A failed install shows flatpak's last line,
+  and a missing flatpak has its own message.
+- ***Start Steam again* without Steam.** The assistant offers it only where
+  a Steam it can start is installed.
+- **Invite URLs in web Manage.** Manage opened as `localhost` on the host
+  shows invites with the first LAN address instead of a loopback URL no
+  device reaches.
+- **`curl | sh` on a dead code.** `install.sh` for an expired or used code
+  prints that and exits 1 instead of handing `sh` an empty script; the
+  console line uses `curl -fSsL`.
+- **Moonlight 6 pairing on moonshine from host surfaces.** The desktop app,
+  the web UI and `podstage session pair` take the id of the newest Moonlight
+  waiting in moonshine's log, since Moonlight 6 keeps a random id per
+  install. Without such a line they fall back to the legacy fixed id.
+- **Web service after an in-place update.** The desktop app, `podstage
+  setup` and `podstage web enable` restart the web unit when its launcher
+  was replaced in place (a rebuild, a self-update) and leave it running
+  otherwise.
+- **Starts that die.** A start waits up to 5 s for a held stream port and
+  refuses with `port_busy` instead of starting a session that cannot bind
+  it. A container that exits right after its start reports `session_died`.
+- **First start of a fresh sandbox.** When Moonlight ends without video
+  while Steam bootstraps, the client shows *Steam is getting ready*, waits
+  for the first frame and connects once more by itself.
+- **Port blocks of removed sandboxes.** A new sandbox gets no port block of
+  a removed one (`retired_port_bases`), where Moonlight still holds the old
+  host; the editors warn on such a port, and the client names a stale
+  Moonlight host.
+- **AppImage directory modes.** Directories inside the AppImage are
+  world-readable and traversable, so mounts that enforce modes (firejail,
+  loop mount) start it instead of failing with "AppRun: Permission denied".
+- **`podstage sandbox add` image hint.** It names the image build only while
+  the backend's image is missing.
+
 ## [0.9.2] - 2026-12-15
 
 ### Added

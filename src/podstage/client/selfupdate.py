@@ -41,6 +41,10 @@ class UpdateError(Exception):
     """The update was not installed; the current client is untouched."""
 
 
+class NoLauncher(UpdateError):
+    """``launch.sh`` is missing: nothing could start the new client."""
+
+
 def _dir(data_dir: Path | None) -> Path:
     return state.DATA_DIR if data_dir is None else data_dir
 
@@ -181,7 +185,7 @@ def apply(api: HostApi, hello: dict, st: ClientState,
     launcher = d / LAUNCHER
     if not launcher.is_file():
         # Nothing could restart the new client after the swap.
-        raise UpdateError(f"{launcher} is missing: install the client with install.sh")
+        raise NoLauncher(f"{launcher} is missing: install the client with install.sh")
     current, prev, new = d / CURRENT, d / PREV, d / NEW
     clean(d)
     try:

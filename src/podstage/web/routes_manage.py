@@ -5,7 +5,7 @@ those names equal to ``actions.PUBLIC``. Actions are called through their
 module, never bound at import, so a test's monkeypatch reaches them.
 
 Delete, clear overlay, size measurement, image build and prune, a doctor
-fix and the sandbox move run as ``maintenance`` jobs, the doctor as a
+fix, Fix all and the sandbox move run as ``maintenance`` jobs, the doctor as a
 ``checks`` job; uninstall runs in a transient unit (:func:`uninstall`). Their refusals (unknown sandbox, a session that may
 use it) answer before a job is submitted; the action checks again inside
 the job.
@@ -125,23 +125,26 @@ def _spawn_steam(launch: dict) -> int:
 
 
 def sandbox_host_login(req: Request) -> Response:
-    """``{confirm_desktop_steam}``. The gates answer before the job; the job
-    checks them again, spawns Steam and provisions after it exits."""
-    confirm = req.json().get("confirm_desktop_steam", False)
-    if not isinstance(confirm, bool):
-        raise FieldErrors({"confirm_desktop_steam": "must be true or false"})
+    """``{confirm_desktop_steam, always_close_desktop_steam}``. The gates
+    answer before the job; the job checks them again, spawns Steam and
+    provisions after it exits."""
+    data = req.json()
+    answers = {k: data.get(k, False)
+               for k in ("confirm_desktop_steam", "always_close_desktop_steam")}
+    errors = {k: "must be true or false" for k, v in answers.items() if not isinstance(v, bool)}
+    if errors:
+        raise FieldErrors(errors)
     name = _existing(req)
     if not sandboxes.host_display():
         raise ActionError("no_display", "the web service has no X11 display (DISPLAY "
                           "with its socket) to open Steam on; use the streamed login", 409)
     _no_session_job(req, "busy")
-    blockers = sandboxes.host_login_check(name, remote=True, confirm_desktop_steam=confirm)
+    blockers = sandboxes.host_login_check(name, remote=True, **answers)
     if blockers:
         raise Blocked(blockers)
 
     def run(_ctx: JobContext) -> dict:
-        launch = sandboxes.host_login_prepare(name, remote=True,
-                                              confirm_desktop_steam=confirm)
+        launch = sandboxes.host_login_prepare(name, remote=True, **answers)
         rc = _spawn_steam(launch)
         sandboxes.host_login_finish(name)
         return {"rc": rc}
@@ -188,7 +191,31 @@ def doctor_fix(req: Request) -> Response:
     if plan["fix"] == _doctor.WEB_ENABLE_FIX:
         raise ActionError("own_unit", "the web service does not rewrite its own unit: "
                           "run podstage web enable on the host", 409)
+    if plan["fix"] == _doctor.DESKTOP_ENTRIES_FIX:
+        raise ActionError("own_unit", "the web service has no desktop launcher: "
+                          "run podstage desktop refresh on the host", 409)
     return _maintenance(req, "fix", lambda _ctx: setup.run_fix(check))
+
+
+def doctor_fix_all(req: Request) -> Response:
+    """Fix all as a ``maintenance`` job (kind ``fix_all``): the fixes that
+    need no root run on the host, nothing root runs. The web enable and
+    the desktop entry refresh are skipped (``own_unit`` on their own). The
+    job's result::
+
+        {"done": [check, ...],                   # fixed
+         "failed": {check: output, ...},         # ran and failed
+         "skipped": {check: reason, ...},        # image, stale, mixed, host-only
+         "root": [{"checks": [check, ...],       # one item per root step,
+                   "commands": [line, ...]}]}    # its sudo lines to copy
+    """
+    req.json()
+
+    def run(_ctx: JobContext) -> dict:
+        res = setup.fix_all(None, remote=True)
+        return {k: res[k] for k in ("done", "failed", "skipped", "root")}
+
+    return _maintenance(req, "fix_all", run)
 
 
 def doctor_applied(req: Request) -> Response:
@@ -373,6 +400,17 @@ def game_save_candidates(req: Request) -> Response:
                         name, lane="checks")
 
 
+def game_own_add(req: Request) -> Response:
+    """``{id, game, path}``: ``game`` the editor's fields, ``id`` the
+    stored game they edit (absent or "" for a new one)."""
+    data = req.json()
+    game_id = data.get("id", "")
+    if not isinstance(game_id, str):
+        raise FieldErrors({"id": "must be a game id"})
+    return json_response(games.own_add(req.params["name"], data.get("game", {}),
+                                       data.get("path", ""), game_id or None))
+
+
 def game_own_reset(req: Request) -> Response:
     return json_response(games.own_reset(req.params["name"], req.params["id"],
                                          req.json().get("path", "")))
@@ -506,6 +544,7 @@ ROUTES = [
     _manage("GET", "/api/v1/doctor", doctor, "setup.doctor"),
     _manage("GET", "/api/v1/setup/plan", setup_plan, "setup.setup_plan"),
     _manage("POST", "/api/v1/doctor/fix", doctor_fix, "setup.run_fix"),
+    _manage("POST", "/api/v1/doctor/fix-all", doctor_fix_all, "setup.fix_all"),
     _manage("POST", "/api/v1/doctor/applied", doctor_applied, "setup.mark_applied"),
     _manage("GET", "/api/v1/settings", settings_get, "setup.settings"),
     _manage("PATCH", "/api/v1/settings", settings_patch, "setup.update_settings"),
@@ -530,6 +569,7 @@ ROUTES = [
             "games.save_command"),
     _manage("POST", "/api/v1/sandboxes/{name}/games/{id}/save-candidates",
             game_save_candidates, "games.save_candidates"),
+    _manage("POST", "/api/v1/sandboxes/{name}/games/own-add", game_own_add, "games.own_add"),
     _manage("POST", "/api/v1/sandboxes/{name}/games/{id}/own-reset", game_own_reset,
             "games.own_reset"),
     _manage("GET", "/api/v1/sandboxes/{name}/games/{id}/own-file", game_own_file,

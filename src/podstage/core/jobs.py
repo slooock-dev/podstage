@@ -5,7 +5,8 @@ the ``podstage`` logger lands in ``Job.log``; records from other threads do
 not. An exception carrying a ``blockers`` attribute (``actions.types.Blocked``,
 matched by attribute to avoid an import cycle) ends the job ``blocked``, any
 other exception ``failed``; neither reaches the caller. Jobs are lost when the
-process exits.
+process exits. A running job holds ``locks.JOBS_LOCK`` shared, so another
+process sees it (``locks.jobs_busy``).
 """
 
 import secrets
@@ -15,6 +16,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from . import locks as _locks
 from . import log as _logmod
 
 # ``checks`` runs the read-only doctor, so a check never waits for an image
@@ -44,6 +46,9 @@ class Job:
     result: object = None
     blockers: list[dict] = field(default_factory=list)
     error: str = ""
+    # The failure's ActionError code, "" for any other exception: a front end
+    # tells a lost race from a failed start by it, not by the English error.
+    code: str = ""
     # The sandbox the job acts on, "" for none: a viewer of that sandbox
     # shows the job without having started it.
     sandbox: str = ""
@@ -68,6 +73,7 @@ class Job:
                 "result": self.result,
                 "blockers": list(self.blockers),
                 "error": self.error,
+                "code": self.code,
                 "started": self.started,
                 "finished": self.finished,
             }
@@ -123,13 +129,15 @@ class JobRunner:
         return job
 
     def _run(self, job: Job, fn: Callable[[JobContext], object]) -> None:
-        state, result, blockers, error = "failed", None, [], ""
+        state, result, blockers, error, code = "failed", None, [], "", ""
         try:
-            with _logmod.capture(job.log, threading.get_ident()):
+            with _locks.job_held(), _logmod.capture(job.log, threading.get_ident()):
                 result = fn(JobContext(job))
             state = "done"
         except BaseException as exc:  # noqa: BLE001 - a job must end in a state, whatever it raises
             error = str(exc) or type(exc).__name__
+            found_code = getattr(exc, "code", "")
+            code = found_code if isinstance(found_code, str) else ""
             found = getattr(exc, "blockers", None)
             if found is not None:
                 blockers = [b.to_dict() for b in found]
@@ -137,6 +145,7 @@ class JobRunner:
         finally:
             with self._lock:
                 job.state, job.result, job.blockers, job.error = state, result, blockers, error
+                job.code = code
                 job.finished = time.time()
                 done = self._done[job.id]
                 del self._lanes[job.lane]

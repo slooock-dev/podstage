@@ -116,12 +116,22 @@ chmod +x podstage-*-x86_64.AppImage
 ./podstage-*-x86_64.AppImage doctor            # any argument runs the CLI
 ```
 
-1. **Setup**: fix every red or amber check. Root steps (udev rules,
-   firewall) open a pkexec prompt; everything after runs without a password.
-2. **Sandboxes**: create a sandbox, then *Streamed login* to sign in to Steam
-   over the stream.
-3. **Session**: pick the sandbox, *Start*, then *Pair* with the PIN
-   Moonlight shows.
+1. **Setup**: the app opens here while a check fails. *Fix all* runs the
+   fixes, the root ones (udev rules, firewall) behind one pkexec prompt.
+   Then *Build image*: the build takes some minutes, once.
+2. **Add device** on the Setup page shows an address with a one-time code.
+3. **On the Deck in Desktop Mode**: open that address, *Install client*,
+   make the file executable and start it. Host and code are in its file
+   name: one press on *Sign in*, then the assistant sets up Moonlight and
+   the Steam shortcut.
+4. **In Gaming Mode**: start *podstage*, open a sandbox tile (or *New
+   sandbox*), *Steam login*, and confirm Moonlight's pairing dialog with A.
+   Once you are signed in to Steam, the session continues into your library
+   by itself.
+
+Without a code: download the client from `http://<host>:47800/client`,
+*Request access* in its assistant, and allow it on the host once both
+screens show the same number.
 
 pipx, a source checkout and the headless CLI path:
 [docs/install.md](docs/install.md).
@@ -129,11 +139,10 @@ pipx, a source checkout and the headless CLI path:
 ## Play from
 
 **podstage client**: a Linux app with Steam integration (Gaming Mode tiles,
-Steam shortcut with art, trackpad layout), made for the Steam Deck. Run
-`podstage web invite` on the host (or *Add device* in the app) and open the
-link on the device, on the Deck in Desktop Mode. The invite page installs the
-client; it sets up Moonlight and the Steam shortcut. See
-[docs/client.md](docs/client.md).
+Steam shortcut with art, trackpad layout), made for the Steam Deck. *Add
+device* in the app shows a link; open it on the device, on the Deck in
+Desktop Mode. The invite page installs the client; it sets up Moonlight and
+the Steam shortcut. See [docs/client.md](docs/client.md).
 
 <p align="center">
   <img src="docs/images/deck-tiles.png" width="49%" alt="podstage client on the Deck: a tile per sandbox">
@@ -163,7 +172,8 @@ in the desktop app or CLI, pair once with the PIN, connect to
 | Steam login on the host desktop | ✓ | ✓, needs the host's display | ✓ |
 | Non-Steam games, takeover, saves, art | ✓ | ✓ | ✓ |
 | Setup checks and fixes | ✓, pkexec | ✓, root steps as commands | ✓, `setup` prints them |
-| Web devices: invite, revoke | ✓ | ✓ | ✓ |
+| Web devices: invite, revoke, allow a request | ✓ | ✓ | ✓ |
+| Tray: session state, start, stop, PIN, requests | ✓ | no | no |
 
 <p align="center">
   <img src="docs/images/app-sandboxes.png" width="49%" alt="Desktop app: Sandboxes page">
@@ -217,7 +227,7 @@ configuration. Options: [docs/install.md](docs/install.md#uninstall).
 
 | File | What it covers |
 |---|---|
-| [install.md](docs/install.md) | AppImage, pipx, source; first setup; headless; uninstall |
+| [install.md](docs/install.md) | AppImage, pipx, source; first setup; start at login; headless; uninstall |
 | [architecture.md](docs/architecture.md) | layers, session lifecycle, sandboxes, overlays, input isolation, actions |
 | [backends.md](docs/backends.md) | sunshine and moonshine compared, image quality |
 | [games.md](docs/games.md) | Steam library, non-Steam games, saves, takeover, own copies |

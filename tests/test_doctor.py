@@ -580,7 +580,7 @@ def test_stream_firewall_ufw_open_ports_are_ok(monkeypatch, tmp_path):
     res = doctor.check_stream_firewall()
 
     assert res.status is doctor.Status.OK
-    assert "moonlight stream ports open" in res.detail
+    assert "Moonlight stream ports open" in res.detail
 
 
 def test_stream_firewall_ufw_takes_a_range_as_open(monkeypatch, tmp_path):
@@ -740,7 +740,7 @@ def test_stream_firewall_ufw_drop_after_accept_is_a_dead_rule(monkeypatch,
     res = doctor.check_stream_firewall()
 
     assert res.status is doctor.Status.OK
-    assert "moonlight stream ports open" in res.detail
+    assert "Moonlight stream ports open" in res.detail
 
 
 def test_stream_firewall_ufw_unrestricted_allows_are_open(monkeypatch, tmp_path):
@@ -752,7 +752,7 @@ def test_stream_firewall_ufw_unrestricted_allows_are_open(monkeypatch, tmp_path)
     res = doctor.check_stream_firewall()
 
     assert res.status is doctor.Status.OK
-    assert "moonlight stream ports open" in res.detail
+    assert "Moonlight stream ports open" in res.detail
 
 
 def test_firewalld_closed_ports_keep_the_historical_wording(monkeypatch,
@@ -1194,3 +1194,49 @@ def test_doctor_own_prefix_from_before_the_takeover(fake_host, tmp_path,
     assert _problems(sc, fake_host) == [
         (f"{g.id}: the sandbox ran its own prefix (compatdata/{appid}/pfx) "
          "after the takeover, Steam did not use the shared prefix")]
+
+
+# -- desktop entries -------------------------------------------------------
+
+def _entries(tmp_path, monkeypatch, autostart=None, menu=None, current=None):
+    from podstage.core import desktop
+    auto, men = tmp_path / "autostart.desktop", tmp_path / "menu.desktop"
+    for path, target in ((auto, autostart), (men, menu)):
+        if target is not None:
+            path.write_text(f'[Desktop Entry]\nExec="{target}"\n')
+    monkeypatch.setattr(desktop, "AUTOSTART_FILE", auto)
+    monkeypatch.setattr(desktop, "MENU_FILE", men)
+    monkeypatch.setattr(desktop, "_launcher", lambda: current)
+
+
+def test_desktop_entries_ok_without_entries(tmp_path, monkeypatch):
+    _entries(tmp_path, monkeypatch, current=tmp_path / "now.AppImage")
+    assert doctor.check_desktop_entries().status is doctor.Status.OK
+
+
+def test_desktop_entries_ok_for_this_install(tmp_path, monkeypatch):
+    now = tmp_path / "now.AppImage"
+    now.write_text("")
+    _entries(tmp_path, monkeypatch, autostart=now, menu=now, current=now)
+    r = doctor.check_desktop_entries()
+    assert r.status is doctor.Status.OK
+    assert str(now) in r.detail
+
+
+def test_desktop_entries_warn_on_missing_file(tmp_path, monkeypatch):
+    gone = tmp_path / "gone.AppImage"
+    _entries(tmp_path, monkeypatch, autostart=gone, current=tmp_path / "now")
+    r = doctor.check_desktop_entries()
+    assert r.status is doctor.Status.WARN
+    assert f"autostart starts {gone}, which is gone" == r.detail
+    assert r.fix == doctor.DESKTOP_ENTRIES_FIX
+
+
+def test_desktop_entries_info_for_another_install(tmp_path, monkeypatch):
+    other = tmp_path / "other.AppImage"
+    other.write_text("")
+    _entries(tmp_path, monkeypatch, menu=other, current=tmp_path / "now")
+    r = doctor.check_desktop_entries()
+    assert r.status is doctor.Status.INFO
+    assert str(other) in r.detail
+    assert r.fix == ""

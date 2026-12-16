@@ -6,10 +6,12 @@ import re
 from collections.abc import Callable
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QFont, QFontMetrics
+from PyQt6.QtGui import QFont, QFontMetrics, QKeySequence
 from PyQt6.QtWidgets import (
+    QApplication,
     QGridLayout,
     QHBoxLayout,
+    QMenu,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -17,6 +19,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ...ui.i18n import tr
+from ..setup import clean_paste
 from . import TEXT_PX, TILE_H, TILE_W, Layer, button, label, legend, set_role
 from .session import resolution_label, tile_status
 
@@ -217,18 +220,27 @@ class TilesScreen(Layer):
 
 class TextEntry(Layer):
     """One line of text: arrows pick a key of ``rows``, A types it; a
-    keyboard types directly (keys outside ``rows`` are dropped). Gaming
-    Mode offers no keyboard to a non-Steam program reliably, and Desktop
-    Mode loses Steam's on-screen keyboard while Steam is closed.
-    ``check(value)`` returns an error text or ``""``; ``on_done`` gets the
-    value once it passes. ``hint`` is a line under the keys."""
+    keyboard types directly (keys outside ``rows`` are dropped) and its
+    Enter confirms once it typed (:attr:`typed`, the window's event
+    filter). Ctrl+V and the context menu paste the clipboard, through
+    ``prepare`` first, then cleaned like typed keys. Gaming Mode offers
+    no keyboard to a non-Steam program reliably, and Desktop Mode loses
+    Steam's on-screen keyboard while Steam is closed. ``check(value)``
+    returns an error text or ``""``; ``on_done`` gets the value once it
+    passes."""
 
     def __init__(self, title: str, rows: tuple[str, ...], on_done: Callable[[str], None],
                  on_cancel: Callable[[], None], *, max_len: int, done_text: str,
                  check: Callable[[str], str] | None = None, upper: bool = False,
-                 hint: str = "") -> None:
+                 prepare: Callable[[str], str] | None = None) -> None:
         super().__init__()
         self._on_done, self._on_cancel, self._check = on_done, on_cancel, check
+        self._prepare = prepare
+        # Keyboard text went in since the entry opened or the last arrow
+        # move. Steam's desktop layout on the Deck sends pad A as an
+        # unmarked Return: only after keyboard typing does Return mean
+        # "confirm", else it types the focused key like pad A.
+        self.typed = False
         self._max, self._upper = max_len, upper
         self._keys = "".join(rows)
         self.value = ""
@@ -252,9 +264,6 @@ class TextEntry(Layer):
                 keys.addWidget(b, r, c)
                 self.first_key = self.first_key or b
         outer.addLayout(keys)
-        self.hint = label(hint, "muted", wrap=True)
-        outer.addWidget(self.hint)
-        self.hint.setVisible(bool(hint))      # once parented: a shown orphan is a window
         actions = QHBoxLayout()
         actions.setSpacing(16)
         actions.addWidget(button(tr("Delete"), self.erase))
@@ -269,6 +278,7 @@ class TextEntry(Layer):
 
     def reset(self, value: str = "") -> None:
         self.value = value[:self._max]
+        self.typed = False
         self.set_error("")
         self._show()
 
@@ -281,6 +291,28 @@ class TextEntry(Layer):
     def erase(self) -> None:
         self.value = self.value[:-1]
         self._show()
+
+    def paste(self, text: str | None = None) -> None:
+        """Append ``text`` (default: the clipboard) as far as it fits."""
+        if text is None:
+            board = QApplication.clipboard()
+            text = board.text() if board is not None else ""
+        if self._prepare is not None:
+            text = self._prepare(text)
+        self.value += clean_paste(text, self._keys, self._max - len(self.value), self._upper)
+        self.set_error("")
+        self._show()
+
+    def paste_menu(self) -> QMenu:
+        menu = QMenu(self)
+        menu.addAction(tr("Paste"), lambda: self.paste())
+        return menu
+
+    def contextMenuEvent(self, e) -> None:
+        if e is not None:
+            menu = self.paste_menu()
+            menu.exec(e.globalPos())
+            menu.deleteLater()
 
     def done(self) -> None:
         problem = self._check(self.value) if self._check is not None else ""
@@ -306,10 +338,14 @@ class TextEntry(Layer):
         if e is None:
             return
         text = e.text().upper() if self._upper else e.text().lower()
-        if e.key() == Qt.Key.Key_Backspace:
+        if e.matches(QKeySequence.StandardKey.Paste):
+            self.paste()
+            self.typed = True
+        elif e.key() == Qt.Key.Key_Backspace:
             self.erase()
         elif len(text) == 1 and text in self._keys:
             self.type(text)
+            self.typed = True
         else:
             super().keyPressEvent(e)
 
@@ -317,7 +353,8 @@ class TextEntry(Layer):
 def _name_problem(name: str) -> str:
     if NAME_RE.fullmatch(name):
         return ""
-    return tr("A name starts with a letter or digit and holds letters, digits, '-' and '_'.")
+    # The keys offer only allowed characters: the first one is all that fails.
+    return tr("Start with a letter or digit.")
 
 
 class NameEntry(TextEntry):

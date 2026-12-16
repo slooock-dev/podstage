@@ -7,18 +7,33 @@ what it changes on the device, updates, other Linux PCs and removal.
 
 ## Install
 
-On the host, create an invite: `podstage web invite`, *Add device* on the
-desktop app's Setup page, or Manage → Devices. On the Deck, switch to Desktop
-Mode and open the invite URL in a browser. The page offers two ways:
+On the host, create an invite: *Add device* on the desktop app's Setup page
+or in the tray, Manage → Devices in the browser, or `podstage web invite`.
+On the Deck, switch to Desktop Mode and open the invite URL in a browser. On
+Linux the page offers the client first:
 
-- **Install client** downloads `podstage-client.AppImage`. Make it executable
-  (Dolphin: Properties → Permissions) and start it.
-- **In a console**: `curl -fsSL http://<host>:47800/i/<code>/install.sh | sh`
-  places the client and starts it with host and code filled in.
+- **Install client** downloads
+  `podstage-client_<host>_<port>_<CODE>.AppImage`. Make it executable
+  (Dolphin: Properties → Permissions) and start it. The client reads host
+  and code from its file name; a renamed file loses them and asks.
+- **In a console**: `curl -fSsL http://<host>:47800/i/<code>/install.sh | sh`
+  places the client and starts it with host and code filled in. For a code
+  that expired or was used the script prints that and exits with 1.
+
+The code works once: signed in with *Use this browser instead*, it is spent
+for the client. Once the client is signed in to that host, later starts of
+the downloaded file skip the prefill.
 
 A browser already signed in to the host downloads the client from Manage →
-Devices (*Download client*); the code shown there signs the client in as
-that browser's device instead of adding one.
+Devices (*Download client*), named the same way; its code signs the client
+in as that browser's device instead of adding one.
+
+**Without a code**: download the client from `http://<host>:47800/client`
+(*Add device* names the address), enter the host's address in the
+assistant and press *Request access*. Client and host show a two-digit
+number; allow the request on the host only when both match (desktop app
+dialog, tray message or Devices page, Manage → Devices, `podstage web
+allow <id>`). See [security.md](security.md#access-requests).
 
 The host serves the client of its own version. Without a client package (a
 pipx or source install without a build) the page says so; `podstage web
@@ -33,18 +48,24 @@ and verifies it.
 
 1. **Place the client** in `~/.local/share/podstage-client/`; off SteamOS
    also a menu entry ([Other Linux PCs](#other-linux-pcs)).
-2. **Moonlight**: found, or installed as the Flathub flatpak
-   `com.moonlight_stream.Moonlight` for this user.
-3. **Host**: pick a host found over mDNS or type its address, enter the code
-   and a device name, *Sign in*.
+2. **Host**: pick a host found over mDNS or type its address, enter the code
+   and a device name, *Sign in*; or *Request access* where the host takes
+   requests. It comes before Moonlight: the code lasts 15 minutes, a
+   Moonlight download can take longer.
+3. **Moonlight**: found, or installed as the Flathub flatpak
+   `com.moonlight_stream.Moonlight` for this user. A failed install shows
+   flatpak's last line.
 4. **Steam shortcut**: closes Steam for a moment (it rewrites its files on
    exit) and adds a *podstage* shortcut with artwork, plus its Steam Input
    layout. If Steam does not close within a minute, `steamos-add-to-steam`
    adds it through the running Steam, without artwork and layout.
 5. **Done**: switch to Gaming Mode and start *podstage* from the library.
+   Leave a stream with L1+R1+Select+Start.
 
 Text input comes from on-screen pads in the assistant; Steam's keyboard is
-gone while Steam is closed.
+gone while Steam is closed. Pad A types the focused key, *OK* confirms; on a
+keyboard, Return confirms once something was typed. Ctrl+V and the context
+menu paste; a pasted URL leaves its host and port in the address field.
 
 ## What it changes on the device
 
@@ -73,9 +94,21 @@ right trackpad should be *As mouse*.
 A tile per sandbox; A opens it, *Connect* starts the session if needed and
 then the stream. The first connect pairs Moonlight: the client hands the PIN
 to the host itself, you confirm Moonlight's success dialog with A. Holding
-Y stops the session. The client asks the same questions as the web Play
-view, including *Start without the taken-over games* for a sandbox with
-taken-over games.
+Y stops the session; L1+R1+Select+Start leaves the stream, the session
+keeps running. The client asks the same questions as the web Play view, including
+*Start without the taken-over games* for a sandbox with taken-over games.
+
+- **Steam login**: a sandbox without a Steam login offers *Steam login*,
+  Big Picture's sign-in over the stream. Once Steam reports the login, the
+  client ends that stream, the host restarts the sandbox as a regular
+  session with the library provisioned, and the client connects to it.
+- **Desktop Steam**: when a start would close the desktop Steam, the client
+  asks; *Always close* answers it for every later start or login from the
+  client or the web (on the host's Setup page: *Also for remote starts,
+  without asking*).
+- **First start**: Steam updates itself in a new sandbox and draws nothing
+  for minutes. The client shows *Steam is getting ready*, waits for the
+  first frame and connects once more by itself.
 
 **Pointer mode** is a per-sandbox choice on the session screen:
 
@@ -115,10 +148,10 @@ it.
 The client is tested on the Steam Deck. On another Linux PC the same code
 runs with these differences:
 
-- **Start**: the downloaded `podstage-client.AppImage` starts the client: without
-  arguments AppRun picks the client for a file name that contains `client`,
-  on SteamOS for any name, else the desktop app. `<AppImage> client` starts
-  the client under any name.
+- **Start**: the downloaded `podstage-client_*.AppImage` starts the client:
+  without arguments AppRun picks the client for a file name that contains
+  `client`, on SteamOS for any name, else the desktop app. `<AppImage>
+  client` starts the client under any name.
 - **Menu entry**: the assistant's first step also writes *podstage client*
   to the application menu (`~/.local/share/applications/podstage-client.desktop`,
   icon in `~/.local/share/podstage-client/`). It starts `launch.sh`, so

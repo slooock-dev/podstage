@@ -11,12 +11,15 @@ held one, and both hold "the" lock.
 import fcntl
 import time
 from collections.abc import Iterator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from pathlib import Path
 
 from .. import config
 
 SESSION_LOCK = config.DATA_DIR / "runtime" / "session.lock"
+# Held shared by every running web job (core.jobs): another process sees a
+# job through it, the web unit's restart waits for it.
+JOBS_LOCK = config.DATA_DIR / "runtime" / "jobs.lock"
 SESSION_BUSY = "another podstage process is starting or stopping the session"
 _POLL = 0.1
 # What a session start, stop or maintenance step waits for the session lock.
@@ -69,3 +72,35 @@ def session_busy() -> bool:
             return False
     except LockBusy:
         return True
+
+
+@contextmanager
+def job_held() -> Iterator[None]:
+    """A shared hold on :data:`JOBS_LOCK` for one running job; jobs do not
+    exclude each other. A lock file that cannot be opened is skipped: the
+    job runs, only :func:`jobs_busy` misses it."""
+    with ExitStack() as stack:              # closing the file releases the lock
+        try:
+            JOBS_LOCK.parent.mkdir(parents=True, exist_ok=True)
+            f = stack.enter_context(open(JOBS_LOCK, "a"))
+        except OSError:
+            f = None
+        if f is not None:
+            # Blocks only while jobs_busy() holds it exclusive, for microseconds.
+            fcntl.flock(f, fcntl.LOCK_SH)
+        yield
+
+
+def jobs_busy() -> bool:
+    """True while a job of any process holds :data:`JOBS_LOCK`. Creates
+    nothing when no lock file exists."""
+    if not JOBS_LOCK.exists():
+        return False
+    try:
+        with open(JOBS_LOCK, "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    return False

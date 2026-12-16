@@ -1,6 +1,7 @@
 """The first-run steps of the client, without Qt: place the AppImage (off
-SteamOS with a menu entry), find or install Moonlight, sign in at a host,
-create the Steam shortcut, and check that a Gaming Mode start has all of it.
+SteamOS with a menu entry), sign in at a host (with an invite code, or by
+asking the host for access), find or install Moonlight, create the Steam
+shortcut, and check that a Gaming Mode start has all of it.
 
 Steam rewrites ``shortcuts.vdf`` from memory on exit, so the shortcut is
 written only after Steam closed (:func:`create_shortcut`). Gaming Mode
@@ -13,17 +14,19 @@ import argparse
 import contextlib
 import filecmp
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 from .. import resources
 from . import moonlight, selfupdate, shortcut, state, steaminput
-from .api import HostApi, normalize_host
+from .api import ApiError, HostApi, HostUnreachable, Unauthorized, normalize_host
 from .state import ClientState
 
 # Read at call time; tests point it at a fake file.
@@ -32,12 +35,21 @@ STEAM_WAIT = 60
 ADD_TOOL = "steamos-add-to-steam"
 MENU_ENTRY = "podstage-client.desktop"
 _ADD_TIMEOUT = 60
+# The assistant's steps in order. The sign-in comes before Moonlight: the
+# invite code lasts 15 minutes, the flatpak download can take longer.
+STEPS = ("place", "host", "moonlight", "shortcut", "done")
+# A download named by the host (web.clientpkg.invite_name), with the
+# suffix a browser adds to a second download of the same name: " (1)",
+# "(1)", "-1". The code part is the invite alphabet only.
+_INVITE_FILE = re.compile(
+    r"^podstage-client_([A-Za-z0-9.-]+)_(\d{1,5})_([A-HJKMNP-Z2-9]{6})(?:[ _-]?\(?\d+\)?)?\.AppImage$")
 
 
 class SetupError(Exception):
     """A step did not complete. ``code``: ``not_appimage``, ``no_moonlight``,
-    ``not_podstage``, ``steam_running`` or ``steam_flatpak``; the UI words
-    it."""
+    ``not_podstage``, ``steam_running``, ``steam_flatpak``, one of
+    :func:`ensure_moonlight`'s or of :func:`request_access`'s; the UI
+    words it."""
 
     def __init__(self, code: str, detail: str = "") -> None:
         super().__init__(f"{code}: {detail}" if detail else code)
@@ -55,6 +67,29 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--host", default="", help="host address to sign in at")
     parser.add_argument("--code", default="", help="invite code from podstage web invite")
     return parser.parse_args(argv)
+
+
+def prefill_from_name(path: str) -> tuple[str, str]:
+    """``(host:port, code)`` from the file name of an invite download
+    (``$APPIMAGE``), ``("", "")`` for any other name."""
+    m = _INVITE_FILE.match(os.path.basename(path))
+    if m is None or not 0 < int(m[2]) < 65536:
+        return "", ""
+    return f"{m[1]}:{m[2]}", m[3]
+
+
+def prefill(st: ClientState, path: str) -> tuple[str, str]:
+    """:func:`prefill_from_name`, unless ``st`` holds a token for that host.
+    The downloaded file keeps its name: without this, every later start of
+    it would open the assistant with a spent code."""
+    host, code = prefill_from_name(path)
+    if host and st.token:
+        try:
+            if normalize_host(host) == st.host:
+                return "", ""
+        except ValueError:
+            return "", ""
+    return host, code
 
 
 # -- place ---------------------------------------------------------------------
@@ -171,11 +206,15 @@ def ensure_moonlight(on_line: Callable[[str], None] | None = None,
                      cancel: threading.Event | None = None) -> list[str]:
     """The Moonlight command; installs the flatpak first when none is found.
     ``on_line`` gets the install's output, ``cancel`` ends it. Raises
-    :class:`SetupError` ``no_moonlight`` when it is still missing."""
+    :class:`SetupError` with the install's reason (``no_flatpak``,
+    ``failed``, ``cancelled``) and its last output line as the detail, or
+    ``no_moonlight`` when an install that succeeded left none to find."""
     cmd = moonlight.find()
     if cmd is not None:
         return cmd
-    moonlight.install(on_line, cancel=cancel)
+    result = moonlight.install(on_line, cancel=cancel)
+    if not result.ok:
+        raise SetupError(result.reason, result.line)
     cmd = moonlight.find()
     if cmd is None:
         raise SetupError("no_moonlight", "Moonlight is still missing after the install")
@@ -196,12 +235,82 @@ def sign_in(host: str, code: str, device: str) -> ClientState:
     if hello.get("product") != "podstage":
         raise SetupError("not_podstage", f"{api.base} is not a podstage host")
     token = api.pair_device(code.strip(), device.strip())
+    return _keep(api.base, token, device.strip())
+
+
+def _keep(base: str, token: str, device: str) -> ClientState:
+    """Save a new sign-in; pairings of another host are forgotten."""
     st = ClientState.load()
-    if st.host != api.base:
+    if st.host != base:
         st.paired = {}
-    st.host, st.token, st.device = api.base, token, device.strip()
+    st.host, st.token, st.device = base, token, device
     st.save()
     return st
+
+
+def takes_requests(host: str) -> bool:
+    """Whether ``host`` answers as podstage and announces access requests
+    in its hello. False for a bad address, no answer or any error: the
+    assistant then offers the code only."""
+    try:
+        hello = HostApi(normalize_host(host), timeout=3.0).hello()
+    except (ValueError, HostUnreachable, ApiError, Unauthorized):
+        return False
+    return hello.get("product") == "podstage" and hello.get("access_requests") is True
+
+
+def request_access(host: str, device: str, *, wait: float = 300, interval: float = 2,
+                   cancel: threading.Event | None = None,
+                   sleep: Callable[[float], object] = time.sleep,
+                   on_check: Callable[[int], None] | None = None,
+                   clock: Callable[[], float] = time.monotonic) -> ClientState:
+    """Ask ``host`` for access as ``device`` without a code and wait for the
+    host's answer: polls every ``interval`` s for up to ``wait`` s of
+    ``clock`` time (a poll that times out counts with its full length), then
+    saves the state like :func:`sign_in`. ``on_check(number)`` once the
+    request stands, before the first poll: the user compares it with the
+    number the host shows. A poll the host does not answer is tried again
+    within the wait. Raises :class:`SetupError` ``not_podstage``,
+    ``unsupported`` (hello does not announce ``access_requests``),
+    ``denied``, ``expired`` (by the host or the wait), ``unknown`` (the
+    host no longer knows the request, or allowed it without a token) and
+    ``cancelled`` (the request is withdrawn on the host, best effort); the
+    request's own refusals as ``ApiError``."""
+    api = HostApi(normalize_host(host))
+    hello = api.hello()
+    if hello.get("product") != "podstage":
+        raise SetupError("not_podstage", f"{api.base} is not a podstage host")
+    if hello.get("access_requests") is not True:
+        raise SetupError("unsupported", f"{api.base} takes no access requests")
+    device = device.strip()
+    req = api.request_access(device)
+    if on_check is not None:
+        on_check(req["check"])
+    deadline = clock() + wait
+    while True:
+        if cancel is not None and cancel.is_set():
+            # Best effort: left behind, the request holds the host's one
+            # pending slot and stays offered there until it expires.
+            with contextlib.suppress(HostUnreachable, ApiError, Unauthorized):
+                api.cancel_access(req["id"], req["poll"])
+            raise SetupError("cancelled")
+        try:
+            answer = api.poll_access(req["id"], req["poll"])
+        except HostUnreachable:
+            answer = {"state": "pending"}
+        state_ = answer.get("state")
+        if state_ == "allowed":
+            token = answer.get("token")
+            if not isinstance(token, str) or not token:
+                raise SetupError("unknown", "allowed without a token")
+            return _keep(api.base, token, device)
+        if state_ in ("denied", "expired"):
+            raise SetupError(state_)
+        if state_ != "pending":
+            raise SetupError("unknown", "the host no longer knows this request")
+        if clock() >= deadline:
+            raise SetupError("expired", f"no answer within {wait:g} s")
+        sleep(interval)
 
 
 def steamos() -> bool:
@@ -261,11 +370,38 @@ def create_shortcut(ask_close_steam: Callable[[], bool], run: Any = subprocess,
     return {**out, **steaminput.install_all(written)}
 
 
+def steam_present(which: Callable[[str], str | None] = shutil.which) -> bool:
+    """Whether a Steam the client can start is installed: a native Steam
+    tree or ``steam`` on ``PATH``. The Steam flatpak alone does not count:
+    :func:`start_steam` cannot start it."""
+    return bool(shortcut.steam_roots()) or which("steam") is not None
+
+
 def start_steam(run: Any = subprocess) -> None:
     """Start Steam detached: it outlives the client."""
     with contextlib.suppress(OSError):
         run.Popen(["steam"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                   stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+# -- paste ---------------------------------------------------------------------
+
+def clean_paste(text: str, allowed: str, max_len: int, upper: bool) -> str:
+    """Pasted ``text`` as a character picker takes it: stripped, in the
+    entry's case (upper case for ``upper``, else lower case, as typed keys
+    are), characters outside ``allowed`` dropped, cut to ``max_len``."""
+    text = text.strip()
+    text = text.upper() if upper else text.lower()
+    return "".join(c for c in text if c in allowed)[:max(0, max_len)]
+
+
+def address_from_paste(text: str) -> str:
+    """``host[:port]`` of a pasted address or URL: scheme, path, query and
+    fragment dropped (``http://192.168.1.50:47800/client`` gives
+    ``192.168.1.50:47800``). Left in, :func:`clean_paste` drops only the
+    characters outside the picker and glues the rest into a wrong host."""
+    text = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", text.strip())
+    return re.split(r"[/?#]", text, maxsplit=1)[0]
 
 
 # -- check ---------------------------------------------------------------------
@@ -298,10 +434,11 @@ def start_mode(st: ClientState, host: str = "", code: str = "",
                find: Callable[[], list[str] | None] | None = None,
                env: Mapping[str, str] | None = None) -> tuple[str, list[str]]:
     """``("assistant" | "missing" | "tiles", missing)`` for a start.
-    Prefilled host or code (``install.sh``): the assistant. Nothing missing:
-    the tiles. Started through ``launch.sh`` or in Gaming Mode: what
-    :func:`verify` misses, never the assistant: the shortcut exists, and
-    its step 4 would close the Steam that started this process. A manual
+    Prefilled host or code (``install.sh``, :func:`prefill`): the
+    assistant. Nothing missing: the tiles. Started through ``launch.sh`` or
+    in Gaming Mode: what :func:`verify` misses, never the assistant: the
+    shortcut exists, and its step 4 would close the Steam that started this
+    process. A manual
     start off SteamOS that misses only the launcher, with the client
     :func:`placed`: the tiles (the caller runs :func:`refresh_placed`).
     Otherwise (a downloaded AppImage opened by hand, on the Deck in Desktop

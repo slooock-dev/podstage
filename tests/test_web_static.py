@@ -47,7 +47,7 @@ def test_i18n_json_names_the_game_codes(srv):
 def test_i18n_json_english(srv):
     body = srv.call("GET", "/static/i18n/en.json")[2]
     assert body["lang"] == "en" and body["texts"] == {}
-    assert body["codes"]["busy"].startswith("Another podstage process")
+    assert body["codes"]["busy"].startswith("Another start or stop")
 
 
 def test_hello_names_an_explicit_desktop_language(srv):

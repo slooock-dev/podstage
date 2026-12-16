@@ -16,7 +16,7 @@ import subprocess
 import time
 import unicodedata
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -90,6 +90,14 @@ def _other_session(client: str | None) -> Blocker:
                    f"running{who}; stop it first")
 
 
+def needs_login(sc: config.SessionConfig) -> bool:
+    """True while ``sc``'s sandbox is not set up or has no Steam login: the
+    ``not_set_up`` and ``no_login`` gates, from two file reads. Per-poll safe
+    on the GUI thread; no podman."""
+    home = sc.home_dir()
+    return not sandbox.is_bootstrapped(home) or not sandbox.steam_logged_in(home)
+
+
 def _check(req: StartRequest, cfg: config.AppConfig, gates: tuple[str, ...],
            what: str, login: bool = False) -> tuple[Session, list[Blocker]]:
     s = _session(req.sandbox, cfg)
@@ -99,13 +107,14 @@ def _check(req: StartRequest, cfg: config.AppConfig, gates: tuple[str, ...],
     # keyboard, mouse, touch and pen to the desktop, and nothing reports it.
     if "seat_rule" in gates and (refusal := s.seat_rule_refusal()):
         out.append(Blocker("seat_rule", refusal))
-    if "not_set_up" in gates and not sandbox.is_bootstrapped(s.home):
-        out.append(Blocker("not_set_up", f"Session '{name}' not set up: run "
-                           f"'podstage sandbox setup {name}' first"))
-    if "no_login" in gates and not sandbox.steam_logged_in(s.home):
-        out.append(Blocker("no_login", f"Session '{name}' has no Steam login yet: "
-                           f"run 'podstage sandbox setup {name}' (or the GUI's "
-                           "Steam login) and log in first"))
+    if needs_login(s.cfg):
+        if "not_set_up" in gates and not sandbox.is_bootstrapped(s.home):
+            out.append(Blocker("not_set_up", f"Session '{name}' not set up: run "
+                               f"'podstage sandbox setup {name}' first"))
+        if "no_login" in gates and not sandbox.steam_logged_in(s.home):
+            out.append(Blocker("no_login", f"Session '{name}' has no Steam login yet: "
+                               f"run 'podstage sandbox setup {name}' (or the GUI's "
+                               "Steam login) and log in first"))
     if ("sandbox_steam_open" in gates and not req.close_sandbox_steam
             and s.sandbox_steam_running()):
         out.append(Blocker("sandbox_steam_open", "the sandbox Steam is still open "
@@ -121,7 +130,9 @@ def _check(req: StartRequest, cfg: config.AppConfig, gates: tuple[str, ...],
     # Only a caller away from the host is asked: at the host the setting is
     # the standing answer.
     if ("desktop_steam" in gates and req.remote and cfg.close_desktop_steam
-            and not req.confirm_desktop_steam and s._host_steam_running()):
+            and not (req.confirm_desktop_steam or req.always_close_desktop_steam
+                     or cfg.close_desktop_steam_remote)
+            and s._host_steam_running()):
         out.append(Blocker("desktop_steam", "the desktop Steam is running and is "
                            "closed when the session starts", True))
     # Asked of every caller: with close_desktop_steam off nothing closes the
@@ -147,6 +158,13 @@ def _check(req: StartRequest, cfg: config.AppConfig, gates: tuple[str, ...],
     return s, out
 
 
+def _remember_remote_close(req: StartRequest, s: Session) -> None:
+    """``always_close_desktop_steam`` stores ``close_desktop_steam_remote``
+    once the gates passed: the answer for every later remote start or login."""
+    if req.always_close_desktop_steam and not s.app_config().close_desktop_steam_remote:
+        config.update(lambda c: setattr(c, "close_desktop_steam_remote", True))
+
+
 def _close_sandbox_steam(req: StartRequest, s: Session) -> None:
     if req.close_sandbox_steam and not s.close_sandbox_steam():
         raise ActionError("sandbox_steam_close_failed",
@@ -169,6 +187,44 @@ def _desktop_steam_refused(s: Session, e: DesktopSteamError, login: bool) -> Act
     if s.app_config().close_desktop_steam:
         return ActionError("desktop_steam_close_failed", str(e), 409)
     return Blocked([Blocker("desktop_steam_account", str(e), not login)])
+
+
+# The lines of a container log that name why it ended.
+_FAILURE_LINE = re.compile(r"\b(error|failed|fatal|panic)", re.IGNORECASE)
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _death_detail(started: object) -> str:
+    """Why the session container exited: its last log line since
+    ``started`` that names a failure, else its last line."""
+    args = ["-o", "cat", "--no-pager", "-n", "200"]
+    if isinstance(started, int):
+        args.append(f"--since=@{started}")
+    out = _run_journal([*args, JOURNAL_MATCH]) or ""
+    lines = [_ANSI.sub("", line).strip() for line in out.splitlines()]
+    lines = [line for line in lines if line]
+    found = next((line for line in reversed(lines) if _FAILURE_LINE.search(line)),
+                 lines[-1] if lines else "")
+    text = "the session container exited right after its start"
+    return f"{text}: {found}" if found else f"{text}; see the session log"
+
+
+def _settled(s: Session, st: runtime.RuntimeStatus, attach: bool = False) -> None:
+    """Raise ``session_died`` when the session just started exits within
+    :data:`runtime.SETTLE_S` (:func:`runtime.settle`), with the log line
+    that says why. An attached run has ended already."""
+    if attach:
+        return
+    state = runtime.load_state() or {}
+    owner = state.get("owner")
+    if not isinstance(owner, str) or not owner or state.get("client") != s.cfg.name:
+        return
+    if not runtime.settle(owner):
+        raise ActionError("session_died", _death_detail(state.get("started")), 409)
+
+
+def _port_busy(e: runtime.PortBusy) -> ActionError:
+    return ActionError("port_busy", str(e), 409, {"port": e.port, "proto": e.proto})
 
 
 def _result(s: Session, st: runtime.RuntimeStatus) -> dict:
@@ -199,10 +255,13 @@ def start(req: StartRequest, cfg: config.AppConfig | None = None) -> dict:
     are left out only on ``leave_out_taken_over``: a desktop Steam with the
     sandbox's account started since the check refuses the start. A failed
     desktop Steam close raises ``desktop_steam_close_failed``, answers or not.
+    A stream port held on the host raises ``port_busy``; a session that
+    exits right after its start ``session_died`` (:func:`_settled`).
     """
     s, blockers = _check(req, app_config(cfg), BLOCKER_CODES, "stream")
     if blockers:
         raise Blocked(blockers)
+    _remember_remote_close(req, s)
     _close_sandbox_steam(req, s)
     _close_desktop_steam(req, s)
     try:
@@ -213,17 +272,22 @@ def start(req: StartRequest, cfg: config.AppConfig | None = None) -> dict:
         raise Blocked([_busy()]) from None
     except DesktopSteamError as e:
         raise _desktop_steam_refused(s, e, login=False) from e
+    except runtime.PortBusy as e:
+        raise _port_busy(e) from e
+    _settled(s, st, attach=req.attach)
     return _result(s, st)
 
 
 @public("play.login")
 def login(req: StartRequest, cfg: config.AppConfig | None = None) -> dict:
     """Start the streamed Steam login of ``req.sandbox`` (Big Picture's
-    sign-in over the stream). Works on a fresh sandbox."""
+    sign-in over the stream). Works on a fresh sandbox. Raises ``port_busy``
+    and ``session_died`` as :func:`start` does."""
     s, blockers = _check(req, app_config(cfg), _LOGIN_GATES, "streamed login",
                          login=True)
     if blockers:
         raise Blocked(blockers)
+    _remember_remote_close(req, s)
     _close_sandbox_steam(req, s)
     try:
         st = s.login(resolution=req.resolution)
@@ -231,7 +295,71 @@ def login(req: StartRequest, cfg: config.AppConfig | None = None) -> dict:
         raise Blocked([_busy()]) from None
     except DesktopSteamError as e:
         raise _desktop_steam_refused(s, e, login=True) from e
+    except runtime.PortBusy as e:
+        raise _port_busy(e) from e
+    _settled(s, st)
     return _result(s, st)
+
+
+# The start gates of a sandbox whose own session runs: that session does not
+# block it (other_session), and holds no lock while it streams (busy).
+_RUNNING_GATES = tuple(c for c in BLOCKER_CODES if c not in ("other_session", "busy"))
+
+
+def _login_request(req: StartRequest, s: Session) -> StartRequest:
+    """``req`` with the login session's resolution for a sandbox that asks:
+    the regular session continues on the screen the login used."""
+    if req.resolution or not s.cfg.is_ask():
+        return req
+    found = (runtime.load_state() or {}).get("resolution")
+    return replace(req, resolution=found) if isinstance(found, str) and found else req
+
+
+def finish_login_check(req: StartRequest,
+                       cfg: config.AppConfig | None = None) -> list[Blocker]:
+    """The start gates :func:`finish_login` would raise, nothing touched.
+    Raises ``not_login_session`` (409) unless the running session is a
+    streamed login of ``req.sandbox``, ``no_login`` (409) until its Steam
+    login landed. Not public: the route answers with it before its job."""
+    cfg = app_config(cfg)
+    s = _session(req.sandbox, cfg)
+    st = runtime.status()
+    if not (st.running and st.client == s.cfg.name
+            and (runtime.load_state() or {}).get("login") is True):
+        raise ActionError("not_login_session", f"no streamed login of '{s.cfg.name}' "
+                          "is running", 409)
+    if not sandbox.steam_logged_in(s.home):
+        raise ActionError("no_login", f"the streamed login of '{s.cfg.name}' has no "
+                          "Steam login yet", 409)
+    return _check(_login_request(req, s), cfg, _RUNNING_GATES, "stream")[1]
+
+
+@public("play.finish_login")
+def finish_login(req: StartRequest, cfg: config.AppConfig | None = None) -> dict:
+    """Replace the streamed login of ``req.sandbox`` with its regular
+    session: :func:`stop`, then :func:`start`, which provisions the library
+    the login created. Refuses as :func:`finish_login_check` and raises
+    :class:`Blocked` before anything stops; a gate that comes up between the
+    stop and the start refuses the start with the login session gone. A
+    sandbox that asks for its resolution keeps the login's, read before the
+    stop clears the state file. The stop takes only the checked session: a
+    continue from another front end that won the race leaves its regular
+    session running and this one answers ``not_login_session``."""
+    cfg = app_config(cfg)
+    s = _session(req.sandbox, cfg)
+    started = (runtime.load_state() or {}).get("started")
+    req = _login_request(req, s)
+    blockers = finish_login_check(req, cfg)
+    if blockers:
+        raise Blocked(blockers)
+    try:
+        s.stop(started=started if isinstance(started, int) else -1)
+    except locks.LockBusy:
+        raise Blocked([_busy()]) from None
+    except runtime.SessionChanged:
+        raise ActionError("not_login_session", f"the streamed login of '{s.cfg.name}' "
+                          "was replaced since the check", 409) from None
+    return start(req, cfg)
 
 
 @public("play.stop")
@@ -326,6 +454,18 @@ DEVICE_NAME_MAX = 64
 PAIR_CONFIRM_S = 60.0
 
 
+def _waiting_client_id() -> str:
+    """The id moonshine waits a PIN for in the running session's log, else
+    the fixed legacy id. The journal match spans every past session, so the
+    read starts at the state file's ``started``."""
+    started = (runtime.load_state() or {}).get("started")
+    if isinstance(started, int | float):
+        out = _run_journal([JOURNAL_MATCH, "--since", f"@{int(started)}", "-o", "cat"])
+        if found := moonshine_api.waiting_client_id((out or "").splitlines()):
+            return found
+    return moonshine_api.MOONLIGHT_CLIENT_ID
+
+
 @public("play.pair")
 def pair(sandbox: str, pin: str, name: str = "", pairing_id: str = "",
          client_id: str = "", cfg: config.AppConfig | None = None,
@@ -336,8 +476,11 @@ def pair(sandbox: str, pin: str, name: str = "", pairing_id: str = "",
     ``name`` labels the device in sunshine (default: the sandbox name);
     ``pairing_id`` picks one of :func:`pairings`. moonshine records neither.
     ``client_id`` is the Moonlight's own id (16 hex digits), which moonshine
-    needs with the PIN; empty submits :data:`moonshine_api.MOONLIGHT_CLIENT_ID`,
-    which a Moonlight with a random per-install id never matches.
+    needs with the PIN. Empty takes the newest id moonshine's log of the
+    running session waits on (:func:`moonshine_api.waiting_client_id`), else
+    :data:`moonshine_api.MOONLIGHT_CLIENT_ID`, which a Moonlight with a random
+    per-install id never matches; a changed log wording falls back to it
+    silently.
     No pending request, an unknown ``pairing_id`` or an unreachable server
     raise ``pair_failed`` with the server's sentence; a front end that waits
     for the client's request treats it as "not yet". ``timeout`` bounds the
@@ -360,7 +503,7 @@ def pair(sandbox: str, pin: str, name: str = "", pairing_id: str = "",
         if backends.get_or_default(sc.backend).name == backends.MOONSHINE.name:
             return moonshine_api.pair_verified(
                 pin, home, port=base,
-                unique_id=client_id or moonshine_api.MOONLIGHT_CLIENT_ID, timeout=timeout)
+                unique_id=client_id or _waiting_client_id(), timeout=timeout)
         return sunshine_api.pair_verified(pin, name or sc.name, home,
                                           web_port=base + 1,
                                           pairing_id=pairing_id, timeout=timeout)
@@ -374,9 +517,10 @@ def pair(sandbox: str, pin: str, name: str = "", pairing_id: str = "",
 class Preview:
     """The sandbox's preview frame. Show it only when ``reason`` is empty;
     ``reason`` is ``stopped`` (this sandbox does not stream), ``off``
-    (interval 0) or ``waiting`` (no frame of this session yet, or a stale
-    one). ``path`` and ``mtime`` are set for an existing frame of a
-    streaming sandbox, stale or not."""
+    (interval 0), ``getting_ready`` (a client launched the app, which drew
+    nothing yet: Steam may be updating) or ``waiting`` (no frame of this
+    session yet, or a stale one). ``path`` and ``mtime`` are set for an
+    existing frame of a streaming sandbox, stale or not."""
 
     path: Path | None
     mtime: float
@@ -403,13 +547,18 @@ def preview(sandbox: str, cfg: config.AppConfig | None = None) -> Preview:
         return Preview(None, 0.0, True, "stopped")
     if sc.preview_interval_s <= 0:
         return Preview(None, 0.0, True, "off")
-    path = sc.home_dir() / ".cache/podstage/thumb.png"
+    path = sc.home_dir() / runtime.THUMB_FILE
     try:
         mtime = path.stat().st_mtime
     except OSError:
-        return Preview(None, 0.0, True, "waiting")
+        mtime = None
+    started = state.get("started", 0)
+    if mtime is None or mtime < started:
+        ready = runtime.app_launched({"home_dir": str(sc.home_dir()), "started": started})
+        reason = "getting_ready" if ready else "waiting"
+        return Preview(None if mtime is None else path, mtime or 0.0, True, reason)
     if cfg.preview_keep_last:
-        stale = mtime < state.get("started", 0)
+        stale = False
     else:
         stale = time.time() - mtime >= max(THUMB_MAX_AGE_S, sc.preview_interval_s * 3)
     return Preview(path, mtime, stale, "waiting" if stale else "")
@@ -657,6 +806,10 @@ def state(snap: monitor.Snapshot | None = None,
     (:func:`_mo2_window`); the Deck client suggests its desktop pointer then.
     ``dynamic_resolution``: the session renders at the connecting client's
     mode, ``resolution`` is only the canvas before a connect.
+    ``session.login``: the session is a streamed login; ``session.logged_in``:
+    its Steam login landed, :func:`finish_login` applies (both from ``snap``).
+    ``session.first_frame``: the session has drawn a frame
+    (:func:`runtime.first_frame`), None while stopped or without a preview.
 
     Blockers are those of a remote start. The running sandbox does not block
     itself (``other_session``, ``busy``); every other one carries both from
@@ -670,7 +823,7 @@ def state(snap: monitor.Snapshot | None = None,
         st = runtime.load_state() or {}
         if st.get("client") == snap.client_profile:
             since = st.get("started")
-    gates = tuple(c for c in BLOCKER_CODES if c not in ("other_session", "busy"))
+    gates = _RUNNING_GATES
     busy = locks.session_busy()
     sandboxes = []
     for sc in cfg.sessions:
@@ -695,7 +848,10 @@ def state(snap: monitor.Snapshot | None = None,
                     "game": _plain(snap.game), "perf": _plain(snap.perf),
                     "gpu": _plain(snap.gpu), "host": _plain(snap.host),
                     "desktop_steam": bool(snap.running and snap.desktop_steam),
-                    "desktop_games": list(snap.desktop_games) if snap.running else []},
+                    "desktop_games": list(snap.desktop_games) if snap.running else [],
+                    "login": bool(snap.running and snap.login),
+                    "logged_in": bool(snap.running and snap.login and snap.logged_in),
+                    "first_frame": snap.first_frame if snap.running else None},
         "sandboxes": sandboxes,
         "jobs": list(active_jobs),
         "config_rev": config.revision(),
