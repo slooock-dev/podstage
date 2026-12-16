@@ -52,6 +52,11 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.9.5" date="2026-12-16">
+      <description>
+        <p>The runtime image builds again against the current Arch packages.</p>
+      </description>
+    </release>
     <release version="0.9.4" date="2026-12-16">
       <description>
         <p>The AppImage starts on minimal systems that lack Qt's X11 libraries.</p>

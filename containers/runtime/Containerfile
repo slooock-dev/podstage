@@ -18,10 +18,16 @@
 # Pinned digest: build cache + audit anchor.
 FROM docker.io/library/archlinux:latest@sha256:7ce4d7b3fadf988721f261c0905557907eaa30f6edc3ada279b0515cdfe567bc
 
+# Package cache: every RUN that installs empties it in the same layer
+# (`yes | pacman -Scc`); a later layer cannot shrink an earlier one.
+# `pacman -Scc --noconfirm` takes the default answer N to emptying the cache
+# and keeps every downloaded package in the image, silently.
+
 # --- multilib (Steam is 32-bit) + base refresh -----------------------------
 RUN printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf && \
     pacman -Sy --noconfirm archlinux-keyring && \
-    pacman -Su --noconfirm
+    pacman -Su --noconfirm && \
+    yes | pacman -Scc
 
 # --- compositor / renderer / streaming stack -------------------------------
 # 64-bit + 32-bit Vulkan loaders + mesa (llvmpipe fallback + libgbm). NVIDIA
@@ -40,16 +46,21 @@ RUN pacman -S --noconfirm --needed \
         steam \
         wlr-randr \
         bash coreutils procps-ng curl && \
-    pacman -Scc --noconfirm
+    yes | pacman -Scc
 
 # Arch's labwc carries the file capability cap_sys_nice=ep. The rootless
 # container has no CAP_SYS_NICE in its bounding set, and the kernel refuses
 # to exec a binary whose effective file caps it cannot grant in full: labwc
 # dies with "Operation not permitted" and no session starts. The capability
-# is unusable here anyway, so it goes. The loop fails the build on any other
-# binary that ships an effective file capability (permitted-only ones, like
-# sunshine's, exec fine and drop them).
-RUN setcap -r /usr/bin/labwc && \
+# is unusable here anyway, so it goes. The same holds for shadow's newuidmap
+# and newgidmap (cap_setuid/cap_setgid=ep): nothing in the container execs
+# them, and unstripped they cannot exec rootless. Stripped only where present:
+# `setcap -r` exits 1 on a file without capabilities. The loop fails the build
+# on any other binary that ships an effective file capability (permitted-only
+# ones, like sunshine's, exec fine and drop them).
+RUN for f in /usr/bin/labwc /usr/bin/newuidmap /usr/bin/newgidmap; do \
+        if [ -n "$(getcap "$f" 2>/dev/null)" ]; then setcap -r "$f"; fi; \
+    done && \
     for f in /usr/bin/* /usr/local/bin/*; do \
         if getcap "$f" 2>/dev/null | grep -q '=.*e'; then \
             echo "effective file capability on $f, it cannot exec rootless" >&2; \
@@ -74,7 +85,7 @@ RUN curl -fL "$SUNSHINE_URL" -o /tmp/sunshine.pkg.tar.zst && \
     echo "${SUNSHINE_SHA256}  /tmp/sunshine.pkg.tar.zst" | sha256sum -c - && \
     pacman -U --noconfirm /tmp/sunshine.pkg.tar.zst && \
     rm -f /tmp/sunshine.pkg.tar.zst && \
-    pacman -Scc --noconfirm && \
+    yes | pacman -Scc && \
     printf '%s\n' "$SUNSHINE_VERSION" > /opt/sunshine.version
 
 # A machine-id lets wireplumber/dbus optional components load quietly.
@@ -84,7 +95,7 @@ RUN systemd-machine-id-setup 2>/dev/null || \
 # Steam (steam-runtime-launcher-service) requires a session D-Bus; without one it
 # crash-loops and never reaches Big Picture. Ship the dbus daemon; the entrypoint
 # starts a private session bus. (Separate layer to keep the big package layer cached.)
-RUN pacman -Sy --noconfirm dbus && pacman -Scc --noconfirm
+RUN pacman -Sy --noconfirm dbus && yes | pacman -Scc
 
 # Capture + AMD/Intel userspace (separate layer, keeps the big layer cached):
 #  * wf-recorder + ffmpeg — thumbnail loop (entrypoint) and headless frame
@@ -98,7 +109,7 @@ RUN pacman -Sy --noconfirm --needed \
         vulkan-intel lib32-vulkan-intel intel-media-driver \
         libva-mesa-driver lib32-libva-mesa-driver libva-utils \
         adwaita-cursors && \
-    pacman -Scc --noconfirm
+    yes | pacman -Scc
 
 # labwc session config: undecorated main windows, no focus-follows-mouse.
 COPY labwc-rc.xml /etc/xdg/labwc/rc.xml
@@ -122,7 +133,7 @@ RUN pacman -S --noconfirm --needed gcc && \
     gcc -shared -fPIC -O2 -pthread -o /usr/local/lib/podstage-seat-shim.so /tmp/seat-shim.c && \
     gcc -O2 -Wall -Wextra -Werror -o /usr/local/bin/podstage-keeper /tmp/keeper.c && \
     rm /tmp/seat-shim.c /tmp/keeper.c && \
-    pacman -Rns --noconfirm gcc && pacman -Scc --noconfirm
+    pacman -Rns --noconfirm gcc && yes | pacman -Scc
 
 # Perf probe: a wayland client that asks gamescope for the presented
 # frametime of the focused app (gamescope_control v6 / PERF_QUERY) and drops
@@ -140,12 +151,12 @@ RUN pacman -S --noconfirm --needed gcc && \
     gcc -O2 -Wall -Wextra -Werror -o /usr/local/bin/podstage-perf-probe \
         perf-probe.c gamescope-control-protocol.c -I. -lwayland-client && \
     cd / && rm -rf /tmp/build && \
-    pacman -Rns --noconfirm gcc && pacman -Scc --noconfirm
+    pacman -Rns --noconfirm gcc && yes | pacman -Scc
 
 # Live-session diagnosis toolbox (Deck input chain, window geometry):
 # X11 pointer/window inspection inside a running session.
 RUN pacman -Sy --noconfirm --needed xdotool xorg-xwininfo xorg-xprop && \
-    pacman -Scc --noconfirm
+    yes | pacman -Scc
 
 # Patched wlroots for the headless output. Three frame-pacing defects in
 # 0.20.2, all silent (see wlroots-headless-timing.patch): the frame timer
@@ -159,7 +170,8 @@ RUN pacman -Sy --noconfirm --needed xdotool xorg-xwininfo xorg-xprop && \
 # from the pinned release tarball with the Arch feature set and installed
 # over the packaged library. The ldd check fails the build if labwc ever
 # links a different wlroots major, where the override would silently stop
-# applying.
+# applying. -Dwerror=false: warnings from newer system headers (a new libinput
+# enum value) must not fail the build; real errors still do.
 ARG WLROOTS_VERSION=0.20.2
 ARG WLROOTS_SHA256=972c7ac44b17828f4702bfae7cd8347346a3fb5b2c1076cfa2c3fcedac5ec343
 COPY wlroots-headless-timing.patch /tmp/
@@ -171,7 +183,7 @@ RUN pacman -S --noconfirm --needed patch meson ninja gcc pkgconf glslang \
     tar -xzf /tmp/wlroots.tar.gz -C /tmp && \
     cd "/tmp/wlroots-${WLROOTS_VERSION}" && \
     patch -p1 < /tmp/wlroots-headless-timing.patch && \
-    meson setup build --prefix=/usr --buildtype=release -Dexamples=false \
+    meson setup build --prefix=/usr --buildtype=release -Dwerror=false -Dexamples=false \
         -Dxwayland=enabled -Drenderers=gles2,vulkan -Dbackends=drm,libinput,x11 \
         -Dallocators=gbm,udmabuf -Dsession=enabled -Dcolor-management=enabled \
         -Dlibliftoff=enabled -Dxcb-errors=enabled && \
@@ -181,7 +193,7 @@ RUN pacman -S --noconfirm --needed patch meson ninja gcc pkgconf glslang \
     cd / && rm -rf /tmp/wlroots-${WLROOTS_VERSION} /tmp/wlroots.tar.gz \
         /tmp/wlroots-headless-timing.patch && \
     pacman -Rns --noconfirm patch meson ninja gcc pkgconf && \
-    pacman -Scc --noconfirm
+    yes | pacman -Scc
 
 # Gamepad reconnect (experimental feature): input-mirror keeps the tmpfs
 # /dev/input populated with symlinks onto /dev/input-real; pad-bounce
@@ -192,7 +204,7 @@ RUN pacman -S --noconfirm --needed gcc && \
     gcc -O2 -Wall -Wextra -Werror -o /usr/local/bin/podstage-input-mirror /tmp/input-mirror.c && \
     gcc -O2 -Wall -Wextra -Werror -o /usr/local/bin/podstage-pad-bounce /tmp/pad-bounce.c && \
     rm /tmp/input-mirror.c /tmp/pad-bounce.c && \
-    pacman -Rns --noconfirm gcc && pacman -Scc --noconfirm
+    pacman -Rns --noconfirm gcc && yes | pacman -Scc
 
 # umu-launcher for non-Steam games of kind "umu" (core/games.py launchers).
 # The release zipapp runs on the image's Python; version- and content-pinned

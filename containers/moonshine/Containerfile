@@ -40,7 +40,7 @@ RUN pacman -Syu --noconfirm && \
         libc++ libevdev opus libxkbcommon wayland \
         nasm perl \
         xorg-xwayland bubblewrap && \
-    pacman -Scc --noconfirm
+    yes | pacman -Scc
 
 # Build moonshine from source. The crate graph pulls three git dependencies
 # (ash, inputtino, pixelforge) that moonshine's Cargo.lock rev-pins, so

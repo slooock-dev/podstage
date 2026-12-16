@@ -4,6 +4,20 @@ All notable changes to podstage are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.5] - 2026-12-16
+
+### Fixed
+
+- **Image build on current Arch.** Arch's shadow package now ships
+  newuidmap and newgidmap with effective file capabilities, which a rootless
+  container cannot exec; the build strips them like labwc's instead of
+  failing at the capability guard. wlroots builds with `-Dwerror=false`, so
+  the new libinput switch type no longer fails its compile.
+- **Image package cache.** Every installing build step empties pacman's
+  cache (`pacman -Scc --noconfirm` kept it), about 0.5 GB less per image.
+  The changed first step also rebuilds every layer, so no build reuses a
+  cached layer whose package database the mirrors no longer serve.
+
 ## [0.9.4] - 2026-12-16
 
 ### Fixed
