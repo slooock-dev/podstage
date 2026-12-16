@@ -4,6 +4,12 @@ All notable changes to podstage are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Client question with three answers.** "Close desktop Steam and start", "Always close" and "Cancel" stack vertically, so no label is cut off with wider fonts.
+
 ## [0.9.3] - 2026-12-16
 
 ### Added

@@ -761,11 +761,11 @@ def check_deliberate_answers(win: MainWindow, api: FakeApi) -> bool:
         if not isinstance(question, Question) or not isinstance(focused, QPushButton) \
                 or focused.text() != "Cancel":
             ok = fail(f"the flow's question focuses {getattr(focused, 'text', lambda: '')()!r}")
-        pad(win, "Left")
+        pad(win, "Up")
         always = win.focusWidget()
         if not isinstance(always, QPushButton) or always.text() != "Always close":
             ok = fail(f"the flow's third answer reads {getattr(always, 'text', lambda: '')()!r}")
-        pad(win, "Left")
+        pad(win, "Up")
         yes = win.focusWidget()
         if not isinstance(yes, QPushButton) or yes.text() != "Close desktop Steam and start":
             ok = fail(f"the flow's yes reads {getattr(yes, 'text', lambda: '')()!r}")

@@ -11,7 +11,7 @@ blocked on it would wait forever.
 from collections.abc import Callable
 
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QBoxLayout, QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
 from ...ui.i18n import tr
 from .. import flow
@@ -176,6 +176,10 @@ class Question(Overlay):
         super().__init__(title, text)
         self._on_answer = on_answer
         self._answered = False
+        if always:
+            # Three answers side by side do not fit 1280 px with every font;
+            # stacked, each button gets the full width.
+            self.buttons.setDirection(QBoxLayout.Direction.TopToBottom)
         deliberate(self.add_button(yes, lambda: self._answer(True), main=True))
         if always:
             deliberate(self.add_button(always, lambda: self._answer(flow.ALWAYS)))
