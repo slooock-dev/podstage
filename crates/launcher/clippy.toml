@@ -1,0 +1,8 @@
+# The launcher reaps every ended child of its process (`Reaper`), so a
+# child spawned here without `podstage_core::sys::spawn_own` can lose its
+# exit status to a sweep.
+disallowed-methods = [
+    { path = "std::process::Command::spawn", reason = "use podstage_core::sys::spawn_own" },
+    { path = "std::process::Command::status", reason = "use podstage_core::sys::spawn_own" },
+    { path = "std::process::Command::output", reason = "use podstage_core::sys::spawn_own" },
+]

@@ -1,0 +1,16 @@
+[
+ {
+  "path": "/fix/sessions/stream-a/Games/umu/umu-default",
+  "sandbox": "stream-a",
+  "why": "umu-run's default folder, another umu game runs in it",
+  "size": 40,
+  "measured": "2001-02-03T04:05:06+00:00"
+ },
+ {
+  "path": "/fix/sessions/stream-b/Games/umu/umu-default",
+  "sandbox": "stream-b",
+  "why": "umu-run's default folder, another umu game runs in it",
+  "size": 40,
+  "measured": "2001-02-03T04:05:06+00:00"
+ }
+]

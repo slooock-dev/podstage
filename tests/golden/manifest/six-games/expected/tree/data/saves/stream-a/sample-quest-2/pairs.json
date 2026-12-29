@@ -1,0 +1,7 @@
+[
+ {
+  "host": "/run/podstage-saves/sample-quest-2/0",
+  "sandbox": "/fix/prefixes/quest/drive_c/saves",
+  "host_real": "${PREFIX}/drive_c/saves"
+ }
+]

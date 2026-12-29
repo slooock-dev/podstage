@@ -1,0 +1,497 @@
+{
+  "version": 2,
+  "notes": [
+    "Scope: the messages between the service and a session's streamer on host.sock (the CLI's stop included), and between the service (a calling action of any surface included) and the head on head.sock (note Head socket, 0.11 design 6.3). The head never talks to a streamer: admission and rights stay in the core, which the service runs for the head's calls.",
+    "Transport: a unix stream socket host.sock in the session's share dir (share_dir(sid) = $XDG_RUNTIME_DIR/podstage-sessions/<sid>/ on the host, bound at /run/podstage in the container). The streamer creates it with mode 0600 and removes it when it exits. The name host.sock does not tell the service who listens on it: the share dir is writable from inside the session (the app sandbox sees it read-only except its app folder, the session's other processes write it), and the service proves the listener before it sends more than hello (note Peer proof).",
+    "Head socket: a unix stream socket head.sock, head_socket() = $XDG_RUNTIME_DIR/podstage-host/head.sock on the host (the folder carries the instance suffix), bound into the head container. The head creates it with mode 0600 and removes it when it exits. Its callers run on the host as the user and connect through the core's Head::connect: the service, which sends subscribe and receives the head's calls on that connection, and a calling action of any surface, the CLI included, which opens a connection of its own for one exchange (pairing from the CLI or a route: pair.pin, pair.pending, devices.set; the CLI's probe: hello) and never sends subscribe. The head serves several connections at once; a connection that opens or closes leaves the others and the subscription as they are. hello, the version rule and the peer proof hold for every caller as on host.sock: each proves the head (note Head peer rule) before it sends more than hello, and the head's hello answer names the session _head, which no sandbox can carry. Both sides send requests: a caller the messages of direction service_to_head, the head its calls (head_to_service) only on the connection that subscribed last and is still open. Each side picks the ids of its own requests, and an answer is matched against its own requests only. A line with event is an event (head.sock carries none at this level: ignored), else a line with ok an answer, else a request. The head answers a request line it does not read as the streamer does (bad_request with id 0, unknown_message or bad_request with the id; over the limit with id 0, then it closes). A caller does the same on a proven connection only, and there answers a call on a connection that did not send subscribe with not_subscribed. On a connection it has not proven a caller answers no request line, read or not: it sends nothing beyond hello and closes the connection. Neither side answers an answer or event that does not read: it logs and skips it, since an answer to it would be matched against the other side's requests. Without a subscribed connection the head fails a Moonlight launch, resume or cancel as not_subscribed itself. An error answer's status and text become the GameStream failure Moonlight shows. The service answers head.launch and head.resume within limits.launch_answer_s: moonlight-qt aborts a launch or resume 120 s after its request, and an answer after that reaches nobody.",
+    "Framing: one JSON object per line, UTF-8, ended by LF; a line holds no LF. A line is at most limits.max_line_bytes bytes, its LF not counted. A line that does not read, in either direction, is one of two errors, so a caller does not measure the line again. Over the limit the framing is lost: the streamer answers bad_request with id 0 and closes the connection; the service closes it. Within the limit (an empty line, no JSON, a JSON value that is no object, a line of neither kind) the framing holds and the connection stays open: the streamer answers bad_request with id 0, or the answer its note names once it read the id; the service logs the line and skips it. On head.sock both sides read requests, so each answers a line it does not read as the streamer does, a caller only on a connection it proved (note Head socket).",
+    "Requests: id (integer from 1 to 2^64-1, chosen by the sender, unique among its unanswered requests on the connection) and type (the message name). The answer carries the request's id; answers may come in another order than their requests and are matched by id. id 0 is never a request id: it marks the answer to a line whose id could not be read (too long, no JSON object, id missing, not an integer from 1).",
+    "Answers: every answer has id and ok. ok true: the message's answer object. ok false: ErrorAnswer, whose error carries code (codes), status (the HTTP status the head maps it to: the code's status here, except launch_failed, which carries the status of the failed launch) and text (shown to the user as it is). An answer whose id matches no pending request, and a second answer to one id, are logged and ignored; the connection stays open.",
+    "Events: an event line has no id and carries event, the event's name; a reader tells it from an answer by that key. Events come only on a connection that sent subscribe, interleaved with answers, until it closes. An event whose name the reader does not know is ignored; the connection stays open.",
+    "Enum values: a value a reader does not know in an answer or an event (StreamPhase, Codec, a code) reads as an unknown value and does not refuse the line; the reader keeps its text and treats it as none of the values it knows (an unknown code: status and text still tell the failure). A request with a value the streamer does not know is refused with bad_request.",
+    "Unknown keys: a request with a key its message does not know, or with null for an optional field, is refused with bad_request, nested objects included; an optional request field is left out when unset. A reader of an answer or an event ignores keys it does not know.",
+    "Unknown message: a request whose type names no message its reader runs at this level is answered with unknown_message and its id; the connection stays open. The streamer runs the messages of direction service_to_session, the head those of service_to_head, the service the calls of head_to_service; a message of another direction is unknown to the reader. A sender learns this way that the reader lacks a message added after it was built.",
+    "Version: version is the contract's major. hello is the first request on every connection, on head.sock too; the streamer and the head answer any other first request with bad_request and close the connection. hello carries the caller's version, its answer the streamer's. The streamer (the head alike) answers a hello with another version with contract_mismatch, whose contract field carries its own version, and closes the connection; the caller closes the connection on an answer with another version. The image label io.podstage.host-contract carries version: a start refuses an image whose label is missing or differs (blocker image_missing) before any container runs, and checks hello again once the streamer runs; the head runs the session image and is checked the same way.",
+    "Changes: adding a message, an event, an answer or event field, an optional request field, an enum value or a code keeps the version (readers ignore unknown answer keys, events and values; an older streamer refuses only a request that sets the new field or value). Removing or retyping a field, a new required request field, a changed meaning of a value, and any change of framing bump it.",
+    "Peer check (normative): the app sandbox inside the session reaches host.sock (an app gets a hello answer), so a game could send prepare, cancel or stop. On every accepted connection, before reading a line, the streamer reads SO_PEERCRED and keeps the connection only when (a) pid is 0, or (b) /proc/<pid>/ns/pid of the peer and /proc/self/ns/pid of the streamer name the same pid namespace (equal device and inode). Otherwise, and when the link cannot be read, it closes the connection without an answer. (a) holds for the service and the CLI: they run outside the container's pid namespace, and the kernel reports a peer it cannot name in the reader's pid namespace as pid 0. (b) holds for processes of the session outside the app sandbox (the entrypoint, podman exec). The app sandbox runs in a child pid namespace: its pid is visible to the streamer, its namespace differs, it is refused. uid is not checked: under --userns=keep-id the service, the streamer and the app run as the same uid, and a uid the streamer's user namespace does not map reads as the overflow uid 65534. A failure of this check is silent for the game and for the user: keep it.",
+    "Peer check, open points: under rootless podman with --userns=keep-id, with and without --init and from a child pid namespace inside the container, the streamer reads the service as pid 0. Between connect and the /proc read the peer can exit and its pid be reused. The streamer closes that window with SO_PEERPIDFD (Linux 6.5) where the kernel has it: the pidfd's fdinfo gives the peer's pid in the streamer's pid namespace (0 outside it, admitted; -1 once it exited, refused) and its NSpid list (one entry: this namespace, admitted; more: a child namespace, refused). On an older kernel it reads SO_PEERCRED and /proc, with the window. Whether processes of the session outside the app sandbox need the socket at all is not decided; the rule admits them. A /run entry the app sandbox filters is not taken: it depends on the sandbox's mount list.",
+    "Peer proof (normative): the peer check above guards the streamer's side only. A process of the session, a game included, can unlink host.sock in the writable share dir and bind a listener of its own under that name. The service would send it hello, prepare (with the input stream's keys and the device id), cancel and stop, and believe its answers. Rule: the service sends nothing but hello on a connection whose peer it has not proven to be this session's streamer; hello carries no secret. Without the proof it closes the connection and the stream does not start. A failure of this rule is silent: the game reads the input key and can feed the stream input, or fake a stopped stream. The proof: the service reads SO_PEERCRED on the connected socket in its own pid namespace and holds the peer proven when /proc/<pid>/ns/pid of that pid and of the container's init (podman container inspect --format {{.State.Pid}} of this instance's container id, never a name) name the same pid namespace. A pid of 0 (the listener lives outside the service's pid namespace), no init, another namespace or a link that cannot be read is not proven: the service sends nothing more on that connection; a start needs only hello, a stop goes on with podman stop.",
+    "Peer proof, decided: the rule above compares the pid namespace of the container's init rather than the init itself, because the streamer runs as a child of the image's init (catatonit, podman --init): the service reads the streamer's host pid, which without an init is State.Pid and with --init a child of it, both in the container's pid namespace. A listener in a child pid namespace inside the container (the shape of the app sandbox) reads another namespace and is not proven. Handing the service a descriptor into the container instead (podman run --preserve-fds) is not taken. Limits: every process in the container's own pid namespace passes the proof. What runs there is the host's: each podman exec of the service (the final reconcile at a stop, a resolve request, the save commands) and the entrypoint's save watcher run the host binary bound read-only at /run/podstage-bin/podstage from outside the HOME, which no process of the session can write. The stream host runs with a HOME of the image that no session writes, so its Vulkan loader reads no manifest a game wrote; the entrypoint's two D-Bus daemons read the image's bus config, which names no service directory, so neither starts a program a game named, and lets no program own org.freedesktop.systemd1, the name the streamer asks for an app's base environment. The staged copy in the HOME (/home/player/.local/share/podstage/bin/podstage), which the app can overwrite, runs only inside the app sandbox (the stubs, gamescope's helpers), in a child pid namespace that is not proven. prepare carries the stream keys of every device launch: a process of the container's own pid namespace that binds the socket reads them, answers hello (which decides whether a start goes on or its container is stopped) and receives stop (whose answer makes a later \"no such container\" count as stopped). What runs in that namespace is the host's. A pid reused between the SO_PEERCRED read and the /proc read passes only as a process of the container's namespace; SO_PEERPIDFD closes that window once the service reads it.",
+    "Head peer rule (normative): no session mounts head.sock or its folder. A process that reaches the socket could send subscribe and receive the input keys of every launch, or send devices.set and pair.pin and change which devices the head serves; a failure of this rule is silent: keep it. The rule is the mount list: the head reads no peer credentials, since every process that reaches the socket runs on the host as the user, or is the head. Every caller (note Head socket) proves the head as the service proves a streamer (note Peer proof): it sends nothing but hello, and answers no request, on a connection whose listener does not live in the pid namespace of the head container's init (podman container inspect --format {{.State.Pid}} of the head container's id)."
+  ],
+  "codes": {
+    "bad_request": 400,
+    "contract_mismatch": 409,
+    "in_use": 409,
+    "internal": 500,
+    "launch_failed": 500,
+    "no_pending": 409,
+    "not_subscribed": 503,
+    "pair_failed": 409,
+    "unknown_message": 501
+  },
+  "common_codes": ["bad_request", "internal", "unknown_message"],
+  "enums": {
+    "MessageType": [
+      "hello", "prepare", "cancel", "stop", "status", "subscribe", "browser.prepare", "devices.set",
+      "apps.set", "pair.pin", "pair.pending"
+    ],
+    "CallType": ["head.launch", "head.resume", "head.cancel"],
+    "EventType": ["stream"],
+    "StreamPhase": ["idle", "starting", "streaming", "grace"],
+    "Codec": ["h264", "hevc", "av1", "pyrowave"],
+    "ProbeCause": ["gpu_device", "no_encoder", "failed"],
+    "AllApps": ["all"]
+  },
+  "limits": {
+    "max_line_bytes": 65536,
+    "launch_answer_s": 110
+  },
+  "messages": [
+    {
+      "name": "hello",
+      "direction": "service_to_session",
+      "request": "HelloRequest",
+      "answer": "HelloAnswer",
+      "codes": ["contract_mismatch"],
+      "note": "First request on every connection. Answers the streamer's version, build, session (the sid) and what it can encode."
+    },
+    {
+      "name": "prepare",
+      "direction": "service_to_session",
+      "request": "PrepareRequest",
+      "answer": "PrepareAnswer",
+      "codes": ["in_use", "launch_failed"],
+      "note": "One message for launch and resume. Without a stream session it launches app (or session.json's app) at mode and answers resumed false. On a launched or active stream session it resumes with the new keys (resumed true) for the device that holds it, or for any device once none does: a device holds the session while its client pings the control stream (frames or not), and from the answer to its launch or resume for 30 s until its client connects. in_use: another device holds the session, or a launch, resume or cancel is under way. launch_failed: the launch or the resume failed. The streamer accepts RTSP only for a prepared launch."
+    },
+    {
+      "name": "cancel",
+      "direction": "service_to_session",
+      "request": "CancelRequest",
+      "answer": "DoneAnswer",
+      "codes": [],
+      "note": "Ends the stream session and its app; the container keeps running. ok also when no stream session ran. A launch or resume under way finishes first and its prepare is answered launch_failed; ok means no stream session runs. With device, only a stream session that device holds or launches ends, and only its launch or resume under way is answered launch_failed; another device's stream runs on and ok means none of that device runs."
+    },
+    {
+      "name": "stop",
+      "direction": "service_to_session",
+      "request": "PlainRequest",
+      "answer": "DoneAnswer",
+      "codes": [],
+      "note": "Answers ok, then ends the stream session and the streamer's process; the container ends with it."
+    },
+    {
+      "name": "status",
+      "direction": "service_to_session",
+      "request": "PlainRequest",
+      "answer": "StatusAnswer",
+      "codes": [],
+      "note": "The stream state now. stream.json holds the same, rewritten once a second."
+    },
+    {
+      "name": "subscribe",
+      "direction": "service_to_session",
+      "request": "PlainRequest",
+      "answer": "StatusAnswer",
+      "codes": [],
+      "note": "The stream state now; from then on the connection also receives the stream event at every change. A second subscribe on the same connection answers the same and adds nothing."
+    },
+    {
+      "name": "stream",
+      "direction": "session_to_service",
+      "request": "StreamEvent",
+      "answer": null,
+      "codes": [],
+      "note": "Event on a subscribed connection, sent when state, device, app_id, mode or codec change. No id, no answer."
+    },
+    {
+      "name": "hello",
+      "direction": "service_to_head",
+      "request": "HelloRequest",
+      "answer": "HelloAnswer",
+      "codes": ["contract_mismatch"],
+      "note": "First request on every head.sock connection. Answers the head's version, build, session _head and the capabilities it serves (its caps file)."
+    },
+    {
+      "name": "subscribe",
+      "direction": "service_to_head",
+      "request": "PlainRequest",
+      "answer": "DoneAnswer",
+      "codes": [],
+      "note": "From then on the head sends its calls on this connection (note Head socket). A second subscribe answers the same and adds nothing."
+    },
+    {
+      "name": "devices.set",
+      "direction": "service_to_head",
+      "request": "DevicesSetRequest",
+      "answer": "DoneAnswer",
+      "codes": [],
+      "note": "Replaces the head's whole device list: a device left out is unpaired for applist, launch, resume and serverinfo at once. The service sends it at every head start and after every change of the register; the head stores nothing. A request any of whose devices does not read is refused with bad_request and the list stays as it was. The whole request is one line of at most max_line_bytes (64 KiB): the service sends a longer one never, and refuses a pairing whose device would make the list longer with too_many."
+    },
+    {
+      "name": "apps.set",
+      "direction": "service_to_head",
+      "request": "AppsSetRequest",
+      "answer": "DoneAnswer",
+      "codes": [],
+      "note": "Replaces the head's whole app list. The service sends it at every head start and after every change of a sandbox, a session or a stream."
+    },
+    {
+      "name": "pair.pin",
+      "direction": "service_to_head",
+      "request": "PairPinRequest",
+      "answer": "PairDone",
+      "codes": ["no_pending", "pair_failed"],
+      "note": "Hands pin to the pairing request named request (Pending.request) and to no other, and answers once the handshake ended: the paired client's certificate, its SHA-256 and the name the client gave. The head keeps no device: the service stores it and sends devices.set. no_pending: request is unknown, expired, finished or takes a PIN already; the head never hands the PIN to another request that waits (it could be a device that raced the user's on the network, and nothing would show it). pair_failed: the handshake failed (a wrong PIN, the client gave up); nothing is paired."
+    },
+    {
+      "name": "pair.pending",
+      "direction": "service_to_head",
+      "request": "PlainRequest",
+      "answer": "PendingAnswer",
+      "codes": [],
+      "note": "The Moonlight pairings that wait for a PIN, each with its request id and the client's address."
+    },
+    {
+      "name": "head.launch",
+      "direction": "head_to_service",
+      "request": "HeadLaunch",
+      "answer": "PrepareAnswer",
+      "codes": ["in_use", "launch_failed", "not_subscribed"],
+      "note": "A Moonlight launch of app_id by device. The service checks the device's rights, starts the sandbox when it is stopped and sends prepare; it answers with the session's rtsp_port within limits.launch_answer_s. in_use: another device streams the session. launch_failed: the start, a gate or the rights refused the launch, or prepare failed; status is the refusal's HTTP status, text the sentence Moonlight shows."
+    },
+    {
+      "name": "head.resume",
+      "direction": "head_to_service",
+      "request": "HeadResume",
+      "answer": "PrepareAnswer",
+      "codes": ["in_use", "launch_failed", "not_subscribed"],
+      "note": "A Moonlight resume: new keys for the running stream session of app_id, answered as head.launch within limits.launch_answer_s. launch_failed also when the sandbox's session does not run."
+    },
+    {
+      "name": "head.cancel",
+      "direction": "head_to_service",
+      "request": "HeadCancel",
+      "answer": "DoneAnswer",
+      "codes": ["not_subscribed"],
+      "note": "Moonlight's quit: ends the stream session device streams; the service stops a session the device started. ok also when none runs."
+    },
+    {
+      "name": "browser.prepare",
+      "direction": "service_to_session",
+      "request": "BrowserPrepareRequest",
+      "answer": "BrowserAnswer",
+      "codes": ["bad_request", "in_use", "internal"],
+      "note": "A ticket for the browser stream (0.11 design 6.14): a WebTransport session on the session's browser port (port base +111/udp). Admission as prepare's: in_use while another device holds the session or a launch, resume or cancel is under way, and while a stream session runs that no page started (the stream library lets a page join only a session a page started). Answered, the request's device holds the session for 30 s as a launch's answer does, and the stream state names it starting until the page connects; a later browser.prepare replaces the ticket, and only the newest token is admitted. The token admits one connection within 30 s, from the sources prepare's peer rule admits for the RTSP handshake, while its ticket is the newest that waits. The connection's authority must be an IP literal or localhost, and the page's Origin one of session.json's browser_origins (compared exactly) or http:// or https:// followed by that authority (the stream library's own-panel rule; serving such a page takes a listener on the host at that address and port). The token is required in every case. The page's first message, start, must come within 30 s of the connection, else the connection closes. It starts the ticket its token was issued for and no other: one that no longer waits starts nothing, and a newer ticket stays untouched. The start starts compositor and app at the request's mode with app (or session.json's) and app_id, or attaches the page to the session a page streamed last; the page's own mode and app are ignored. A cancel naming the device drops the ticket. bad_request: the session has no browser port, the mode is outside 320..7680 x 200..4320 at 10..240 fps (the stream library's bounds), or another field is out of range. internal: no token could be made."
+    }
+  ],
+  "objects": {
+    "HelloRequest": {
+      "note": "contract is the caller's version; peer names the calling program and is informational: no reader acts on it.",
+      "emitter": "service",
+      "readers": ["streamer", "head"],
+      "fields": {"id": "integer", "type": "MessageType", "contract": "integer", "peer": "string"},
+      "required": ["id", "type", "contract"],
+      "optional": ["peer"],
+      "nullable": []
+    },
+    "PrepareRequest": {
+      "note": "device: the client's identity, the SHA-256 of a Moonlight client certificate in hex or a podstage device id; absent for a local start. app_id: the app id the client asked for. bitrate_kbps: informational, GameStream clients send theirs over RTSP. app: replaces session.json's app for this launch. peer: the client as the socket of its request showed it (the head's HTTPS connection for a Moonlight launch or resume, the service's for a ticket, the unix socket counting as loopback), never a value the client sends: its IP address; host when that is an address of a host interface (read at that request); loopback when it is loopback. pasta rewrites the source of a connection the host opens to the session: to the host's own address it arrives from the map-guest address, to loopback from an address of the session's interfaces; a ticket names the address its request arrived on. The RTSP handshake this prepare admits is taken: for an address from that address alone; for host from session.json's map_guest_addr alone (none without it); for loopback from loopback or an address of the session's own interfaces read at the prepare, never from map_guest_addr. A request from another address is refused and leaves the gate open for the client. In each the first SETUP binds the handshake, the video PINGs and the control stream to the address it came from. Required: a prepare without peer does not read, is answered bad_request and arms nothing. Residual: pasta passes a LAN source equal to map_guest_addr in unchanged, so a LAN host that holds that address and has a return path to it can race a host launch to its SETUP; it gets at most the session's video and fails the launch, no keys and no input (the control stream drops messages not sealed with the launch's key). A loopback launch admits no such host. Accepted: a game in the session (it shares the session's network) or another local user can race a host or loopback launch the same way and gets at most the session's video, no keys and no input.",
+      "emitter": "service",
+      "readers": ["streamer"],
+      "fields": {
+        "id": "integer", "type": "MessageType", "device": "string", "app_id": "integer", "mode": "Mode",
+        "keys": "Keys", "audio": "Audio", "hdr": "boolean", "bitrate_kbps": "integer", "app": "AppCommand",
+        "peer": "string"
+      },
+      "required": ["id", "type", "app_id", "mode", "keys", "audio", "hdr", "peer"],
+      "optional": ["device", "bitrate_kbps", "app"],
+      "nullable": []
+    },
+    "CancelRequest": {
+      "note": "cancel: device, the client's identity as its prepare named it, limits the cancel to that device's stream session.",
+      "emitter": "service",
+      "readers": ["streamer"],
+      "fields": {"id": "integer", "type": "MessageType", "device": "string"},
+      "required": ["id", "type"],
+      "optional": ["device"],
+      "nullable": []
+    },
+    "PlainRequest": {
+      "note": "stop, status, subscribe and pair.pending: no field but id and type.",
+      "emitter": "service",
+      "readers": ["streamer", "head"],
+      "fields": {"id": "integer", "type": "MessageType"},
+      "required": ["id", "type"],
+      "optional": [],
+      "nullable": []
+    },
+    "Mode": {
+      "note": "Pixels and frames per second.",
+      "emitter": "service, head",
+      "readers": ["streamer", "service"],
+      "fields": {"width": "integer", "height": "integer", "fps": "integer"},
+      "required": ["width", "height", "fps"],
+      "optional": [],
+      "nullable": []
+    },
+    "Keys": {
+      "note": "The input stream's AES-128 key: key 32 hex digits (GameStream rikey), key_id GameStream rikeyid. bad_request when key is no 16 bytes in hex.",
+      "emitter": "service, head",
+      "readers": ["streamer", "service"],
+      "fields": {"key": "string", "key_id": "integer"},
+      "required": ["key", "key_id"],
+      "optional": [],
+      "nullable": []
+    },
+    "Audio": {
+      "note": "channels 2, 6 or 8; mask the WAVE channel mask the client sends.",
+      "emitter": "service, head",
+      "readers": ["streamer", "service"],
+      "fields": {"channels": "integer", "mask": "integer"},
+      "required": ["channels", "mask"],
+      "optional": [],
+      "nullable": []
+    },
+    "AppCommand": {
+      "note": "The app of a stream session: a title and an argv, run in the app sandbox.",
+      "emitter": "service",
+      "readers": ["streamer"],
+      "fields": {"title": "string", "command": "array<string>"},
+      "required": ["title", "command"],
+      "optional": [],
+      "nullable": []
+    },
+    "HelloAnswer": {
+      "note": "contract: the answering side's version. build: its build text. session: the sid the streamer serves, _head for the head. addresses: the session's IPv4 addresses but loopback, read by the streamer inside the session's network namespace at its start (the host addresses pasta copied); absent from the head and when none read. An entry that is not an IPv4 address is skipped, not refused. A native ticket for a client on the host names the first one a host interface still holds. probe: why the streamer's capability probe found no codec, sent when capabilities.codecs is 0, absent otherwise and from the head. A start whose streamer names codecs 0 fails with that cause and stops its container, a ticket for such a session is refused with it; without probe the cause reads as no_encoder.",
+      "emitter": "streamer, head",
+      "readers": ["service"],
+      "fields": {
+        "id": "integer", "ok": "boolean", "contract": "integer", "build": "string", "session": "string",
+        "capabilities": "Capabilities", "addresses": "array<string>", "probe": "ProbeProblem"
+      },
+      "required": ["id", "ok", "contract", "build", "session", "capabilities"],
+      "optional": ["addresses", "probe"],
+      "nullable": []
+    },
+    "Capabilities": {
+      "note": "codecs: the GameStream ServerCodecModeSupport bit mask. pyrowave: the browser stream's intra-only codec.",
+      "emitter": "streamer, head",
+      "readers": ["service"],
+      "fields": {"codecs": "integer", "hdr": "boolean", "pyrowave": "boolean"},
+      "required": ["codecs", "hdr", "pyrowave"],
+      "optional": [],
+      "nullable": []
+    },
+    "ProbeProblem": {
+      "note": "cause: gpu_device when the GPU device could not be created (vkCreateDevice failed; another program may hold the GPU's memory), no_encoder when the device opened and offers no video encoder the stream uses, failed for another failed check of the probe. detail: the failed check's own English text, its name first; empty when no check failed. An unknown cause reads as failed.",
+      "emitter": "streamer",
+      "readers": ["service"],
+      "fields": {"cause": "ProbeCause", "detail": "string"},
+      "required": ["cause", "detail"],
+      "optional": [],
+      "nullable": []
+    },
+    "BrowserPrepareRequest": {
+      "note": "browser.prepare. host: the host address the browser connects to, an IP literal: the address the ticket request arrived on at the service. peer: as prepare's, required as there. app_id and app: what a launch starts; mode: the mode it starts at.",
+      "emitter": "service",
+      "readers": ["streamer"],
+      "fields": {
+        "id": "integer", "type": "MessageType", "device": "string", "app_id": "integer", "mode": "Mode",
+        "host": "string", "app": "AppCommand", "peer": "string"
+      },
+      "required": ["id", "type", "app_id", "mode", "host", "peer"],
+      "optional": ["device", "app"],
+      "nullable": []
+    },
+    "BrowserAnswer": {
+      "note": "browser.prepare succeeded. url: https://<host>:<port>/stream?token=<token>, host in brackets when IPv6. cert_hash: the SHA-256 of the stream's self-signed certificate, 64 lowercase hex digits; the page passes it as serverCertificateHashes. token: the token in url, 48 hex digits, single use, valid for 30 s. launches: no stream session runs, so the page's start launches the session's app; the service books it as a launch (the queued app goes out, the last run's launch hold goes). Absent: false. url and token are key material: no log, no error text and no Debug output carries them.",
+      "emitter": "streamer",
+      "readers": ["service"],
+      "fields": {"id": "integer", "ok": "boolean", "url": "string", "cert_hash": "string", "token": "string", "launches": "boolean"},
+      "required": ["id", "ok", "url", "cert_hash", "token"],
+      "optional": ["launches"],
+      "nullable": []
+    },
+    "PrepareAnswer": {
+      "note": "rtsp_port: the port the client opens; the other stream ports come from RTSP. resumed: a running stream session took new keys. The service answers head.launch and head.resume with the streamer's answer to its prepare.",
+      "emitter": "streamer, service",
+      "readers": ["service", "head"],
+      "fields": {"id": "integer", "ok": "boolean", "rtsp_port": "integer", "resumed": "boolean"},
+      "required": ["id", "ok", "rtsp_port", "resumed"],
+      "optional": [],
+      "nullable": []
+    },
+    "DoneAnswer": {
+      "note": "cancel, stop, subscribe to the head, devices.set, apps.set and head.cancel succeeded.",
+      "emitter": "streamer, head, service",
+      "readers": ["service", "head"],
+      "fields": {"id": "integer", "ok": "boolean"},
+      "required": ["id", "ok"],
+      "optional": [],
+      "nullable": []
+    },
+    "StatusAnswer": {
+      "note": "status and subscribe: the stream state now.",
+      "emitter": "streamer",
+      "readers": ["service"],
+      "fields": {"id": "integer", "ok": "boolean", "stream": "StreamState"},
+      "required": ["id", "ok", "stream"],
+      "optional": [],
+      "nullable": []
+    },
+    "ErrorAnswer": {
+      "note": "Any failure, ok false. id 0 answers a line whose id could not be read. contract: the answering side's version, set on contract_mismatch only.",
+      "emitter": "streamer, head, service",
+      "readers": ["service", "head"],
+      "fields": {"id": "integer", "ok": "boolean", "error": "Failure", "contract": "integer"},
+      "required": ["id", "ok", "error"],
+      "optional": ["contract"],
+      "nullable": []
+    },
+    "Failure": {
+      "note": "status: the HTTP status the head maps code to (launch_failed: the failed launch's status). text: shown as it is. A code the reader does not know reads as unknown (note Enum values).",
+      "emitter": "streamer, head, service",
+      "readers": ["service", "head"],
+      "fields": {"code": "Code", "status": "integer", "text": "string"},
+      "required": ["code", "status", "text"],
+      "optional": [],
+      "nullable": []
+    },
+    "StreamState": {
+      "note": "state: starting until the client of the last launch or resume connects, streaming while a client pings the control stream (frames or not), grace once it stopped pinging. device, app_id and mode: the prepared launch, null while none is. codec: null while idle or before the first frame. A state or codec the reader does not know reads as unknown (note Enum values). Time: since (Unix seconds, wall clock): the last change of state or device.",
+      "emitter": "streamer",
+      "readers": ["service"],
+      "fields": {
+        "state": "StreamPhase", "device": "string", "app_id": "integer", "since": "integer", "mode": "Mode",
+        "codec": "Codec"
+      },
+      "required": ["state", "device", "app_id", "since", "mode", "codec"],
+      "optional": [],
+      "nullable": ["device", "app_id", "mode", "codec"]
+    },
+    "StreamEvent": {
+      "note": "The stream event: event beside the fields of StreamState. Time: since (Unix seconds, wall clock): the last change of state or device.",
+      "emitter": "streamer",
+      "readers": ["service"],
+      "fields": {
+        "event": "EventType", "state": "StreamPhase", "device": "string", "app_id": "integer",
+        "since": "integer", "mode": "Mode", "codec": "Codec"
+      },
+      "required": ["event", "state", "device", "app_id", "since", "mode", "codec"],
+      "optional": [],
+      "nullable": ["device", "app_id", "mode", "codec"]
+    },
+    "DevicesSetRequest": {
+      "note": "devices.set: the whole device list.",
+      "emitter": "service",
+      "readers": ["head"],
+      "fields": {"id": "integer", "type": "MessageType", "devices": "array<HeadDevice>"},
+      "required": ["id", "type", "devices"],
+      "optional": [],
+      "nullable": []
+    },
+    "HeadDevice": {
+      "note": "A paired Moonlight device. id: the register's device id. cert: the client certificate, PEM. cert_sha256: the SHA-256 of its DER in lowercase hex, the device's name in the head's calls, in prepare and in the stream state. apps: \"all\" or the app ids the device may open; any other value refuses the request with bad_request, so the head never guesses rights.",
+      "emitter": "service",
+      "readers": ["head"],
+      "fields": {
+        "id": "string", "name": "string", "cert_sha256": "string", "cert": "string",
+        "apps": "AllApps|array<integer>"
+      },
+      "required": ["id", "name", "cert_sha256", "cert", "apps"],
+      "optional": [],
+      "nullable": []
+    },
+    "AppsSetRequest": {
+      "note": "apps.set: the whole app list.",
+      "emitter": "service",
+      "readers": ["head"],
+      "fields": {"id": "integer", "type": "MessageType", "apps": "array<HeadApp>"},
+      "required": ["id", "type", "apps"],
+      "optional": [],
+      "nullable": []
+    },
+    "HeadApp": {
+      "note": "One sandbox as Moonlight sees it. app_id: the sandbox's app id, positive and stable across restarts. title: the sandbox name. running: its session runs. streaming: the cert_sha256 of the device that streams it now, left out while none does.",
+      "emitter": "service",
+      "readers": ["head"],
+      "fields": {"app_id": "integer", "title": "string", "running": "boolean", "streaming": "string"},
+      "required": ["app_id", "title", "running"],
+      "optional": ["streaming"],
+      "nullable": []
+    },
+    "PairPinRequest": {
+      "note": "pair.pin: request, the Pending.request the user typed the PIN for; pin, the four digits Moonlight shows.",
+      "emitter": "service",
+      "readers": ["head"],
+      "fields": {"id": "integer", "type": "MessageType", "request": "string", "pin": "string"},
+      "required": ["id", "type", "request", "pin"],
+      "optional": [],
+      "nullable": []
+    },
+    "PairDone": {
+      "note": "pair.pin succeeded. cert: the paired client's certificate, PEM. cert_sha256: the SHA-256 of its DER in lowercase hex. name: the name the client gave.",
+      "emitter": "head",
+      "readers": ["service"],
+      "fields": {
+        "id": "integer", "ok": "boolean", "cert": "string", "cert_sha256": "string", "name": "string"
+      },
+      "required": ["id", "ok", "cert", "cert_sha256", "name"],
+      "optional": [],
+      "nullable": []
+    },
+    "PendingAnswer": {
+      "note": "pair.pending: the pairings that wait for a PIN, empty when none does.",
+      "emitter": "head",
+      "readers": ["service"],
+      "fields": {"id": "integer", "ok": "boolean", "pending": "array<Pending>"},
+      "required": ["id", "ok", "pending"],
+      "optional": [],
+      "nullable": []
+    },
+    "Pending": {
+      "note": "A pairing that waits for its PIN. request: the head's opaque id of this request, at most 64 bytes, one per waiting request and never reused; random or otherwise unguessable, not a counter (a counter starts anew with the head, and a PIN prompt left open would name a new request); a client that asks again gets a new one. name: the name the client gave, its own choice. address: the IP address the client's getservercert came from as the head's socket showed it, an IPv4-mapped IPv6 address as IPv4; with name it is what tells the user's device from another. Time: since (Unix seconds, wall clock): the client's request.",
+      "emitter": "head",
+      "readers": ["service"],
+      "fields": {"request": "string", "name": "string", "address": "string", "since": "integer"},
+      "required": ["request", "name", "address", "since"],
+      "optional": [],
+      "nullable": []
+    },
+    "HeadLaunch": {
+      "note": "head.launch. device: the cert_sha256 of the launching device. app_id: the app it asked for. mode, keys, audio, hdr: from the GameStream launch, passed on in prepare. bitrate_kbps: informational, Moonlight sends its bitrate over RTSP. peer: the launching client as its TLS connection shows it, passed on in prepare: its IP address, host when that is an address of a host interface (read at the launch), loopback when it is loopback (prepare's note). Required: the head refuses a launch whose connection shows no address before it calls, and the service answers a head.launch without peer bad_request.",
+      "emitter": "head",
+      "readers": ["service"],
+      "fields": {
+        "id": "integer", "type": "CallType", "device": "string", "app_id": "integer", "mode": "Mode",
+        "keys": "Keys", "audio": "Audio", "hdr": "boolean", "bitrate_kbps": "integer",
+        "peer": "string"
+      },
+      "required": ["id", "type", "device", "app_id", "mode", "keys", "audio", "hdr", "peer"],
+      "optional": ["bitrate_kbps"],
+      "nullable": []
+    },
+    "HeadResume": {
+      "note": "head.resume. device: the cert_sha256 of the resuming device. app_id, keys, audio: from the GameStream resume. peer: the resuming client as its TLS connection shows it, passed on in prepare: its IP address, host when that is an address of a host interface (read at the resume), loopback when it is loopback (prepare's note). Required: the head refuses a resume whose connection shows no address before it calls, and the service answers a head.resume without peer bad_request.",
+      "emitter": "head",
+      "readers": ["service"],
+      "fields": {
+        "id": "integer", "type": "CallType", "device": "string", "app_id": "integer", "keys": "Keys",
+        "audio": "Audio", "peer": "string"
+      },
+      "required": ["id", "type", "device", "app_id", "keys", "audio", "peer"],
+      "optional": [],
+      "nullable": []
+    },
+    "HeadCancel": {
+      "note": "head.cancel. device: the cert_sha256 of the quitting device.",
+      "emitter": "head",
+      "readers": ["service"],
+      "fields": {"id": "integer", "type": "CallType", "device": "string"},
+      "required": ["id", "type", "device"],
+      "optional": [],
+      "nullable": []
+    }
+  }
+}

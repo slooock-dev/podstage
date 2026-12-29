@@ -1,0 +1,33 @@
+# Development image of the gate. Pinned by digest; tools/gate.sh tags it with
+# the hash of this file and builds it only when that tag is missing.
+FROM docker.io/library/rust@sha256:5acc77a1b13f4770295cabb9bec92ad15fea1f773af2e468a26af954b2fb31be
+
+# First line: the browser tests, the tray's bus tests (a private
+# dbus-daemon, named here: as a dependency of other packages it could go
+# without notice), the packaging checks and shellcheck. Second group: what
+# the stream crates and the clients compile and link against (bindgen and
+# cmake builds, opus, evdev, PipeWire, the graphics stack, FFmpeg, SDL3,
+# OpenSSL). sccache: the compiler cache of the build server (tools/gate.sh).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+        chromium dbus-daemon file musl-tools python3 sccache shellcheck \
+        clang libclang-dev cmake make pkg-config nasm perl libc++-dev libc++abi-dev \
+        libavcodec-dev libavutil-dev libdrm-dev libevdev-dev libexpat1-dev libgbm-dev \
+        libopus-dev libsdl3-dev libsdl3-ttf-dev libssl-dev libswresample-dev libswscale-dev \
+        libpipewire-0.3-dev libudev-dev libva-dev libvulkan-dev libwayland-dev libxkbcommon-dev \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN rustup toolchain install 1.101.0 --profile minimal \
+        --component rustfmt --component clippy \
+        --target x86_64-unknown-linux-musl \
+ && rustup default 1.101.0
+
+RUN cargo install --locked --version 0.22.3 cargo-deny \
+ && rm -rf /usr/local/cargo/registry /usr/local/cargo/git
+
+# The registry cache is a volume mounted at /cargo-home; the installed
+# binaries stay in /usr/local/cargo/bin.
+ENV CARGO_HOME=/cargo-home \
+    PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    HOME=/tmp
+WORKDIR /work

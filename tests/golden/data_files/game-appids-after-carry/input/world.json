@@ -1,0 +1,12 @@
+{
+  "games": [],
+  "operations": [
+    {
+      "operation": "carry_prefixes",
+      "outcome": [
+        "Proton prefix moved to the new shortcut id: Example Game",
+        "example-game: backup /fix/sessions/stream-a/.local/share/Steam/steamapps/compatdata/2512678696 set aside as /fix/sessions/stream-a/.local/share/Steam/steamapps/compatdata/2512678696.backup-20010203T040506Z"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+[
+  [],
+  [
+    "/fix/games/a",
+    "/fix/games/a"
+  ],
+  [
+    "/fix/games/a",
+    "/fix/games/a:rw"
+  ],
+  [
+    "/fix/games/a:rw",
+    "/fix/games/a/b"
+  ],
+  [
+    "/fix/games/a",
+    "/fix/games/a/b:rw"
+  ],
+  [
+    "/fix/games/a",
+    "/fix/games/a/b",
+    "/fix/games/ab"
+  ],
+  [
+    "/fix/games/b",
+    "/fix/games/a",
+    "/fix/games/c:rw",
+    "/fix/games/c/d:rw"
+  ],
+  [
+    "/fix/games/a/",
+    "/fix/games/a"
+  ]
+]

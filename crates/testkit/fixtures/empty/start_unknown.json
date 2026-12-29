@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "invalid",
+    "detail": "Unknown sandbox.",
+    "fields": {
+      "sandbox": "no such sandbox"
+    }
+  }
+}

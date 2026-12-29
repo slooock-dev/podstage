@@ -1,0 +1,103 @@
+//! `podstage config`: print or set one setting of this host.
+
+use std::process::ExitCode;
+
+use clap::{Subcommand, ValueEnum};
+use podstage_core::ops;
+use podstage_core::ops::settings::{HostPatch, SettingsPatch};
+use podstage_core::run::Caller;
+
+use super::{Env, run as body};
+
+/// The arguments of `config`.
+#[derive(clap::Args)]
+pub struct Args {
+    #[command(subcommand)]
+    key: Key,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Switch {
+    On,
+    Off,
+}
+
+/// Without a value the setting is printed.
+#[derive(Subcommand)]
+enum Key {
+    /// Mouse and keyboard of clients reach the session (on by default);
+    /// off, a session started afterwards drops them.
+    MouseKeyboard { value: Option<Switch> },
+    /// Frame figures of the running game.
+    PerfMetrics { value: Option<Switch> },
+    /// Sessions that may run at once.
+    MaxSessions { value: Option<u32> },
+    /// Two sessions may run Steam logged into the same account.
+    SameAccount { value: Option<Switch> },
+    /// The name clients list this host by.
+    HostName { value: Option<String> },
+}
+
+fn word(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+pub fn run(env: &Env, args: Args) -> ExitCode {
+    body(|| {
+        let mut host = HostPatch::default();
+        let on = |s: Switch| matches!(s, Switch::On);
+        let (key, set) = match args.key {
+            Key::MouseKeyboard { value } => {
+                host.mouse_keyboard = value.map(on);
+                (
+                    "mouse-keyboard",
+                    host.mouse_keyboard.map(|v| word(v).to_owned()),
+                )
+            }
+            Key::PerfMetrics { value } => {
+                host.perf_metrics = value.map(on);
+                (
+                    "perf-metrics",
+                    host.perf_metrics.map(|v| word(v).to_owned()),
+                )
+            }
+            Key::MaxSessions { value } => {
+                host.max_sessions = value;
+                ("max-sessions", value.map(|v| v.to_string()))
+            }
+            Key::SameAccount { value } => {
+                host.same_account = value.map(on);
+                (
+                    "same-account",
+                    host.same_account.map(|v| word(v).to_owned()),
+                )
+            }
+            Key::HostName { value } => {
+                host.name = value.clone();
+                ("host-name", value)
+            }
+        };
+        let Some(value) = set else {
+            let settings = ops::settings::get(&env.ctx, Caller::Local)?;
+            let now = settings.host;
+            println!(
+                "{}",
+                match key {
+                    "mouse-keyboard" => word(now.mouse_keyboard).to_owned(),
+                    "perf-metrics" => word(now.perf_metrics).to_owned(),
+                    "max-sessions" => now.max_sessions.to_string(),
+                    "same-account" => word(now.same_account).to_owned(),
+                    _ => settings.host_name,
+                }
+            );
+            return Ok(ExitCode::SUCCESS);
+        };
+        let patch = SettingsPatch {
+            host,
+            ..SettingsPatch::default()
+        };
+        ops::settings::patch(&env.ctx, Caller::Local, patch)?;
+        println!("{key} {value} (applies at the next session start)");
+        Ok(ExitCode::SUCCESS)
+    })
+}

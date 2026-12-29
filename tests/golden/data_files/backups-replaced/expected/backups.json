@@ -1,0 +1,16 @@
+[
+ {
+  "path": "/fix/sessions/stream-b/.local/share/Steam/steamapps/compatdata/2512678696",
+  "sandbox": "stream-b",
+  "why": "not chosen",
+  "size": 65,
+  "measured": "2001-02-03T04:05:06+00:00"
+ },
+ {
+  "path": "/fix/data/games/example-game/prefix.replaced-20010203T040506Z",
+  "sandbox": "",
+  "why": "replaced",
+  "size": 50,
+  "measured": "2001-02-03T04:05:06+00:00"
+ }
+]

@@ -1,0 +1,9 @@
+"AppState"
+{
+	"appid"		"1004"
+	"Universe"		"1"
+	"name"		"Sample Quest Demo"
+	"StateFlags"		"4"
+	"installdir"		"Sample Quest Demo"
+	"buildid"		"10"
+}

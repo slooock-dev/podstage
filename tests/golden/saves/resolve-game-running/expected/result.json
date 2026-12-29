@@ -1,0 +1,10 @@
+[
+  {
+    "args": {
+      "keep": "host"
+    },
+    "call": "resolve",
+    "error": "GameRunning",
+    "message": "game 'example-game' is running; quit it first"
+  }
+]

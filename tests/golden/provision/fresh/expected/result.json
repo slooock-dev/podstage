@@ -1,0 +1,20 @@
+{
+  "compat_default_set": true,
+  "custom_tools": [
+    "GE-Proton8-1-broken.tmp",
+    "GE-Proton9-20"
+  ],
+  "dropped_compat_tools": [
+    "GE-Proton8-1"
+  ],
+  "games": [
+    "Demo Racer",
+    "Example Game",
+    "Sample Quest"
+  ],
+  "kept_compat_mappings": 0,
+  "orphan_downloads_purged": 0,
+  "retracted": [],
+  "stale_uppers_purged": 0,
+  "steam_tools": 1
+}

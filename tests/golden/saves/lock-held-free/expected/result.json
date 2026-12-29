@@ -1,0 +1,9 @@
+[
+  {
+    "args": {
+      "keep": "host"
+    },
+    "call": "resolve",
+    "returned": null
+  }
+]

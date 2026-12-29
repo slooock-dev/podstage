@@ -1,0 +1,13 @@
+{
+  "compat_default_set": false,
+  "default_compat_tool": "proton_experimental",
+  "mirror": {
+    "changed": true,
+    "dropped": [
+      "Custom-Tool",
+      "GE-Proton7-55",
+      "GE-Proton8-1"
+    ],
+    "kept_from_session": 2
+  }
+}

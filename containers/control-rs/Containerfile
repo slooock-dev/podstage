@@ -1,0 +1,57 @@
+# Control container: `podstage serve` with podman-remote as `podman`.
+# Packaging only, no tray. It drives the host's podman through the user's
+# socket, so it is the user's account, not an isolation. Build context is the
+# repo root: podman build -f containers/control-rs/Containerfile .
+# NVIDIA: a session started from this container is degraded, silently. It
+# has no nvidia-ctk, so no hook-free CDI spec is generated (the one in the
+# data folder is removed) and the host's spec with its hook applies, which
+# breaks nested sandboxes such as Proton's runtime. The 32-bit GL, the GLX
+# module and the DLSS files are looked up in the container's own /usr, which
+# has none, so they are not mounted.
+FROM docker.io/library/rust@sha256:5acc77a1b13f4770295cabb9bec92ad15fea1f773af2e468a26af954b2fb31be AS build
+
+# musl-tools: the C compiler of the bundled SQLite for the static target.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends musl-tools \
+ && rm -rf /var/lib/apt/lists/* \
+ && rustup toolchain install 1.101.0 --profile minimal \
+        --target x86_64-unknown-linux-musl \
+ && rustup default 1.101.0
+
+WORKDIR /src
+# The workspace does not load without the vendored sources, whatever crate is
+# built.
+COPY vendor/pins.toml vendor/pins.toml
+COPY vendor/patches vendor/patches
+COPY tools/fetch_vendor.sh tools/fetch_vendor.sh
+RUN tools/fetch_vendor.sh --image
+# Named folders only: a checkout also holds homes/ (logged-in Steam profiles)
+# and target/, which must not reach an image layer.
+# rust-toolchain.toml: the core embeds it in the session image's source
+# bundle, so the build fails without it.
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates crates
+COPY xtask xtask
+COPY web web
+COPY i18n i18n
+COPY contracts contracts
+COPY containers/session containers/session
+# The core embeds files of it (the icons).
+COPY packaging packaging
+RUN cargo build --release --locked --config profile.release.strip=true \
+        --target x86_64-unknown-linux-musl -p podstage-cli --bin podstage
+
+FROM docker.io/library/debian@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+
+# iproute2: `ip` lists the host's addresses for the service's Host allow
+# list; without it every LAN request answers 421, silently. curl and
+# ca-certificates: the update check.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+        ca-certificates curl iproute2 podman-remote \
+ && rm -rf /var/lib/apt/lists/* \
+ && ln -s /usr/bin/podman-remote /usr/local/bin/podman
+
+COPY --from=build /src/target/x86_64-unknown-linux-musl/release/podstage /usr/local/bin/podstage
+
+ENTRYPOINT ["podstage", "serve", "--bind", "lan"]

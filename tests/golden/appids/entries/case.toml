@@ -1,0 +1,5 @@
+area = "appids"
+case = "entries"
+function = "podstage.core.gamepaths.shortcut_appid"
+inputs = "24 game entries (id, name, kind, target); host home /fix/home/player1; also shortcut_exe, game_id64 and stub_path"
+ids = ["F-GAM-03", "T-GAM-01", "R-GAM-02", "T-GAM-02"]

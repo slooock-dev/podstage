@@ -1,0 +1,27 @@
+"InstallConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"AutoUpdateWindowEnabled"		"0"
+				"CompatToolMapping"
+				{
+					"0"
+					{
+						"name"		"proton_experimental"
+						"config"		""
+						"priority"		"75"
+					}
+				}
+				"CompatToolMappingNote"		"x"
+			}
+		}
+	}
+	"Music"
+	{
+		"CrawlSteamInstallFolders"		"1"
+	}
+}

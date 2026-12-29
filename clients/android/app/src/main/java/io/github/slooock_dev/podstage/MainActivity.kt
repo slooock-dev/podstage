@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.text.InputType
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowInsets
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -27,12 +28,16 @@ import org.json.JSONException
 import org.json.JSONObject
 
 /**
- * The host's web UI in a WebView, plus what a browser cannot do: start the
- * stream in Moonlight for Android (package com.limelight).
+ * The host's web UI in a WebView, plus what a browser cannot do: play the
+ * browser stream in [PlayActivity] (the page needs a secure context, which
+ * plain http is not) and start the stream in Moonlight for Android (package
+ * com.limelight).
  *
  * The page reaches the app through one object, `podstageAndroid`, that
- * WebViewCompat injects only into frames of the stored host origin. Its one
- * message, `{"name": <host name>, "app": <app name>}`, becomes an explicit
+ * WebViewCompat injects only into frames of the stored host origin. Where the
+ * WebView runs document start scripts, the object also has `canPlay()` and
+ * `play(ticketJson)`, the latter as the message `{"play": <ticket>}`. The
+ * message `{"name": <host name>, "app": <app name>}` becomes an explicit
  * intent to Moonlight's exported ShortcutTrampoline with the extras `Name`
  * and `AppName`. The trampoline finds the host by its name among Moonlight's
  * paired computers and the app in Moonlight's cached app list: a host that
@@ -192,7 +197,7 @@ class MainActivity : Activity() {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             try {
                 WebViewCompat.addWebMessageListener(view, BRIDGE, setOf(host)) { _, message, source, isMainFrame, _ ->
-                    if (isMainFrame && originOf(source) == origin) openMoonlight(message.data)
+                    if (isMainFrame && originOf(source) == origin) onMessage(message.data)
                 }
             } catch (_: IllegalArgumentException) {
                 // An origin Chromium cannot parse as a rule (a host name it
@@ -203,13 +208,39 @@ class MainActivity : Activity() {
                 askHost(null)
                 return
             }
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                WebViewCompat.addDocumentStartJavaScript(view, playBridge(canPlay()), setOf(host))
+            }
         }
         root.addView(view, MATCH_PARENT, MATCH_PARENT)
         web = view
         view.loadUrl(url)
     }
 
+    /**
+     * WebTransport with a pinned certificate hash needs Chromium 100. The web
+     * UI is plain http, so it cannot tell by itself.
+     */
+    private fun canPlay(): Boolean {
+        val version = WebViewCompat.getCurrentWebViewPackage(this)?.versionName ?: return false
+        return (version.substringBefore('.').toIntOrNull() ?: 0) >= MIN_PLAY_WEBVIEW
+    }
+
     private inner class Client : WebViewClient() {
+        /**
+         * A renderer that died takes the app along unless every view on it says
+         * otherwise. The dead view cannot be used again: a new one starts over.
+         */
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            if (view === web) {
+                root.removeView(view)
+                view.destroy()
+                web = null
+                root.post { if (!isDestroyed) show(origin, "$origin/") }
+            }
+            return true
+        }
+
         /** Other origins never load here; a tapped http(s) link opens in the browser. */
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             if (originOf(request.url) == origin) return false
@@ -259,12 +290,22 @@ class MainActivity : Activity() {
         chooser = null
     }
 
-    private fun openMoonlight(data: String?) {
+    private fun onMessage(data: String?) {
         val msg = try {
             JSONObject(data ?: return)
         } catch (_: JSONException) {
             return
         }
+        if (msg.has("play")) play(msg.optString("play")) else openMoonlight(msg)
+    }
+
+    /** The ticket goes to [PlayActivity] in memory: an Intent's extras outlive it. */
+    private fun play(ticket: String) {
+        if (ticket.isEmpty() || ticket.length > TICKET_MAX) return
+        PlayActivity.start(this, ticket)
+    }
+
+    private fun openMoonlight(msg: JSONObject) {
         val name = msg.optString("name")
         val app = msg.optString("app")
         if (name.isEmpty() || app.isEmpty() || name.length > FIELD_MAX || app.length > FIELD_MAX) return
@@ -334,6 +375,15 @@ class MainActivity : Activity() {
         private const val DEFAULT_PORT = 47800
         private const val FIELD_MAX = 256
         private const val PICK_FILE = 2
+        private const val TICKET_MAX = 4096
+
+        private const val MIN_PLAY_WEBVIEW = 100
+
+        /** Runs before the page's scripts, after the bridge object exists. */
+        private fun playBridge(canPlay: Boolean) = "(() => { const port = window.$BRIDGE; " +
+            "if (!port || window !== window.top) return; " +
+            "window.$BRIDGE = { postMessage: (m) => port.postMessage(m), canPlay: () => $canPlay, " +
+            "play: (ticket) => port.postMessage(JSON.stringify({ play: String(ticket) })) }; })()"
         private const val PAGE_BACK = "(() => { const e = new KeyboardEvent('keydown', " +
             "{ key: 'Escape', bubbles: true, cancelable: true }); " +
             "(document.activeElement || document.body).dispatchEvent(e); " +

@@ -1,0 +1,426 @@
+//! The connection: its settings from the ticket, the state the library's
+//! threads share with the main loop, and the thread that connects.
+
+use std::fmt;
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use crate::audio::Player;
+use crate::events::{Codec, End, Event};
+use crate::ffi::{self, Callbacks, OpusConfig, Picture, Unit, consts};
+use crate::stats::Counters;
+use crate::ticket::{NativeTicket, REDACTED};
+use crate::video::{Chain, Ffmpeg, Step};
+
+pub use podstage_proto::api::default_bitrate_kbps;
+
+/// UDP payload on a LAN, and across the internet (Moonlight's values).
+const PACKET_LOCAL: u32 = 1392;
+const PACKET_REMOTE: u32 = 1024;
+/// A running handshake that does not stop this long after the interrupt is
+/// left to the process exit (an RTSP read waits up to 15 s).
+const GRACE: Duration = Duration::from_secs(2);
+
+/// Everything `LiStartConnection` needs, from the ticket. Its `Debug`
+/// leaves key and IV out.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StreamConfig {
+    /// The one address of every stream.
+    pub address: String,
+    /// `rtsp://address:port`, v6 in brackets: the library takes the RTSP
+    /// port from here.
+    pub rtsp_url: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate_kbps: u32,
+    pub packet_size: u32,
+    /// Internet rather than LAN: smaller packets, and the host knows.
+    pub remote: bool,
+    /// `MAKE_AUDIO_CONFIGURATION(channels, mask)`.
+    pub audio_config: i32,
+    /// `VIDEO_FORMAT_*` the client decodes.
+    pub video_formats: i32,
+    /// The host's `SCM_*` mask.
+    pub codecs: u32,
+    pub key: [u8; 16],
+    /// The key id big-endian, then zeros.
+    pub iv: [u8; 16],
+}
+
+/// What the command line changes of the ticket's stream; each `None` keeps
+/// the stream without it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StreamOptions {
+    /// kbit/s, within [`podstage_proto::api::BITRATE_KBPS`]; none:
+    /// Moonlight's default for the ticket's mode.
+    pub bitrate_kbps: Option<u32>,
+    /// The one codec asked; none: the automatic choice below.
+    pub codec: Option<Codec>,
+    /// 2, 6 or 8 with Moonlight's channel mask; none: the ticket's.
+    pub audio_channels: Option<u8>,
+}
+
+/// The WAVE channel mask Moonlight sends for its channel counts.
+fn channel_mask(channels: u8) -> u32 {
+    match channels {
+        6 => 0x3F,
+        8 => 0x63F,
+        _ => 0x3,
+    }
+}
+
+impl StreamConfig {
+    pub fn from_ticket(t: &NativeTicket) -> StreamConfig {
+        let all = [Codec::H264, Codec::Hevc, Codec::Av1];
+        StreamConfig::from_ticket_with(t, &StreamOptions::default(), &all)
+    }
+
+    /// The ticket's stream with `options`, asking only codecs `decoders`
+    /// (those this device decodes) names. A chosen codec the ticket's host
+    /// mask or `decoders` lacks falls back to the automatic choice: asked
+    /// alone, the connect would fail.
+    pub fn from_ticket_with(
+        t: &NativeTicket,
+        options: &StreamOptions,
+        decoders: &[Codec],
+    ) -> StreamConfig {
+        let address = t.address.to_string();
+        let rtsp_url = match t.address {
+            IpAddr::V4(_) => format!("rtsp://{address}:{}", t.rtsp_port),
+            IpAddr::V6(_) => format!("rtsp://[{address}]:{}", t.rtsp_port),
+        };
+        let remote = !is_local(t.address);
+        let mut iv = [0; 16];
+        iv[..4].copy_from_slice(&t.keys.key_id.to_be_bytes());
+        // 8-bit 4:2:0 only. The library prefers AV1 over HEVC over H.264,
+        // and AV1 decodes in software only where FFmpeg has libdav1d:
+        // offered automatically only where H.264 and HEVC are not common.
+        let decodes = |codec: Codec| decoders.contains(&codec);
+        let (mut video_formats, mut preferred) = (0, 0);
+        if decodes(Codec::H264) {
+            video_formats |= consts::VIDEO_H264;
+            preferred |= consts::SCM_MASK_H264;
+        }
+        if decodes(Codec::Hevc) {
+            video_formats |= consts::VIDEO_H265;
+            preferred |= consts::SCM_MASK_HEVC;
+        }
+        if decodes(Codec::Av1) && t.codecs & preferred == 0 && t.codecs & consts::SCM_AV1_MAIN8 != 0
+        {
+            video_formats |= consts::VIDEO_AV1_MAIN8;
+        }
+        let chosen = options.codec.map(|codec| {
+            let (host, format) = match codec {
+                Codec::H264 => (consts::SCM_H264, consts::VIDEO_H264),
+                Codec::Hevc => (consts::SCM_HEVC, consts::VIDEO_H265),
+                Codec::Av1 => (consts::SCM_AV1_MAIN8, consts::VIDEO_AV1_MAIN8),
+            };
+            (codec, host, format)
+        });
+        match chosen {
+            Some((codec, ..)) if !decodes(codec) => {
+                eprintln!(
+                    "podstage-play: no software decoder of this build decodes the chosen codec"
+                );
+            }
+            Some((_, host, format)) if t.codecs & host != 0 => video_formats = format,
+            Some(_) => eprintln!("podstage-play: the host does not encode the chosen codec"),
+            None => {}
+        }
+        let (channels, mask) = match options.audio_channels {
+            Some(n) => (n, channel_mask(n)),
+            None => (t.audio.channels, t.audio.mask),
+        };
+        let bitrate_kbps = options
+            .bitrate_kbps
+            .unwrap_or_else(|| default_bitrate_kbps(t.mode.width, t.mode.height, t.mode.fps));
+        StreamConfig {
+            address,
+            rtsp_url,
+            width: t.mode.width,
+            height: t.mode.height,
+            fps: t.mode.fps,
+            bitrate_kbps,
+            packet_size: if remote { PACKET_REMOTE } else { PACKET_LOCAL },
+            remote,
+            audio_config: ((mask as i32) << 16) | (i32::from(channels) << 8) | 0xCA,
+            video_formats,
+            codecs: t.codecs,
+            key: t.keys.key,
+            iv,
+        }
+    }
+}
+
+impl fmt::Debug for StreamConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StreamConfig")
+            .field("address", &self.address)
+            .field("rtsp_url", &self.rtsp_url)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("fps", &self.fps)
+            .field("bitrate_kbps", &self.bitrate_kbps)
+            .field("packet_size", &self.packet_size)
+            .field("remote", &self.remote)
+            .field("audio_config", &self.audio_config)
+            .field("video_formats", &self.video_formats)
+            .field("codecs", &self.codecs)
+            .field("key", &REDACTED)
+            .field("iv", &REDACTED)
+            .finish()
+    }
+}
+
+/// Loopback, private, link-local and unique local addresses.
+fn is_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => is_local(IpAddr::V4(v4)),
+            None => {
+                let first = v6.segments()[0];
+                v6.is_loopback() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
+            }
+        },
+    }
+}
+
+/// What changed since the main loop last looked.
+#[derive(Default)]
+pub struct News {
+    /// The stream runs: the `connected` event.
+    pub connected: Option<Event>,
+    pub end: Option<End>,
+    /// Pad index, low and high motor.
+    pub rumble: Vec<(u16, u16, u16)>,
+}
+
+#[derive(Default)]
+struct Notes {
+    setup: Option<Event>,
+    news: News,
+}
+
+/// The state the library's threads share with the main loop. A panic in a
+/// holder of one of its locks does not poison the others' view: every lock
+/// takes the data as it is.
+pub struct Session {
+    wake: Box<dyn Fn() + Send + Sync>,
+    /// A wake is on its way; later ones are dropped until the main loop
+    /// looks again.
+    pending: AtomicBool,
+    /// SDL's audio runs.
+    sound: bool,
+    /// The decoders a stream opens, on the presenter's devices.
+    decoders: Ffmpeg,
+    notes: Mutex<Notes>,
+    video: Mutex<Option<Chain<Ffmpeg>>>,
+    picture: Mutex<Option<Picture>>,
+    audio: Mutex<Option<Player>>,
+    counters: Mutex<Counters>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Session {
+    /// `wake` makes the main loop look; it runs on the library's threads.
+    pub fn new(wake: Box<dyn Fn() + Send + Sync>, sound: bool, decoders: Ffmpeg) -> Session {
+        Session {
+            wake,
+            pending: AtomicBool::new(false),
+            sound,
+            decoders,
+            notes: Mutex::default(),
+            video: Mutex::default(),
+            picture: Mutex::default(),
+            audio: Mutex::default(),
+            counters: Mutex::default(),
+        }
+    }
+
+    fn wake(&self) {
+        if !self.pending.swap(true, Ordering::AcqRel) {
+            (self.wake)();
+        }
+    }
+
+    /// The main loop looks now: the next change wakes it again.
+    pub fn rearm(&self) {
+        self.pending.store(false, Ordering::Release);
+    }
+
+    /// The first end stands.
+    fn end(&self, end: End) {
+        lock(&self.notes).news.end.get_or_insert(end);
+        self.wake();
+    }
+
+    pub fn news(&self) -> News {
+        std::mem::take(&mut lock(&self.notes).news)
+    }
+
+    /// The newest decoded picture; older ones were dropped.
+    pub fn picture(&self) -> Option<Picture> {
+        lock(&self.picture).take()
+    }
+
+    /// The `stats` event of the second that ends now.
+    pub fn stats(&self, presented: u32, elapsed: Duration) -> Event {
+        lock(&self.counters).take(presented, elapsed, ffi::rtt_ms())
+    }
+}
+
+impl Callbacks for Session {
+    fn video_setup(&self, format: i32, width: i32, height: i32, fps: i32) -> bool {
+        let codec = if format & consts::VIDEO_MASK_AV1 != 0 {
+            Codec::Av1
+        } else if format & consts::VIDEO_MASK_H265 != 0 {
+            Codec::Hevc
+        } else {
+            Codec::H264
+        };
+        let Some(chain) = Chain::new(self.decoders.share(), codec) else {
+            self.end(End::decode(format!(
+                "no decoder opens the {codec:?} stream"
+            )));
+            return false;
+        };
+        eprintln!("podstage-play: {codec:?} on {:?}", chain.kind());
+        *lock(&self.video) = Some(chain);
+        lock(&self.notes).setup = Some(Event::Connected {
+            codec,
+            width: width.max(0) as u32,
+            height: height.max(0) as u32,
+            fps: fps.max(0) as u32,
+        });
+        true
+    }
+
+    fn video_submit(&self, mut unit: Unit) -> bool {
+        lock(&self.counters).unit(unit.number);
+        let step = match lock(&self.video).as_mut() {
+            Some(chain) => chain.submit(&mut unit.data, unit.idr),
+            None => return true,
+        };
+        match step {
+            Step::Picture(p) => {
+                let took = ffi::now_us().saturating_sub(unit.enqueued_us);
+                lock(&self.counters).decoded(took);
+                *lock(&self.picture) = Some(p);
+                self.wake();
+                true
+            }
+            Step::Nothing => true,
+            Step::NeedIdr => false,
+            Step::Exhausted(detail) => {
+                self.end(End::decode(detail));
+                false
+            }
+        }
+    }
+
+    fn video_cleanup(&self) {
+        *lock(&self.video) = None;
+    }
+
+    fn audio_init(&self, opus: &OpusConfig) -> bool {
+        match Player::new(opus, self.sound) {
+            Ok(p) => {
+                *lock(&self.audio) = Some(p);
+                true
+            }
+            Err(e) => {
+                eprintln!("podstage-play: {e}");
+                false
+            }
+        }
+    }
+
+    fn audio_sample(&self, packet: Option<&[u8]>) {
+        if let Some(p) = lock(&self.audio).as_mut() {
+            p.play(packet);
+        }
+    }
+
+    fn audio_cleanup(&self) {
+        *lock(&self.audio) = None;
+    }
+
+    fn stage_failed(&self, stage: &str, code: i32) {
+        self.end(End::connect(format!("stage {stage} failed ({code})")));
+    }
+
+    fn started(&self) {
+        let mut n = lock(&self.notes);
+        n.news.connected = n.setup.take();
+        drop(n);
+        self.wake();
+    }
+
+    fn terminated(&self, code: i32) {
+        self.end(if code == consts::GRACEFUL {
+            End::host("the host ended the stream")
+        } else {
+            End::connect(format!("the connection broke ({code})"))
+        });
+    }
+
+    fn rumble(&self, pad: u16, low: u16, high: u16) {
+        lock(&self.notes).news.rumble.push((pad, low, high));
+        self.wake();
+    }
+}
+
+/// The thread that runs the handshake, and the stream after it.
+pub struct Connection {
+    /// Ends with true when the handshake succeeded.
+    thread: Option<JoinHandle<bool>>,
+}
+
+impl Connection {
+    pub fn start(cfg: StreamConfig, session: Arc<Session>) -> Result<Connection, String> {
+        let thread = thread::Builder::new()
+            .name("connect".to_owned())
+            .spawn(move || match ffi::start(&cfg, session.clone()) {
+                Ok(()) => true,
+                Err(e) => {
+                    session.end(End::connect(e));
+                    false
+                }
+            })
+            .map_err(|e| format!("cannot start the connection: {e}"))?;
+        Ok(Connection {
+            thread: Some(thread),
+        })
+    }
+
+    /// Ends the stream. A handshake still running is interrupted and given
+    /// [`GRACE`], then left to the process exit.
+    pub fn close(mut self) {
+        let Some(t) = self.thread.take() else { return };
+        if !t.is_finished() {
+            ffi::interrupt();
+            let deadline = Instant::now() + GRACE;
+            while !t.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        if !t.is_finished() {
+            eprintln!("podstage-play: the handshake did not stop; the exit ends it");
+            ffi::forget();
+            return;
+        }
+        if let Ok(true) = t.join()
+            && let Err(e) = ffi::stop()
+        {
+            eprintln!("podstage-play: {e}");
+        }
+    }
+}

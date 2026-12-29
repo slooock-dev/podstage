@@ -1,0 +1,14 @@
+#!/bin/sh
+# Stand-in for podstage-play: runs the script of the test, which lies beside
+# the folder of the ticket; `--decoders` runs the test's decoders.sh there
+# instead and fails without one, as a podstage-play without the option does.
+# A committed file, linked into each test, so no test executes a file
+# another thread still has open for writing.
+if [ "${1:-}" = --decoders ]; then
+    run="$(dirname "$(dirname "$0")")/run"
+    [ -f "$run/decoders.sh" ] || exit 4
+    . "$run/decoders.sh"
+    exit 0
+fi
+dir=$(dirname "$(dirname "$2")")
+. "$dir/play.sh"

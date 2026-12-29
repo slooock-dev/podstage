@@ -1,0 +1,20 @@
+{
+  "check_mdns": {
+    "detail": "mDNS blocked, Moonlight won't auto-discover (add-by-IP still works)",
+    "fix": "sudo firewall-cmd --permanent --add-service=mdns && sudo firewall-cmd --reload",
+    "name": "mdns firewall",
+    "status": "WARN"
+  },
+  "check_stream_firewall": {
+    "detail": "closed: 48984/tcp, 48989/tcp, 49010/tcp, 48100/udp, 48200/udp, 48998/udp, 48999/udp, 49000/udp, 49100/udp, 49200/udp. Moonlight may fail to pair/stream",
+    "fix": "sudo firewall-cmd --permanent --add-port=48984/tcp --add-port=48989/tcp --add-port=49010/tcp --add-port=48100/udp --add-port=48200/udp --add-port=48998/udp --add-port=48999/udp --add-port=49000/udp --add-port=49100/udp --add-port=49200/udp && sudo firewall-cmd --reload",
+    "name": "stream firewall",
+    "status": "WARN"
+  },
+  "check_web_firewall": {
+    "detail": "closed: 47801/tcp. Devices on the network cannot reach the web service",
+    "fix": "sudo firewall-cmd --permanent --add-port=47801/tcp && sudo firewall-cmd --reload",
+    "name": "web firewall",
+    "status": "WARN"
+  }
+}

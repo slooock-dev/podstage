@@ -1,0 +1,549 @@
+Why: the app sandbox got every hidraw node of the host except Moonshine's pads and, without host_gamepads, the host's controllers, the host's USB folders /dev/bus/usb and /dev/usb whole, and every sound card and camera, so the raw input and the commands of a mouse, a keyboard, an RGB controller or a security key, the host's webcam, its microphone, its mixer and its MIDI devices were open to every program of the session wherever the host's udev rules let the user open the node, silently. The hidraw nodes become an allowlist: the session's own pads (added by the device task) and, with host_gamepads, the host's controllers; a node whose device cannot be read stays out. /dev/bus and /dev/usb come in only with host_gamepads: the session's pads are virtual and have no USB nodes. /dev/snd and /dev/v4l never come in, nor any node directly in /dev whose device is of the class sound (the OSS nodes), video4linux or media, or that has the name of one, also not later through the device task: the session's sound goes through its own PipeWire, and the encoders run outside the sandbox. The application loses ALSA MIDI and, on ARM hosts, V4L2 memory-to-memory video decoders and encoders; VA-API and NVIDIA's codecs stay. Each class added to the list hands the session the raw input and the commands of those devices, or the host's picture and sound.
+diff --git a/TIPS.md b/TIPS.md
+index 15d1a76..9c3f709 100644
+--- a/TIPS.md
++++ b/TIPS.md
+@@ -167,7 +167,7 @@ Moonshine creates a virtual gamepad for each controller of the client. Without i
+ 
+ These parts work together:
+ 
+-- **The sandbox.** The application runs in a bubblewrap sandbox. It gets the computer's devices, but its `/dev/input` starts empty, and it does not get `/dev/uhid` or the `hidraw` nodes of controllers. A small helper process mounts each gamepad of the stream into it when the client connects the controller, and removes it again. So the game sees only the stream's gamepads. SDL and Steam find them as normal controllers ("Xbox One Controller", "DualSense Wireless Controller").
++- **The sandbox.** The application runs in a bubblewrap sandbox. It gets the computer's devices, but its `/dev/input` starts empty, and it does not get `/dev/uhid`. Without `host_gamepads` it gets no `hidraw` node of the computer and no USB device (`/dev/bus/usb`, `/dev/usb`); with it, the `hidraw` nodes of the computer's controllers and the USB devices. It never gets the computer's sound and camera devices (`/dev/snd`, the OSS nodes, `/dev/video*`, `/dev/media*`): its sound goes through the session's PipeWire. So it has no ALSA MIDI, and on ARM computers no V4L2 hardware video decoder or encoder. A small helper process mounts each gamepad of the stream into it when the client connects the controller, and removes it again. So the game sees only the stream's gamepads. SDL and Steam find them as normal controllers ("Xbox One Controller", "DualSense Wireless Controller").
+ - **The uinput proxy.** In the sandbox, `/dev/uinput` is a proxy that Moonshine serves (a CUSE device). Steam Input creates its virtual controllers through it. Moonshine marks these devices as the stream's, so they come into the sandbox, and not to the desktop.
+ - **The udev rules.** The stream's gamepads get a name that ends in "(sandbox)", and the proxy's devices get a `phys` that starts with "moonshine/". The rule removes the `uaccess` tag from them, so logind does not give them to the user at the desktop, and it gives them to the `moonshine` group. The game in the sandbox inherits that group from Moonshine.
+ 
+diff --git a/src/sandbox/devices.rs b/src/sandbox/devices.rs
+index a33cb0f..2493b1c 100644
+--- a/src/sandbox/devices.rs
++++ b/src/sandbox/devices.rs
+@@ -254,16 +254,18 @@ impl Task {
+ 	/// that are not hidden, with `host_gamepads` the computer's own controllers, and with the real
+ 	/// `/dev/uinput` the controllers that programs make there.
+ 	fn wants(&self, node: &str) -> bool {
+-		let Some(sysfs) = sysfs_of(node) else {
+-			return false;
+-		};
++		sysfs_of(node).is_some_and(|sysfs| self.wants_device(node, &sysfs))
++	}
++
++	/// [`Task::wants`] for `node`, whose sysfs folder is `sysfs`.
++	fn wants_device(&self, node: &str, sysfs: &Path) -> bool {
+ 		let input = node.strip_prefix("/dev/input/");
+ 		if input.is_some_and(|name| !name.starts_with("event") && !name.starts_with("js")) {
+ 			return false;
+ 		}
+ 		let phys = match input {
+-			Some(_) => input_phys(&sysfs),
+-			None => hid_phys(&sysfs),
++			Some(_) => input_phys(sysfs),
++			None => hid_phys(sysfs),
+ 		};
+ 		let devpath = sysfs.to_string_lossy();
+ 		if phys.is_some_and(|phys| phys.starts_with(&self.tag))
+@@ -274,10 +276,10 @@ impl Task {
+ 		match input {
+ 			Some(_) => {
+ 				let new = |others: &BTreeSet<String>| !others.contains(node);
+-				(self.host_gamepads && hostdev::is_host_gamepad(&sysfs))
+-					|| (self.others_virtual.as_ref().is_some_and(new) && hostdev::is_virtual_gamepad(&sysfs))
++				(self.host_gamepads && hostdev::is_host_gamepad(sysfs))
++					|| (self.others_virtual.as_ref().is_some_and(new) && hostdev::is_virtual_gamepad(sysfs))
+ 			},
+-			None => !hostdev::is_hidden(node.trim_start_matches("/dev/"), self.host_gamepads),
++			None => !hostdev::is_hidden_node(node.trim_start_matches("/dev/"), Some(sysfs), self.host_gamepads),
+ 		}
+ 	}
+ }
+@@ -293,13 +295,7 @@ pub(super) fn is_ready(node: &str) -> bool {
+ 
+ /// The sysfs folder of a node's device.
+ fn sysfs_of(node: &str) -> Option<PathBuf> {
+-	let stat = rustix::fs::stat(node).ok()?;
+-	let kind = match rustix::fs::FileType::from_raw_mode(stat.st_mode) {
+-		rustix::fs::FileType::BlockDevice => "block",
+-		_ => "char",
+-	};
+-	let (major, minor) = (rustix::fs::major(stat.st_rdev), rustix::fs::minor(stat.st_rdev));
+-	std::fs::canonicalize(format!("/sys/dev/{kind}/{major}:{minor}")).ok()
++	hostdev::sysfs_of(Path::new(node))
+ }
+ 
+ /// What happened in the watched folders.
+@@ -522,6 +518,64 @@ mod tests {
+ 		}
+ 	}
+ 
++	/// The sandbox of the session tagged `moonshine/session-a/` gets the nodes of its own pads, and
++	/// with `host_gamepads` those of the computer's controllers. No other HID device of the host
++	/// gets in: not a mouse's or an RGB controller's `hidraw` node, not a keyboard's event node,
++	/// not another session's pad. Nor does a camera, a mixer or a MIDI device that appears while the
++	/// application runs.
++	#[test]
++	fn the_sandbox_gets_the_session_s_pads_and_no_other_hid_device() {
++		use hostdev::fixture::*;
++
++		let sys = tempfile::tempdir().unwrap();
++		let root = sys.path();
++		let mouse = hidraw(root, "hidraw1", "usb-0000:00:14.0-1/input0", &MOUSE);
++		let rgb = hidraw(root, "hidraw2", "usb-0000:00:14.0-2/input0", &VENDOR);
++		let keyboard = event(root, "event1", "usb-0000:00:14.0-3/input0", KEYBOARD_KEYS);
++		let other_pad = hidraw(root, "hidraw3", "moonshine/session-b/pad0", &GAMEPAD);
++		let other_pad_event = event(root, "event2", "moonshine/session-b/pad0", GAMEPAD_KEYS);
++		let own_pad = hidraw(root, "hidraw4", "moonshine/session-a/pad0", &GAMEPAD);
++		let own_pad_event = event(root, "event3", "moonshine/session-a/pad0", GAMEPAD_KEYS);
++		let controller = hidraw(root, "hidraw5", "usb-0000:00:14.0-4/input0", &GAMEPAD);
++		let controller_event = event(root, "event4", "usb-0000:00:14.0-4/input0", GAMEPAD_KEYS);
++		let (camera, camera_controller) = (root.join("video0"), root.join("media0"));
++		std::fs::create_dir_all(&camera).unwrap();
++		std::fs::create_dir_all(&camera_controller).unwrap();
++		let mixer = class_device(root, "mixer", "sound");
++		let midi = class_device(root, "midi00", "sound");
++		for host_gamepads in [false, true] {
++			let task = Task {
++				tag: super::super::device_tag("session-a"),
++				helper: std::fs::File::open("/dev/null").unwrap().into(),
++				host_gamepads,
++				others_virtual: None,
++				present: BTreeSet::new(),
++			};
++			let wants = |node: &str, sysfs: &Path| task.wants_device(node, sysfs);
++			let case = format!("host_gamepads {host_gamepads}");
++			assert!(!wants("/dev/hidraw1", &mouse), "mouse, {case}");
++			assert!(!wants("/dev/hidraw2", &rgb), "RGB controller, {case}");
++			assert!(!wants("/dev/input/event1", &keyboard), "keyboard, {case}");
++			assert!(!wants("/dev/hidraw3", &other_pad), "other session's pad, {case}");
++			assert!(
++				!wants("/dev/input/event2", &other_pad_event),
++				"other session's pad, {case}"
++			);
++			assert!(wants("/dev/hidraw4", &own_pad), "own pad, {case}");
++			assert!(wants("/dev/input/event3", &own_pad_event), "own pad, {case}");
++			assert_eq!(wants("/dev/hidraw5", &controller), host_gamepads, "controller, {case}");
++			assert_eq!(
++				wants("/dev/input/event4", &controller_event),
++				host_gamepads,
++				"controller, {case}"
++			);
++			assert!(!wants("/dev/video0", &camera), "camera, {case}");
++			assert!(!wants("/dev/media0", &camera_controller), "camera, {case}");
++			assert!(!wants("/dev/mixer", &mixer), "mixer, {case}");
++			assert!(!wants("/dev/midi00", &midi), "MIDI, {case}");
++		}
++	}
++
+ 	#[test]
+ 	fn only_devices_are_ready() {
+ 		let root = tempfile::tempdir().unwrap();
+diff --git a/src/sandbox/hostdev.rs b/src/sandbox/hostdev.rs
+index c7bba95..62dbc0a 100644
+--- a/src/sandbox/hostdev.rs
++++ b/src/sandbox/hostdev.rs
+@@ -1,20 +1,34 @@
+ //! Which of the host's device nodes the sandbox gets.
+ //!
+-//! The sandbox gets the host's `/dev`, except what keeps the session's gamepads apart:
++//! The sandbox gets the host's `/dev`, except what keeps the session's gamepads apart and the
++//! host's input, USB, camera and sound devices out of reach:
+ //!
+ //! - `/dev/input` starts empty. The device task adds the session's pads (and with
+ //!   `host_gamepads`, the computer's own controllers).
+ //! - `/dev/uinput` and `/dev/uhid` (an application could create pads that other sessions see).
+-//! - The `hidraw` nodes of gamepads: Moonshine's pads of other sessions, and the computer's own
+-//!   controllers unless the application has `host_gamepads`.
++//! - Every `hidraw` node, except with `host_gamepads` those of the computer's own controllers. The
++//!   device task adds the session's own pads. A `hidraw` node carries its device's raw reports: a
++//!   mouse's or keyboard's input, the commands of an RGB controller or a security key. Wherever the
++//!   host's udev rules let the user open one (`uaccess`), every program of the session could, and
++//!   nothing shows it. So the `hidraw` nodes the sandbox gets are an allowlist: a device that is
++//!   not named here, or whose sysfs folder cannot be read, stays out.
++//! - Without `host_gamepads`, the host's USB devices: `/dev/bus` (with `/dev/bus/usb`, the raw
++//!   devices that libusb opens) and `/dev/usb` (`hiddev`, `usblp`). They give the raw input and the
++//!   commands of every USB device the host lets the user open, and the session's pads are virtual
++//!   and have none.
++//! - The host's sound and camera devices, also with `host_gamepads`: `/dev/snd` (ALSA: the capture,
++//!   mixer and MIDI of every sound card), `/dev/v4l`, and every node directly in `/dev` whose
++//!   device is of the class `sound` (the OSS nodes), `video4linux` or `media`, or that has the name
++//!   of one. The session's sound goes through its own PipeWire, and the encoders run outside the
++//!   sandbox.
+ //!
+ //! It also leaves out the entries that Moonshine itself cannot look up: bwrap could not bind them,
+ //! and one such entry would stop the whole sandbox from starting. A mandatory access control policy
+ //! that confines Moonshine, for example in a container, can hide most of `/dev` from it.
+ //!
+-//! Folders (`/dev/dri`, `/dev/snd`, `/dev/bus/usb`, ...) are bound as folders, so their hotplug
+-//! works. A new node directly in `/dev` (for example a `hidraw` or `ttyACM` node of a device that is
+-//! plugged in later) comes through the device task, with the same rules.
++//! Folders (`/dev/dri`, ...) are bound as folders, so their hotplug works. A new node directly in
++//! `/dev` (for example a `hidraw` or `ttyACM` node of a device that is plugged in later) comes
++//! through the device task, with the same rules.
+ 
+ use std::collections::BTreeSet;
+ use std::path::{Path, PathBuf};
+@@ -29,6 +43,43 @@ const OWN_ENTRIES: &[&str] = &[
+ /// uinput, uhid, serio (`userio`), and CUSE.
+ const DEVICE_CREATORS: &[&str] = &["uinput", "uhid", "userio", "cuse"];
+ 
++/// The folders of the host's USB devices directly in `/dev`: the sandbox gets them only with
++/// `host_gamepads`.
++const USB_FOLDERS: &[&str] = &["bus", "usb"];
++
++/// The folders of the host's sound and camera devices directly in `/dev`: ALSA's, and the camera
++/// links of video4linux. The sandbox never gets them.
++const SOUND_CAMERA_FOLDERS: &[&str] = &["snd", "v4l"];
++
++/// The classes (sysfs `subsystem`) of the host's sound and camera devices: ALSA and its OSS
++/// emulation, video4linux, media controllers. The sandbox never gets a node of them.
++const SOUND_CAMERA_CLASSES: &[&str] = &["sound", "video4linux", "media"];
++
++/// The names the kernel gives the nodes of [`SOUND_CAMERA_CLASSES`] directly in `/dev`, without
++/// their number: video4linux, media controllers, and the OSS nodes. A node with one of them is
++/// hidden too, also when its sysfs folder or its class cannot be read.
++const SOUND_CAMERA_NAMES: &[&str] = &[
++	"video",
++	"vbi",
++	"radio",
++	"swradio",
++	"v4l-subdev",
++	"v4l-touch",
++	"media",
++	"dsp",
++	"dspW",
++	"adsp",
++	"audio",
++	"mixer",
++	"sequencer",
++	"midi",
++	"amidi",
++	"dmmidi",
++	"admmidi",
++	"dmfm",
++	"sndstat",
++];
++
+ /// The prefix of the name of Moonshine's uinput proxy devices (one per session).
+ pub(super) const PROXY_PREFIX: &str = "moonshine-uinput-";
+ 
+@@ -46,7 +97,12 @@ pub(super) enum Entry {
+ 
+ /// The entries of the host's `/dev` that the sandbox gets when it starts.
+ pub(super) fn initial_entries(host_gamepads: bool) -> Vec<Entry> {
+-	let Ok(entries) = std::fs::read_dir("/dev") else {
++	entries_in(Path::new("/dev"), host_gamepads)
++}
++
++/// [`initial_entries`] of the folder `dev`.
++fn entries_in(dev: &Path, host_gamepads: bool) -> Vec<Entry> {
++	let Ok(entries) = std::fs::read_dir(dev) else {
+ 		return Vec::new();
+ 	};
+ 	let mut result: Vec<Entry> = entries
+@@ -62,7 +118,10 @@ pub(super) fn initial_entries(host_gamepads: bool) -> Vec<Entry> {
+ 				return Some(Entry::Symlink(path.clone(), std::fs::read_link(&path).ok()?));
+ 			}
+ 			let wanted = if file_type.is_dir() {
+-				!OWN_ENTRIES.contains(&name.as_str())
++				let name = name.as_str();
++				!OWN_ENTRIES.contains(&name)
++					&& !SOUND_CAMERA_FOLDERS.contains(&name)
++					&& (host_gamepads || !USB_FOLDERS.contains(&name))
+ 			} else {
+ 				!is_hidden(&name, host_gamepads)
+ 			};
+@@ -99,19 +158,52 @@ pub(super) fn creates_devices(name: &str) -> bool {
+ /// Whether the sandbox must not get the node `/dev/<name>` (a node directly in `/dev`). The
+ /// session's own `hidraw` nodes are hidden here too: the device task adds them.
+ pub(super) fn is_hidden(name: &str, host_gamepads: bool) -> bool {
+-	if OWN_ENTRIES.contains(&name) || creates_devices(name) {
++	let sysfs = sysfs_of(&Path::new("/dev").join(name));
++	is_hidden_node(name, sysfs.as_deref(), host_gamepads)
++}
++
++/// [`is_hidden`] for the node `/dev/<name>` whose sysfs folder is `sysfs`, `None` when it cannot be
++/// read.
++pub(super) fn is_hidden_node(name: &str, sysfs: Option<&Path>, host_gamepads: bool) -> bool {
++	if OWN_ENTRIES.contains(&name) || creates_devices(name) || is_sound_or_camera(name, sysfs) {
+ 		return true;
+ 	}
+ 	if name.starts_with("hidraw") {
+-		let device = Path::new("/sys/class/hidraw").join(name).join("device");
+-		if hid_phys(&device).is_some_and(|phys| phys.starts_with(MOONSHINE_PHYS)) {
+-			return true;
+-		}
+-		return !host_gamepads && hid_is_gamepad(&device);
++		return !(host_gamepads && sysfs.is_some_and(|sysfs| is_host_controller(&sysfs.join("device"))));
+ 	}
+ 	false
+ }
+ 
++/// The sysfs folder of the device of `node`, a device node.
++pub(super) fn sysfs_of(node: &Path) -> Option<PathBuf> {
++	let stat = rustix::fs::stat(node).ok()?;
++	let kind = match rustix::fs::FileType::from_raw_mode(stat.st_mode) {
++		rustix::fs::FileType::BlockDevice => "block",
++		_ => "char",
++	};
++	let (major, minor) = (rustix::fs::major(stat.st_rdev), rustix::fs::minor(stat.st_rdev));
++	std::fs::canonicalize(format!("/sys/dev/{kind}/{major}:{minor}")).ok()
++}
++
++/// Whether `/dev/<name>` is a sound or camera node: its device, at `sysfs`, is of one of
++/// [`SOUND_CAMERA_CLASSES`], or its name is one of [`SOUND_CAMERA_NAMES`] with its number. The
++/// class finds a node of any name; the name finds one whose class cannot be read.
++fn is_sound_or_camera(name: &str, sysfs: Option<&Path>) -> bool {
++	let link = sysfs.and_then(|sysfs| std::fs::read_link(sysfs.join("subsystem")).ok());
++	let class = link.as_deref().and_then(Path::file_name);
++	let classed = class.is_some_and(|class| SOUND_CAMERA_CLASSES.iter().any(|known| class == *known));
++	let named = (SOUND_CAMERA_NAMES.iter())
++		.filter_map(|prefix| name.strip_prefix(prefix))
++		.any(|number| number.bytes().all(|b| b.is_ascii_digit()));
++	classed || named
++}
++
++/// Whether a HID device is one of the computer's own controllers: a gamepad or joystick that is not
++/// one of Moonshine's pads.
++fn is_host_controller(hid_device: &Path) -> bool {
++	!hid_phys(hid_device).is_some_and(|phys| phys.starts_with(MOONSHINE_PHYS)) && hid_is_gamepad(hid_device)
++}
++
+ /// Whether a host input node (`/dev/input/event*` or `js*`, by its sysfs folder) is one of the
+ /// computer's own controllers: a joystick or gamepad that is not one of Moonshine's pads.
+ pub(super) fn is_host_gamepad(sysfs_node: &Path) -> bool {
+@@ -262,8 +354,73 @@ fn bitmap_has(bitmap: &str, bit: usize) -> bool {
+ 	usize::from_str_radix(word, 16).is_ok_and(|value| value & (1 << (bit % bits)) != 0)
+ }
+ 
++/// A sysfs of made-up devices: the folders of their nodes, with what Moonshine reads of them.
++#[cfg(test)]
++pub(super) mod fixture {
++	use std::path::{Path, PathBuf};
++
++	/// A mouse: an application collection of the Generic Desktop page's Mouse usage (0x02).
++	pub const MOUSE: [u8; 28] = [
++		0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00,
++		0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0xc0, 0xc0,
++	];
++	/// A vendor-defined device, such as an RGB controller.
++	pub const VENDOR: [u8; 21] = [
++		0x06, 0x00, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x09, 0x01, 0x15, 0x00, 0x26, 0xff, 0x00, 0x75, 0x08, 0x95, 0x08,
++		0x81, 0x02, 0xc0,
++	];
++	/// A game pad with 16 buttons.
++	pub const GAMEPAD: [u8; 23] = [
++		0x05, 0x01, 0x09, 0x05, 0xa1, 0x01, 0x05, 0x09, 0x19, 0x01, 0x29, 0x10, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01,
++		0x95, 0x10, 0x81, 0x02, 0xc0,
++	];
++	/// A keyboard (usage 0x06).
++	pub const KEYBOARD: [u8; 7] = [0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0xc0];
++
++	/// The keys of a gamepad's input device: `BTN_SOUTH` (0x130) and up.
++	pub const GAMEPAD_KEYS: &str = "7fdb000000000000 0 0 0 0";
++	/// The keys of a keyboard's input device: `KEY_ESC` (1) to 63.
++	pub const KEYBOARD_KEYS: &str = "fffffffffffffffe";
++
++	/// The sysfs folder of a `hidraw` node `name` below `root`, of a HID device with `phys`.
++	pub fn hidraw(root: &Path, name: &str, phys: &str, descriptor: &[u8]) -> PathBuf {
++		let node = root.join(name);
++		let device = node.join("device");
++		std::fs::create_dir_all(&device).unwrap();
++		let uevent =
++			format!("DRIVER=hid-generic\nHID_ID=0003:00001234:00005678\nHID_NAME=Test device\nHID_PHYS={phys}\n");
++		std::fs::write(device.join("uevent"), uevent).unwrap();
++		std::fs::write(device.join("report_descriptor"), descriptor).unwrap();
++		node
++	}
++
++	/// The sysfs folder of a node `name` below `root` whose device is of the class `subsystem`
++	/// (`sound`, `video4linux`, the bus `media`, ...).
++	pub fn class_device(root: &Path, name: &str, subsystem: &str) -> PathBuf {
++		let class = root.join("class").join(subsystem);
++		let node = root.join(name);
++		std::fs::create_dir_all(&class).unwrap();
++		std::fs::create_dir_all(&node).unwrap();
++		std::os::unix::fs::symlink(&class, node.join("subsystem")).unwrap();
++		node
++	}
++
++	/// The sysfs folder of an input node `name` below `root`, of an input device with `phys` and
++	/// the key bitmap `keys`.
++	pub fn event(root: &Path, name: &str, phys: &str, keys: &str) -> PathBuf {
++		let node = root.join(name);
++		let device = node.join("device");
++		std::fs::create_dir_all(device.join("capabilities")).unwrap();
++		std::fs::write(device.join("name"), "Test device\n").unwrap();
++		std::fs::write(device.join("phys"), format!("{phys}\n")).unwrap();
++		std::fs::write(device.join("capabilities/key"), format!("{keys}\n")).unwrap();
++		node
++	}
++}
++
+ #[cfg(test)]
+ mod tests {
++	use super::fixture::*;
+ 	use super::*;
+ 
+ 	#[test]
+@@ -299,6 +456,120 @@ mod tests {
+ 		assert!(!descriptor_is_gamepad(&[0x05]));
+ 	}
+ 
++	/// Without `host_gamepads` the sandbox gets no USB device of the host: neither `/dev/bus/usb`
++	/// (the raw devices that libusb opens) nor `/dev/usb` (`hiddev`, `usblp`). The session's pads
++	/// are virtual and have no USB nodes. With `host_gamepads` it gets both folders whole, for the
++	/// computer's controllers.
++	#[test]
++	fn usb_devices_reach_the_sandbox_only_with_host_gamepads() {
++		let dev = tempfile::tempdir().unwrap();
++		let dev = dev.path();
++		for folder in ["bus/usb/001", "usb", "dri", "input"] {
++			std::fs::create_dir_all(dev.join(folder)).unwrap();
++		}
++		for file in ["bus/usb/001/002", "usb/hiddev0", "dri/renderD128", "ttyACM0"] {
++			std::fs::write(dev.join(file), "").unwrap();
++		}
++		for host_gamepads in [false, true] {
++			let entries = entries_in(dev, host_gamepads);
++			let bound: Vec<&Path> = entries.iter().map(entry_path).collect();
++			let in_usb = |path: &Path| path.starts_with(dev.join("bus")) || path.starts_with(dev.join("usb"));
++			let usb: Vec<PathBuf> = (bound.iter())
++				.filter(|path| in_usb(path))
++				.map(|path| path.to_path_buf())
++				.collect();
++			let expected = if host_gamepads {
++				vec![dev.join("bus"), dev.join("usb")]
++			} else {
++				Vec::new()
++			};
++			assert_eq!(usb, expected, "host_gamepads {host_gamepads}");
++			for kept in ["dri", "ttyACM0"] {
++				assert!(
++					bound.contains(&dev.join(kept).as_path()),
++					"{kept}, host_gamepads {host_gamepads}"
++				);
++			}
++			assert!(!bound.contains(&dev.join("input").as_path()));
++		}
++	}
++
++	/// The sandbox never gets the host's sound and camera devices, with or without `host_gamepads`:
++	/// not `/dev/snd` (ALSA, every sound card's capture, mixer and MIDI), not the video4linux and
++	/// media controller nodes or `/dev/v4l`, not the OSS nodes of the sound cards. A node is one of
++	/// them by its device's class, whatever its name, or by its name when its sysfs folder cannot be
++	/// read. A node of them that appears later stays out too. The session's sound goes through its
++	/// own PipeWire, and the encoders run outside the sandbox.
++	#[test]
++	fn sound_and_camera_devices_stay_out() {
++		let dev = tempfile::tempdir().unwrap();
++		let dev = dev.path();
++		for folder in ["snd", "v4l/by-id", "dri"] {
++			std::fs::create_dir_all(dev.join(folder)).unwrap();
++		}
++		let nodes = [
++			"video0",
++			"video12",
++			"vbi0",
++			"radio0",
++			"swradio0",
++			"v4l-subdev3",
++			"v4l-touch0",
++			"media1",
++			"dsp",
++			"dsp1",
++			"adsp",
++			"audio",
++			"dspW",
++			"mixer",
++			"mixer1",
++			"sequencer",
++			"sequencer2",
++			"midi00",
++			"amidi0",
++			"dmmidi0",
++			"admmidi0",
++			"dmfm0",
++			"sndstat",
++		];
++		let others = ["snd/pcmC0D0c", "dri/renderD128", "ttyACM0", "videogame"];
++		for file in nodes.iter().chain(&others) {
++			std::fs::write(dev.join(file), "").unwrap();
++		}
++		for host_gamepads in [false, true] {
++			let case = format!("host_gamepads {host_gamepads}");
++			let entries = entries_in(dev, host_gamepads);
++			let bound: Vec<&Path> = entries.iter().map(entry_path).collect();
++			for name in nodes.iter().chain(&["snd", "v4l"]) {
++				assert!(!bound.contains(&dev.join(name).as_path()), "{name}, {case}");
++			}
++			for name in nodes {
++				assert!(is_hidden_node(name, None, host_gamepads), "{name}, {case}");
++			}
++			for kept in ["dri", "ttyACM0", "videogame"] {
++				assert!(bound.contains(&dev.join(kept).as_path()), "{kept}, {case}");
++			}
++		}
++
++		let sys = tempfile::tempdir().unwrap();
++		let classes = [
++			("mixer", "sound"),
++			("sequencer", "sound"),
++			("midi00", "sound"),
++			("sound-node", "sound"),
++			("camera-node", "video4linux"),
++			("pipeline-node", "media"),
++		];
++		let sysfs = classes.map(|(name, class)| class_device(sys.path(), name, class));
++		let tty = class_device(sys.path(), "ttyACM0", "tty");
++		for host_gamepads in [false, true] {
++			for ((name, class), sysfs) in classes.iter().zip(&sysfs) {
++				assert!(is_hidden_node(name, Some(sysfs), host_gamepads), "{name}, {class}");
++			}
++			assert!(!is_hidden_node("ttyACM0", Some(&tty), host_gamepads));
++		}
++	}
++
+ 	#[test]
+ 	fn hides_input_creators_and_proxies() {
+ 		assert!(is_hidden("uinput", true));
+@@ -310,6 +581,43 @@ mod tests {
+ 		assert!(!is_hidden("nvidia0", false));
+ 	}
+ 
++	/// Of the host's `hidraw` nodes the sandbox gets only those of the computer's own controllers,
++	/// and these only with `host_gamepads`. A mouse, an RGB controller, a keyboard, a node whose
++	/// device cannot be read and every session's pads stay out; the device task adds the session's
++	/// own.
++	#[test]
++	fn only_host_controllers_get_their_hidraw_nodes_in() {
++		let sys = tempfile::tempdir().unwrap();
++		let root = sys.path();
++		let mouse = hidraw(root, "hidraw1", "usb-0000:00:14.0-1/input0", &MOUSE);
++		let rgb = hidraw(root, "hidraw2", "usb-0000:00:14.0-2/input0", &VENDOR);
++		let keyboard = hidraw(root, "hidraw3", "usb-0000:00:14.0-3/input0", &KEYBOARD);
++		let unreadable = root.join("hidraw4");
++		std::fs::create_dir(&unreadable).unwrap();
++		let own_pad = hidraw(root, "hidraw5", "moonshine/session-a/pad0", &GAMEPAD);
++		let other_pad = hidraw(root, "hidraw6", "moonshine/session-b/pad0", &GAMEPAD);
++		let controller = hidraw(root, "hidraw7", "usb-0000:00:14.0-4/input0", &GAMEPAD);
++		for host_gamepads in [false, true] {
++			for (name, node) in [
++				("hidraw1", &mouse),
++				("hidraw2", &rgb),
++				("hidraw3", &keyboard),
++				("hidraw4", &unreadable),
++				("hidraw5", &own_pad),
++				("hidraw6", &other_pad),
++			] {
++				assert!(
++					is_hidden_node(name, Some(node), host_gamepads),
++					"{name}, host_gamepads {host_gamepads}"
++				);
++			}
++			assert_eq!(
++				is_hidden_node("hidraw7", Some(&controller), host_gamepads),
++				!host_gamepads
++			);
++		}
++	}
++
+ 	#[test]
+ 	fn entries_that_cannot_be_looked_up_are_left_out() {
+ 		use std::os::unix::fs::PermissionsExt;

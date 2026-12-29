@@ -1,0 +1,35 @@
+{
+ "op": "detach",
+ "game": "demo-racer",
+ "sandbox": "",
+ "source": "/fix/home/player1/.local/share/Steam/steamapps/compatdata/4242",
+ "method": "copy",
+ "step": "done",
+ "stamp": "20010203T040506Z",
+ "replaced": "",
+ "vault_replaced": "",
+ "others": {},
+ "vaults": {
+  "stream-a": "/fix/data/saves/stream-a/demo-racer",
+  "stream-b": "/fix/data/saves/stream-b/demo-racer"
+ },
+ "roots": {
+  "stream-a": "/fix/home/player1/.local/share/Steam/steamapps/compatdata/4242/pfx",
+  "stream-b": "/fix/home/player1/.local/share/Steam/steamapps/compatdata/4242/pfx"
+ },
+ "new_root": "/fix/data/games/demo-racer/prefix/pfx",
+ "pin": "GE-Proton9-20",
+ "kind": "proton",
+ "count": 1,
+ "at": "2001-02-03T04:05:06+00:00",
+ "state_from": "",
+ "own": [],
+ "own_files": [
+  "/fix/games/Demo Racer/settings.ini"
+ ],
+ "copier": {
+  "pid": 4242,
+  "start": "777000",
+  "dest": "/fix/data/games/demo-racer/prefix.partial-20010203T040506000000Z"
+ }
+}

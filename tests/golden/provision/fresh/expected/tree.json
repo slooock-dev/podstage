@@ -1,0 +1,149 @@
+[
+  {
+    "mode": "0755",
+    "path": "/fix/sessions",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.cache",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.cache/podstage",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/sessions/stream-a/.cache/podstage/compat-baseline.vdf",
+    "sha256": "1e0a583d880763e196e0f45cf8e1cc316465a041c2d423ad5c1210e52e4df3f9",
+    "size": 235,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/compatibilitytools.d",
+    "type": "dir"
+  },
+  {
+    "path": "/fix/sessions/stream-a/.local/share/Steam/compatibilitytools.d/GE-Proton8-1-broken.tmp",
+    "target": "/fix/home/player1/.local/share/Steam/compatibilitytools.d/GE-Proton8-1-broken.tmp",
+    "type": "link"
+  },
+  {
+    "path": "/fix/sessions/stream-a/.local/share/Steam/compatibilitytools.d/GE-Proton9-20",
+    "target": "/fix/home/player1/.local/share/Steam/compatibilitytools.d/GE-Proton9-20",
+    "type": "link"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/config",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/config/config.vdf",
+    "sha256": "947e6cc41f2e8468e1cfa68fa999298f2a4ef0860ed6b13f6ddae54c39bfbba1",
+    "size": 402,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/appmanifest_1001.acf",
+    "sha256": "bca1ce14ff79a1df384a640315696c4932206287ebf997c35fde646199fc4cfd",
+    "size": 140,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/appmanifest_1002.acf",
+    "sha256": "1c032e682de821221990f45da96c77a2822875b76a89076d4dbe8096013e9e5c",
+    "size": 136,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/appmanifest_1003.acf",
+    "sha256": "8c84f3b7d8fa92fad8612b2e6add261f39ca404056a4d3fd27d0fefde602543d",
+    "size": 221,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/appmanifest_1493710.acf",
+    "sha256": "b7e7b14b772a65452541d5c2de7a2357a2967ee75e497a2b1d6788d481052d7e",
+    "size": 157,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/common",
+    "type": "dir"
+  },
+  {
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/common/Demo Racer",
+    "target": "/fix/lib-a/steamapps/common/Demo Racer",
+    "type": "link"
+  },
+  {
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/common/Example Game",
+    "target": "/fix/home/player1/.local/share/Steam/steamapps/common/Example Game",
+    "type": "link"
+  },
+  {
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/common/Proton - Experimental",
+    "target": "/fix/home/player1/.local/share/Steam/steamapps/common/Proton - Experimental",
+    "type": "link"
+  },
+  {
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/common/Sample Quest",
+    "target": "/fix/lib-a/steamapps/common/Sample Quest",
+    "type": "link"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/compatdata",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/compatdata/1001",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/compatdata/1002",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/compatdata/1003",
+    "type": "dir"
+  }
+]

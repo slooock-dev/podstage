@@ -1,0 +1,39 @@
+# Every project a shipped program links statically or embeds, one a line:
+#
+#   project|notice file|kind|package|pkg-config name|archive|libs|requires
+#
+# The notice file is LICENSE or a file of LICENSES/; NOTICE names both the
+# project and the file (crates/cli/tests/packaging_licenses.rs). Rust crates are not
+# listed: `cargo xtask notices` generates theirs.
+#
+# tools/build_play.sh reads this file. It installs the package of every `deb`
+# and `runtime` row, links the archive of the row statically and ships the
+# package's copyright file and version. A `deb` row is turned into a
+# pkg-config file (libs: what the archive needs; requires: the rows it
+# needs, which stand above it).
+tokio-enet|tokio-enet.txt|crate
+moonlight-common-c|LICENSE|source
+ENet|enet.txt|source
+nanors|nanors.txt|source
+FFmpeg|lgpl-2.1.txt|source
+dav1d|dav1d.txt|source
+x86inc.asm|x86inc.txt|source
+SDL3 |sdl.txt|source
+yuv2rgb|sdl-yuv2rgb.txt|source
+HIDAPI|LICENSE|source
+Sun libm|sun-libm.txt|source
+SDL3_ttf|sdl-ttf.txt|source
+zlib|zlib.txt|deb|zlib1g-dev|zlib|z||
+Zstandard|zstd.txt|deb|libzstd-dev|libzstd|zstd|-pthread|
+OpenSSL|apache-2.0.txt|deb|libssl-dev|libcrypto|crypto|-ldl -pthread|zlib, libzstd
+Expat|expat.txt|deb|libexpat1-dev|expat|expat|-lm|
+Opus|opus.txt|deb|libopus-dev|opus|opus|-lm|
+bzip2|bzip2.txt|deb|libbz2-dev|bzip2|bz2||
+libpng|libpng.txt|deb|libpng-dev|libpng|png16|-lm|zlib
+Brotli|brotli.txt|deb|libbrotli-dev|libbrotlicommon|brotlicommon||
+Brotli|brotli.txt|deb|libbrotli-dev|libbrotlidec|brotlidec||libbrotlicommon
+FreeType|freetype.txt|deb|libfreetype-dev|freetype2|freetype|-lm|zlib, bzip2, libpng, libbrotlidec
+GCC runtime|gcc-runtime.txt|runtime|gcc-14-base||atomic||
+musl|musl.txt|libc
+zune-jpeg|zune-jpeg.txt|crate
+Noto Sans|OFL-1.1.txt|font

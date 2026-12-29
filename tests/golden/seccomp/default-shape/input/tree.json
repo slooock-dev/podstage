@@ -1,0 +1,19 @@
+[
+  {
+    "mode": "0755",
+    "path": "/fix/share",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/share/containers",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/share/containers/seccomp.json",
+    "sha256": "6fbfab8b8d4af5aceff47aafa6648ee5168a0e09fcafa787ba4054de9078416c",
+    "size": 867,
+    "type": "file"
+  }
+]

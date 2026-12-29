@@ -1,0 +1,113 @@
+schema = 1
+
+[host]
+close_desktop_steam = false
+perf_metrics = false
+
+[app]
+language = "en"
+sandbox_root = "/home/player/sandboxes"
+
+[[sandbox]]
+name = "stream-a"
+home = ""
+resolution = "1080p60"
+dynamic_resolution = true
+port_base = 47989
+apps = []
+preview_interval_s = 10
+extra_mounts = []
+library_rw = false
+steam = true
+surface = "bigpicture"
+autostart_game = "example-game"
+hidden_games = ["demo-racer-stream-b"]
+fec_percent = -1
+keyboard_layout = ""
+keyboard_variant = ""
+disconnect_grace_min = 10
+
+[[sandbox]]
+name = "stream-b"
+home = "stream-b-folder"
+resolution = "deck"
+dynamic_resolution = true
+port_base = 48300
+apps = []
+preview_interval_s = 10
+extra_mounts = []
+library_rw = false
+steam = true
+surface = "bigpicture"
+autostart_game = ""
+hidden_games = ["demo-racer"]
+fec_percent = -1
+keyboard_layout = ""
+keyboard_variant = ""
+disconnect_grace_min = 10
+
+[[sandbox]]
+name = "stream-c"
+home = ""
+resolution = "4k60"
+dynamic_resolution = true
+port_base = 48600
+apps = []
+preview_interval_s = 10
+extra_mounts = []
+library_rw = false
+steam = true
+surface = "bigpicture"
+autostart_game = ""
+hidden_games = ["demo-racer-stream-b"]
+fec_percent = -1
+keyboard_layout = ""
+keyboard_variant = ""
+disconnect_grace_min = 10
+
+[[game]]
+id = "example-game"
+name = "Example Game"
+kind = "proton"
+target = "/home/player/Games/example/game.exe"
+prefix_mode = "parallel"
+source = "manual"
+
+[[game]]
+id = "demo-racer"
+name = "Demo Racer"
+kind = "umu"
+target = "/home/player/Games/racer/racer.exe"
+prefix_mode = "parallel"
+host_lock = "racer\\.exe\\z"
+source = "manual"
+
+[game.env]
+WINEPREFIX = "${SANDBOX_HOME}/Games/umu/umu-default"
+
+[[game]]
+id = "sample-quest"
+name = "Sample Quest"
+kind = "proton"
+target = "/home/player/Games/quest/quest.exe"
+prefix_mode = "desktop"
+prefix_path = "~/.steam/compatdata/4242"
+desktop_appid = 4242
+source = "desktop-steam"
+
+[[game]]
+id = "tool"
+name = "Native Tool"
+kind = "native"
+target = "/opt/tool/run"
+prefix_mode = "none"
+source = "manual"
+
+[[game]]
+id = "demo-racer-stream-b"
+name = "Demo Racer"
+kind = "umu"
+target = "/home/player/Games/racer/other.exe"
+prefix_mode = "desktop"
+prefix_path = "~/.wine-racer"
+source = "manual"

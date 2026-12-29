@@ -1,0 +1,822 @@
+Why: the app sandbox still got every node and folder of the host's /dev that 0012 does not name: the virtual consoles (the user owns the one of their desktop session), serial ports and modems, I2C buses, rfkill, KVM, VFIO, TUN, vhost, udmabuf, the control node of CDEmu, PTP clocks, and whatever else the host's udev rules or a node's mode let the user open, silently: a program of the session could switch or read the host's console, write to the monitors' DDC and to RGB controllers, turn the radios off, or open a serial device. Of the nodes directly in /dev the sandbox now gets only an allowlist (devclass.rs), at start and later through the device task, with or without host_gamepads: character devices of the classes drm and kfd, the misc devices fuse, ntsync and dxg by the kernel's name (its sysfs folder's; a static node without one by its own name and major 10), and NVIDIA's nodes (without a sysfs folder by the name nvidia*, with one by a class nvidia*); 0012's hidraw rule, the session's pads, USB forwarding, the uinput proxy and [sandbox] devices are unchanged. Of the folders it gets dri, nvidia-caps, nvidia-caps-imex-channels, char, hugepages and mqueue, and with host_gamepads bus and usb; bwrap makes its own null, zero, full, random, urandom, tty, pts, ptmx and shm. Every other node and folder stays out, also of a class that no list names, a block device, or a node whose type or whose sysfs folder's class cannot be read; 0012's sound and camera lists are part of that and go. A class, misc name or folder added to the allowlist hands that device to every program of the session.
+diff --git a/TIPS.md b/TIPS.md
+index 9c3f709..e82cabc 100644
+--- a/TIPS.md
++++ b/TIPS.md
+@@ -167,7 +167,7 @@ Moonshine creates a virtual gamepad for each controller of the client. Without i
+ 
+ These parts work together:
+ 
+-- **The sandbox.** The application runs in a bubblewrap sandbox. It gets the computer's devices, but its `/dev/input` starts empty, and it does not get `/dev/uhid`. Without `host_gamepads` it gets no `hidraw` node of the computer and no USB device (`/dev/bus/usb`, `/dev/usb`); with it, the `hidraw` nodes of the computer's controllers and the USB devices. It never gets the computer's sound and camera devices (`/dev/snd`, the OSS nodes, `/dev/video*`, `/dev/media*`): its sound goes through the session's PipeWire. So it has no ALSA MIDI, and on ARM computers no V4L2 hardware video decoder or encoder. A small helper process mounts each gamepad of the stream into it when the client connects the controller, and removes it again. So the game sees only the stream's gamepads. SDL and Steam find them as normal controllers ("Xbox One Controller", "DualSense Wireless Controller").
++- **The sandbox.** The application runs in a bubblewrap sandbox. Of the computer's devices it gets only what a game needs: the GPU (`/dev/dri`, NVIDIA's nodes, `/dev/kfd`), `/dev/fuse`, `/dev/ntsync` and `/dev/dxg`. Its `/dev/input` starts empty. Without `host_gamepads` it gets no `hidraw` node of the computer and no USB device (`/dev/bus/usb`, `/dev/usb`); with it, the `hidraw` nodes of the computer's controllers and the USB devices. Every other device stays out, also of a kind Moonshine does not know: the real `/dev/uinput` (it gets the proxy below instead, and the real one only without CUSE), `/dev/uhid`, the sound and camera devices (its sound goes through the session's PipeWire, so it has no ALSA MIDI, and on ARM computers no V4L2 hardware video decoder or encoder), terminals and serial ports, I2C buses, disks, `/dev/kvm`, `/dev/net/tun`. A device it needs besides these goes in `[sandbox] devices`. Its `/dev/tty`, `/dev/ptmx` and `/dev/pts` are its own. A small helper process mounts each gamepad of the stream into it when the client connects the controller, and removes it again. So the game sees only the stream's gamepads. SDL and Steam find them as normal controllers ("Xbox One Controller", "DualSense Wireless Controller").
+ - **The uinput proxy.** In the sandbox, `/dev/uinput` is a proxy that Moonshine serves (a CUSE device). Steam Input creates its virtual controllers through it. Moonshine marks these devices as the stream's, so they come into the sandbox, and not to the desktop.
+ - **The udev rules.** The stream's gamepads get a name that ends in "(sandbox)", and the proxy's devices get a `phys` that starts with "moonshine/". The rule removes the `uaccess` tag from them, so logind does not give them to the user at the desktop, and it gives them to the `moonshine` group. The game in the sandbox inherits that group from Moonshine.
+ 
+diff --git a/src/sandbox/devclass.rs b/src/sandbox/devclass.rs
+new file mode 100644
+index 0000000..ff2a1db
+--- /dev/null
++++ b/src/sandbox/devclass.rs
+@@ -0,0 +1,243 @@
++//! The host's device nodes and folders directly in `/dev` that a game needs: the sandbox gets these
++//! and no other (see [`super::hostdev`]). A node or folder of a kind that is not named here stays
++//! out, also one that no kernel had yet when this was written.
++
++use std::path::Path;
++
++/// The folders directly in `/dev` that the sandbox gets: the GPU's (`dri`, NVIDIA's capabilities and
++/// IMEX channels), the links to the nodes by number (`char`), and the mounts of huge pages and POSIX
++/// message queues. Every other folder stays out. A folder added here reaches every program of the
++/// session with every node in it.
++pub(super) const GAME_FOLDERS: &[&str] = &[
++	"dri",
++	"nvidia-caps",
++	"nvidia-caps-imex-channels",
++	"char",
++	"hugepages",
++	"mqueue",
++];
++
++/// The classes (sysfs `subsystem`) whose nodes the sandbox gets: DRM, and AMD's compute node
++/// (`/dev/kfd`).
++const GAME_CLASSES: &[&str] = &["drm", "kfd"];
++
++/// The major of `misc` devices.
++const MISC_MAJOR: u32 = 10;
++
++/// The `misc` devices that the sandbox gets, by the kernel's name: FUSE, Wine's NT synchronization,
++/// and the GPU of WSL. Every other `misc` device stays out (`kvm`, `tun`, `uinput`, `rfkill`, ...).
++const GAME_MISC: &[&str] = &["fuse", "ntsync", "dxg"];
++
++/// The prefix of the names of NVIDIA's nodes (`nvidia0`, `nvidiactl`, `nvidia-uvm`, ...) and of the
++/// classes its driver registers. The nodes have no sysfs folder, and only root makes nodes, so the
++/// name is the driver's; a class name only the module that registers it can take.
++const NVIDIA_PREFIX: &str = "nvidia";
++
++/// The type and number of a device node.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) struct Number {
++	pub block: bool,
++	pub major: u32,
++	pub minor: u32,
++}
++
++/// Whether the sandbox gets the node `/dev/<name>`, whose device has `number` and the sysfs folder
++/// `sysfs`, each `None` when it cannot be read: a character device of [`GAME_CLASSES`] or of an
++/// NVIDIA class, a `misc` device of [`GAME_MISC`] by the kernel's name, or one of NVIDIA's nodes
++/// without a sysfs folder. A block device, a node whose type cannot be read, a node whose sysfs
++/// folder has no readable class and a node of any other class do not, whatever their name.
++pub(super) fn is_game_node(name: &str, number: Option<Number>, sysfs: Option<&Path>) -> bool {
++	let Some(number) = number.filter(|number| !number.block) else {
++		return false;
++	};
++	let Some(sysfs) = sysfs else {
++		// NVIDIA's nodes, and the static node of a module that is not loaded yet (`/dev/fuse`), by
++		// their own name.
++		return name.starts_with(NVIDIA_PREFIX) || (number.major == MISC_MAJOR && GAME_MISC.contains(&name));
++	};
++	// The kernel's name of the device is its sysfs folder's, whatever the node's name.
++	let kernel_name = sysfs.file_name().and_then(|folder| folder.to_str());
++	match class_of(sysfs).as_deref() {
++		Some("misc") => kernel_name.is_some_and(|kernel_name| GAME_MISC.contains(&kernel_name)),
++		// A driver release that gives NVIDIA's nodes class devices keeps them in.
++		Some(class) => GAME_CLASSES.contains(&class) || class.starts_with(NVIDIA_PREFIX),
++		None => false,
++	}
++}
++
++/// The class (sysfs `subsystem`) of the device whose sysfs folder is `sysfs`.
++fn class_of(sysfs: &Path) -> Option<String> {
++	let link = std::fs::read_link(sysfs.join("subsystem")).ok()?;
++	link.file_name()?.to_str().map(str::to_string)
++}
++
++#[cfg(test)]
++pub(super) mod fixture {
++	use super::Number;
++
++	pub const fn char_device(major: u32, minor: u32) -> Number {
++		Number {
++			block: false,
++			major,
++			minor,
++		}
++	}
++
++	pub const fn block_device(major: u32, minor: u32) -> Number {
++		Number {
++			block: true,
++			major,
++			minor,
++		}
++	}
++
++	/// Classes of the host's devices that a game does not need: terminals, buses, storage, clocks and
++	/// timers, memory and CPU registers, TPMs, USB monitors, printers, PPP, VFIO, vDPA, TV tuners,
++	/// FireWire, framebuffers, DMA heaps, CUSE devices, `misc` devices of another name, the Intel ME,
++	/// infrared receivers and compute accelerators.
++	pub const DENIED_CLASSES: [&str; 36] = [
++		"tty",
++		"vc",
++		"i2c-dev",
++		"spidev",
++		"gpio",
++		"drm_dp_aux_dev",
++		"cec",
++		"block",
++		"scsi_generic",
++		"bsg",
++		"nvme",
++		"nvme-generic",
++		"rtc",
++		"ptp",
++		"watchdog",
++		"mem",
++		"msr",
++		"cpuid",
++		"tpm",
++		"tpmrm",
++		"usbmon",
++		"printer",
++		"ppdev",
++		"ppp",
++		"vfio",
++		"vfio-dev",
++		"vhost-vdpa",
++		"dvb",
++		"firewire",
++		"graphics",
++		"dma_heap",
++		"cuse",
++		"misc",
++		"mei",
++		"lirc",
++		"accel",
++	];
++
++	/// `misc` devices that a game does not need, by the kernel's name.
++	pub const DENIED_MISC: [&str; 22] = [
++		"rfkill",
++		"vhba_ctl",
++		"vfio",
++		"iommu",
++		"kvm",
++		"udmabuf",
++		"tun",
++		"vhost-net",
++		"vhost-vsock",
++		"vsock",
++		"uhid",
++		"uinput",
++		"hpet",
++		"nvram",
++		"watchdog",
++		"rtc",
++		"hw_random",
++		"device-mapper",
++		"loop-control",
++		"btrfs-control",
++		"cpu_dma_latency",
++		"userfaultfd",
++	];
++
++	/// Nodes without a sysfs folder whose name is no game node's, by their type and number: block
++	/// devices (a disk, an optical drive, a loop device, an NVMe namespace, device mapper), memory, a
++	/// serial port, a `misc` device, an I2C bus, a modem, and a node of NVIDIA's major.
++	pub const DENIED_NUMBERS: [Number; 11] = [
++		block_device(8, 0),
++		block_device(11, 0),
++		block_device(7, 0),
++		block_device(259, 0),
++		block_device(253, 0),
++		char_device(1, 1),
++		char_device(4, 64),
++		char_device(10, 232),
++		char_device(89, 3),
++		char_device(166, 0),
++		char_device(195, 0),
++	];
++
++	/// Nodes named like a game node that are none: the node's name, its number, and the kernel's name
++	/// and class of its sysfs folder, if it has one.
++	pub const DISGUISED: [(&str, Number, Option<(&str, &str)>); 5] = [
++		// A block device of any name.
++		("nvidia-disk", block_device(8, 16), None),
++		// A node of NVIDIA's name with a sysfs folder of another class.
++		("nvidia-serial", char_device(4, 65), Some(("ttyS1", "tty"))),
++		// A static node of a game device's name that is no `misc` device.
++		("ntsync", char_device(4, 66), None),
++		// A node of a game device's name whose kernel name is another one's.
++		("dxg", char_device(10, 232), Some(("kvm", "misc"))),
++		// A CUSE device that the kernel names like FUSE.
++		("node-cuse", char_device(511, 0), Some(("fuse", "cuse"))),
++	];
++
++	/// Nodes that the sandbox gets: the node's name, its number, and the kernel's name and class of
++	/// its sysfs folder, if it has one. The static FUSE node of a module that is not loaded and
++	/// NVIDIA's nodes have none; an NVIDIA node of a class of its own does.
++	pub const KEPT: [(&str, Number, Option<(&str, &str)>); 10] = [
++		("fuse", char_device(10, 229), None),
++		("node-fuse", char_device(10, 229), Some(("fuse", "misc"))),
++		("node-ntsync", char_device(10, 125), Some(("ntsync", "misc"))),
++		("node-dxg", char_device(10, 126), Some(("dxg", "misc"))),
++		("node-kfd", char_device(508, 0), Some(("kfd", "kfd"))),
++		("node-card", char_device(226, 0), Some(("card0", "drm"))),
++		("nvidia0", char_device(195, 0), None),
++		("nvidiactl", char_device(195, 255), None),
++		("nvidia-uvm", char_device(503, 0), None),
++		("node-uvm", char_device(503, 1), Some(("nvidia-uvm", "nvidia-uvm"))),
++	];
++
++	/// Folders directly in `/dev` that the sandbox does not get: of devices that a game does not
++	/// need or links to them, of kinds that no list names, and the ones that bwrap makes itself.
++	pub const DENIED_FOLDERS: [&str; 18] = [
++		"block",
++		"bsg",
++		"cpu",
++		"disk",
++		"dma_heap",
++		"dvb",
++		"mapper",
++		"net",
++		"serial",
++		"vfio",
++		"infiniband",
++		"accel",
++		"xen",
++		"snd",
++		"v4l",
++		"input",
++		"pts",
++		"shm",
++	];
++
++	/// The folders directly in `/dev` that the sandbox gets.
++	pub const KEPT_FOLDERS: [&str; 6] = [
++		"dri",
++		"nvidia-caps",
++		"nvidia-caps-imex-channels",
++		"char",
++		"hugepages",
++		"mqueue",
++	];
++}
+diff --git a/src/sandbox/devices.rs b/src/sandbox/devices.rs
+index 2493b1c..9969ff5 100644
+--- a/src/sandbox/devices.rs
++++ b/src/sandbox/devices.rs
+@@ -254,11 +254,12 @@ impl Task {
+ 	/// that are not hidden, with `host_gamepads` the computer's own controllers, and with the real
+ 	/// `/dev/uinput` the controllers that programs make there.
+ 	fn wants(&self, node: &str) -> bool {
+-		sysfs_of(node).is_some_and(|sysfs| self.wants_device(node, &sysfs))
++		let (number, sysfs) = hostdev::identify(Path::new(node));
++		sysfs.is_some_and(|sysfs| self.wants_device(node, number, &sysfs))
+ 	}
+ 
+-	/// [`Task::wants`] for `node`, whose sysfs folder is `sysfs`.
+-	fn wants_device(&self, node: &str, sysfs: &Path) -> bool {
++	/// [`Task::wants`] for `node`, whose device has `number` and the sysfs folder `sysfs`.
++	fn wants_device(&self, node: &str, number: Option<super::devclass::Number>, sysfs: &Path) -> bool {
+ 		let input = node.strip_prefix("/dev/input/");
+ 		if input.is_some_and(|name| !name.starts_with("event") && !name.starts_with("js")) {
+ 			return false;
+@@ -279,7 +280,10 @@ impl Task {
+ 				(self.host_gamepads && hostdev::is_host_gamepad(sysfs))
+ 					|| (self.others_virtual.as_ref().is_some_and(new) && hostdev::is_virtual_gamepad(sysfs))
+ 			},
+-			None => !hostdev::is_hidden_node(node.trim_start_matches("/dev/"), Some(sysfs), self.host_gamepads),
++			None => {
++				let name = node.trim_start_matches("/dev/");
++				!hostdev::is_hidden_node(name, number, Some(sysfs), self.host_gamepads)
++			},
+ 		}
+ 	}
+ }
+@@ -551,7 +555,7 @@ mod tests {
+ 				others_virtual: None,
+ 				present: BTreeSet::new(),
+ 			};
+-			let wants = |node: &str, sysfs: &Path| task.wants_device(node, sysfs);
++			let wants = |node: &str, sysfs: &Path| task.wants_device(node, None, sysfs);
+ 			let case = format!("host_gamepads {host_gamepads}");
+ 			assert!(!wants("/dev/hidraw1", &mouse), "mouse, {case}");
+ 			assert!(!wants("/dev/hidraw2", &rgb), "RGB controller, {case}");
+@@ -576,6 +580,65 @@ mod tests {
+ 		}
+ 	}
+ 
++	/// A host device that a game does not need does not come in when it appears while the
++	/// application runs, with or without `host_gamepads`: not of a class or name that no list knows,
++	/// not named like a kept one. The GPU, FUSE, NT synchronization and the WSL GPU do.
++	#[test]
++	fn the_sandbox_gets_no_device_that_games_do_not_need_later() {
++		use super::super::devclass::fixture::*;
++		use hostdev::fixture::class_device;
++
++		let sys = tempfile::tempdir().unwrap();
++		let sysfs =
++			|folder: &str, kernel_name: &str, class: &str| class_device(&sys.path().join(folder), kernel_name, class);
++		let plain = sys.path().join("plain");
++		std::fs::create_dir(&plain).unwrap();
++		let mut denied = Vec::new();
++		for (minor, class) in (0..).zip(DENIED_CLASSES) {
++			let device = sysfs("class", &format!("class-{class}"), class);
++			denied.push((format!("/dev/class-{class}"), char_device(240, minor), device));
++		}
++		for (minor, kernel_name) in (100..).zip(DENIED_MISC) {
++			let device = sysfs("misc", kernel_name, "misc");
++			denied.push((format!("/dev/misc-{kernel_name}"), char_device(10, minor), device));
++		}
++		for number in DENIED_NUMBERS {
++			let name = format!("/dev/number-{}-{}-{}", number.block, number.major, number.minor);
++			denied.push((name, number, plain.clone()));
++		}
++		for (name, number, device) in DISGUISED {
++			let device = device.map_or(plain.clone(), |(kernel_name, class)| {
++				sysfs("disguised", kernel_name, class)
++			});
++			denied.push((format!("/dev/{name}"), number, device));
++		}
++		// The device task adds only nodes that have a sysfs folder.
++		let kept: Vec<(String, _, _)> = (KEPT.iter())
++			.filter_map(|(name, number, device)| {
++				let (kernel_name, class) = (*device)?;
++				Some((format!("/dev/{name}"), *number, sysfs("kept", kernel_name, class)))
++			})
++			.collect();
++		for host_gamepads in [false, true] {
++			let task = Task {
++				tag: super::super::device_tag("session-a"),
++				helper: std::fs::File::open("/dev/null").unwrap().into(),
++				host_gamepads,
++				others_virtual: None,
++				present: BTreeSet::new(),
++			};
++			let wanted = |(node, number, sysfs): &&(String, _, PathBuf)| task.wants_device(node, Some(*number), sysfs);
++			let leaked: Vec<&String> = denied.iter().filter(wanted).map(|(node, ..)| node).collect();
++			let missing: Vec<&String> = kept
++				.iter()
++				.filter(|node| !wanted(node))
++				.map(|(node, ..)| node)
++				.collect();
++			assert!(leaked.is_empty(), "leaked {leaked:?}, host_gamepads {host_gamepads}");
++			assert!(missing.is_empty(), "missing {missing:?}, host_gamepads {host_gamepads}");
++		}
++	}
++
+ 	#[test]
+ 	fn only_devices_are_ready() {
+ 		let root = tempfile::tempdir().unwrap();
+diff --git a/src/sandbox/hostdev.rs b/src/sandbox/hostdev.rs
+index 62dbc0a..67b39ba 100644
+--- a/src/sandbox/hostdev.rs
++++ b/src/sandbox/hostdev.rs
+@@ -1,38 +1,43 @@
+ //! Which of the host's device nodes the sandbox gets.
+ //!
+-//! The sandbox gets the host's `/dev`, except what keeps the session's gamepads apart and the
+-//! host's input, USB, camera and sound devices out of reach:
++//! The sandbox gets of the host's `/dev` only what a game needs:
+ //!
++//! - The nodes and folders that [`super::devclass`] names: the GPU's (`/dev/dri`, NVIDIA's nodes and
++//!   folders, `/dev/kfd`), `/dev/fuse`, `/dev/ntsync`, `/dev/dxg`, and the folders `char`,
++//!   `hugepages` and `mqueue`. bwrap makes its own `null`, `zero`, `full`, `random`, `urandom`,
++//!   `tty`, `pts`, `ptmx` and `shm`.
+ //! - `/dev/input` starts empty. The device task adds the session's pads (and with
+ //!   `host_gamepads`, the computer's own controllers).
+-//! - `/dev/uinput` and `/dev/uhid` (an application could create pads that other sessions see).
+-//! - Every `hidraw` node, except with `host_gamepads` those of the computer's own controllers. The
+-//!   device task adds the session's own pads. A `hidraw` node carries its device's raw reports: a
+-//!   mouse's or keyboard's input, the commands of an RGB controller or a security key. Wherever the
+-//!   host's udev rules let the user open one (`uaccess`), every program of the session could, and
+-//!   nothing shows it. So the `hidraw` nodes the sandbox gets are an allowlist: a device that is
+-//!   not named here, or whose sysfs folder cannot be read, stays out.
+-//! - Without `host_gamepads`, the host's USB devices: `/dev/bus` (with `/dev/bus/usb`, the raw
+-//!   devices that libusb opens) and `/dev/usb` (`hiddev`, `usblp`). They give the raw input and the
+-//!   commands of every USB device the host lets the user open, and the session's pads are virtual
+-//!   and have none.
+-//! - The host's sound and camera devices, also with `host_gamepads`: `/dev/snd` (ALSA: the capture,
+-//!   mixer and MIDI of every sound card), `/dev/v4l`, and every node directly in `/dev` whose
+-//!   device is of the class `sound` (the OSS nodes), `video4linux` or `media`, or that has the name
+-//!   of one. The session's sound goes through its own PipeWire, and the encoders run outside the
+-//!   sandbox.
++//! - With `host_gamepads`, the `hidraw` nodes of the computer's own controllers. The device task
++//!   adds the session's own pads. A `hidraw` node carries its device's raw reports: a mouse's or
++//!   keyboard's input, the commands of an RGB controller or a security key. So the `hidraw` nodes
++//!   the sandbox gets are an allowlist: a device that is not named here, or whose sysfs folder
++//!   cannot be read, stays out.
++//! - With `host_gamepads`, the host's USB devices: `/dev/bus` (with `/dev/bus/usb`, the raw devices
++//!   that libusb opens) and `/dev/usb` (`hiddev`, `usblp`). Without it they stay out: they give the
++//!   raw input and the commands of every USB device the host lets the user open, and the session's
++//!   pads are virtual and have none.
++//!
++//! Every other node and folder stays out, also of a kind that nothing here names: `/dev/uinput` and
++//! `/dev/uhid` (an application could create pads that other sessions see), the sound and camera
++//! devices (the session's sound goes through its own PipeWire, and the encoders run outside the
++//! sandbox), terminals and serial ports, I2C and other buses, disks, clocks, KVM, TUN. Wherever the
++//! host's udev rules or a node's mode let the user open one, every program of the session could,
++//! and nothing shows it.
+ //!
+ //! It also leaves out the entries that Moonshine itself cannot look up: bwrap could not bind them,
+ //! and one such entry would stop the whole sandbox from starting. A mandatory access control policy
+ //! that confines Moonshine, for example in a container, can hide most of `/dev` from it.
+ //!
+ //! Folders (`/dev/dri`, ...) are bound as folders, so their hotplug works. A new node directly in
+-//! `/dev` (for example a `hidraw` or `ttyACM` node of a device that is plugged in later) comes
+-//! through the device task, with the same rules.
++//! `/dev` (for example the `hidraw` node of a controller that is plugged in later) comes through the
++//! device task, with the same rules.
+ 
+ use std::collections::BTreeSet;
+ use std::path::{Path, PathBuf};
+ 
++use super::devclass::{self, Number};
++
+ /// The entries that bwrap's `--dev` makes itself, and the ones the sandbox makes in another way.
+ const OWN_ENTRIES: &[&str] = &[
+ 	"null", "zero", "full", "random", "urandom", "tty", "console", "pts", "ptmx", "shm", "fd", "stdin", "stdout",
+@@ -47,39 +52,6 @@ const DEVICE_CREATORS: &[&str] = &["uinput", "uhid", "userio", "cuse"];
+ /// `host_gamepads`.
+ const USB_FOLDERS: &[&str] = &["bus", "usb"];
+ 
+-/// The folders of the host's sound and camera devices directly in `/dev`: ALSA's, and the camera
+-/// links of video4linux. The sandbox never gets them.
+-const SOUND_CAMERA_FOLDERS: &[&str] = &["snd", "v4l"];
+-
+-/// The classes (sysfs `subsystem`) of the host's sound and camera devices: ALSA and its OSS
+-/// emulation, video4linux, media controllers. The sandbox never gets a node of them.
+-const SOUND_CAMERA_CLASSES: &[&str] = &["sound", "video4linux", "media"];
+-
+-/// The names the kernel gives the nodes of [`SOUND_CAMERA_CLASSES`] directly in `/dev`, without
+-/// their number: video4linux, media controllers, and the OSS nodes. A node with one of them is
+-/// hidden too, also when its sysfs folder or its class cannot be read.
+-const SOUND_CAMERA_NAMES: &[&str] = &[
+-	"video",
+-	"vbi",
+-	"radio",
+-	"swradio",
+-	"v4l-subdev",
+-	"v4l-touch",
+-	"media",
+-	"dsp",
+-	"dspW",
+-	"adsp",
+-	"audio",
+-	"mixer",
+-	"sequencer",
+-	"midi",
+-	"amidi",
+-	"dmmidi",
+-	"admmidi",
+-	"dmfm",
+-	"sndstat",
+-];
+-
+ /// The prefix of the name of Moonshine's uinput proxy devices (one per session).
+ pub(super) const PROXY_PREFIX: &str = "moonshine-uinput-";
+ 
+@@ -97,11 +69,22 @@ pub(super) enum Entry {
+ 
+ /// The entries of the host's `/dev` that the sandbox gets when it starts.
+ pub(super) fn initial_entries(host_gamepads: bool) -> Vec<Entry> {
+-	entries_in(Path::new("/dev"), host_gamepads)
++	entries_in(Path::new("/dev"), host_gamepads, identify)
++}
++
++/// The number and the sysfs folder of the device of the node at `path`, each `None` when it cannot
++/// be read.
++pub(super) fn identify(path: &Path) -> (Option<Number>, Option<PathBuf>) {
++	let number = number_of(path);
++	(number, number.and_then(sysfs_of_number))
+ }
+ 
+-/// [`initial_entries`] of the folder `dev`.
+-fn entries_in(dev: &Path, host_gamepads: bool) -> Vec<Entry> {
++/// [`initial_entries`] of the folder `dev`, whose nodes `identify` tells apart.
++fn entries_in(
++	dev: &Path,
++	host_gamepads: bool,
++	identify: impl Fn(&Path) -> (Option<Number>, Option<PathBuf>),
++) -> Vec<Entry> {
+ 	let Ok(entries) = std::fs::read_dir(dev) else {
+ 		return Vec::new();
+ 	};
+@@ -119,11 +102,10 @@ fn entries_in(dev: &Path, host_gamepads: bool) -> Vec<Entry> {
+ 			}
+ 			let wanted = if file_type.is_dir() {
+ 				let name = name.as_str();
+-				!OWN_ENTRIES.contains(&name)
+-					&& !SOUND_CAMERA_FOLDERS.contains(&name)
+-					&& (host_gamepads || !USB_FOLDERS.contains(&name))
++				devclass::GAME_FOLDERS.contains(&name) || (host_gamepads && USB_FOLDERS.contains(&name))
+ 			} else {
+-				!is_hidden(&name, host_gamepads)
++				let (number, sysfs) = identify(path.as_path());
++				!is_hidden_node(&name, number, sysfs.as_deref(), host_gamepads)
+ 			};
+ 			(wanted && can_look_up(&path)).then_some(Entry::Bind(path))
+ 		})
+@@ -155,47 +137,42 @@ pub(super) fn creates_devices(name: &str) -> bool {
+ 	DEVICE_CREATORS.contains(&name) || name.starts_with(PROXY_PREFIX)
+ }
+ 
+-/// Whether the sandbox must not get the node `/dev/<name>` (a node directly in `/dev`). The
+-/// session's own `hidraw` nodes are hidden here too: the device task adds them.
+-pub(super) fn is_hidden(name: &str, host_gamepads: bool) -> bool {
+-	let sysfs = sysfs_of(&Path::new("/dev").join(name));
+-	is_hidden_node(name, sysfs.as_deref(), host_gamepads)
+-}
+-
+-/// [`is_hidden`] for the node `/dev/<name>` whose sysfs folder is `sysfs`, `None` when it cannot be
+-/// read.
+-pub(super) fn is_hidden_node(name: &str, sysfs: Option<&Path>, host_gamepads: bool) -> bool {
+-	if OWN_ENTRIES.contains(&name) || creates_devices(name) || is_sound_or_camera(name, sysfs) {
++/// Whether the sandbox must not get the node `/dev/<name>` (a node directly in `/dev`), whose device
++/// has `number` and the sysfs folder `sysfs`, each `None` when it cannot be read: every node but the
++/// ones that a game needs ([`devclass::is_game_node`]) and, with `host_gamepads`, the `hidraw` nodes
++/// of the computer's own controllers. The session's own `hidraw` nodes are hidden here too: the
++/// device task adds them.
++pub(super) fn is_hidden_node(name: &str, number: Option<Number>, sysfs: Option<&Path>, host_gamepads: bool) -> bool {
++	if OWN_ENTRIES.contains(&name) || creates_devices(name) {
+ 		return true;
+ 	}
+ 	if name.starts_with("hidraw") {
+ 		return !(host_gamepads && sysfs.is_some_and(|sysfs| is_host_controller(&sysfs.join("device"))));
+ 	}
+-	false
++	!devclass::is_game_node(name, number, sysfs)
+ }
+ 
+-/// The sysfs folder of the device of `node`, a device node.
+-pub(super) fn sysfs_of(node: &Path) -> Option<PathBuf> {
++/// The type and number of `node`, `None` when it is no device node.
++fn number_of(node: &Path) -> Option<Number> {
+ 	let stat = rustix::fs::stat(node).ok()?;
+-	let kind = match rustix::fs::FileType::from_raw_mode(stat.st_mode) {
+-		rustix::fs::FileType::BlockDevice => "block",
+-		_ => "char",
++	let block = match rustix::fs::FileType::from_raw_mode(stat.st_mode) {
++		rustix::fs::FileType::BlockDevice => true,
++		rustix::fs::FileType::CharacterDevice => false,
++		_ => return None,
+ 	};
+ 	let (major, minor) = (rustix::fs::major(stat.st_rdev), rustix::fs::minor(stat.st_rdev));
+-	std::fs::canonicalize(format!("/sys/dev/{kind}/{major}:{minor}")).ok()
++	Some(Number { block, major, minor })
++}
++
++/// The sysfs folder of the device of `node`, a device node.
++pub(super) fn sysfs_of(node: &Path) -> Option<PathBuf> {
++	number_of(node).and_then(sysfs_of_number)
+ }
+ 
+-/// Whether `/dev/<name>` is a sound or camera node: its device, at `sysfs`, is of one of
+-/// [`SOUND_CAMERA_CLASSES`], or its name is one of [`SOUND_CAMERA_NAMES`] with its number. The
+-/// class finds a node of any name; the name finds one whose class cannot be read.
+-fn is_sound_or_camera(name: &str, sysfs: Option<&Path>) -> bool {
+-	let link = sysfs.and_then(|sysfs| std::fs::read_link(sysfs.join("subsystem")).ok());
+-	let class = link.as_deref().and_then(Path::file_name);
+-	let classed = class.is_some_and(|class| SOUND_CAMERA_CLASSES.iter().any(|known| class == *known));
+-	let named = (SOUND_CAMERA_NAMES.iter())
+-		.filter_map(|prefix| name.strip_prefix(prefix))
+-		.any(|number| number.bytes().all(|b| b.is_ascii_digit()));
+-	classed || named
++/// The sysfs folder of the device with `number`.
++fn sysfs_of_number(number: Number) -> Option<PathBuf> {
++	let kind = if number.block { "block" } else { "char" };
++	std::fs::canonicalize(format!("/sys/dev/{kind}/{}:{}", number.major, number.minor)).ok()
+ }
+ 
+ /// Whether a HID device is one of the computer's own controllers: a gamepad or joystick that is not
+@@ -420,9 +397,18 @@ pub(super) mod fixture {
+ 
+ #[cfg(test)]
+ mod tests {
++	use std::collections::HashMap;
++
++	use super::super::devclass::fixture::*;
+ 	use super::fixture::*;
+ 	use super::*;
+ 
++	/// `identify` for a folder whose only node is a static `fuse` node, of a module that is not loaded.
++	fn static_fuse(path: &Path) -> (Option<Number>, Option<PathBuf>) {
++		let fuse = path.file_name().is_some_and(|name| name == "fuse");
++		(fuse.then_some(char_device(10, 229)), None)
++	}
++
+ 	#[test]
+ 	fn reads_sysfs_bitmaps() {
+ 		// A DualSense's buttons: BTN_SOUTH (0x130) and up, in the fifth 64-bit word.
+@@ -467,11 +453,11 @@ mod tests {
+ 		for folder in ["bus/usb/001", "usb", "dri", "input"] {
+ 			std::fs::create_dir_all(dev.join(folder)).unwrap();
+ 		}
+-		for file in ["bus/usb/001/002", "usb/hiddev0", "dri/renderD128", "ttyACM0"] {
++		for file in ["bus/usb/001/002", "usb/hiddev0", "dri/renderD128", "fuse"] {
+ 			std::fs::write(dev.join(file), "").unwrap();
+ 		}
+ 		for host_gamepads in [false, true] {
+-			let entries = entries_in(dev, host_gamepads);
++			let entries = entries_in(dev, host_gamepads, static_fuse);
+ 			let bound: Vec<&Path> = entries.iter().map(entry_path).collect();
+ 			let in_usb = |path: &Path| path.starts_with(dev.join("bus")) || path.starts_with(dev.join("usb"));
+ 			let usb: Vec<PathBuf> = (bound.iter())
+@@ -484,7 +470,7 @@ mod tests {
+ 				Vec::new()
+ 			};
+ 			assert_eq!(usb, expected, "host_gamepads {host_gamepads}");
+-			for kept in ["dri", "ttyACM0"] {
++			for kept in ["dri", "fuse"] {
+ 				assert!(
+ 					bound.contains(&dev.join(kept).as_path()),
+ 					"{kept}, host_gamepads {host_gamepads}"
+@@ -496,12 +482,13 @@ mod tests {
+ 
+ 	/// The sandbox never gets the host's sound and camera devices, with or without `host_gamepads`:
+ 	/// not `/dev/snd` (ALSA, every sound card's capture, mixer and MIDI), not the video4linux and
+-	/// media controller nodes or `/dev/v4l`, not the OSS nodes of the sound cards. A node is one of
+-	/// them by its device's class, whatever its name, or by its name when its sysfs folder cannot be
+-	/// read. A node of them that appears later stays out too. The session's sound goes through its
+-	/// own PipeWire, and the encoders run outside the sandbox.
++	/// media controller nodes or `/dev/v4l`, not the OSS nodes of the sound cards, whatever their
++	/// name, and also when their sysfs folder cannot be read. A node of them that appears later stays
++	/// out too. The session's sound goes through its own PipeWire, and the encoders run outside the
++	/// sandbox.
+ 	#[test]
+ 	fn sound_and_camera_devices_stay_out() {
++		const SOUND: Number = char_device(116, 0);
+ 		let dev = tempfile::tempdir().unwrap();
+ 		let dev = dev.path();
+ 		for folder in ["snd", "v4l/by-id", "dri"] {
+@@ -532,21 +519,21 @@ mod tests {
+ 			"dmfm0",
+ 			"sndstat",
+ 		];
+-		let others = ["snd/pcmC0D0c", "dri/renderD128", "ttyACM0", "videogame"];
++		let others = ["snd/pcmC0D0c", "dri/renderD128", "fuse"];
+ 		for file in nodes.iter().chain(&others) {
+ 			std::fs::write(dev.join(file), "").unwrap();
+ 		}
+ 		for host_gamepads in [false, true] {
+ 			let case = format!("host_gamepads {host_gamepads}");
+-			let entries = entries_in(dev, host_gamepads);
++			let entries = entries_in(dev, host_gamepads, static_fuse);
+ 			let bound: Vec<&Path> = entries.iter().map(entry_path).collect();
+ 			for name in nodes.iter().chain(&["snd", "v4l"]) {
+ 				assert!(!bound.contains(&dev.join(name).as_path()), "{name}, {case}");
+ 			}
+ 			for name in nodes {
+-				assert!(is_hidden_node(name, None, host_gamepads), "{name}, {case}");
++				assert!(is_hidden_node(name, Some(SOUND), None, host_gamepads), "{name}, {case}");
+ 			}
+-			for kept in ["dri", "ttyACM0", "videogame"] {
++			for kept in ["dri", "fuse"] {
+ 				assert!(bound.contains(&dev.join(kept).as_path()), "{kept}, {case}");
+ 			}
+ 		}
+@@ -561,15 +548,29 @@ mod tests {
+ 			("pipeline-node", "media"),
+ 		];
+ 		let sysfs = classes.map(|(name, class)| class_device(sys.path(), name, class));
+-		let tty = class_device(sys.path(), "ttyACM0", "tty");
++		let gpu = class_device(sys.path(), "renderD128", "drm");
+ 		for host_gamepads in [false, true] {
+ 			for ((name, class), sysfs) in classes.iter().zip(&sysfs) {
+-				assert!(is_hidden_node(name, Some(sysfs), host_gamepads), "{name}, {class}");
++				assert!(
++					is_hidden_node(name, Some(SOUND), Some(sysfs), host_gamepads),
++					"{name}, {class}"
++				);
+ 			}
+-			assert!(!is_hidden_node("ttyACM0", Some(&tty), host_gamepads));
++			assert!(!is_hidden_node(
++				"renderD128",
++				Some(char_device(226, 128)),
++				Some(&gpu),
++				host_gamepads
++			));
+ 		}
+ 	}
+ 
++	/// [`is_hidden_node`] for the node `/dev/<name>` of this computer.
++	fn is_hidden(name: &str, host_gamepads: bool) -> bool {
++		let (number, sysfs) = identify(&Path::new("/dev").join(name));
++		is_hidden_node(name, number, sysfs.as_deref(), host_gamepads)
++	}
++
+ 	#[test]
+ 	fn hides_input_creators_and_proxies() {
+ 		assert!(is_hidden("uinput", true));
+@@ -577,8 +578,7 @@ mod tests {
+ 		assert!(is_hidden("cuse", true));
+ 		assert!(is_hidden("moonshine-uinput-moonshine", true));
+ 		assert!(is_hidden("null", false));
+-		assert!(!is_hidden("ttyACM0", false));
+-		assert!(!is_hidden("nvidia0", false));
++		assert!(!is_hidden_node("nvidia0", Some(char_device(195, 0)), None, false));
+ 	}
+ 
+ 	/// Of the host's `hidraw` nodes the sandbox gets only those of the computer's own controllers,
+@@ -607,17 +607,77 @@ mod tests {
+ 				("hidraw6", &other_pad),
+ 			] {
+ 				assert!(
+-					is_hidden_node(name, Some(node), host_gamepads),
++					is_hidden_node(name, None, Some(node), host_gamepads),
+ 					"{name}, host_gamepads {host_gamepads}"
+ 				);
+ 			}
+ 			assert_eq!(
+-				is_hidden_node("hidraw7", Some(&controller), host_gamepads),
++				is_hidden_node("hidraw7", None, Some(&controller), host_gamepads),
+ 				!host_gamepads
+ 			);
+ 		}
+ 	}
+ 
++	/// Of the host's nodes and folders directly in `/dev` the sandbox gets only the ones that a game
++	/// needs, with or without `host_gamepads`: the GPU's, FUSE, NT synchronization and the WSL GPU by
++	/// the kernel's name, NVIDIA's nodes, and [`KEPT_FOLDERS`]. Every other node and folder stays
++	/// out, also of a class or name that no list knows: a block device of any name, a node whose type
++	/// or whose sysfs folder's class cannot be read, a node named like a kept one.
++	#[test]
++	fn devices_that_games_do_not_need_stay_out_at_start() {
++		let (dev, sys) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
++		let (dev, sys) = (dev.path(), sys.path());
++		let sysfs = |folder: &str, device: Option<(&str, &str)>| {
++			device.map(|(kernel_name, class)| class_device(&sys.join(folder), kernel_name, class))
++		};
++		let mut denied = vec![("not-a-node".to_string(), None, None)];
++		for (minor, class) in (0..).zip(DENIED_CLASSES) {
++			let kernel_name = format!("class-{class}");
++			let device = sysfs("class", Some((kernel_name.as_str(), class)));
++			denied.push((kernel_name, Some(char_device(240, minor)), device));
++		}
++		for (minor, kernel_name) in (100..).zip(DENIED_MISC) {
++			let device = sysfs("misc", Some((kernel_name, "misc")));
++			denied.push((format!("misc-{kernel_name}"), Some(char_device(10, minor)), device));
++		}
++		for number in DENIED_NUMBERS {
++			let name = format!("number-{}-{}-{}", number.block, number.major, number.minor);
++			denied.push((name, Some(number), None));
++		}
++		for (name, number, device) in DISGUISED {
++			denied.push((name.to_string(), Some(number), sysfs("disguised", device)));
++		}
++		let kept: Vec<(String, Option<Number>, Option<PathBuf>)> = (KEPT.iter())
++			.map(|(name, number, device)| (name.to_string(), Some(*number), sysfs("kept", *device)))
++			.collect();
++		let mut known = HashMap::new();
++		for (name, number, device) in denied.iter().chain(&kept) {
++			std::fs::write(dev.join(name), "").unwrap();
++			known.insert(name.clone(), (*number, device.clone()));
++		}
++		for folder in DENIED_FOLDERS.iter().chain(&KEPT_FOLDERS) {
++			std::fs::create_dir(dev.join(folder)).unwrap();
++		}
++		let identify = |path: &Path| {
++			let name = path.file_name().unwrap().to_str().unwrap();
++			known.get(name).cloned().unwrap_or_default()
++		};
++		for host_gamepads in [false, true] {
++			let entries = entries_in(dev, host_gamepads, identify);
++			let bound = |name: &&str| entries.contains(&Entry::Bind(dev.join(name)));
++			let leaked: Vec<&str> = (denied.iter().map(|(name, ..)| name.as_str()))
++				.chain(DENIED_FOLDERS)
++				.filter(bound)
++				.collect();
++			let missing: Vec<&str> = (kept.iter().map(|(name, ..)| name.as_str()))
++				.chain(KEPT_FOLDERS)
++				.filter(|name| !bound(name))
++				.collect();
++			assert!(leaked.is_empty(), "leaked {leaked:?}, host_gamepads {host_gamepads}");
++			assert!(missing.is_empty(), "missing {missing:?}, host_gamepads {host_gamepads}");
++		}
++	}
++
+ 	#[test]
+ 	fn entries_that_cannot_be_looked_up_are_left_out() {
+ 		use std::os::unix::fs::PermissionsExt;
+diff --git a/src/sandbox/mod.rs b/src/sandbox/mod.rs
+index 9b7a61b..b0e51f0 100644
+--- a/src/sandbox/mod.rs
++++ b/src/sandbox/mod.rs
+@@ -21,6 +21,7 @@ use std::path::PathBuf;
+ 
+ use serde::{Deserialize, Serialize};
+ 
++mod devclass;
+ mod device_helper;
+ mod devices;
+ mod host_commands;
+@@ -65,7 +66,8 @@ pub struct SandboxConfig {
+ 	pub deprecated_enabled: Option<bool>,
+ 
+ 	/// More device nodes or folders to make visible in the sandbox's `/dev`, for example
+-	/// `/dev/ttyACM0`. The GPU, `/dev/fuse`, `/dev/ntsync` and sound devices are always there.
++	/// `/dev/ttyACM0`, also when the sandbox hides them. The GPU, `/dev/fuse` and `/dev/ntsync` are
++	/// always there.
+ 	#[serde(skip_serializing_if = "Vec::is_empty")]
+ 	pub devices: Vec<PathBuf>,
+ 

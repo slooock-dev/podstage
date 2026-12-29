@@ -1,0 +1,101 @@
+[
+  {
+    "mode": "0755",
+    "path": "/fix/data",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/stream-a",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/stream-a/example-game",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/data/saves/stream-a/example-game/pairs.json",
+    "sha256": "da94b3e12512e008f54f78b1c135471b708ff265a4c3ff5453d7d3ba9781c8ff",
+    "size": 113,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/host",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/host/saves-0",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/proc",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/proc/4242",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/proc/4242/stat",
+    "sha256": "0bb54f49f13345f028fb348c578d2d6b86ea76391f2f5a2e448c1752207d036b",
+    "size": 84,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/proc/self",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/proc/self/ns",
+    "type": "dir"
+  },
+  {
+    "path": "/fix/proc/self/ns/pid",
+    "target": "pid:[4026531836]",
+    "type": "link"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sandbox",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sandbox/saves-0",
+    "type": "dir"
+  },
+  {
+    "path": "/fix/sandbox/saves-0/link.dat",
+    "target": "save.dat",
+    "type": "link"
+  },
+  {
+    "path": "/fix/sandbox/saves-0/linked",
+    "target": "/fix/elsewhere",
+    "type": "link"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/sandbox/saves-0/save.dat",
+    "sha256": "043a718774c572bd8a25adbeb1bfcd5c0256ae11cecf9f9c3f925d0e52beaf89",
+    "size": 1,
+    "type": "file"
+  }
+]

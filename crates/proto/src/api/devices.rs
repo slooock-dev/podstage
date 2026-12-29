@@ -1,0 +1,91 @@
+//! Devices and pending access requests.
+
+use crate::ids::{DeviceId, Sid};
+use crate::session_files::present;
+use serde::{Deserialize, Serialize};
+
+/// `current` is the calling device, none for a local caller.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeviceList {
+    pub devices: Vec<Device>,
+    pub current: Option<DeviceId>,
+}
+
+/// `last_seen` is none before the first call or launch the register
+/// noted; `sandboxes` none means every sandbox, also one added later.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Device {
+    pub id: DeviceId,
+    pub name: String,
+    pub created: u64,
+    #[serde(deserialize_with = "crate::unknown::read")]
+    pub kind: DeviceKind,
+    pub last_seen: Option<u64>,
+    pub sandboxes: Option<Vec<Sid>>,
+}
+
+str_enum! {
+    /// `web`: a browser or the podstage client, signed in with a token.
+    /// `moonlight`: a Moonlight client, paired by its certificate.
+    DeviceKind {
+        Web = "web",
+        Moonlight = "moonlight",
+    }
+}
+
+/// Fields to change; an absent one keeps its value. `sandboxes` null
+/// opens every sandbox, also one added later; a list opens only those.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DevicePatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sandboxes: Option<Option<Vec<Sid>>>,
+}
+
+/// The four digits a Moonlight shows while it waits to pair, and the
+/// request they were typed for ([`PendingPairing::request`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PinRequest {
+    pub request: String,
+    pub pin: String,
+}
+
+/// The Moonlight pairings that wait for a PIN.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PendingList {
+    pub pending: Vec<PendingPairing>,
+}
+
+/// `request` names this pairing for [`PinRequest`]; `name` is what the
+/// client gave, empty when it gave none; `address` is the client's IP;
+/// `since` Unix seconds of its request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PendingPairing {
+    pub request: String,
+    pub name: String,
+    pub address: String,
+    pub since: u64,
+}
+
+/// `enabled` is `web.access_requests`; no requests are listed while it is off.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccessRequestList {
+    pub enabled: bool,
+    pub requests: Vec<AccessRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccessRequest {
+    pub id: String,
+    pub name: String,
+    pub address: String,
+    pub created: u64,
+    pub check: u32,
+}

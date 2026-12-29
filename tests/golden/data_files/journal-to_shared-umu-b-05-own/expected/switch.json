@@ -1,0 +1,33 @@
+{
+ "op": "to_shared",
+ "game": "umu-b",
+ "sandbox": "",
+ "source": "",
+ "method": "empty",
+ "step": "own",
+ "stamp": "20010203T040506Z",
+ "replaced": "",
+ "vault_replaced": "",
+ "others": {},
+ "kept": {
+  "stream-a": "/fix/sessions/stream-a/Games/umu/umu-default",
+  "stream-b": "/fix/sessions/stream-b/Games/umu/umu-default"
+ },
+ "kept_why": {
+  "stream-a": "umu-run's default folder, an earlier switch kept it",
+  "stream-b": "umu-run's default folder, an earlier switch kept it"
+ },
+ "vaults": {
+  "stream-a": "/fix/data/saves/stream-a/umu-b",
+  "stream-b": "/fix/data/saves/stream-b/umu-b"
+ },
+ "roots": {
+  "stream-a": "/home/player/Games/umu/umu-default",
+  "stream-b": "/home/player/Games/umu/umu-default"
+ },
+ "new_root": "/fix/data/games/umu-b/prefix/pfx",
+ "pin": "GE-Proton9-20",
+ "kind": "umu",
+ "count": 0,
+ "at": "2001-02-03T04:05:06+00:00"
+}

@@ -1,0 +1,6 @@
+area = "game_mounts"
+case = "entries"
+function = "podstage.core.gamepaths.game_mount_rows"
+inputs = "21 game entries; host home /fix/home/player1; GAMES_DIR /fix/data/games, LOCKS_DIR /fix/data/locks; no path exists"
+ids = ["F-GAM-05", "R-GAM-13", "R-GRN-02"]
+notes = ["also entry_rows, sessionfiles._pv_lists, prefix_mode, outside_prefix_dir, compat_dir and prefix_root per entry"]

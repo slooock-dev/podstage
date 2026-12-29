@@ -1,0 +1,132 @@
+config_version = 2
+language = "de"
+sessions_home_root = ""
+close_desktop_steam_remote = true
+mouse_keyboard = true
+guide_hold_ms = 1500
+game_dirs = ["~/Games", "/srv/games"]
+tray_load = "window"
+retired_port_bases = [48100]
+
+[experimental]
+hdr = true
+ds5 = true
+
+[web]
+enabled = true
+bind = "lan"
+port = 47810
+
+[[sessions]]
+name = "stream-a"
+resolution = "1080p60"
+sunshine_port_base = 47989
+app_ids = [440, 730]
+extra_mounts = ["/srv/shared", "/srv/tools:rw"]
+library_rw = true
+autostart_game = "example-game"
+hidden_games = ["demo-racer"]
+
+[[sessions]]
+name = "stream-b"
+backend = "moonshine"
+resolution = "2560x1440"
+sunshine_port_base = 48300
+home = "/home/player/sandboxes/b"
+moonshine_fec_percent = 10
+moonshine_keyboard_layout = "de"
+moonshine_disconnect_grace_min = 30
+sunshine_extra = { nvenc_preset = "1" }
+stream_name = "Example Game"
+steam = false
+surface = "podstage"
+
+[[sessions]]
+name = "adoptable"
+resolution = "ask"
+sunshine_port_base = 48900
+
+[[sessions]]
+name = "stream-c"
+home = "~"
+sunshine_port_base = 49200
+
+[[games]]
+id = "example-game"
+name = "Example Game"
+kind = "proton"
+target = "/home/player/Games/example/game.exe"
+compat_tool = "GE-Proton9-20"
+source = "scan"
+
+[[games.saves]]
+host = "~/.local/share/example-game"
+sandbox = "${PREFIX}/drive_c/users/steamuser/Saves"
+
+[[games]]
+id = "demo-racer"
+name = "Demo Racer"
+kind = "umu"
+target = "/home/player/Games/racer/racer.exe"
+prefix_per_sandbox = true
+umu_legacy_prefix = true
+art = { grid = "/home/player/art/racer.png", poster = "/home/player/art/poster.png" }
+
+[games.env]
+GAMEID = "umu-demo"
+
+[[games]]
+id = "sample-quest"
+name = "Sample Quest"
+kind = "proton"
+target = "/home/player/Games/quest/quest.exe"
+shared_prefix = "~/.steam/compatdata/4242"
+desktop_appid = 4242
+own_files = ["~/.config/quest/settings.ini"]
+source = "desktop-steam"
+
+[[games]]
+id = "batch"
+name = "Demo Racer"
+kind = "native"
+target = "/home/player/Games/batch/run.sh"
+host_lock = 'batch\Z|run\.sh{,3}|[a&&b]|\<x\>|a{x}|[[:alpha:]]z|(?i:y)'
+
+[[games]]
+id = "native-tool"
+name = "Native Tool"
+kind = "native"
+target = "/opt/tool/run"
+mounts = ["/srv/data:rw", "~/Documents"]
+workdir = "/opt/tool"
+args = "--fullscreen"
+
+[[games]]
+id = "looks-ahead"
+name = "Lookahead Game"
+kind = "native"
+target = "/opt/look/run"
+host_lock = 'run(?=ing)'
+
+[[games]]
+id = "hidden-run"
+name = "Run Mount Game"
+kind = "native"
+target = "/opt/run/run"
+mounts = ["/var/run/games"]
+
+[[games]]
+id = "desktop-umu"
+name = "Desktop Umu Game"
+kind = "umu"
+target = "/home/player/Games/umu/umu.exe"
+prefix = "/home/player/.wine-desktop"
+
+[games.env]
+WINEPREFIX = "/home/player/.wine-other"
+
+[[games]]
+id = "zero-width"
+name = "Zero​Width"
+kind = "native"
+target = "/opt/zero/run"

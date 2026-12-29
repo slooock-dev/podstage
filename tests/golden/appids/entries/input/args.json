@@ -1,0 +1,149 @@
+{
+  "entries": [
+    {
+      "id": "example-game",
+      "kind": "proton",
+      "name": "Example Game",
+      "target": "/fix/games/Example Game/game.exe"
+    },
+    {
+      "id": "example-game",
+      "kind": "proton",
+      "name": "Example Game",
+      "target": "  /fix/games/Example Game/game.exe  "
+    },
+    {
+      "id": "demo-racer",
+      "kind": "proton",
+      "name": "Demo Racer",
+      "target": "~/Games/Demo Racer/racer.exe"
+    },
+    {
+      "id": "demo-racer",
+      "kind": "proton",
+      "name": "Demo Racer",
+      "target": "${HOST_HOME}/Games/Demo Racer/racer.exe"
+    },
+    {
+      "id": "demo-racer",
+      "kind": "proton",
+      "name": "Demo Racer",
+      "target": "${SANDBOX_HOME}/Games/Demo Racer/racer.exe"
+    },
+    {
+      "id": "sample-quest",
+      "kind": "native",
+      "name": "Sample Quest",
+      "target": "/fix/games/Sample Quest/run.sh"
+    },
+    {
+      "id": "sample-quest",
+      "kind": "native",
+      "name": "Sample Quest",
+      "target": "/fix/games/Sample Quest/other.sh"
+    },
+    {
+      "id": "sample-quest",
+      "kind": "umu",
+      "name": "Sample Quest",
+      "target": "/fix/games/Sample Quest/quest.exe"
+    },
+    {
+      "id": "sample-quest-2",
+      "kind": "umu",
+      "name": "Sample Quest",
+      "target": "/fix/games/Sample Quest/quest.exe"
+    },
+    {
+      "id": "example-game",
+      "kind": "proton",
+      "name": "Example Game ",
+      "target": "/fix/games/Example Game/game.exe"
+    },
+    {
+      "id": "example-game",
+      "kind": "proton",
+      "name": "example game",
+      "target": "/fix/games/Example Game/game.exe"
+    },
+    {
+      "id": "d-mo-racer",
+      "kind": "proton",
+      "name": "Démo Racer",
+      "target": "/fix/games/Démo Racer/racer.exe"
+    },
+    {
+      "id": "sample-quest",
+      "kind": "proton",
+      "name": "サンプル クエスト",
+      "target": "/fix/games/sample/quest.exe"
+    },
+    {
+      "id": "example-game",
+      "kind": "proton",
+      "name": "Example Game 🎮",
+      "target": "/fix/games/Example Game/game.exe"
+    },
+    {
+      "id": "example-game",
+      "kind": "native",
+      "name": "Example Game™",
+      "target": "/fix/games/Example Game/game.sh"
+    },
+    {
+      "id": "demo-racer",
+      "kind": "proton",
+      "name": "Demo Racer",
+      "target": "racer.exe"
+    },
+    {
+      "id": "demo-racer",
+      "kind": "proton",
+      "name": "Demo Racer",
+      "target": ""
+    },
+    {
+      "id": "demo-racer",
+      "kind": "proton",
+      "name": "",
+      "target": "/fix/games/Demo Racer/racer.exe"
+    },
+    {
+      "id": "example-game",
+      "kind": "proton",
+      "name": "Example Game",
+      "target": "/fix/games/Example \"Quoted\"/game.exe"
+    },
+    {
+      "id": "example-game",
+      "kind": "proton",
+      "name": "Example Game",
+      "target": "/fix/games/Example Game/Game.EXE"
+    },
+    {
+      "id": "example-game",
+      "kind": "proton",
+      "name": "Example Game",
+      "target": "/fix/games/Example Game/sub/../game.exe"
+    },
+    {
+      "id": "x",
+      "kind": "native",
+      "name": "Example Game",
+      "target": "/usr/bin/true"
+    },
+    {
+      "id": "a-very-long-id-for-the-example-game-entry-with-many-words",
+      "kind": "umu",
+      "name": "Example Game",
+      "target": "game.exe"
+    },
+    {
+      "id": "sample-quest",
+      "kind": "proton",
+      "name": "Sample\tQuest",
+      "target": "/fix/games/Sample Quest/quest.exe"
+    }
+  ],
+  "host_home": "/fix/home/player1"
+}

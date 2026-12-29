@@ -1,0 +1,17 @@
+[package]
+name = "podstage-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+podstage-core.workspace = true
+podstage-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+podstage-testkit.workspace = true
+tempfile.workspace = true

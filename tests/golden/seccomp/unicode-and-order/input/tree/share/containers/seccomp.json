@@ -1,0 +1,21 @@
+{
+  "z": "letzte",
+  "a": {
+    "y": 1,
+    "b": [
+      3,
+      2,
+      1
+    ]
+  },
+  "defaultAction": "SCMP_ACT_ERRNO",
+  "syscalls": [
+    {
+      "names": [
+        "write"
+      ],
+      "action": "SCMP_ACT_ALLOW",
+      "comment": "Gr\u00fc\u00dfe"
+    }
+  ]
+}

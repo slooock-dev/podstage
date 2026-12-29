@@ -1,0 +1,23 @@
+//! Everything the core asks of podman and prepares for it: what runs
+//! (`calls`), the GPU vendor (`gpu`), the session image (`image`) and the
+//! prune of its superseded builds (`prune`), the seccomp profile
+//! (`seccomp`), the CDI spec (`cdi`), the port probe (`ports`), the CPU
+//! weight of the stream (`cgroup`) and the `podman run` arguments of a
+//! session (`argv`). No call reads silence
+//! from podman as "nothing runs".
+//!
+//! `LAYERS.toml` counts this folder module as its highest child, the
+//! argument builder: a module below that layer names
+//! `podman::calls::running`, not the re-export `podman::running`.
+
+pub mod argv;
+pub mod calls;
+pub mod cdi;
+pub mod cgroup;
+pub mod gpu;
+pub mod image;
+pub mod ports;
+pub mod prune;
+pub mod seccomp;
+
+pub use self::calls::{Running, running};

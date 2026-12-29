@@ -1,0 +1,36 @@
+[package]
+name = "podstage-testkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "fixture-service"
+path = "src/bin/fixture-service.rs"
+
+[[bin]]
+name = "fake-streamer"
+path = "src/bin/fake-streamer.rs"
+
+[[bin]]
+name = "fake-head"
+path = "src/bin/fake-head.rs"
+
+[[bin]]
+name = "enet-probe"
+path = "src/bin/enet-probe.rs"
+
+# The core and proto take this crate only as a dev-dependency, so a normal
+# build of either never compiles it.
+[dependencies]
+log.workspace = true
+podstage-core.workspace = true
+podstage-proto.workspace = true
+serde_json.workspace = true
+signal-hook.workspace = true
+tempfile.workspace = true
+# The version the stream library locks, so the probe speaks the same ENet.
+tokio = { version = "1.54.2", features = ["macros", "net", "rt", "time"] }
+tokio-enet = "0.3.1"
+

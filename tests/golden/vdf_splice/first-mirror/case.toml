@@ -1,0 +1,5 @@
+area = "vdf_splice"
+case = "first-mirror"
+function = "podstage.core.provisioner.mirror_compat_mappings"
+inputs = "sandbox config.vdf without CompatToolMapping; then ensure_compat_default and default_compat_tool"
+ids = ["R-PRV-05", "R-PRV-07", "R-PRV-08", "F-PRV-05", "T-PRV-02"]

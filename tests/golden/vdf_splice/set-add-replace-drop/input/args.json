@@ -1,0 +1,10 @@
+{
+  "drop": [
+    "1003"
+  ],
+  "home": "/fix/sessions/stream-a",
+  "wanted": {
+    "1001": "GE-Proton9-20",
+    "2001": "proton_experimental"
+  }
+}

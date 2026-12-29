@@ -1,0 +1,5 @@
+area = "vdf_splice"
+case = "set-without-block"
+function = "podstage.core.provisioner.set_compat_mappings"
+inputs = "no block yet: the default goes in first"
+ids = ["F-GAM-08", "R-GAM-20"]

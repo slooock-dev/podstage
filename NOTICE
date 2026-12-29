@@ -1,0 +1,98 @@
+podstage, Copyright (C) 2026 slooock-dev and contributors
+
+podstage is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+podstage is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+Versions up to and including 0.9.5 were released under the MIT License. Code contributed
+under it keeps its notice, see LICENSES/MIT.txt.
+
+The session image builds the stream host from these projects: moonshine fetched
+at the pin of vendor/pins.toml and changed by the patches of vendor/patches/,
+tokio-enet as a crate from crates.io at the version of Cargo.lock:
+
+  moonshine   https://github.com/hgaiser/moonshine   BSD-2-Clause,
+              LICENSES/moonshine.txt
+  tokio-enet  https://github.com/hgaiser/tokio-enet  BSD-2-Clause,
+              LICENSES/tokio-enet.txt
+
+The session image's launcher decodes cover art with:
+
+  zune-jpeg   https://github.com/etemesi254/zune-image  MIT OR Apache-2.0 OR
+              Zlib, LICENSES/zune-jpeg.txt
+
+The AppImage carries the stream client podstage-play and its front end
+podstage-remote, built by tools/build_play.sh. They link these projects,
+FFmpeg, dav1d and SDL3 (with SDL3_ttf) from the pins of vendor/pins.toml, the
+other libraries from the build container, all statically. libva, libdrm and the
+Vulkan loader are the system's. FFmpeg is built without its GPL and non-free
+parts; to relink against another build, run tools/build_play.sh with another
+pin or source.
+
+  moonlight-common-c  https://github.com/moonlight-stream/moonlight-common-c
+                      GPL-3.0, LICENSE
+  ENet                https://github.com/cgutman/enet
+                      Copyright (c) 2002-2020 Lee Salzman, MIT,
+                      LICENSES/enet.txt
+  nanors              https://github.com/sleepybishop/nanors
+                      Copyright (c) 2021 Joseph Calderon, MIT,
+                      LICENSES/nanors.txt
+  FFmpeg              https://ffmpeg.org  LGPL-2.1-or-later,
+                      LICENSES/lgpl-2.1.txt
+  dav1d               https://code.videolan.org/videolan/dav1d  BSD-2-Clause,
+                      LICENSES/dav1d.txt
+  SDL3                https://github.com/libsdl-org/SDL  Zlib,
+                      LICENSES/sdl.txt
+  SDL3_ttf            https://github.com/libsdl-org/SDL_ttf  Zlib,
+                      LICENSES/sdl-ttf.txt
+  FreeType            https://freetype.org  FreeType License (FTL),
+                      LICENSES/freetype.txt
+  libpng              http://www.libpng.org  libpng License,
+                      LICENSES/libpng.txt
+  zlib                https://zlib.net  Zlib, LICENSES/zlib.txt
+  Zstandard           https://github.com/facebook/zstd  BSD-3-Clause,
+                      LICENSES/zstd.txt
+  bzip2               https://sourceware.org/bzip2  bzip2 License,
+                      LICENSES/bzip2.txt
+  Brotli              https://github.com/google/brotli  MIT,
+                      LICENSES/brotli.txt
+  Opus                https://opus-codec.org  BSD-3-Clause, LICENSES/opus.txt
+  Expat               https://libexpat.github.io  MIT, LICENSES/expat.txt
+  OpenSSL (libcrypto) https://openssl.org  Apache-2.0,
+                      LICENSES/apache-2.0.txt
+
+Code compiled into them from below those sources:
+
+  x86inc.asm          the assembler macros of dav1d and FFmpeg, ISC,
+                      LICENSES/x86inc.txt
+  yuv2rgb             in SDL3, BSD-3-Clause, Copyright (c) 2016 Adrien
+                      Descamps, LICENSES/sdl-yuv2rgb.txt
+  HIDAPI              in SDL3, used under its GPL-3.0 option, LICENSE
+  Sun libm            in SDL3, Copyright (C) 1993 Sun Microsystems, Inc.,
+                      LICENSES/sun-libm.txt
+  GCC runtime         libatomic and libgcc, GPL-3.0 with the GCC Runtime
+                      Library Exception, LICENSES/gcc-runtime.txt
+
+The host binary podstage links the C library:
+
+  musl                https://musl.libc.org  MIT, LICENSES/musl.txt
+
+The Rust crates of the three programs and of the Rust standard library are
+listed, each with its license texts, in the podstage/ and client/ folders
+beside this file in the AppImage (usr/share/licenses/podstage/), generated at
+build time. client/ also holds the copyright files of the distribution
+packages linked statically and the build manifest with their versions.
+
+The AppImage serves this program to the clients of this host.
+
+The client, the stream client and the launcher embed this font, in its
+Regular and SemiBold weights:
+
+  Noto Sans   https://github.com/notofonts/latin-greek-cyrillic
+              Copyright 2022 The Noto Project Authors, SIL Open Font License
+              1.1, LICENSES/OFL-1.1.txt

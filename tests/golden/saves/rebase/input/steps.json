@@ -1,0 +1,52 @@
+{
+  "calls": [
+    {
+      "args": {
+        "root": "/fix/sandbox/saves-0"
+      },
+      "call": "names_root"
+    },
+    {
+      "args": {
+        "new": "/fix/moved/",
+        "old": "/fix/sandbox"
+      },
+      "call": "rebase_identities"
+    },
+    {
+      "args": {
+        "root": "/fix/moved"
+      },
+      "call": "names_root"
+    },
+    {
+      "args": {
+        "root": "/fix/sandbox/saves-0"
+      },
+      "call": "names_root"
+    }
+  ],
+  "game": "example-game",
+  "held": [],
+  "pid": 4242,
+  "proc": "/fix/proc",
+  "setup": [
+    {
+      "args": {},
+      "call": "pre",
+      "returned": [
+        "2001-02-03T04:05:06Z pre pair 0: first sync, sides equal",
+        "2001-02-03T04:05:06Z pre pair 1: first sync, sides equal"
+      ]
+    },
+    {
+      "args": {},
+      "call": "post",
+      "returned": [
+        "2001-02-03T04:05:06Z post pair 0: sandbox unchanged",
+        "2001-02-03T04:05:06Z post pair 1: sandbox unchanged"
+      ]
+    }
+  ],
+  "vault": "/fix/data/saves/stream-a/example-game"
+}

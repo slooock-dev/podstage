@@ -1,0 +1,6 @@
+area = "udev"
+case = "player1"
+function = "podstage.core.udev.stage"
+inputs = "user player1; staging folder /fix/data/setup; also install_shell and install_commands on the staged files"
+ids = ["F-SET-01", "R-SET-05"]
+notes = ["99-podstage-virtual-inputs.rules is a byte copy of host/99-podstage-virtual-inputs.rules at the SOURCE commit (udev.STATIC_SRC); the other two files are generated", "stream implementation names replaced by impl-a and impl-b"]

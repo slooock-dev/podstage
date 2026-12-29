@@ -1,0 +1,46 @@
+{
+  "binds": [
+    [
+      "/fix/run/podstage-saves/stream-a",
+      "/run/podstage-saves"
+    ],
+    [
+      "/fix/data/runtime/home-root",
+      "/home"
+    ]
+  ],
+  "data_dir": "/fix/data",
+  "env": {},
+  "extra_mounts": [
+    "/fix/games/Example Game",
+    "/fix/launchers/tool:rw"
+  ],
+  "glxserver_candidates": [
+    "/fix/usr/lib64/xorg/modules/extensions/libglxserver_nvidia.so",
+    "/fix/usr/lib/xorg/modules/extensions/libglxserver_nvidia.so"
+  ],
+  "gpu_vendor": "amd",
+  "home_dir": "/fix/sessions/stream-a",
+  "library_paths": [
+    "/fix/lib-a/steamapps",
+    "/fix/lib-b/SteamLibrary/steamapps",
+    "/fix/home/player1/.local/share/Steam/compatibilitytools.d"
+  ],
+  "library_rw": false,
+  "ntsync_dev": "/fix/dev/ntsync",
+  "nvidia_lib32_dirs": [
+    "/fix/usr/lib32",
+    "/fix/usr/lib/i386-linux-gnu",
+    "/fix/usr/lib"
+  ],
+  "nvidia_wine_dirs": [
+    "/fix/usr/lib64/nvidia/wine",
+    "/fix/usr/lib/nvidia/wine"
+  ],
+  "runtime_share_dir": "/fix/run/podstage",
+  "spec": {
+    "full_dev": false,
+    "needs_kcmp": false,
+    "nested_procfs": false
+  }
+}

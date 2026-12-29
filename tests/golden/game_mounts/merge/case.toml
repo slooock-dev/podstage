@@ -1,0 +1,5 @@
+area = "game_mounts"
+case = "merge"
+function = "podstage.core.gamepaths.merge_mounts"
+inputs = "8 extra_mounts lists"
+ids = ["T-GAM-07", "R-GAM-13"]

@@ -1,0 +1,12 @@
+*filter
+:ufw-user-input - [0:0]
+### RULES ###
+-A ufw-user-input -p tcp --dport 47984 -j ACCEPT
+-A ufw-user-input -p tcp --dport 47989 -j ACCEPT
+-A ufw-user-input -p tcp --dport 48010 -j ACCEPT
+-A ufw-user-input -p udp --dport 47998:48000 -j ACCEPT
+-A ufw-user-input -p udp --dports 48100,48200 -j ACCEPT
+-A ufw-user-input -p udp --dport 5353 -j ACCEPT
+-A ufw-user-input -p tcp --dport 47800 -j ACCEPT
+### END RULES ###
+COMMIT

@@ -1,0 +1,206 @@
+[
+  {
+    "mode": "0755",
+    "path": "/fix/data",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/stream-a",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/stream-a/example-game",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981173106000000000,
+    "path": "/fix/data/saves/stream-a/example-game/lock",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "size": 0,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981173106000000000,
+    "path": "/fix/data/saves/stream-a/example-game/log.txt",
+    "sha256": "cb787210fb7d0a60598faf832416a67d72b16f942beba70f81a3ed7624b0bd3e",
+    "size": 218,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/data/saves/stream-a/example-game/pairs.json",
+    "sha256": "3b4c941a30550d32550e3b62d1b742ff1a307f0c1315e25f6bf349088b02554f",
+    "size": 225,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/stream-a/example-game/snapshots",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/stream-a/example-game/snapshots/20000101T000000Z-host-sync",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/stream-a/example-game/snapshots/20000101T000000Z-host-sync/0",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/data/saves/stream-a/example-game/snapshots/20000101T000000Z-host-sync/0.json",
+    "sha256": "58ce27922dd9d4fc0f8eaa94f58abc3727f040ffd29347f626d0ac6f1629d732",
+    "size": 59,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/data/saves/stream-a/example-game/snapshots/20000101T000000Z-host-sync/0/a",
+    "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
+    "size": 1,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/stream-a/example-game/snapshots/20000101T000000Z-host-sync/1",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/data/saves/stream-a/example-game/snapshots/20000101T000000Z-host-sync/1.json",
+    "sha256": "1df32c02eaa20fb52909dd748adac24fc4e263ed54b7859f1a49af400637f44a",
+    "size": 26,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/data/saves/stream-a/example-game/snapshots/20000101T000000Z-host-sync/1/a",
+    "sha256": "a1fce4363854ff888cff4b8e7875d600c2682390412a8cf79b37d0b11148b0fa",
+    "size": 1,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981173106000000000,
+    "path": "/fix/data/saves/stream-a/example-game/state.json",
+    "sha256": "f38c4fba81b85a9462ecf25f18ad3f208d920d5b51d3567a2d47ef4372c6d370",
+    "size": 630,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/host",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/host/saves-0",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/host/saves-0/save.dat",
+    "sha256": "3bfc269594ef649228e9a74bab00f042efc91d5acc6fbee31a382e80d42388fe",
+    "size": 2,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/host/saves-1",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/host/saves-1/save.dat",
+    "sha256": "3bfc269594ef649228e9a74bab00f042efc91d5acc6fbee31a382e80d42388fe",
+    "size": 2,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/proc",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/proc/4242",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/proc/4242/stat",
+    "sha256": "0bb54f49f13345f028fb348c578d2d6b86ea76391f2f5a2e448c1752207d036b",
+    "size": 84,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/proc/self",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/proc/self/ns",
+    "type": "dir"
+  },
+  {
+    "path": "/fix/proc/self/ns/pid",
+    "target": "pid:[4026531836]",
+    "type": "link"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sandbox",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sandbox/saves-0",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086707000000000,
+    "path": "/fix/sandbox/saves-0/save.dat",
+    "sha256": "3bfc269594ef649228e9a74bab00f042efc91d5acc6fbee31a382e80d42388fe",
+    "size": 2,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sandboxes",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sandboxes/saves-1",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086707000000000,
+    "path": "/fix/sandboxes/saves-1/save.dat",
+    "sha256": "3bfc269594ef649228e9a74bab00f042efc91d5acc6fbee31a382e80d42388fe",
+    "size": 2,
+    "type": "file"
+  }
+]

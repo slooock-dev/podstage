@@ -1,0 +1,90 @@
+[
+  {
+    "mode": "0755",
+    "path": "/fix/data",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/stream-a",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/stream-a/example-game",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981173106000000000,
+    "path": "/fix/data/saves/stream-a/example-game/lock",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "size": 0,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981173106000000000,
+    "path": "/fix/data/saves/stream-a/example-game/log.txt",
+    "sha256": "a3930f129d01331de99bcf58df58d94397134f85b7b44177f260fb9292537698",
+    "size": 175,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/data/saves/stream-a/example-game/pairs.json",
+    "sha256": "da94b3e12512e008f54f78b1c135471b708ff265a4c3ff5453d7d3ba9781c8ff",
+    "size": 113,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981173106000000000,
+    "path": "/fix/data/saves/stream-a/example-game/state.json",
+    "sha256": "38e7e4da28f75d84a34fba0dd4385f94d30bc20d81e90d34d563e27b3e7a8951",
+    "size": 467,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/host",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/host/saves-0",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/host/saves-0/save.dat",
+    "sha256": "3bfc269594ef649228e9a74bab00f042efc91d5acc6fbee31a382e80d42388fe",
+    "size": 2,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sandbox",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sandbox/saves-0",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/sandbox/saves-0/save.dat",
+    "sha256": "3bfc269594ef649228e9a74bab00f042efc91d5acc6fbee31a382e80d42388fe",
+    "size": 2,
+    "type": "file"
+  }
+]

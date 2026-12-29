@@ -1,0 +1,20 @@
+{
+  "firewalld": {
+    "mdns": "yes",
+    "ports": "",
+    "state": "running"
+  },
+  "fix_record": "/fix/data/ufw-fix.json",
+  "stream_port_bases": [],
+  "ufw_conf": "/fix/etc/ufw/ufw.conf",
+  "ufw_rules": "/fix/etc/ufw/user.rules",
+  "ufw_search_dirs": [
+    "/fix/sbin"
+  ],
+  "web": {
+    "access_requests": true,
+    "bind": "127.0.0.1",
+    "enabled": true,
+    "port": 47800
+  }
+}

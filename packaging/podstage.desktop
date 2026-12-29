@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=podstage
+Comment=Headless Steam streaming sandbox manager
+Exec=podstage
+Icon=podstage
+Terminal=false
+Categories=Game;Utility;

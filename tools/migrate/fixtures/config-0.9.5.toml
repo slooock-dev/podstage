@@ -1,0 +1,68 @@
+language = "en"
+sessions_home_root = "/home/player/sandboxes"
+close_desktop_steam = false
+perf_metrics = false
+retired_port_bases = [48500]
+
+[experimental]
+mouse_input = true
+
+[[sessions]]
+name = "stream-a"
+resolution = "1080p60"
+sunshine_port_base = 47989
+backend = "sunshine"
+stream_name = "stream-a-sunshine"
+sunshine_extra = { nvenc_preset = "1" }
+
+[[sessions.games]]
+id = "example-game"
+name = "Example Game"
+kind = "proton"
+target = "/home/player/Games/example/game.exe"
+autostart = true
+
+[[sessions.games]]
+id = "demo-racer"
+name = "Demo Racer"
+kind = "umu"
+target = "/home/player/Games/racer/racer.exe"
+host_lock = 'racer\.exe\Z'
+
+[[sessions.games]]
+id = "sample-quest"
+name = "Sample Quest"
+kind = "proton"
+target = "/home/player/Games/quest/quest.exe"
+shared_prefix = "~/.steam/compatdata/4242"
+desktop_appid = 4242
+
+[[sessions.games]]
+id = "tool"
+name = "Native Tool"
+kind = "native"
+target = "/opt/tool/run"
+
+[[sessions]]
+name = "stream-b"
+resolution = "deck"
+sunshine_port_base = 48300
+home = "stream-b-folder"
+
+[[sessions.games]]
+id = "example-game"
+name = "Example Game"
+kind = "proton"
+target = "/home/player/Games/example/game.exe"
+
+[[sessions.games]]
+id = "demo-racer"
+name = "Demo Racer"
+kind = "umu"
+target = "/home/player/Games/racer/other.exe"
+prefix = "~/.wine-racer"
+
+[[sessions]]
+name = "stream-c"
+resolution = "4k60"
+sunshine_port_base = 48600

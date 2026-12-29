@@ -1,0 +1,253 @@
+{
+ "version": 1,
+ "sandbox": "stream-a",
+ "started": 981173106,
+ "language": "de",
+ "guide_hold_ms": 3000,
+ "autostart": "example-game",
+ "games": [
+  {
+   "id": "example-game",
+   "name": "Example Game",
+   "kind": "proton",
+   "source": "manual",
+   "prefix_kind": "shared",
+   "argv": [
+    "/fix/games/Example Game/game.exe",
+    "-windowed",
+    "--fps",
+    "60"
+   ],
+   "cwd": "/fix/games/Example Game",
+   "env": {},
+   "pv_rw": [
+    "/fix/data/games/example-game",
+    "/fix/data/locks"
+   ],
+   "pv_ro": [
+    "/fix/games/Example Game"
+   ],
+   "compat_dir": "/fix/data/games/example-game/prefix",
+   "compat_external": true,
+   "proton": "/home/player/.local/share/Steam/compatibilitytools.d/GE-Proton9-20",
+   "proton_name": "GE-Proton9-20",
+   "proton_pinned": false,
+   "gameid": "podstage-example-game",
+   "lock": "/fix/data/locks/292634db5db1cd75.lock",
+   "vault": "/fix/data/saves/_shared/example-game",
+   "build_record": null,
+   "art": {
+    "grid": "art/example-game-grid.png"
+   },
+   "startable": true,
+   "startable_nosteam": true,
+   "reason": "",
+   "reason_code": "",
+   "reason_args": {}
+  },
+  {
+   "id": "demo-racer",
+   "name": "Demo Racer",
+   "kind": "native",
+   "source": "",
+   "prefix_kind": "none",
+   "argv": [
+    "/fix/games/Demo Racer/racer.sh"
+   ],
+   "cwd": "/fix/games/Demo Racer",
+   "env": {
+    "DEMO_MODE": "1",
+    "DATA": "/fix/home/player1/demo"
+   },
+   "pv_rw": [],
+   "pv_ro": [
+    "/fix/games/Demo Racer"
+   ],
+   "compat_dir": "",
+   "compat_external": false,
+   "proton": "",
+   "proton_name": "Linux",
+   "proton_pinned": false,
+   "gameid": "podstage-demo-racer",
+   "lock": "",
+   "vault": "/fix/data/saves/stream-a/demo-racer",
+   "build_record": null,
+   "art": {},
+   "startable": true,
+   "startable_nosteam": true,
+   "reason": "",
+   "reason_code": "",
+   "reason_args": {}
+  },
+  {
+   "id": "sample-quest",
+   "name": "Sample Quest",
+   "kind": "umu",
+   "source": "",
+   "prefix_kind": "parallel",
+   "argv": [
+    "/fix/games/Sample Quest/quest.exe"
+   ],
+   "cwd": "/fix/games/Sample Quest",
+   "env": {
+    "PROTONPATH": "GE-Proton",
+    "GAMEID": "umu-1234"
+   },
+   "pv_rw": [],
+   "pv_ro": [
+    "/fix/games/Sample Quest"
+   ],
+   "compat_dir": "/home/player/Games/umu/podstage-sample-quest",
+   "compat_external": true,
+   "proton": "",
+   "proton_name": "GE-Proton",
+   "proton_pinned": true,
+   "gameid": "podstage-sample-quest",
+   "lock": "",
+   "vault": "",
+   "build_record": null,
+   "art": {},
+   "startable": true,
+   "startable_nosteam": true,
+   "reason": "",
+   "reason_code": "",
+   "reason_args": {}
+  },
+  {
+   "id": "example-game-2",
+   "name": "Example Game 2",
+   "kind": "proton",
+   "source": "",
+   "prefix_kind": "desktop",
+   "argv": [
+    "/fix/games/Example Game 2/game.exe"
+   ],
+   "cwd": "/fix/games/Example Game 2",
+   "env": {},
+   "pv_rw": [
+    "/fix/home/player1/.local/share/Steam/steamapps/compatdata/4242",
+    "/fix/data/locks"
+   ],
+   "pv_ro": [
+    "/fix/games/Example Game 2"
+   ],
+   "compat_dir": "/fix/home/player1/.local/share/Steam/steamapps/compatdata/4242",
+   "compat_external": true,
+   "proton": "/home/player/.local/share/Steam/steamapps/common/Proton - Experimental",
+   "proton_name": "proton_experimental",
+   "proton_pinned": true,
+   "gameid": "podstage-example-game-2",
+   "lock": "/fix/data/locks/41a0a646bdb5e5ee.lock",
+   "vault": "",
+   "build_record": null,
+   "art": {},
+   "startable": true,
+   "startable_nosteam": false,
+   "reason": "",
+   "reason_code": "needs_big_picture",
+   "reason_args": {}
+  },
+  {
+   "id": "demo-racer-2",
+   "name": "Demo Racer 2",
+   "kind": "proton",
+   "source": "",
+   "prefix_kind": "shared",
+   "argv": [
+    "/fix/games/Demo Racer 2/racer.exe"
+   ],
+   "cwd": "/fix/games/Demo Racer 2",
+   "env": {},
+   "pv_rw": [
+    "/fix/data/games/demo-racer-2",
+    "/fix/data/locks"
+   ],
+   "pv_ro": [
+    "/fix/games/Demo Racer 2",
+    "/fix/tools/proton-custom"
+   ],
+   "compat_dir": "/fix/data/games/demo-racer-2/prefix",
+   "compat_external": true,
+   "proton": "/fix/tools/proton-custom",
+   "proton_name": "proton-custom",
+   "proton_pinned": true,
+   "gameid": "podstage-demo-racer-2",
+   "lock": "/fix/data/locks/65f5b9df1f377f59.lock",
+   "vault": "",
+   "build_record": null,
+   "art": {},
+   "startable": true,
+   "startable_nosteam": false,
+   "reason": "Proton proton-custom is not installed on the host",
+   "reason_code": "proton_missing",
+   "reason_args": {
+    "tool": "proton-custom"
+   }
+  },
+  {
+   "id": "sample-quest-2",
+   "name": "Sample Quest 2",
+   "kind": "umu",
+   "source": "",
+   "prefix_kind": "desktop",
+   "argv": [
+    "/fix/games/Sample Quest 2/quest.exe"
+   ],
+   "cwd": "/fix/games/Sample Quest 2",
+   "env": {},
+   "pv_rw": [
+    "/fix/prefixes/quest",
+    "/fix/data/locks"
+   ],
+   "pv_ro": [
+    "/fix/games/Sample Quest 2"
+   ],
+   "compat_dir": "/fix/prefixes/quest",
+   "compat_external": true,
+   "proton": "/home/player/.local/share/Steam/compatibilitytools.d/GE-Proton9-20",
+   "proton_name": "GE-Proton9-20",
+   "proton_pinned": true,
+   "gameid": "podstage-sample-quest-2",
+   "lock": "/fix/data/locks/c388a10609aba799.lock",
+   "vault": "/fix/data/saves/stream-a/sample-quest-2",
+   "build_record": null,
+   "art": {},
+   "startable": false,
+   "startable_nosteam": false,
+   "reason": "arguments do not parse (No closing quotation)",
+   "reason_code": "bad_args",
+   "reason_args": {}
+  },
+  {
+   "id": "left-game",
+   "name": "Left Game",
+   "kind": "native",
+   "source": "",
+   "prefix_kind": "none",
+   "argv": [
+    "/fix/games/Left Game/run.sh"
+   ],
+   "cwd": "/fix/games/Left Game",
+   "env": {},
+   "pv_rw": [],
+   "pv_ro": [
+    "/fix/games/Left Game"
+   ],
+   "compat_dir": "",
+   "compat_external": false,
+   "proton": "",
+   "proton_name": "Linux",
+   "proton_pinned": false,
+   "gameid": "podstage-left-game",
+   "lock": "",
+   "vault": "",
+   "build_record": null,
+   "art": {},
+   "startable": false,
+   "startable_nosteam": false,
+   "reason": "the prefix is in use on the desktop",
+   "reason_code": "",
+   "reason_args": {}
+  }
+ ]
+}

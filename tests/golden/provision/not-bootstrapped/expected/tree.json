@@ -1,0 +1,12 @@
+[
+  {
+    "mode": "0755",
+    "path": "/fix/sessions",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a",
+    "type": "dir"
+  }
+]

@@ -1,0 +1,29 @@
+{
+ "op": "to_shared",
+ "game": "example-game",
+ "sandbox": "stream-a",
+ "source": "/fix/sessions/stream-a/.local/share/Steam/steamapps/compatdata/2512678696",
+ "method": "rename",
+ "step": "backups",
+ "stamp": "20010203T040506Z",
+ "replaced": "/fix/data/games/example-game/prefix.replaced-20010203T040506Z",
+ "vault_replaced": "",
+ "others": {
+  "stream-b": "/fix/sessions/stream-b/.local/share/Steam/steamapps/compatdata/2512678696"
+ },
+ "kept": {},
+ "kept_why": {},
+ "vaults": {
+  "stream-a": "/fix/data/saves/stream-a/example-game",
+  "stream-b": "/fix/data/saves/stream-b/example-game"
+ },
+ "roots": {
+  "stream-a": "/home/player/.local/share/Steam/steamapps/compatdata/2512678696/pfx",
+  "stream-b": "/home/player/.local/share/Steam/steamapps/compatdata/2512678696/pfx"
+ },
+ "new_root": "/fix/data/games/example-game/prefix/pfx",
+ "pin": "GE-Proton9-20",
+ "kind": "proton",
+ "count": 2,
+ "at": "2001-02-03T04:05:06+00:00"
+}

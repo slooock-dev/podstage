@@ -1,0 +1,523 @@
+Why: the embedding host shows and acts on the link: how long the client has been silent, the control stream's round trip, the frames the client reported lost and the packets its FEC status counted missing, and the packets of each frame. Upstream reads the FEC status for its own pacing and publishes none of it. A frame of which no packet came sends no FEC status, only its reference frame invalidation, so each invalidated frame counts once (Moonlight resends a waiting range with a later end), and a key frame request, which the client also sends without a loss, counts none.
+diff --git a/src/session/browser.rs b/src/session/browser.rs
+index d39da1a..477943c 100644
+--- a/src/session/browser.rs
++++ b/src/session/browser.rs
+@@ -296,6 +296,16 @@ impl ActiveSession {
+ 		})
+ 	}
+ 
++	/// Time since a client (Moonlight's pings, an attached browser) was last there.
++	pub(crate) fn client_idle(&self) -> std::time::Duration {
++		self.controls.keepalive.elapsed()
++	}
++
++	/// The Moonlight client's link: its round trip and the losses it reported.
++	pub(crate) fn link(&self) -> crate::session::stream::control::LinkReport {
++		self.controls.link.report()
++	}
++
+ 	/// Whether a browser streamed this session last and went away: then a browser can attach
+ 	/// again. A session that a Moonlight client streams, or that a browser still streams, has to
+ 	/// stop first.
+diff --git a/src/session/manager.rs b/src/session/manager.rs
+index c1ff765..b769cda 100644
+--- a/src/session/manager.rs
++++ b/src/session/manager.rs
+@@ -109,6 +109,13 @@ pub struct SessionStatus {
+ 
+ 	/// The last move of the stream to another device, if there was one in this session.
+ 	pub moved: Option<StreamMove>,
++
++	/// Time since the client last pinged the control stream, while the streams run. A client
++	/// that vanished stops pinging at once; the session waits out `stream_timeout` from then.
++	pub client_idle: Option<std::time::Duration>,
++
++	/// The Moonlight client's round trip and the losses it reported, while the streams run.
++	pub link: Option<crate::session::stream::control::LinkReport>,
+ }
+ 
+ /// The settings a session is created with. Changes apply to the next session.
+@@ -462,6 +469,8 @@ impl SessionManager {
+ 			stream: self.stats_tx.join().0,
+ 			browser_rejoin: session.active().is_some_and(ActiveSession::browser_can_rejoin),
+ 			moved: session.moved.clone(),
++			client_idle: session.active().map(ActiveSession::client_idle),
++			link: session.active().map(ActiveSession::link),
+ 		})
+ 	}
+ 
+diff --git a/src/session/mod.rs b/src/session/mod.rs
+index 16e60b5..ec3c0bb 100644
+--- a/src/session/mod.rs
++++ b/src/session/mod.rs
+@@ -405,6 +405,7 @@ impl LaunchedSession {
+ 			input: control_stream.input_handler(),
+ 			keepalive: KeepAlive::new(),
+ 			kick_gamestream: Arc::new(AtomicBool::new(false)),
++			link: crate::session::stream::control::LinkStats::new(),
+ 			guests: GuestLinks::default(),
+ 			quick_suspend: Arc::new(quick_suspend::QuickSuspend::new(application.suspender())),
+ 		};
+@@ -419,6 +420,7 @@ impl LaunchedSession {
+ 			hdr_metadata_rx,
+ 			controls.keepalive.clone(),
+ 			controls.kick_gamestream.clone(),
++			controls.link.clone(),
+ 			controls.guests.clone(),
+ 			controls.quick_suspend.clone(),
+ 			dvr,
+@@ -461,6 +463,8 @@ pub(crate) struct SessionControls {
+ 	pub keepalive: KeepAlive,
+ 	/// Set to end the Moonlight client's stream.
+ 	pub kick_gamestream: Arc<AtomicBool>,
++	/// The Moonlight client's round trip and reported losses.
++	pub link: crate::session::stream::control::LinkStats,
+ 	/// The guests whose streams run beside the owner's.
+ 	pub guests: GuestLinks,
+ 	/// Pauses the game's processes.
+diff --git a/src/session/stream/control/link.rs b/src/session/stream/control/link.rs
+new file mode 100644
+index 0000000..331a0b9
+--- /dev/null
++++ b/src/session/stream/control/link.rs
+@@ -0,0 +1,300 @@
++//! The connected client's link, as the control stream sees it: ENet's round trip and the losses
++//! the client reports. The session's status reads it.
++
++use std::sync::Arc;
++use std::time::Duration;
++
++use tokio_enet::{Host, PeerId};
++
++use super::ControlMessage;
++use crate::session::stream::video::loss_pace::FEC_STATUS_MESSAGE;
++
++/// The connected client's link.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct LinkReport {
++	/// ENet's measured round trip to the connected client. `None` while no client is connected.
++	pub round_trip: Option<Duration>,
++	/// Video frames the client reported lost since the streams started: the frames of its
++	/// reference frame invalidations, each frame once. A frame of which no packet came sends no
++	/// FEC status, so this is the only count of it. A key frame request counts none: the client
++	/// also sends one without a loss, when its decoder starts over.
++	pub frames_lost: u64,
++	/// Video packets the client reported missing since the streams started, from the frame FEC
++	/// status it sends for each frame block it recovered or dropped: for a dropped block every
++	/// packet that never came, for a recovered one the gaps before its highest received packet.
++	pub packets_missing: u64,
++}
++
++/// The range the control stream's parser gives a reference frame invalidation too short to name
++/// one: every frame, so that the encoder sends a key frame.
++const UNNAMED_RANGE: (u32, u32) = (0, u32::MAX);
++
++/// The report and the last frame an invalidation counted.
++#[derive(Debug, Default)]
++struct Link {
++	report: LinkReport,
++	invalidated: Option<u32>,
++}
++
++impl Link {
++	/// The frames of the invalidated range `first..=last` that no earlier range counted. While the
++	/// client waits for its recovery frame, each further loss sends the range again, from the same
++	/// first frame to a later or the same last one: counted whole, the loss would grow with every
++	/// resend. A range that ends before the counted frames comes after the frame numbers started
++	/// over (a resumed stream) and counts whole. A range too short to name its frames counts one.
++	fn invalidated(&mut self, first: u32, last: u32) -> u64 {
++		if (first, last) == UNNAMED_RANGE {
++			return 1;
++		}
++		match self.invalidated.replace(last) {
++			Some(counted) if first <= counted && counted <= last => u64::from(last - counted),
++			_ => u64::from(last.saturating_sub(first)) + 1,
++		}
++	}
++}
++
++/// Where the control stream publishes the [`LinkReport`].
++#[derive(Clone, Debug, Default)]
++pub(crate) struct LinkStats(Arc<std::sync::Mutex<Link>>);
++
++impl LinkStats {
++	pub fn new() -> Self {
++		Self::default()
++	}
++
++	/// The link now.
++	pub fn report(&self) -> LinkReport {
++		self.lock().report
++	}
++
++	fn lock(&self) -> std::sync::MutexGuard<'_, Link> {
++		self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
++	}
++
++	/// Counts the frames or packets a loss report of the client names.
++	pub(super) fn note(&self, message: &ControlMessage) {
++		match message {
++			ControlMessage::InvalidateReferenceFrames { first, last } => {
++				let mut link = self.lock();
++				let lost = link.invalidated(*first, *last);
++				link.report.frames_lost = link.report.frames_lost.saturating_add(lost);
++			},
++			ControlMessage::Extension {
++				kind: FEC_STATUS_MESSAGE,
++				body,
++			} => {
++				if let Some(missing) = missing_packets(body) {
++					let mut link = self.lock();
++					link.report.packets_missing = link.report.packets_missing.saturating_add(u64::from(missing));
++				}
++			},
++			_ => {},
++		}
++	}
++
++	/// Publishes the round trip to `peer`, the connected client, as ENet measured it. A peer the
++	/// host reports as connected has had an acknowledgement, so its round trip is the link's.
++	pub(super) fn publish_round_trip(&self, host: &Host, peer: Option<PeerId>) {
++		let round_trip = peer.and_then(|peer| host.peer(peer)).map(|peer| peer.round_trip_time());
++		self.lock().report.round_trip = round_trip;
++	}
++}
++
++/// The packets a client's frame FEC status (moonlight-common-c `SS_FRAME_FEC_STATUS`, packed,
++/// big-endian) says it is missing: frameIndex(4), highestReceivedSequenceNumber(2),
++/// nextContiguousSequenceNumber(2), missingPacketsBeforeHighestReceived(2), totalDataPackets(2),
++/// totalParityPackets(2), receivedDataPackets(2), receivedParityPackets(2), then three bytes of
++/// FEC layout. A block with fewer packets than its data packets was dropped: every packet that
++/// never came is missing. A recovered one misses the gaps before its highest packet; packets
++/// after the recovery are not counted by the client. `None` for another length.
++fn missing_packets(body: &[u8]) -> Option<u32> {
++	let body: &[u8; 21] = body.try_into().ok()?;
++	let word = |at: usize| u32::from(u16::from_be_bytes([body[at], body[at + 1]]));
++	let (gaps, data, parity) = (word(8), word(10), word(12));
++	let received = word(14) + word(16);
++	Some(if received < data {
++		(data + parity).saturating_sub(received)
++	} else {
++		gaps
++	})
++}
++
++#[cfg(test)]
++mod tests {
++	use std::time::Instant;
++
++	use tokio_enet::{Event, HostConfig};
++
++	use super::super::ControlMessageType;
++	use super::*;
++
++	/// A control message as the client sends it: type and payload length, then the payload.
++	fn message(kind: u16, payload: &[u8]) -> Vec<u8> {
++		let mut bytes = kind.to_le_bytes().to_vec();
++		bytes.extend_from_slice(&(payload.len() as u16).to_le_bytes());
++		bytes.extend_from_slice(payload);
++		bytes
++	}
++
++	/// A client's frame FEC status in its wire order (big-endian fields).
++	fn fec_status(gaps: u16, data: u16, parity: u16, got_data: u16, got_parity: u16) -> Vec<u8> {
++		let mut payload = 7u32.to_be_bytes().to_vec();
++		for word in [0u16, 0, gaps, data, parity, got_data, got_parity] {
++			payload.extend_from_slice(&word.to_be_bytes());
++		}
++		payload.extend_from_slice(&[20, 0, 1]);
++		message(FEC_STATUS_MESSAGE, &payload)
++	}
++
++	/// A reference frame invalidation of `first..=last` as Moonlight sends it.
++	fn invalidation(first: u32, last: u32) -> Vec<u8> {
++		let mut range = Vec::new();
++		for word in [first, 0, last, 0, 0, 0] {
++			range.extend_from_slice(&word.to_le_bytes());
++		}
++		message(ControlMessageType::InvalidateReferenceFrames as u16, &range)
++	}
++
++	/// The client's loss reports reach the report the session's status reads: an invalidated range
++	/// counts its frames; other messages count nothing.
++	#[test]
++	fn loss_report_is_published() {
++		let link = LinkStats::new();
++		let status = link.clone();
++		assert_eq!(status.report(), LinkReport::default());
++
++		link.note(&ControlMessage::from_bytes(&invalidation(10, 14)).unwrap());
++		assert_eq!(status.report().frames_lost, 5);
++
++		let ping = message(ControlMessageType::Ping as u16, &[]);
++		link.note(&ControlMessage::from_bytes(&ping).unwrap());
++		assert_eq!(status.report().frames_lost, 5);
++	}
++
++	/// Each lost frame counts once: a range Moonlight sends again with a later end while it waits
++	/// for its recovery frame counts only its new frames (none when it is the same range), a key
++	/// frame request counts none (the client also asks for one without a loss), a range too short
++	/// to name its frames counts one, and a range after the frame numbers started over counts
++	/// whole.
++	#[test]
++	fn each_lost_frame_counts_once() {
++		let link = LinkStats::new();
++		let note = |bytes: &[u8]| link.note(&ControlMessage::from_bytes(bytes).unwrap());
++		note(&invalidation(176, 177));
++		assert_eq!(link.report().frames_lost, 2);
++		note(&invalidation(176, 178));
++		assert_eq!(link.report().frames_lost, 3);
++		note(&invalidation(176, 178));
++		assert_eq!(link.report().frames_lost, 3);
++		note(&invalidation(204, 204));
++		note(&invalidation(204, 205));
++		assert_eq!(link.report().frames_lost, 5);
++
++		note(&message(ControlMessageType::RequestIdrFrame as u16, &[0, 0]));
++		assert_eq!(link.report().frames_lost, 5);
++		note(&message(ControlMessageType::InvalidateReferenceFrames as u16, &[0; 4]));
++		assert_eq!(link.report().frames_lost, 6);
++
++		// A resumed stream numbers its frames from 1 again.
++		note(&invalidation(5, 6));
++		assert_eq!(link.report().frames_lost, 8);
++		assert_eq!(link.report().packets_missing, 0);
++	}
++
++	/// The client's frame FEC status counts the packets it is missing: a dropped block every
++	/// packet that never came, a recovered one its gaps. A short 0x5502 counts nothing.
++	#[test]
++	fn missing_packets_are_published() {
++		let link = LinkStats::new();
++		let recovered = fec_status(2, 10, 4, 8, 2);
++		link.note(&ControlMessage::from_bytes(&recovered).unwrap());
++		assert_eq!(link.report().packets_missing, 2);
++		let dropped = fec_status(1, 10, 4, 6, 1);
++		link.note(&ControlMessage::from_bytes(&dropped).unwrap());
++		assert_eq!(link.report().packets_missing, 2 + 7);
++		let short = message(FEC_STATUS_MESSAGE, &[0; 6]);
++		link.note(&ControlMessage::from_bytes(&short).unwrap());
++		assert_eq!(link.report().packets_missing, 9);
++		assert_eq!(link.report().frames_lost, 0);
++	}
++
++	/// A connected pair of hosts on the loopback: the server, the client, and the client's peer
++	/// on each.
++	async fn connected() -> (Host, Host, PeerId, PeerId) {
++		let config = || HostConfig {
++			peer_count: 1,
++			channel_limit: 1,
++			..Default::default()
++		};
++		let mut server = Host::bind("127.0.0.1:0".parse().unwrap(), config()).unwrap();
++		let mut client = Host::bind("127.0.0.1:0".parse().unwrap(), config()).unwrap();
++		let to_server = client.connect(server.local_addr().unwrap(), 1, 0).unwrap();
++		let deadline = Instant::now() + Duration::from_secs(5);
++		loop {
++			assert!(Instant::now() < deadline, "no connection in time");
++			tokio::select! {
++				event = server.recv() => {
++					if let Event::Connect { peer_id, .. } = event.unwrap() {
++						return (server, client, peer_id, to_server);
++					}
++				},
++				event = client.recv() => {
++					let _ = event.unwrap();
++				},
++			}
++		}
++	}
++
++	/// The round trip ENet measured to the connected client reaches the report, from the
++	/// connection on: on the loopback it is far below ENet's 500 ms default, which a peer without
++	/// a measurement would show. Without a connected client it is absent.
++	#[tokio::test]
++	async fn round_trip_is_published() {
++		let link = LinkStats::new();
++		let (server, _client, peer, _) = connected().await;
++		link.publish_round_trip(&server, None);
++		assert_eq!(link.report().round_trip, None);
++		link.publish_round_trip(&server, Some(peer));
++		let round_trip = link.report().round_trip.expect("a connected client has a round trip");
++		assert!(round_trip < Duration::from_millis(250), "{round_trip:?}");
++	}
++
++	/// Every frame FEC status the client sends reaches the count, also past the 1024th of the
++	/// connection: Moonlight sends each one unsequenced, so the link's unsequenced window has to
++	/// move along, and a flush of more commands than a datagram takes has to be split. A window
++	/// that stays, or a datagram the receiver refuses, drops every later status, silently, and
++	/// the reported loss reads 0.
++	#[tokio::test]
++	async fn fec_statuses_past_the_first_window_are_counted() {
++		let (mut server, mut client, _, to_server) = connected().await;
++		let link = LinkStats::new();
++		// 50 per flush: more than the 32 commands a datagram takes.
++		let (batch, total) = (50u32, 1100u32);
++		let mut received = 0;
++		for sent in (batch..=total).step_by(batch as usize) {
++			for _ in sent - batch..sent {
++				let status = fec_status(2, 10, 4, 8, 2);
++				let packet = tokio_enet::Packet::new(status, tokio_enet::PacketMode::Unsequenced);
++				client.peer_mut(to_server).unwrap().send(0, packet).unwrap();
++			}
++			client.flush().await;
++			let deadline = Instant::now() + Duration::from_secs(5);
++			while received < sent {
++				assert!(Instant::now() < deadline, "{received} of {sent} statuses arrived");
++				tokio::select! {
++					event = server.recv() => {
++						if let Event::Receive { packet, .. } = event.unwrap() {
++							link.note(&ControlMessage::from_bytes(packet.data()).unwrap());
++							received += 1;
++						}
++					},
++					event = client.recv() => {
++						let _ = event.unwrap();
++					},
++					() = tokio::time::sleep(Duration::from_millis(50)) => {},
++				}
++			}
++		}
++		assert_eq!(link.report().packets_missing, u64::from(total) * 2);
++	}
++}
+diff --git a/src/session/stream/control/mod.rs b/src/session/stream/control/mod.rs
+index 856a30f..7f16916 100644
+--- a/src/session/stream/control/mod.rs
++++ b/src/session/stream/control/mod.rs
+@@ -14,6 +14,8 @@ use crate::session::stream::client_ids::{Binding, ClientIds, Connect};
+ use client::Client;
+ use guests::{ConnectedGuest, ConnectedGuests, GuestLinks};
+ pub use guests::{GuestJoin, GuestPermission};
++pub use link::LinkReport;
++pub(crate) use link::LinkStats;
+ use owner::OwnerFeatures;
+ 
+ use self::input::gamepad::GamepadConfig;
+@@ -41,6 +43,7 @@ pub(crate) mod guests;
+ pub(crate) mod input;
+ pub(crate) mod keyboard_layout;
+ pub(crate) mod launch_curtain;
++mod link;
+ mod owner;
+ pub(crate) mod phase_lock;
+ pub(crate) mod repeat_input;
+@@ -517,6 +520,7 @@ impl ControlStream {
+ 		hdr_metadata_rx: watch::Receiver<HdrModeState>,
+ 		keepalive: KeepAlive,
+ 		kick: Arc<AtomicBool>,
++		link: LinkStats,
+ 		guest_links: GuestLinks,
+ 		quick_suspend: Arc<crate::session::quick_suspend::QuickSuspend>,
+ 		dvr: Option<Arc<crate::dvr::Dvr>>,
+@@ -543,6 +547,7 @@ impl ControlStream {
+ 				hdr_metadata_rx,
+ 				keepalive,
+ 				kick,
++				link,
+ 				guest_links,
+ 				commands,
+ 				quick_suspend,
+@@ -792,6 +797,7 @@ async fn run_control_loop(
+ 	hdr_metadata_rx: watch::Receiver<HdrModeState>,
+ 	keepalive: KeepAlive,
+ 	kick: Arc<AtomicBool>,
++	link: LinkStats,
+ 	guest_links: GuestLinks,
+ 	commands: Vec<crate::server_commands::ServerCommand>,
+ 	quick_suspend: Option<Arc<crate::session::quick_suspend::QuickSuspend>>,
+@@ -875,6 +881,9 @@ async fn run_control_loop(
+ 			owner.peer = None;
+ 		}
+ 
++		// The owner's round trip, for the session's status.
++		link.publish_round_trip(&host, owner.peer);
++
+ 		// What changed in the session, for the owner's device.
+ 		features.poll(owner.peer.is_some());
+ 		for message in features.cursor() {
+@@ -1057,6 +1066,8 @@ async fn run_control_loop(
+ 				};
+ 				tracing::trace!("Received control message: {control_message:?}");
+ 
++				// The owner's loss reports, for the session's status.
++				link.note(&control_message);
+ 				let Some(control_message) = owner.handle(control_message).await else {
+ 					continue;
+ 				};
+diff --git a/src/session/stream/video/mod.rs b/src/session/stream/video/mod.rs
+index 1f729b1..0486bb8 100644
+--- a/src/session/stream/video/mod.rs
++++ b/src/session/stream/video/mod.rs
+@@ -316,6 +316,10 @@ pub struct FrameStats {
+ 	pub total: std::time::Duration,
+ 	/// Number of bytes encoded for this frame.
+ 	pub encoded_bytes: usize,
++	/// Packets sent for this frame, parity included; 0 for a frame a browser gets whole. Not on
++	/// the stats socket.
++	#[serde(skip)]
++	pub packets: usize,
+ 	/// Whether this frame is a key (IDR) frame.
+ 	pub is_key_frame: bool,
+ }
+diff --git a/src/session/stream/video/pipeline/mod.rs b/src/session/stream/video/pipeline/mod.rs
+index 9730e22..52f8326 100644
+--- a/src/session/stream/video/pipeline/mod.rs
++++ b/src/session/stream/video/pipeline/mod.rs
+@@ -625,6 +625,10 @@ async fn run_packet_consumer(
+ 		};
+ 
+ 		let t_packetized = std::time::Instant::now();
++		let packets = match &payload {
++			BatchPayload::Shards(shards) => shards.shard_count(),
++			BatchPayload::Encoded(_) => 0,
++		};
+ 
+ 		// A closed packet channel means the network sender is gone, i.e. the
+ 		// session is already tearing down. Stop the consumer; the encoding thread
+@@ -707,6 +711,7 @@ async fn run_packet_consumer(
+ 			send: send_dur,
+ 			total,
+ 			encoded_bytes,
++			packets,
+ 			is_key_frame,
+ 		});
+ 
+diff --git a/src/stats_socket.rs b/src/stats_socket.rs
+index d618d57..4bc76f9 100644
+--- a/src/stats_socket.rs
++++ b/src/stats_socket.rs
+@@ -265,6 +265,7 @@ mod tests {
+ 			send: Duration::from_micros(48),
+ 			total: Duration::from_micros(2010),
+ 			encoded_bytes: 41666,
++			packets: 31,
+ 			is_key_frame: false,
+ 		}
+ 	}
+diff --git a/src/webserver/native.rs b/src/webserver/native.rs
+index 0a77e4f..73a3fa3 100644
+--- a/src/webserver/native.rs
++++ b/src/webserver/native.rs
+@@ -2272,6 +2272,8 @@ mod tests {
+ 			stream: None,
+ 			browser_rejoin: false,
+ 			moved,
++			client_idle: None,
++			link: None,
+ 		}
+ 	}
+ 
+diff --git a/tools/src/bin/bench.rs b/tools/src/bin/bench.rs
+index b26d1c7..003aea1 100644
+--- a/tools/src/bin/bench.rs
++++ b/tools/src/bin/bench.rs
+@@ -1105,6 +1105,7 @@ mod timing_tests {
+ 			send: Duration::ZERO,
+ 			total: Duration::ZERO,
+ 			encoded_bytes: 0,
++			packets: 0,
+ 			is_key_frame: false,
+ 		}
+ 	}

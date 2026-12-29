@@ -1,0 +1,32 @@
+{
+  "games": [
+    {
+      "args": "-windowed",
+      "art": {
+        "grid": "/fix/art/example-grid.png",
+        "icon": "/fix/art/example-icon.png"
+      },
+      "id": "example-game",
+      "kind": "proton",
+      "name": "Example Game",
+      "target": "/fix/games/Example Game/game.exe"
+    },
+    {
+      "id": "demo-racer",
+      "kind": "native",
+      "name": "Demo Racer",
+      "target": "/fix/games/Demo Racer/racer.sh",
+      "workdir": "/fix/games/Demo Racer"
+    },
+    {
+      "id": "sample-quest",
+      "kind": "umu",
+      "name": "Sample Quest",
+      "prefix_per_sandbox": true,
+      "target": "/fix/games/Sample Quest/quest.exe"
+    }
+  ],
+  "games_dir": "/fix/data/games",
+  "home": "/fix/sessions/stream-a",
+  "host_home": "/fix/home/player1"
+}

@@ -20,20 +20,10 @@ body:
       label: Where does it happen?
       multiple: true
       options:
-        - Desktop app
+        - Tray icon
         - Web UI
         - podstage client (Deck / Linux)
         - CLI
-    validations:
-      required: true
-  - type: dropdown
-    id: backend
-    attributes:
-      label: Streaming backend
-      options:
-        - sunshine
-        - moonshine
-        - not streaming related
     validations:
       required: true
   - type: textarea
@@ -48,7 +38,7 @@ body:
     id: gpu
     attributes:
       label: GPU / driver
-      placeholder: "e.g. NVIDIA RTX 4080 SUPER, driver 610.43 — or AMD RX 7800 XT"
+      placeholder: "e.g. NVIDIA RTX 4080 SUPER, driver 610.43, or AMD RX 7800 XT"
     validations:
       required: true
   - type: input
@@ -67,7 +57,7 @@ body:
     id: logs
     attributes:
       label: Container logs
-      description: "`journalctl -f CONTAINER_NAME=podstage-runtime` around the failure."
+      description: "`podman logs <session container>` around the failure."
       render: text
   - type: input
     id: version

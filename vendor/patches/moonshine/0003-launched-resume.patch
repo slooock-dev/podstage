@@ -1,0 +1,74 @@
+Why: a client that lost its connection between /launch and its first PLAY resumes: the launched session takes the resume's keys instead of refusing it, so the client does not have to quit an app it never saw. The keys keep an address a SETUP bound already until their own SETUP.
+diff --git a/src/session/manager.rs b/src/session/manager.rs
+index 8edb5f6..042811c 100644
+--- a/src/session/manager.rs
++++ b/src/session/manager.rs
+@@ -1226,7 +1226,7 @@ impl SessionManager {
+ 	/// Store keys from `/resume` until RTSP PLAY activates them.
+ 	/// The running client keeps its keys until then because ANNOUNCE can reject the new client.
+ 	pub(crate) async fn stage_resume_keys(&self, keys: SessionKeyData) -> Result<(), ()> {
+-		let keys = self.arriving(keys);
++		let mut keys = self.arriving(keys);
+ 		let mut guard = self.inner.lock().await;
+ 		let Some(session) = &mut guard.session else {
+ 			tracing::warn!("No active streaming session to resume.");
+@@ -1236,8 +1236,20 @@ impl SessionManager {
+ 			tracing::warn!("Session is shutting down; rejecting resume.");
+ 			return Err(());
+ 		}
++		if !takes_keys(session.phase()) {
++			tracing::warn!("No launched or active session to resume.");
++			return Err(());
++		}
++		// A launched session has no client yet: its streams start at PLAY with the keys this
++		// sends, and an ANNOUNCE of a client that went away before its PLAY is dropped.
++		if let SessionState::Launched { announced, .. } = &mut session.state {
++			*announced = None;
++			keys.ids.binding = session.keys_tx.borrow().ids.binding.handed_on(keys.ids.binding);
++			session.keys_tx.send_replace(keys);
++			return Ok(());
++		}
+ 		let Some(active) = session.active_mut() else {
+-			tracing::warn!("No active streaming session to resume.");
++			tracing::warn!("The session changes its state; rejecting resume.");
+ 			return Err(());
+ 		};
+ 		// The owner's handshake follows; a guest's that did not end is given up.
+@@ -1249,6 +1261,14 @@ impl SessionManager {
+ 	}
+ }
+ 
++/// Whether a resume can hand new keys to a session in `phase`. A launched session (compositor
++/// and app run, no client yet) passes them to the streams it starts at PLAY, an active one stages
++/// them for the resuming client's PLAY. Refusing a launched session leaves a launch whose client
++/// went away before PLAY unjoinable: nobody can connect, and the app runs on.
++fn takes_keys(phase: SessionPhase) -> bool {
++	matches!(phase, SessionPhase::Launched | SessionPhase::Active)
++}
++
+ /// Spawn a watchdog task to monitor the session for unexpected shutdowns.
+ fn spawn_session_watchdog(
+ 	inner: Arc<Mutex<SessionManagerInner>>,
+@@ -1391,6 +1411,22 @@ pub(crate) struct SuspendHandle {
+ mod tests {
+ 	use super::*;
+ 
++	/// A resume hands new keys to a launched session as well as to an active one: the launched
++	/// session's streams start from the receiver it got at initialization, so they read the keys
++	/// the resume sent. Nothing else takes keys.
++	#[test]
++	fn launched_and_active_sessions_take_new_keys() {
++		assert!(takes_keys(SessionPhase::Launched));
++		assert!(takes_keys(SessionPhase::Active));
++		assert!(!takes_keys(SessionPhase::Initialized));
++
++		let (tx, rx) = watch::channel(SessionKeyData::new(vec![1; 16], 1));
++		let context_keys = SessionKeys::Rx(rx);
++		tx.send_replace(SessionKeyData::new(vec![2; 16], 2));
++		let at_stream_start = context_keys.clone_rx().unwrap();
++		assert_eq!(at_stream_start.borrow().remote_input_key_id, 2);
++	}
++
+ 	#[test]
+ 	fn only_the_device_the_stream_moved_to_keeps_the_move() {
+ 		let moved = StreamMove {

@@ -1,0 +1,84 @@
+{
+  "sessions": [
+    {
+      "sandbox": "stream-b",
+      "container": "podstage-session-stream-b",
+      "foreign": false,
+      "status": "running",
+      "kind": "library",
+      "login": false,
+      "origin": "surface",
+      "since": 1799999000,
+      "surface": "bigpicture",
+      "steam": true,
+      "resolution": "1280x800",
+      "game": {
+        "name": "Example Game",
+        "appid": 1000010,
+        "game": "example-game"
+      },
+      "perf": {
+        "fps": 60.0,
+        "samples": 30
+      },
+      "preview": "ready",
+      "desktop_steam": false,
+      "desktop_games": [],
+      "refused": [],
+      "saves_elsewhere": [],
+      "stream": null,
+      "quality": null,
+      "first_frame": null,
+      "launch": null,
+      "mouse_keyboard": true
+    }
+  ],
+  "sandboxes": [
+    {
+      "name": "stream-a",
+      "steam": true,
+      "surface": "bigpicture",
+      "resolution": "1280x800",
+      "dynamic_resolution": false,
+      "status": "ready",
+      "blockers": [],
+      "allowed": true
+    },
+    {
+      "name": "stream-b",
+      "steam": true,
+      "surface": "bigpicture",
+      "resolution": "1280x800",
+      "dynamic_resolution": false,
+      "status": "running",
+      "blockers": [],
+      "allowed": true
+    },
+    {
+      "name": "stream-c",
+      "steam": true,
+      "surface": "bigpicture",
+      "resolution": "1280x800",
+      "dynamic_resolution": false,
+      "status": "ready",
+      "blockers": [],
+      "allowed": true
+    }
+  ],
+  "jobs": [],
+  "config_rev": 1,
+  "limits": {
+    "max_sessions": 2,
+    "running": 1
+  },
+  "host": {
+    "name": "podstage",
+    "load": null,
+    "up": false,
+    "port": 47989,
+    "mouse_keyboard": true
+  },
+  "old_config_present": false,
+  "hint": false,
+  "caller": "local"
+}

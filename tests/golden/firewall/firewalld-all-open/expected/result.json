@@ -1,0 +1,20 @@
+{
+  "check_mdns": {
+    "detail": "mDNS allowed (auto-discovery works)",
+    "fix": "",
+    "name": "mdns firewall",
+    "status": "OK"
+  },
+  "check_stream_firewall": {
+    "detail": "Moonlight stream ports open",
+    "fix": "",
+    "name": "stream firewall",
+    "status": "OK"
+  },
+  "check_web_firewall": {
+    "detail": "47800/tcp open",
+    "fix": "",
+    "name": "web firewall",
+    "status": "OK"
+  }
+}

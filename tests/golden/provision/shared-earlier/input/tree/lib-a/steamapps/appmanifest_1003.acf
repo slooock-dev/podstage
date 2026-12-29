@@ -1,0 +1,17 @@
+"AppState"
+{
+	"appid"		"1003"
+	"Universe"		"1"
+	"name"		"Sample Quest"
+	"StateFlags"		"4"
+	"installdir"		"Sample Quest"
+	"buildid"		"300"
+	"InstalledDepots"
+	{
+		"1004"
+		{
+			"manifest"		"111"
+			"size"		"1024"
+		}
+	}
+}

@@ -1,0 +1,264 @@
+# podstage session image: the container one session runs in, and the head
+# container of the host.
+#
+# It carries software, not session logic: Steam, gamescope, the Vulkan and
+# VA-API userspace, audio, D-Bus, umu-run and the stream host
+# (/usr/local/bin/podstage-host). The NVIDIA userspace comes in at run time
+# through CDI, so it always matches the host driver. The host binds its own
+# static binary read-only into every session (/run/podstage-bin/podstage)
+# and writes a copy into the sandbox HOME for the app sandbox, so the rules
+# inside a session are the host's and an image never holds them.
+#
+# Modes and their arguments: entrypoint.sh.
+#
+# Built by `podstage runtime build`, which stages this folder with the
+# source bundle of the stream host in source/ and passes the hash of both as
+# SRC_HASH. A plain `podman build` of this folder in a checkout fails: it
+# has no source/. Containerfile.fake builds a development variant on top of
+# this image.
+
+# Pinned digest: build cache and audit anchor, of both stages. The first RUN
+# of each upgrades to the current repositories, so the digest fixes the
+# starting point, not the package versions.
+ARG BASE=docker.io/library/archlinux:latest@sha256:2ae190ae22928877ca9c8c3b6f4843db3462597fea2c376958402e05715f731c
+
+# ---- the stream host and the launcher: compiled from the source bundle -----
+
+FROM ${BASE} AS host-build
+
+# Its own pacman transaction, for the reason the session stage gives. The
+# launcher links sdl3 and sdl3_ttf. Of the other libraries named here the
+# stream host links libevdev, opus,
+# libxkbcommon and mesa's libgbm; the session stage installs each of them
+# again (see there), or the binary does not start.
+#
+#   base-devel, clang, cmake,    the C and C++ builds of the dependency
+#   nasm, perl, python           graph: SQLite, aws-lc, the shader compiler
+#                                (built from its sources, so no shaderc
+#                                package here), inputtino; clang is
+#                                bindgen's libclang
+#   git                          fetch_vendor.sh fetches the pinned trees
+#   rustup                       the toolchain rust-toolchain.toml names
+#   libc++, libevdev             inputtino (virtual pads)
+#   libpipewire                  headers and .pc files for the session audio
+#   opus, libxkbcommon, wayland, audio encoder, the compositor
+#   mesa, vulkan-icd-loader
+#   sdl3, sdl3_ttf, pkgconf     the launcher, found through pkg-config
+RUN pacman -Sy --noconfirm archlinux-keyring && \
+    pacman -Su --noconfirm --needed \
+        base-devel clang cmake nasm perl python git rustup \
+        libc++ libevdev libpipewire opus libxkbcommon wayland mesa vulkan-icd-loader \
+        sdl3 sdl3_ttf pkgconf && \
+    yes | pacman -Scc
+
+WORKDIR /build
+
+# The toolchain first, from the bundle's rust-toolchain.toml: a changed
+# source then reuses this layer.
+COPY source/rust-toolchain.toml rust-toolchain.toml
+RUN rustup toolchain install && rustc --version
+
+# The bundle: the workspace manifests and lock, the sources of the crates
+# built here, vendor/pins.toml with the patch series and its fetch script.
+# It holds no file of this folder, and no other COPY of this stage reads
+# one: an edit of the recipe or its scripts must not rerun the cargo build.
+# The core embeds this folder (include_dir!), so the build creates it
+# empty; the core in this binary never stages an image.
+# fetch_vendor.sh --image fetches every pin the image builds and applies
+# its patches; --locked holds the dependency graph to the bundle's lock.
+# Network is needed for both. One layer, and the target folder and caches
+# go in it: only the binary is kept.
+COPY source/ /build/
+RUN export CARGO_HOME=/tmp/cargo CARGO_TARGET_DIR=/tmp/target && \
+    mkdir -p containers/session && \
+    sh tools/fetch_vendor.sh --image && \
+    cargo build --locked --release -p podstage-host -p podstage-launcher && \
+    install -Dm755 /tmp/target/release/podstage-host /out/podstage-host && \
+    install -Dm755 /tmp/target/release/podstage-launcher /out/podstage-launcher && \
+    rm -rf /tmp/cargo /tmp/target vendor/src
+
+# ---- the session image --------------------------------------------------
+
+FROM ${BASE}
+
+# Every package in one pacman transaction against one sync database: a
+# later `pacman -S` over a cached older layer resolves against a stale
+# database (404 on download), a later `-Sy` leaves a partial upgrade. The
+# keyring goes first so packages signed by new keys verify. The package
+# cache is emptied in the same layer with `yes | pacman -Scc`:
+# `--noconfirm` answers N to that question and keeps every downloaded
+# package in the image, silently.
+#
+#   steam                        the session's Steam; 32-bit, hence multilib
+#   gamescope, xorg-xwayland     Steam's compositor and its X server
+#   bubblewrap                   application sandboxes and pressure-vessel;
+#                                named so a dependency change cannot drop it
+#   vulkan-*, mesa, libglvnd     Vulkan loader, Mesa ICDs (RADV, ANV and the
+#                                llvmpipe fallback) and GL, 64- and 32-bit;
+#                                vulkan-tools is the vulkaninfo that
+#                                healthcheck.sh wraps
+#   intel-media-driver, libva-*  VA-API drivers for games, vainfo
+#   pipewire, pipewire-audio,    the sound of a session: the stream host
+#   pipewire-pulse, wireplumber  starts pipewire and wireplumber for each
+#                                one; pipewire-pulse is the module that
+#                                serves the Pulse API (PULSE_SERVER)
+#   pipewire-alsa,               ALSA's default device to PipeWire, 64- and
+#   lib32-pipewire               32-bit, for a title that plays through ALSA
+#                                alone. pulseaudio-alsa stays out: it makes
+#                                ALSA's default the pulse plugin and competes
+#                                with pipewire-alsa
+#   lib32-libpulse,              32-bit Pulse clients, and the 32-bit ALSA
+#   lib32-alsa-plugins           plugin to Pulse
+#   dbus                         session bus: Steam crash-loops without one
+#   python                       runs the umu-run zipapp and the
+#                                healthcheck's kcmp probe
+#   ffmpeg                       preview image of a running stream session
+#   catatonit                    the init, see ENTRYPOINT
+#   adwaita-cursors              cursor theme Steam's CEF looks up by name
+#   xdotool, xorg-xwininfo,      X11 pointer and window inspection in a live
+#   xorg-xprop                   session
+#   sdl3, sdl3_ttf, libpulse     the launcher's window and text, and the
+#                                pactl its volume setting runs
+#   libevdev, opus, libxkbcommon what the stream host links beyond glibc,
+#                                gcc-libs and mesa (host-build stage);
+#                                named so a dependency change cannot drop
+#                                one. The check after its COPY fails the
+#                                build on a missing one
+RUN printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf && \
+    pacman -Sy --noconfirm archlinux-keyring && \
+    pacman -Su --noconfirm --needed \
+        steam \
+        gamescope xorg-xwayland bubblewrap \
+        vulkan-icd-loader lib32-vulkan-icd-loader vulkan-tools \
+        vulkan-mesa-layers lib32-vulkan-mesa-layers \
+        vulkan-swrast lib32-vulkan-swrast \
+        vulkan-radeon lib32-vulkan-radeon \
+        vulkan-intel lib32-vulkan-intel \
+        mesa lib32-mesa libglvnd lib32-libglvnd \
+        intel-media-driver libva-mesa-driver lib32-libva-mesa-driver libva-utils \
+        pipewire pipewire-audio pipewire-pulse pipewire-alsa wireplumber \
+        lib32-pipewire lib32-alsa-plugins lib32-libpulse \
+        dbus python ffmpeg adwaita-cursors catatonit \
+        xdotool xorg-xwininfo xorg-xprop \
+        libevdev opus libxkbcommon \
+        sdl3 sdl3_ttf libpulse \
+        bash coreutils procps-ng curl && \
+    yes | pacman -Scc
+
+# A missing part of the sound is silence in a session and no error anywhere:
+# it fails the build here instead.
+RUN pipewire --version && \
+    wireplumber --version && \
+    test -e /usr/lib/pipewire-0.3/libpipewire-module-protocol-pulse.so && \
+    test -e /etc/alsa/conf.d/99-pipewire-default.conf && \
+    test -e /usr/lib32/alsa-lib/libasound_module_pcm_pipewire.so
+
+# Xwayland binds its sockets in /tmp/.X11-unix and the compositor fails the
+# launch without it ("Failed to create sockets"). systemd's pacman hook
+# creates the folders only when a transaction touches a tmpfiles.d file, which
+# a base image with a current systemd does not: create them here and fail the
+# build if they are missing.
+RUN systemd-tmpfiles --create /usr/lib/tmpfiles.d/x11.conf && \
+    test -d /tmp/.X11-unix && test -d /tmp/.ICE-unix
+
+# A rootless container has no CAP_SETUID, CAP_SETGID or CAP_SYS_NICE in its
+# bounding set, and the kernel refuses to exec a binary whose effective file
+# capabilities it cannot grant in full ("Operation not permitted"). shadow's
+# newuidmap and newgidmap carry cap_setuid/cap_setgid=ep; nothing here execs
+# them (bwrap and pressure-vessel use unprivileged user namespaces), so the
+# capabilities go, only where getcap reports one (`setcap -r` exits 1 on a
+# file without). The loop then fails the build on any other binary with an
+# effective file capability; permitted-only ones exec fine and drop them.
+RUN for f in /usr/bin/newuidmap /usr/bin/newgidmap; do \
+        if [ -n "$(getcap "$f" 2>/dev/null)" ]; then setcap -r "$f"; fi; \
+    done && \
+    for f in /usr/bin/* /usr/local/bin/*; do \
+        if getcap "$f" 2>/dev/null | grep -q '=.*e'; then \
+            echo "effective file capability on $f, it cannot exec rootless" >&2; \
+            exit 1; \
+        fi; \
+    done
+
+# A machine-id lets the optional parts of dbus load quietly.
+RUN systemd-machine-id-setup 2>/dev/null || \
+    tr -dc 'a-f0-9' < /dev/urandom | head -c 32 > /etc/machine-id
+
+# umu-run starts non-Steam games of kind "umu" (the runner's umu chain). The
+# release zipapp runs on the image's python; version- and content-pinned,
+# the sha256 is the release asset's digest, so a tampered or corrupted
+# download fails the build. The label is what doctor reads. umu keeps its
+# Steam Linux Runtime in the sandbox HOME (~/.local/share/umu), downloaded on
+# its first start.
+ARG UMU_VERSION=1.4.4
+ARG UMU_SHA256=eb590691841f7fad3fc3ad8fd5db4ccb87849fe7948e62b28ece7a4ee48cc851
+ARG UMU_URL=https://github.com/Open-Wine-Components/umu-launcher/releases/download/${UMU_VERSION}/umu-launcher-${UMU_VERSION}-zipapp.tar
+RUN curl -fL "$UMU_URL" -o /tmp/umu.tar && \
+    echo "${UMU_SHA256}  /tmp/umu.tar" | sha256sum -c - && \
+    tar -xf /tmp/umu.tar -C /tmp umu/umu-run && \
+    install -m 0755 /tmp/umu/umu-run /usr/local/bin/umu-run && \
+    rm -rf /tmp/umu.tar /tmp/umu
+LABEL podstage.umu-version=${UMU_VERSION}
+
+# The unprivileged user; --userns=keep-id maps the host user onto uid 1000.
+RUN useradd -u 1000 -m -s /bin/bash player
+
+COPY --chmod=755 entrypoint.sh /usr/local/bin/podstage-entrypoint
+COPY --chmod=755 healthcheck.sh /usr/local/bin/podstage-healthcheck
+# The config of the session D-Bus and the system bus stub: no service
+# activation (the file says why).
+COPY --chmod=644 session-bus.conf /usr/local/share/podstage/session-bus.conf
+
+# The stream host's HOME (entrypoint.sh, host_env): made by root and left
+# to root, so neither the session user nor any game writes it, and below
+# /usr, a system tree no mount row of a session may cover
+# (config::is_system_path); a row over it would hand the stream host a HOME
+# the session's games write, silently. Empty; a program that wants to write
+# there (a shader cache) runs without.
+RUN install -d -m 0755 /usr/local/lib/podstage-host
+
+# The stream host: `session` in a session container, `head`, `caps` and
+# `identity` in the host's short containers. A library it links that this
+# stage lacks makes every start fail with a loader error; ldd names it here
+# instead.
+COPY --from=host-build --chmod=755 /out/podstage-host /usr/local/bin/podstage-host
+# The podstage surface: `podstage-entrypoint launcher` runs it.
+COPY --from=host-build --chmod=755 /out/podstage-launcher /usr/local/bin/podstage-launcher
+RUN for bin in podstage-host podstage-launcher; do \
+        if ldd "/usr/local/bin/$bin" | grep 'not found'; then \
+            echo "$bin links a library this image lacks" >&2; \
+            exit 1; \
+        fi; \
+    done
+
+USER player
+ENV HOME=/home/player \
+    XDG_RUNTIME_DIR=/run/user/1000
+
+# catatonit is PID 1 and the entrypoint its child. Orphans (what a
+# `podman exec` leaves behind, Steam's children) reparent to PID 1, and an
+# unreaped zombie passes a liveness check by pid and start time; the init
+# reaps them and forwards stop signals, so `podman stop` ends the session
+# without waiting out its timeout. The host passes no --init.
+ENTRYPOINT ["/usr/bin/catatonit", "--", "/usr/local/bin/podstage-entrypoint"]
+
+# The host contract the stream host answers in `hello`. The start gate reads
+# it before any container runs: without it, or with another value, a start
+# is refused as image_missing. No EXPOSE: each session publishes its own
+# ports, the head runs on the host network.
+LABEL io.podstage.host-contract=2
+
+# The image has the podstage launcher: without this label the start of a
+# sandbox on the podstage surface is refused (launcher_image).
+LABEL io.podstage.launcher=1
+
+# Last, so a changed hash rebuilds only this layer. Built without the
+# argument the label is empty, and the host reads the image as stale.
+ARG SRC_HASH=
+LABEL io.podstage.src-hash=${SRC_HASH}
+
+# Names this recipe as the session image, however it was built. Every
+# recipe of this and later versions carries it; the doctor tells an older
+# version's image by the source-hash label without it. Without this label a
+# hand build or a development base of this recipe is listed as an older
+# version's image and offered for removal.
+LABEL io.podstage.recipe=session

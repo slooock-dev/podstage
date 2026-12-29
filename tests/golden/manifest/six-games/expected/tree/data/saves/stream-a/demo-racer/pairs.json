@@ -1,0 +1,7 @@
+[
+ {
+  "host": "/run/podstage-saves/demo-racer/0",
+  "sandbox": "/home/player/.local/share/demo-racer",
+  "host_real": "/fix/home/player1/.local/share/demo-racer"
+ }
+]

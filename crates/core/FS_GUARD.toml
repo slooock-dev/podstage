@@ -1,0 +1,167 @@
+# Plain path access in the modules `cargo xtask fs-guard` guards. Each
+# entry is class own (crates/core/src/fsx/mod.rs): no session can write
+# the path and no device names it, or the code runs inside the session,
+# where a link resolves in the container's view only. An entry that
+# matches no call fails the guard.
+
+[[allow]]
+file = "runner/health.rs"
+fn = "folder_access"
+call = "fs::read_dir"
+why = "healthcheck inside the session container: a link reaches only what the session sees"
+
+[[allow]]
+file = "runner/health.rs"
+fn = "save_binds"
+call = "fs::read_dir"
+why = "healthcheck inside the session container: a link reaches only what the session sees"
+
+[[allow]]
+file = "runner/perf.rs"
+fn = "socket"
+call = "fs::read_dir"
+why = "perf probe inside the session's app: lists its own runtime folder for gamescope's socket"
+
+[[allow]]
+file = "prefix/lock.rs"
+fn = "write_record"
+call = "fs::create_dir_all"
+why = "the runner's holder records in its share folder, inside the session container"
+
+[[allow]]
+file = "saves/mirror.rs"
+fn = "open_target"
+call = "fs::create_dir_all"
+why = "the save engine runs in the session's runner: a link resolves in the container's view"
+
+[[allow]]
+file = "sandbox/compat.rs"
+fn = "read_host_config"
+call = "fs::read"
+why = "the desktop Steam's config/config.vdf: only the desktop Steam writes it"
+
+[[allow]]
+file = "sandbox/moves.rs"
+fn = "create_dir"
+call = "fs::create_dir"
+why = "the parents of a HOME or root target, paths of the config; no session runs during a move"
+
+[[allow]]
+file = "sandbox/moves.rs"
+fn = "undo"
+call = "fs::remove_dir"
+why = "removes an empty folder this move created; rmdir never follows a link and removes no file"
+
+[[allow]]
+file = "sandbox/moves.rs"
+fn = "rename"
+call = "fs::rename"
+why = "renames a HOME or root entry by its config path; rename moves a link as a link"
+
+[[allow]]
+file = "sandbox/overlay.rs"
+fn = "move_key"
+call = "fs::rename"
+why = "renames DATA_DIR/overlays/<key>, made by the host; a session writes only below it"
+
+[[allow]]
+file = "sandbox/root.rs"
+fn = "leave"
+call = "fs::read_dir"
+why = "counts the entries of the old sandbox root, a config path; no session runs during a move"
+
+[[allow]]
+file = "sandbox/root.rs"
+fn = "leave"
+call = "fs::remove_dir"
+why = "removes the old sandbox root when empty; rmdir never follows a link and removes no file"
+
+[[allow]]
+file = "session/files.rs"
+fn = "copy_running"
+call = "File::open"
+why = "the running program's own executable"
+
+[[allow]]
+file = "sources/lutris_db.rs"
+fn = "ident"
+call = "File::open"
+why = "Lutris's database in the desktop's data folder: only Lutris writes it"
+
+[[allow]]
+file = "sources/mod.rs"
+fn = "read_bounded"
+call = "File::options"
+why = "launcher files of the desktop (Heroic, Lutris, Steam config); session places use fsx::beneath"
+
+[[allow]]
+file = "sources/mod.rs"
+fn = "list_names"
+call = "fs::read_dir"
+why = "case lookup in a launcher's own folders on the desktop"
+
+[[allow]]
+file = "sources/probe.rs"
+fn = "open_listed"
+call = "File::options"
+why = "a .desktop file or 4 magic bytes, O_NONBLOCK and O_NOFOLLOW, in the configured game folders; the fence skips the sandbox root and HOMEs"
+
+[[allow]]
+file = "sources/scan.rs"
+fn = "scan"
+call = "fs::read_dir"
+why = "lists the configured game folders; the scan fence skips the sandbox root and every HOME"
+
+[[allow]]
+file = "sources/scan.rs"
+fn = "descend"
+call = "fs::read_dir"
+why = "walks the configured game folders; the scan fence skips the sandbox root and every HOME"
+
+[[allow]]
+file = "sandbox/moves/intent.rs"
+fn = "write"
+call = "fsx::write_atomic"
+why = "the record of a sandbox move in the state folder of the data folder; no session mounts it"
+
+[[allow]]
+file = "sandbox/moves/intent.rs"
+fn = "remove"
+call = "fs::remove_file"
+why = "removes the record of a sandbox move in the state folder; remove_file never follows a link at the name"
+
+[[allow]]
+file = "sandbox/moves/intent.rs"
+fn = "records"
+call = "fs::read_dir"
+why = "lists the records of sandbox moves in the state folder of the data folder; no session mounts it"
+
+[[allow]]
+file = "sandbox/moves/intent.rs"
+fn = "undo_found"
+call = "fs::remove_dir"
+why = "removes an empty folder a cut-short move created; rmdir never follows a link and removes no file"
+
+[[allow]]
+file = "saves/pending.rs"
+fn = "read"
+call = "fsx::read_json_strict"
+why = "the record of pending saves in data_dir/state: no session binds it, no device names it"
+
+[[allow]]
+file = "saves/pending.rs"
+fn = "mark"
+call = "fsx::write_atomic"
+why = "the record of pending saves in data_dir/state: no session binds it, no device names it"
+
+[[allow]]
+file = "saves/pending.rs"
+fn = "settle"
+call = "fs::remove_file"
+why = "the record of pending saves in data_dir/state: no session binds it, no device names it"
+
+[[allow]]
+file = "saves/pending.rs"
+fn = "settle"
+call = "fsx::write_atomic"
+why = "the record of pending saves in data_dir/state: no session binds it, no device names it"

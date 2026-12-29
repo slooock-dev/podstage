@@ -1,0 +1,8 @@
+[2027-01-15 08:00:12] ExecCommandLine: "'/home/player/.local/share/Steam/ubuntu12_32/steam' 'steam://rungameid/1234'"
+[2027-01-15 08:00:12] ExecuteSteamURL: "steam://rungameid/1234"
+[2027-01-15 08:00:12] GameAction [AppID 1234, ActionID 1] : LaunchApp changed task to ProcessingInstallScript with ""
+[2027-01-15 08:00:13] GameAction [AppID 1234, ActionID 1] : LaunchApp changed task to SynchronizingCloud with ""
+[2027-01-15 08:00:14] GameAction [AppID 1234, ActionID 1] : LaunchApp waiting for user response to ShowInterstitials ""
+[2027-01-15 08:00:20] GameAction [AppID 999, ActionID 2] : LaunchApp changed task to CreatingProcess with ""
+[2027-01-15 08:00:31] GameAction [AppID 1234, ActionID 1] : LaunchApp changed task to CreatingProcess with ""
+[2027-01-15 08:00:31] Game process added : AppID 1234 "/home/player/.local/share/Steam/steamapps/common/Example Game/game"

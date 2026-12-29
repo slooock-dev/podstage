@@ -1,0 +1,20 @@
+{
+  "check_mdns": {
+    "detail": "mDNS applied by podstage, not verifiable without root",
+    "fix": "",
+    "name": "mdns firewall",
+    "status": "OK"
+  },
+  "check_stream_firewall": {
+    "detail": "stream ports applied by podstage, not verifiable without root",
+    "fix": "",
+    "name": "stream firewall",
+    "status": "OK"
+  },
+  "check_web_firewall": {
+    "detail": "47800/tcp applied by podstage, not verifiable without root",
+    "fix": "",
+    "name": "web firewall",
+    "status": "OK"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "compat_default_set": false,
+  "default_compat_tool": "",
+  "mirror": {
+    "changed": false,
+    "dropped": [],
+    "kept_from_session": 0
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "calls": [
+    {
+      "args": {
+        "snapshot": "20000101T000000Z-sandbox-conflict"
+      },
+      "call": "restore"
+    },
+    {
+      "args": {},
+      "call": "pre"
+    }
+  ],
+  "game": "example-game",
+  "held": [],
+  "pid": 4242,
+  "proc": "/fix/proc",
+  "setup": [
+    {
+      "args": {},
+      "call": "pre",
+      "returned": [
+        "2001-02-03T04:05:06Z pre pair 0: first sync, sides equal"
+      ]
+    },
+    {
+      "args": {},
+      "call": "post",
+      "returned": [
+        "2001-02-03T04:05:06Z post pair 0: sandbox unchanged"
+      ]
+    }
+  ],
+  "vault": "/fix/data/saves/stream-a/example-game"
+}

@@ -1,0 +1,4 @@
+{
+  "operation": "provisioner.mirror_compat_mappings",
+  "path": "/fix/sessions/stream-a/.cache/podstage/compat-baseline.vdf"
+}

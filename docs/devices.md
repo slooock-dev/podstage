@@ -1,0 +1,174 @@
+# Connect a device
+
+How a Steam Deck, another Linux PC, a browser, Moonlight or the Android app
+gets access to the host, and how to limit or remove it. Every way needs
+[access from the network](install.md#allow-access-from-the-network) on the
+host.
+
+| Device | Way in | Streams with |
+|---|---|---|
+| Steam Deck, Linux PC | the podstage client, signed in with a code or an access request | its own player |
+| Browser (phone, laptop, TV) | a code or an access request | nothing: it starts, stops and manages; the stream runs in Moonlight |
+| Moonlight | pairing with a PIN | Moonlight |
+| Android | the Android app, signed in like a browser | *Play here* in the app, or Moonlight |
+
+## Add a device with a code
+
+*Add device* on Manage → Devices or in the tray shows a one-time code and the
+host's addresses, `http://<host>:47800/i/<code>`. Open the address on the new
+device.
+
+```bash
+podstage web invite       # the code and an address per host interface
+```
+
+A code has 6 characters, is valid 15 minutes and works once. One invite is live
+at a time, and five wrong tries void it.
+
+<p align="center">
+  <img src="images/web-invite.png" width="49%" alt="Invite page on the new device: install the client or use the browser">
+  <img src="images/web-manage-devices.png" width="49%" alt="Devices page: an access request, a web device and a Moonlight device">
+</p>
+
+## Install the client on a Steam Deck
+
+Switch to Desktop Mode and open the invite address in a browser. On Linux the
+page offers the client first.
+
+- *Install client* downloads `podstage-client_<host>_<port>_<CODE>.AppImage`.
+  Make it executable (Dolphin: Properties → Permissions) and start it. Host and
+  code are in the file name; a renamed file loses them and asks.
+- In a console: `curl -fsSL http://<host>:47800/i/<code>/install.sh | sh`
+  places the client and starts it with host and code filled in.
+
+The code is spent once a browser signed in with *Use this browser instead*.
+The host serves the client of its own version; a host built from source gets
+the package with `podstage web fetch-client` (the release AppImage, checked
+against its `.sha256`).
+
+## Finish the first-run assistant
+
+<p align="center">
+  <img src="images/deck-assistant.png" width="60%" alt="First-run assistant: create the Steam shortcut">
+</p>
+
+1. **Place the client** in `~/.local/share/podstage-client/`.
+2. **Find the host and sign in**: a host found over mDNS or a typed address,
+   the code and a device name, *Sign in*; or *Request access*.
+3. **Create the Steam shortcut**: Steam closes for a moment, then *podstage* is
+   in the library with artwork and its own Steam Input layout. If Steam does
+   not close within a minute, `steamos-add-to-steam` adds the shortcut through
+   the running Steam, without artwork and layout.
+4. *Open the sandboxes*, or switch to Gaming Mode and start *podstage*.
+
+While Steam is closed its keyboard is gone: the assistant has on-screen pads.
+Pad A types the focused key, *OK* confirms.
+
+## Sign in without a code
+
+Download the client from `http://<host>:47800/client`, enter the host's address
+in the assistant and press *Request access*; a browser does the same on
+`/login`. Both sides show a two-digit number.
+
+```bash
+podstage web requests     # who asks, with the number
+podstage web allow <id>   # or: deny
+```
+
+Allow on the Devices page or in the tray only when the numbers match. One
+request waits at a time, for 5 minutes. Setup → *Allow access requests* turns
+them off. Details: [security.md](security.md#access-requests).
+
+## Use the client on another Linux PC
+
+The client is made for the Steam Deck; elsewhere the same file runs with these
+differences.
+
+- **Start**: without arguments the AppImage is the client under a file name
+  that contains `client`; `<AppImage> client [--host HOST] [--code CODE]`
+  starts it under any name.
+- **Menu entry**: the assistant also writes *podstage client* to the
+  application menu.
+- **Steam shortcut**: only with Steam in `~/.local/share/Steam` or
+  `~/.steam/steam`; skipped with only the Steam flatpak.
+- **Trackpad layout**: written for the Deck's controller, ignored by others.
+
+## Sign in a browser
+
+Open the invite address and choose *Use this browser instead*, or open
+`http://<host>:47800/login` and type the code. The browser keeps a cookie for
+one year. The browser starts, stops and manages sessions; it does not show
+the stream. The Play view names the host and the app to open in Moonlight.
+
+<p align="center">
+  <img src="images/web-login.png" width="49%" alt="Sign-in page: code, device name, request access">
+  <img src="images/web-play-phone.png" width="24%" alt="Play view on a phone: a tile per sandbox">
+</p>
+
+## Pair Moonlight
+
+Add the host in Moonlight by its LAN address; Moonlight shows a four-digit PIN.
+Under Manage → Devices → *Pair Moonlight device* choose the waiting device and
+enter its PIN (the tray's entry for the waiting device opens the page), or:
+
+```bash
+podstage device pair                   # who waits: address, name, request
+podstage device pair 1234 --request <ID>
+```
+
+Without `--request` a terminal asks to confirm the one waiting device.
+Check that the address shown with the request is your device's: any device on
+the network can ask to pair under the same name.
+
+The host is one Moonlight entry named after `host.name`; its apps are the
+sandboxes. The service must run: it answers pairing and launches. On the host
+itself use the LAN address too: over `127.0.0.1` packets are lost. Renaming a
+sandbox gives its app a new id in Moonlight.
+
+## Use the Android app
+
+A WebView app with *Play here* (the stream inside the app) and *Open in
+Moonlight*. It is built from source, needs Android 8.0 or newer and signs in
+like a browser: [android.md](android.md).
+
+## Limit a device to sandboxes
+
+Manage → Devices → *Sandboxes …* per device, or:
+
+```bash
+podstage device list
+podstage device allow tablet --sandbox stream-a --sandbox stream-b
+podstage device allow tablet --all
+```
+
+A right limits what a device plays. It is no security
+boundary: every signed-in web device can still open Manage.
+
+## Remove a device
+
+Manage → Devices → *Remove*, or `podstage web revoke <id|name>` for a web
+device and `podstage device remove <name>` for any. It applies to the next
+request; a Moonlight device has to pair again. Removing the client's files from
+the device: [maintain.md](maintain.md#remove-the-client).
+
+## See what the client changes
+
+| Path | What |
+|---|---|
+| `~/.local/share/podstage-client/` | `podstage.AppImage`, `podstage.AppImage.prev` (the previous version), `launch.sh` (the shortcut's target) |
+| `~/.config/podstage-client/client.json` | host, device token (mode 0600), per-sandbox choices, stream settings per host |
+| `~/.local/share/applications/podstage-client.desktop` | the menu entry, off SteamOS only |
+| `~/.local/share/Steam/userdata/<id>/config/shortcuts.vdf` | the *podstage* entry, per Steam account; the first write keeps the original as `shortcuts.vdf.podstage-backup` |
+| `…/userdata/<id>/config/grid/` | the shortcut's artwork |
+| `~/.local/share/Steam/controller_base/templates/controller_neptune_podstage.vdf` | Valve's *Gamepad with Mouse Trackpad* with the right trackpad click as a left click |
+| `…/steamapps/common/Steam Controller Configs/<account>/config/configset_controller_neptune.vdf` | the *podstage* entry naming that template; original kept as `.podstage-backup` |
+
+Other shortcuts and layouts stay byte-identical. A layout you made for the
+*podstage* shortcut is kept; the client then only notes that the right trackpad
+should be *As mouse*.
+
+## See also
+
+- [play.md](play.md)
+- [security.md](security.md#web-devices)
+- [troubleshooting.md](troubleshooting.md#client)

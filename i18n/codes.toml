@@ -1,0 +1,67 @@
+# The sentences the web UI shows for codes, as English source: `cargo xtask
+# catalog --emit` copies them into web/i18n/<lang>.json, and each sentence
+# needs its entry in de.toml. [codes] covers every blocker code of the
+# contract and refusals a surface words itself; a code without a sentence
+# shows the server's English detail.
+
+[codes]
+not_set_up = "Not set up: needs a Steam login."
+no_login = "No Steam login yet."
+steam_off = "This sandbox has no Steam. Start it with the podstage surface."
+launcher_image = "The streaming image has no podstage launcher. Rebuild it."
+sandbox_steam_open = "The sandbox Steam is open on the desktop; starting closes it."
+resolution_needed = "This sandbox picks its resolution at startup. Choose one."
+host_lock = "A game of this sandbox runs on the desktop. Quit it or start anyway."
+desktop_steam = "Desktop Steam closes for the session."
+desktop_steam_account = "Desktop Steam uses the same account: taken-over games fail while both run."
+gpu_unknown = "No GPU of a known vendor was found."
+image_missing = "The streaming image is not built. Build it first."
+other_session = "A session is already running. Stop it first."
+max_sessions = "The limit of sessions at once is reached. Stop one first."
+library_rw_exclusive = "A session with a writable game library runs alone."
+same_account = "Another session runs with the same Steam account."
+shared_rw_path = "Another session writes to a folder this sandbox writes to."
+no_answer = "A check got no answer. Try again."
+busy = "Another start or stop is running. Try again shortly."
+host_offline = "The host does not answer Moonlight. Try again shortly."
+no_pending = "This pairing request is gone. Ask the device to pair again."
+pair_failed = "Pairing failed. Start it again in Moonlight and check the PIN."
+forbidden = "This device may not open this sandbox."
+local_only = "This can only be changed on the host."
+not_running = "The session does not run anymore."
+
+# The words on a blocked tile; a code without them reads "blocked".
+[blocker_labels]
+not_set_up = "not set up"
+no_login = "no login"
+steam_off = "no Steam"
+launcher_image = "launcher missing"
+sandbox_steam_open = "Steam open on the desktop"
+host_lock = "game runs on the desktop"
+image_missing = "image missing"
+busy = "busy"
+
+# The reason an uninstall keeps or does not look at a part (UninstallWhy).
+[why]
+shared_folder = "Shared with every instance and the version before; never removed."
+other_install = "Starts another podstage install."
+unjudged = "Its launcher cannot be judged."
+shows_kept_entry = "A kept entry shows it."
+firewall_silent = "The firewall gave no answer; nothing of it is removed."
+file_unreadable = "The file that names it cannot be read; nothing of it is removed."
+no_answer = "Podman gave no answer; it may still be there."
+default_instance = "Belongs to the default instance; its uninstall removes it."
+failed = "Could not be removed; the log names the reason."
+option_off = "Kept; the option that removes it is off."
+not_confirmed = "Kept; its removal was not confirmed."
+
+[game_status]
+ready = "Ready"
+autostart = "Autostart"
+path_missing = "Path missing"
+needs_login = "Needs login"
+
+[game_kind]
+proton = "Windows | Proton"
+umu = "Windows | umu-run"
+native = "Linux"

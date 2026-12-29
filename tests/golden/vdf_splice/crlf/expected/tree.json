@@ -1,0 +1,31 @@
+[
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.cache",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.cache/podstage",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/sessions/stream-a/.cache/podstage/compat-baseline.vdf",
+    "sha256": "1e0a583d880763e196e0f45cf8e1cc316465a041c2d423ad5c1210e52e4df3f9",
+    "size": 235,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/config",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/config/config.vdf",
+    "sha256": "31ad7be4bb0aef0fdd209a6bbcd21da0415ddcd61b0efd81197aff191b12b9fc",
+    "size": 496,
+    "type": "file"
+  }
+]

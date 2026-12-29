@@ -1,0 +1,21 @@
+{
+  "id": "job-4",
+  "lane": "maintenance",
+  "kind": "sandboxes.sizes_run",
+  "sandbox": "stream-c",
+  "state": "done",
+  "progress": null,
+  "log": [],
+  "result": {
+    "sandbox": "stream-c",
+    "home": 3221225472,
+    "overlay": 536870912,
+    "measured": 1800000204
+  },
+  "blockers": [],
+  "error": null,
+  "code": null,
+  "extra": {},
+  "started": 1800000104,
+  "finished": 1800000204
+}

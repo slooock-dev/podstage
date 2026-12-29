@@ -1,26 +1,39 @@
 name: Release assets
 
-# Attaches the AppImage and its .sha256 to a published GitHub release. The
-# release itself is created by hand (gh release create vX.Y.Z), after the tag
-# is pushed. `podstage web fetch-client` downloads both and refuses an
-# AppImage without a matching checksum.
+# Attaches the AppImage (host programs and client, built with podman in
+# pinned containers), its .sha256 and its .zsync (update information), and
+# the migration script with its .sha256, to a published GitHub release. The
+# release itself is created by hand (gh release create vX.Y.Z), after the tag is pushed. `podstage web
+# fetch-client` downloads both and refuses an AppImage without a matching
+# checksum.
+#
+# The build runs third-party code and gets no token that writes; only the
+# publish job, which runs none, may change the release.
 on:
   release:
     types: [published]
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   appimage:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
+      # The workspace loads no member without vendor/src.
+      - name: Fetch the vendored sources
+        run: tools/fetch_vendor.sh
       - name: Build
-        run: tools/build_appimage.sh
-      # A tag whose __version__ was not bumped would ship an AppImage named
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zsync
+          tools/build_appimage.sh
+      # A tag whose workspace version was not bumped would ship an AppImage named
       # after the previous release.
       - name: Version matches the tag
         run: test -f "dist/podstage-${TAG#v}-x86_64.AppImage"
@@ -30,12 +43,40 @@ jobs:
         run: |
           f="dist/podstage-${TAG#v}-x86_64.AppImage"
           sha256sum "$f" | cut -d' ' -f1 > "$f.sha256"
+          cp tools/migrate/podstage_migrate.py dist/
+          sha256sum dist/podstage_migrate.py | cut -d' ' -f1 > dist/podstage_migrate.py.sha256
         env:
           TAG: ${{ github.event.release.tag_name }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: appimage
+          path: |
+            dist/podstage-*-x86_64.AppImage
+            dist/podstage-*-x86_64.AppImage.sha256
+            dist/podstage-*-x86_64.AppImage.zsync
+            dist/podstage_migrate.py
+            dist/podstage_migrate.py.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: appimage
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: appimage
+          path: dist
       - name: Upload
         run: |
           f="dist/podstage-${TAG#v}-x86_64.AppImage"
-          gh release upload "$TAG" "$f" "$f.sha256" --clobber
+          # The AppImage goes last: a partial failure never leaves a new
+          # AppImage next to the previous release's .zsync.
+          gh release upload "$TAG" dist/podstage_migrate.py dist/podstage_migrate.py.sha256 --clobber
+          gh release upload "$TAG" "$f.sha256" "$f.zsync" --clobber
+          gh release upload "$TAG" "$f" --clobber
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.event.release.tag_name }}

@@ -1,0 +1,173 @@
+[
+  {
+    "mode": "0755",
+    "path": "/fix/data",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/stream-a",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/stream-a/example-game",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981173106000000000,
+    "path": "/fix/data/saves/stream-a/example-game/lock",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "size": 0,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981173106000000000,
+    "path": "/fix/data/saves/stream-a/example-game/log.txt",
+    "sha256": "b3e99fe5ac3eedb616542ec2c4171503b8be155d3fdfc9fa6712fa7e12d1b5e1",
+    "size": 268,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/data/saves/stream-a/example-game/pairs.json",
+    "sha256": "da94b3e12512e008f54f78b1c135471b708ff265a4c3ff5453d7d3ba9781c8ff",
+    "size": 113,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/stream-a/example-game/snapshots",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/stream-a/example-game/snapshots/20000101T000000Z-sandbox-conflict",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/stream-a/example-game/snapshots/20000101T000000Z-sandbox-conflict/0",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/data/saves/stream-a/example-game/snapshots/20000101T000000Z-sandbox-conflict/0.json",
+    "sha256": "58ce27922dd9d4fc0f8eaa94f58abc3727f040ffd29347f626d0ac6f1629d732",
+    "size": 59,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/data/saves/stream-a/example-game/snapshots/20000101T000000Z-sandbox-conflict/0/save.dat",
+    "sha256": "cba06b5736faf67e54b07b561eae94395e774c517a7d910a54369e1263ccfbd4",
+    "size": 3,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/stream-a/example-game/snapshots/20010203T040506Z-sandbox-restore",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/stream-a/example-game/snapshots/20010203T040506Z-sandbox-restore/0",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981173106000000000,
+    "path": "/fix/data/saves/stream-a/example-game/snapshots/20010203T040506Z-sandbox-restore/0.json",
+    "sha256": "58ce27922dd9d4fc0f8eaa94f58abc3727f040ffd29347f626d0ac6f1629d732",
+    "size": 59,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086707000000000,
+    "path": "/fix/data/saves/stream-a/example-game/snapshots/20010203T040506Z-sandbox-restore/0/save.dat",
+    "sha256": "3bfc269594ef649228e9a74bab00f042efc91d5acc6fbee31a382e80d42388fe",
+    "size": 2,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/stream-a/example-game/snapshots/20010203T040507Z-host-sync",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/stream-a/example-game/snapshots/20010203T040507Z-host-sync/0",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981173106000000000,
+    "path": "/fix/data/saves/stream-a/example-game/snapshots/20010203T040507Z-host-sync/0.json",
+    "sha256": "58ce27922dd9d4fc0f8eaa94f58abc3727f040ffd29347f626d0ac6f1629d732",
+    "size": 59,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/data/saves/stream-a/example-game/snapshots/20010203T040507Z-host-sync/0/save.dat",
+    "sha256": "3bfc269594ef649228e9a74bab00f042efc91d5acc6fbee31a382e80d42388fe",
+    "size": 2,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981173106000000000,
+    "path": "/fix/data/saves/stream-a/example-game/state.json",
+    "sha256": "69cb4cdc2d121331341429dc450ade4a057aadd06d4ba8c1af42585c8d8b7765",
+    "size": 467,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/host",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/host/saves-0",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/host/saves-0/save.dat",
+    "sha256": "cba06b5736faf67e54b07b561eae94395e774c517a7d910a54369e1263ccfbd4",
+    "size": 3,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sandbox",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sandbox/saves-0",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/sandbox/saves-0/save.dat",
+    "sha256": "cba06b5736faf67e54b07b561eae94395e774c517a7d910a54369e1263ccfbd4",
+    "size": 3,
+    "type": "file"
+  }
+]

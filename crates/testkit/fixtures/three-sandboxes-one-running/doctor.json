@@ -1,0 +1,38 @@
+{
+  "checks": [
+    {
+      "id": "podman",
+      "group": "host",
+      "name": "Podman",
+      "status": "ok",
+      "detail": "podman 5.3 rootless",
+      "fix": null,
+      "fix_root": false,
+      "fix_all": false,
+      "fix_by_hand": false
+    },
+    {
+      "id": "image",
+      "group": "streaming",
+      "name": "Session image",
+      "status": "warn",
+      "detail": "image is older than its sources",
+      "fix": "image_build",
+      "fix_root": false,
+      "fix_all": true,
+      "fix_by_hand": false
+    },
+    {
+      "id": "udev",
+      "group": "host",
+      "name": "Input rules",
+      "status": "fail",
+      "detail": "udev rules are not installed",
+      "fix": "udev_rules",
+      "fix_root": true,
+      "fix_all": false,
+      "fix_by_hand": false
+    }
+  ],
+  "finished": 1800000000
+}

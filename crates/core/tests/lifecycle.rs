@@ -1,0 +1,24 @@
+//! The start and the stop of a session (F-SES-01, F-SES-04, R-RUN-01 to
+//! R-RUN-10, R-RUN-18): the real locks, state files, session files and
+//! port probe, against podman's table and a scripted `podman run`.
+
+#[path = "lifecycle/input.rs"]
+mod input;
+#[path = "lifecycle/leftovers.rs"]
+mod leftovers;
+#[path = "lifecycle/links.rs"]
+mod links;
+#[path = "lifecycle/reap.rs"]
+mod reap;
+#[path = "lifecycle/refusals.rs"]
+mod refusals;
+#[path = "lifecycle/scene.rs"]
+mod scene;
+#[path = "lifecycle/slice.rs"]
+mod slice;
+#[path = "lifecycle/start.rs"]
+mod start;
+#[path = "lifecycle/steam.rs"]
+mod steam;
+#[path = "lifecycle/stop.rs"]
+mod stop;

@@ -1,0 +1,5 @@
+*filter
+:ufw-user-input - [0:0]
+### RULES ###
+### END RULES ###
+COMMIT

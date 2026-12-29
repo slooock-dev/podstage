@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The AppImage ships this as
+     usr/share/metainfo/io.github.slooock_dev.podstage.appdata.xml
+     (tools/build_appimage.sh). crates/cli/tests/packaging.rs holds the
+     newest release equal to the workspace version. -->
+<component type="desktop-application">
+  <id>io.github.slooock_dev.podstage</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>podstage</name>
+  <summary>Headless Steam sessions streamed from a container</summary>
+  <developer id="io.github.slooock_dev">
+    <name>slooock-dev</name>
+  </developer>
+  <description>
+    <p>
+      Headless Steam Big Picture in a rootless Podman container, streamed to
+      another device. It shares the game library, not the desktop.
+    </p>
+    <p>
+      Each session has its own display, audio, login and settings. It is
+      managed in the web UI, from a tray icon or on the command line.
+    </p>
+  </description>
+  <launchable type="desktop-id">podstage.desktop</launchable>
+  <url type="homepage">https://github.com/slooock-dev/podstage</url>
+  <url type="bugtracker">https://github.com/slooock-dev/podstage/issues</url>
+  <categories>
+    <category>Game</category>
+    <category>Utility</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.11.0" date="2026-12-29"/>
+  </releases>
+</component>

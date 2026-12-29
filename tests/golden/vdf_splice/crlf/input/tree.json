@@ -1,0 +1,103 @@
+[
+  {
+    "mode": "0755",
+    "path": "/fix/home",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam/compatibilitytools.d",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam/compatibilitytools.d/GE-Proton9-20",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam/compatibilitytools.d/GE-Proton9-20/proton",
+    "sha256": "a8076d3d28d21e02012b20eaf7dbf75409a6277134439025f282e368e3305abf",
+    "size": 10,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam/config",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/home/player1/.local/share/Steam/config/config.vdf",
+    "sha256": "e8842512c31517029f75c9242cef108997e9ebea99945121dac151f33a750fb9",
+    "size": 538,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/compatibilitytools.d",
+    "type": "dir"
+  },
+  {
+    "path": "/fix/sessions/stream-a/.local/share/Steam/compatibilitytools.d/GE-Proton9-20",
+    "target": "/fix/home/player1/.local/share/Steam/compatibilitytools.d/GE-Proton9-20",
+    "type": "link"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/config",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/config/config.vdf",
+    "sha256": "6d1356df3209d547d06fd8df391d7c4d7f40441ed275136276b1a0b2753b3e86",
+    "size": 429,
+    "type": "file"
+  }
+]

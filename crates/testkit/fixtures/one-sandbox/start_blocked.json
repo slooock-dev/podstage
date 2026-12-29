@@ -1,0 +1,19 @@
+{
+  "error": {
+    "code": "blocked",
+    "detail": "The start is held.",
+    "blockers": [
+      {
+        "code": "resolution_needed",
+        "detail": "The sandbox asks for a resolution.",
+        "answers": [
+          "resolution"
+        ],
+        "choices": [
+          "1280x800",
+          "1920x1080"
+        ]
+      }
+    ]
+  }
+}

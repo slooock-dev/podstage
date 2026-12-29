@@ -1,0 +1,20 @@
+{
+  "check_mdns": {
+    "detail": "no host firewall running",
+    "fix": "",
+    "name": "mdns firewall",
+    "status": "OK"
+  },
+  "check_stream_firewall": {
+    "detail": "no host firewall running (ports unrestricted)",
+    "fix": "",
+    "name": "stream firewall",
+    "status": "OK"
+  },
+  "check_web_firewall": {
+    "detail": "no host firewall running (ports unrestricted)",
+    "fix": "",
+    "name": "web firewall",
+    "status": "OK"
+  }
+}

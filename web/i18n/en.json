@@ -1,0 +1,64 @@
+{
+  "blocker_labels": {
+    "busy": "busy",
+    "host_lock": "game runs on the desktop",
+    "image_missing": "image missing",
+    "launcher_image": "launcher missing",
+    "no_login": "no login",
+    "not_set_up": "not set up",
+    "sandbox_steam_open": "Steam open on the desktop",
+    "steam_off": "no Steam"
+  },
+  "codes": {
+    "busy": "Another start or stop is running. Try again shortly.",
+    "desktop_steam": "Desktop Steam closes for the session.",
+    "desktop_steam_account": "Desktop Steam uses the same account: taken-over games fail while both run.",
+    "forbidden": "This device may not open this sandbox.",
+    "gpu_unknown": "No GPU of a known vendor was found.",
+    "host_lock": "A game of this sandbox runs on the desktop. Quit it or start anyway.",
+    "host_offline": "The host does not answer Moonlight. Try again shortly.",
+    "image_missing": "The streaming image is not built. Build it first.",
+    "launcher_image": "The streaming image has no podstage launcher. Rebuild it.",
+    "library_rw_exclusive": "A session with a writable game library runs alone.",
+    "local_only": "This can only be changed on the host.",
+    "max_sessions": "The limit of sessions at once is reached. Stop one first.",
+    "no_answer": "A check got no answer. Try again.",
+    "no_login": "No Steam login yet.",
+    "no_pending": "This pairing request is gone. Ask the device to pair again.",
+    "not_running": "The session does not run anymore.",
+    "not_set_up": "Not set up: needs a Steam login.",
+    "other_session": "A session is already running. Stop it first.",
+    "pair_failed": "Pairing failed. Start it again in Moonlight and check the PIN.",
+    "resolution_needed": "This sandbox picks its resolution at startup. Choose one.",
+    "same_account": "Another session runs with the same Steam account.",
+    "sandbox_steam_open": "The sandbox Steam is open on the desktop; starting closes it.",
+    "shared_rw_path": "Another session writes to a folder this sandbox writes to.",
+    "steam_off": "This sandbox has no Steam. Start it with the podstage surface."
+  },
+  "game_kind": {
+    "native": "Linux",
+    "proton": "Windows | Proton",
+    "umu": "Windows | umu-run"
+  },
+  "game_status": {
+    "autostart": "Autostart",
+    "needs_login": "Needs login",
+    "path_missing": "Path missing",
+    "ready": "Ready"
+  },
+  "lang": "en",
+  "texts": {},
+  "why": {
+    "default_instance": "Belongs to the default instance; its uninstall removes it.",
+    "failed": "Could not be removed; the log names the reason.",
+    "file_unreadable": "The file that names it cannot be read; nothing of it is removed.",
+    "firewall_silent": "The firewall gave no answer; nothing of it is removed.",
+    "no_answer": "Podman gave no answer; it may still be there.",
+    "not_confirmed": "Kept; its removal was not confirmed.",
+    "option_off": "Kept; the option that removes it is off.",
+    "other_install": "Starts another podstage install.",
+    "shared_folder": "Shared with every instance and the version before; never removed.",
+    "shows_kept_entry": "A kept entry shows it.",
+    "unjudged": "Its launcher cannot be judged."
+  }
+}

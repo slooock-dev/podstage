@@ -1,0 +1,5 @@
+area = "shortcuts"
+case = "fresh"
+function = "podstage.core.steamsync.sync"
+inputs = "no shortcuts.vdf yet; three games, one proton unpinned with art"
+ids = ["F-GAM-08", "R-GAM-20", "T-GAM-08", "T-GAM-10"]

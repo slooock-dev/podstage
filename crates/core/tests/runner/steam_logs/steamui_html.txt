@@ -1,0 +1,6 @@
+[2027-01-15 08:00:02] Startup - Steam Client launched with: '/home/player/.local/share/Steam/ubuntu12_32/steam' '-gamepadui'
+[2027-01-15 08:00:04] CreateBrowser: SP Desktop_uid0
+[2027-01-15 08:00:06] BrowserReady: SP Desktop_uid0
+[2027-01-15 08:00:06] CreateBrowser: SP BPM_uid0
+[2027-01-15 08:00:08] BrowserReady: SP BPM_uid0
+[2027-01-15 08:00:09] SteamUI loaded: https://steamloopback.host/routes/library/home

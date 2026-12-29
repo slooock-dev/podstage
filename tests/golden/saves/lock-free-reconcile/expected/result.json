@@ -1,0 +1,40 @@
+[
+  {
+    "args": {},
+    "call": "reconcile",
+    "returned": [
+      "2001-02-03T04:05:06Z post pair 0: sandbox -> host"
+    ]
+  },
+  {
+    "args": {},
+    "call": "status",
+    "returned": {
+      "conflicts": {},
+      "last_sync": 981173106.0,
+      "pairs": {
+        "0": {
+          "identity": [
+            "/fix/real/saves-0",
+            "/fix/sandbox/saves-0"
+          ],
+          "manifest": {
+            "save.dat": [
+              2,
+              981086726000000000,
+              "ad328846aa18b32a335816374511cac1063c704b8c57999e51da9f908290a7a4"
+            ]
+          },
+          "status": "synced",
+          "synced_at": 981173106.0
+        }
+      },
+      "pending_resolution": null,
+      "running": null,
+      "snapshots": [
+        "20010203T040506Z-host-sync"
+      ],
+      "status": "synced"
+    }
+  }
+]

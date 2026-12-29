@@ -1,0 +1,350 @@
+Why: the PipeWire clock ran one tick per wakeup and dropped the periods a late wakeup counted, so under load the stream sent fewer audio packets than its packet rate and the client's sound fell behind the picture, silently. Each counted period now sends a frame, at most 100 ms of them (pauses under load reach 27 ms), and the owner's and every guest's encoder queue holds that many besides a steady stream's three: a frame that finds the queue full is dropped, silently. The frames that waited for the stream's start are dropped there, so a full queue of old sound does not reach the client at once. A wakeup still triggers one graph cycle: PipeWire cuts short a cycle triggered before the last one finished, so a late wakeup's further ticks send silence.
+diff --git a/src/session/stream/audio/encoder.rs b/src/session/stream/audio/encoder.rs
+index d16c5e9..2eac18d 100644
+--- a/src/session/stream/audio/encoder.rs
++++ b/src/session/stream/audio/encoder.rs
+@@ -353,6 +353,16 @@ fn seal_audio(aead: &Aead, key_id: u32, header: &[u8; 12], opus: &[u8]) -> Optio
+ 	Some(payload)
+ }
+ 
++/// Drops the frames that wait for the encoder and gives their buffers back to the clock.
++fn drop_waiting(
++	frame_rx: &crossbeam_channel::Receiver<AudioFrame>,
++	recycle_tx: &crossbeam_channel::Sender<AudioFrame>,
++) {
++	while let Ok(frame) = frame_rx.try_recv() {
++		let _ = recycle_tx.try_send(frame);
++	}
++}
++
+ struct AudioEncoderInner {
+ 	/// The client's mix.
+ 	processing: Processing,
+@@ -425,6 +435,9 @@ impl AudioEncoderInner {
+ 				capture_ts_ms: 0,
+ 			});
+ 		}
++		// The clock ran before the start: what waits is sound from before the stream, up to a full
++		// queue of it, which would reach the client at once, late.
++		drop_waiting(&frame_rx, &frame_recycle_tx);
+ 
+ 		while !stop.is_shutdown_triggered() {
+ 			// Read current keys from watch channel.
+@@ -612,6 +625,27 @@ mod tests {
+ 	use crate::session::stream::audio::pcm::{AudioCodec, PcmFraming, PcmPacketizer};
+ 	use crate::session::stream::cipher::{Cipher, SessionCiphers};
+ 
++	/// The frames that waited for the stream's start are sound from before it: the encoder drops
++	/// them, so that a full queue does not reach the client at once, late. Their buffers go back to
++	/// the clock.
++	#[test]
++	fn frames_from_before_the_start_do_not_go_out() {
++		use crate::session::stream::audio::{FRAME_QUEUE, frame_queue};
++
++		let (frame_tx, frame_rx) = frame_queue();
++		let (recycle_tx, recycle_rx) = frame_queue();
++		for _ in 0..FRAME_QUEUE {
++			let frame = AudioFrame {
++				buf: vec![0.5; 4],
++				capture_ts_ms: 0,
++			};
++			frame_tx.send(frame).unwrap();
++		}
++		drop_waiting(&frame_rx, &recycle_tx);
++		assert!(frame_rx.is_empty());
++		assert_eq!(recycle_rx.len(), FRAME_QUEUE);
++	}
++
+ 	#[test]
+ 	fn aead_packets_carry_the_rollover_and_authenticate_the_header() {
+ 		for cipher in [Cipher::Aes128Gcm, Cipher::ChaCha20Poly1305] {
+diff --git a/src/session/stream/audio/mod.rs b/src/session/stream/audio/mod.rs
+index 71a3a5d..53ad093 100644
+--- a/src/session/stream/audio/mod.rs
++++ b/src/session/stream/audio/mod.rs
+@@ -160,6 +160,27 @@ pub(crate) const SINK_SAMPLE_RATE: u32 = 48_000;
+ /// Packets of 10 ms tick at 100 Hz.
+ pub(crate) const DEFAULT_CLOCK_RATE_HZ: u32 = 200;
+ 
++/// The most sound a late wakeup of the audio clock makes up for, in milliseconds: it sends the
++/// frames of the periods it missed, up to this many (see `pipewire::client::due`). Under load the
++/// clock's thread pauses for up to 27 ms (5 periods of 5 ms). The sound of a longer pause is lost,
++/// so the stream never sends more than this of old sound at once.
++pub(crate) const CATCH_UP_MS: u32 = 100;
++
++/// The frames an encoder may have waiting: those of the longest catch-up at the fastest clock
++/// (200 ticks a second) and the three of a steady stream. The clock never waits for an encoder: a
++/// frame that finds the queue full is dropped, silently, so a shorter queue loses the sound that
++/// the catch-up makes up for while the encoder is as late as the clock.
++pub(crate) const FRAME_QUEUE: usize = (DEFAULT_CLOCK_RATE_HZ * CATCH_UP_MS / 1000) as usize + 3;
++
++/// A queue between the audio clock and an encoder, of [`FRAME_QUEUE`] frames: the frames, and the
++/// buffers the encoder gives back. The owner's and every guest's encoder get theirs here.
++pub(crate) fn frame_queue() -> (
++	crossbeam_channel::Sender<AudioFrame>,
++	crossbeam_channel::Receiver<AudioFrame>,
++) {
++	crossbeam_channel::bounded(FRAME_QUEUE)
++}
++
+ /// A buffer of interleaved f32 samples ready for Opus encoding.
+ pub(crate) struct AudioFrame {
+ 	/// Interleaved f32 samples for the negotiated channel count.
+@@ -680,8 +701,8 @@ impl AudioStream {
+ 		);
+ 
+ 		// Create frame channels for the audio clock and encoder communication.
+-		let (frame_tx, frame_rx) = crossbeam_channel::bounded(3);
+-		let (frame_recycle_tx, frame_recycle_rx) = crossbeam_channel::bounded(3);
++		let (frame_tx, frame_rx) = frame_queue();
++		let (frame_recycle_tx, frame_recycle_rx) = frame_queue();
+ 
+ 		// Start the audio server's clock immediately (no gating — it just mixes audio, no network
+ 		// impact).
+diff --git a/src/session/stream/audio/pipewire/client.rs b/src/session/stream/audio/pipewire/client.rs
+index eb641e6..567630c 100644
+--- a/src/session/stream/audio/pipewire/client.rs
++++ b/src/session/stream/audio/pipewire/client.rs
+@@ -5,7 +5,8 @@
+ //! - The sink is also the graph's driver: Moonshine's clock (a timer on this thread, one tick per
+ //!   audio packet) starts each graph cycle, with a quantum of one tick. The cycle's mix goes to the
+ //!   encoder as one frame. So the session has one clock, as with a sound card, and no buffer
+-//!   between PipeWire and the encoder. A tick without a cycle (no application plays) sends silence.
++//!   between PipeWire and the encoder. A tick without a cycle (no application plays, or a further
++//!   tick of a wakeup that came late) sends silence.
+ //! - The microphone is a playback stream with `media.class = Audio/Source`. WirePlumber makes it
+ //!   the default source. Each tick gives it one tick of the client's microphone.
+ //! - An application records while the microphone stream runs (an application reads from it). The
+@@ -31,7 +32,7 @@ use super::ring::SampleRing;
+ use crate::session::manager::SessionShutdownReason;
+ use crate::session::stream::audio::microphone::{MICROPHONE_RATE, Microphone};
+ use crate::session::stream::audio::tee::AudioTee;
+-use crate::session::stream::audio::{AudioChannels, AudioFrame, DEFAULT_CLOCK_RATE_HZ, SINK_SAMPLE_RATE};
++use crate::session::stream::audio::{AudioChannels, AudioFrame, CATCH_UP_MS, DEFAULT_CLOCK_RATE_HZ, SINK_SAMPLE_RATE};
+ 
+ /// The sink's node name. The default sink in the session's metadata names it.
+ pub(super) const SINK_NAME: &str = "moonshine";
+@@ -171,6 +172,37 @@ fn clock_rate_hz(packet_duration_ms: u32) -> u32 {
+ 	}
+ }
+ 
++/// The ticks that a wakeup of the clock stands for: one for each period that the timer counted
++/// since the last wakeup, at least one and at most [`CATCH_UP_MS`] of them, which the encoders'
++/// queues hold (`FRAME_QUEUE`). A thread that wakes late (all cores busy, no realtime priority)
++/// finds several. One frame for such a wakeup would leave the stream short of its packet rate,
++/// and the client's sound behind the picture, silently.
++fn due(expirations: u64, hz: u32) -> u32 {
++	let most = (u64::from(hz) * u64::from(CATCH_UP_MS) / 1000).max(1);
++	expirations.clamp(1, most) as u32
++}
++
++/// One wakeup of the clock, `expirations` periods after the last one: a frame for each due tick
++/// (see [`due`]), and as many ticks of the client's microphone into its ring.
++fn wakeup(
++	frames: Option<&mut Frames>,
++	microphone: Option<(&mut Microphone, &mut SampleRing)>,
++	expirations: u64,
++	hz: u32,
++) {
++	let due = due(expirations, hz);
++	if let Some(frames) = frames {
++		frames.ticks(due);
++	}
++	if let Some((microphone, ring)) = microphone {
++		let mut samples = vec![0.0; (MICROPHONE_RATE / hz) as usize];
++		for _ in 0..due {
++			microphone.read(&mut samples);
++			ring.push(&samples);
++		}
++	}
++}
++
+ /// The frames that the encoders get: one per tick.
+ struct Frames {
+ 	output: Output,
+@@ -226,6 +258,13 @@ impl Frames {
+ 		self.sent = false;
+ 	}
+ 
++	/// The `due` ticks of one wakeup of the clock (see [`due`]).
++	fn ticks(&mut self, due: u32) {
++		for _ in 0..due {
++			self.tick();
++		}
++	}
++
+ 	fn frame(&mut self) -> AudioFrame {
+ 		let mut frame = self
+ 			.output
+@@ -474,7 +513,7 @@ fn serve(
+ 		let main_loop = main_loop.downgrade();
+ 		let state = state.clone();
+ 		let stop = stop.clone();
+-		move |_| {
++		move |expirations| {
+ 			if state.clock_hz.get() != hz {
+ 				return;
+ 			}
+@@ -484,19 +523,23 @@ fn serve(
+ 				}
+ 				return;
+ 			}
+-			if let Some(frames) = state.frames.borrow_mut().as_mut() {
+-				frames.tick();
+-			}
+-			if let Some(microphone) = state.microphone.borrow_mut().as_mut() {
+-				let mut samples = vec![0.0; (MICROPHONE_RATE / hz) as usize];
+-				microphone.read(&mut samples);
+-				state.microphone_ring.borrow_mut().push(&samples);
+-				microphone.set_wanted(wanted(
+-					state.microphone_streaming.get(),
+-					state.microphone_linked.borrow().clone(),
+-				));
++			{
++				let mut microphone = state.microphone.borrow_mut();
++				let mut ring = state.microphone_ring.borrow_mut();
++				let ring: &mut SampleRing = &mut ring;
++				let with_ring = microphone.as_mut().map(|microphone| (microphone, ring));
++				wakeup(state.frames.borrow_mut().as_mut(), with_ring, expirations, hz);
++				if let Some(microphone) = microphone.as_mut() {
++					microphone.set_wanted(wanted(
++						state.microphone_streaming.get(),
++						state.microphone_linked.borrow().clone(),
++					));
++				}
+ 			}
+-			// One graph cycle. It fails while no application is linked: the stream does not run.
++			// One graph cycle, also for several due ticks: PipeWire cuts a cycle short when the next
++			// one is triggered before it finished, so cycles in a row would not run the applications
++			// more often (see `missed_clock_ticks_each_send_a_frame`). It fails while no application
++			// is linked: the stream does not run.
+ 			if let Some((stream, _, _, _)) = state.sink.borrow().as_ref() {
+ 				let _ = stream.trigger_process();
+ 			}
+@@ -793,6 +836,7 @@ fn source_stream(state: &Rc<State>) -> Result<(pw::stream::StreamRc, pw::stream:
+ #[cfg(test)]
+ mod tests {
+ 	use super::*;
++	use crate::session::stream::audio::{FRAME_QUEUE, frame_queue};
+ 
+ 	#[test]
+ 	fn the_positions_follow_the_channel_maps() {
+@@ -827,6 +871,70 @@ mod tests {
+ 		assert_eq!(wanted(true, None).as_deref(), Some("An application"));
+ 	}
+ 
++	/// A wakeup stands for at least one tick and at most 100 ms of them, also at a rate of 0.
++	#[test]
++	fn a_late_wakeup_makes_up_at_most_its_catch_up() {
++		assert_eq!(due(1, 200), 1);
++		assert_eq!(due(0, 200), 1);
++		assert_eq!(due(5, 200), 5);
++		assert_eq!(due(10_000, 200), 20);
++		assert_eq!(due(10_000, 100), 10);
++		assert_eq!(due(10_000, 0), 1);
++	}
++
++	/// Every tick sends a frame, also the ticks of a wakeup that comes late and finds several
++	/// periods expired, and each frame reaches the owner's and every guest's encoder while they are
++	/// as late as the clock: their queues ([`frame_queue`], as in a session) hold the frames of the
++	/// longest catch-up besides the three of a steady stream. A wakeup runs one graph cycle for all
++	/// its ticks: PipeWire merges cycles triggered in a row, since a cycle triggered before the last
++	/// one finished cuts that one short and counts its busy followers as xruns (`node_ready` in
++	/// `impl-node.c`). So the further ticks of a late wakeup send silence, and the cycle's mix
++	/// arrives before the next wakeup.
++	#[test]
++	fn missed_clock_ticks_each_send_a_frame() {
++		let tee = AudioTee::default();
++		let (guest, _guest_recycle) = tee.add();
++		let (frame_tx, owner) = frame_queue();
++		let (_recycle_tx, frame_recycle_rx) = frame_queue();
++		let mut frames = Frames::new(Output {
++			channels: AudioChannels::Stereo,
++			packet_duration_ms: 5,
++			frame_tx,
++			frame_recycle_rx,
++			tee,
++			microphone: None,
++		});
++		let waiting = |expected: usize| {
++			assert_eq!((owner.len(), guest.len()), (expected, expected));
++			while owner.try_recv().is_ok() {}
++			while guest.try_recv().is_ok() {}
++		};
++
++		// No application plays, so no cycle runs: silence for each tick. A steady stream's frames
++		// wait, then a wakeup comes 5 periods late (as measured under load).
++		for expirations in [1, 1, 1, 5] {
++			wakeup(Some(&mut frames), None, expirations, 200);
++		}
++		waiting(3 + 5);
++		// The longest catch-up fills the queues; the sound of a longer stall is lost.
++		for expirations in [1, 1, 1, 10_000] {
++			wakeup(Some(&mut frames), None, expirations, 200);
++		}
++		waiting(FRAME_QUEUE);
++		assert_eq!(3 + due(10_000, 200) as usize, FRAME_QUEUE);
++
++		// An application plays: the cycle that a wakeup triggered sends its mix before the next
++		// wakeup's ticks.
++		let mix = vec![0.5; frames.samples];
++		for expirations in [1, 3, 1, 2] {
++			frames.push(&mix);
++			wakeup(Some(&mut frames), None, expirations, 200);
++		}
++		let sent: Vec<AudioFrame> = owner.try_iter().collect();
++		assert_eq!(sent.len(), 1 + 3 + 1 + 2);
++		assert_eq!(sent.iter().filter(|frame| frame.buf[0] != 0.0).count(), 4);
++	}
++
+ 	#[test]
+ 	fn the_sink_and_microphone_must_be_the_defaults() {
+ 		let mut graph = Graph::default();
+diff --git a/src/session/stream/audio/tee.rs b/src/session/stream/audio/tee.rs
+index 4e018e1..0c08be8 100644
+--- a/src/session/stream/audio/tee.rs
++++ b/src/session/stream/audio/tee.rs
+@@ -8,10 +8,7 @@ use std::sync::{Arc, Mutex};
+ 
+ use crossbeam_channel::{Receiver, Sender, TrySendError};
+ 
+-use super::AudioFrame;
+-
+-/// How many frames a guest's encoder may have waiting.
+-const DEPTH: usize = 3;
++use super::{AudioFrame, frame_queue};
+ 
+ /// Copies frames to the guests' encoders.
+ #[derive(Clone, Default)]
+@@ -28,8 +25,8 @@ struct Output {
+ impl AudioTee {
+ 	/// A new output, for a guest's encoder: the frames, and where it returns them.
+ 	pub(crate) fn add(&self) -> (Receiver<AudioFrame>, Sender<AudioFrame>) {
+-		let (frame_tx, frame_rx) = crossbeam_channel::bounded(DEPTH);
+-		let (recycle_tx, recycle_rx) = crossbeam_channel::bounded(DEPTH);
++		let (frame_tx, frame_rx) = frame_queue();
++		let (recycle_tx, recycle_rx) = frame_queue();
+ 		self.lock().push(Output { frame_tx, recycle_rx });
+ 		(frame_rx, recycle_tx)
+ 	}
+@@ -63,6 +60,7 @@ impl AudioTee {
+ #[cfg(test)]
+ mod tests {
+ 	use super::*;
++	use crate::session::stream::audio::FRAME_QUEUE;
+ 
+ 	fn frame(value: f32) -> AudioFrame {
+ 		AudioFrame {
+@@ -88,10 +86,10 @@ mod tests {
+ 	fn a_slow_output_misses_frames_without_blocking() {
+ 		let tee = AudioTee::default();
+ 		let (slow, _recycle) = tee.add();
+-		for value in 0..(DEPTH + 2) {
++		for value in 0..(FRAME_QUEUE + 2) {
+ 			tee.copy(&frame(value as f32));
+ 		}
+-		assert_eq!(slow.len(), DEPTH);
++		assert_eq!(slow.len(), FRAME_QUEUE);
+ 		assert_eq!(slow.try_recv().unwrap().buf[0], 0.0);
+ 	}
+ 

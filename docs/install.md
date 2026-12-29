@@ -1,181 +1,165 @@
-# Install
+# Set up the host
 
-How to install podstage on the host, run the first setup and remove it
-again. The client side (Steam Deck, other Linux PCs) is in
-[client.md](client.md).
+How to install podstage on the gaming PC, pass its setup checks and keep the
+service running. The whole way to a first stream is in
+[first-stream-on-a-deck.md](first-stream-on-a-deck.md).
 
-## Requirements
+## Check the requirements
 
-- Linux with a Wayland desktop. Developed on Bazzite-DX (Fedora-based, KDE
-  Plasma); other modern distros should work.
-- podman 4 or newer, rootless.
-- A GPU with hardware video encode: NVIDIA (NVENC, injected through CDI), AMD
-  or Intel (VAAPI through `/dev/dri`, Broadwell+ on Intel). moonshine wants
-  more, see [backends.md](backends.md).
-- Steam on the host. Its libraries are shared into the sandboxes.
-- For an install from source: Python ≥ 3.11 for the CLI and core, PyQt6 ≥ 6.6
-  for the desktop app only. The AppImage brings its own Python and Qt.
-- A Moonlight client with a gamepad. A PlayStation controller needs the
-  `gamepad_ds5` experimental switch on sunshine. Hold Select/Back to press
-  Guide (the Steam menu); a desktop Steam left running sees the emulated pad
-  too, disable "Guide Button Focuses Steam" there.
-
-`podstage doctor` checks the machine and names a fix for every failed check.
-podman and Steam are the distribution's. After the install start Steam once,
-so it creates `~/.steam`:
+- Linux with rootless podman 4 or newer and pasta (package `passt`).
+  Developed on Bazzite-DX (Fedora-based, KDE Plasma).
+- A GPU with Vulkan Video encode: NVIDIA RTX (injected through CDI, needs
+  `nvidia-ctk`), AMD RDNA2 or newer, or Intel Arc. GTX cards, older AMD cards
+  and Intel integrated graphics cannot stream.
+- A native Steam on the host, started once so that `~/.steam` exists. Its
+  libraries are shared into the sandboxes. The Steam flatpak is not found.
+- A graphical session (Wayland or X11) for the tray, the pkexec prompts and
+  the Steam login on the host's screen. Without one, see
+  [Set up without a desktop](#set-up-without-a-desktop).
 
 | Distribution | Install |
 |---|---|
-| Fedora | `sudo dnf install podman steam` (Steam from RPM Fusion nonfree) |
+| Fedora | `sudo dnf install podman passt steam` (Steam from RPM Fusion nonfree) |
 | Fedora Atomic (Silverblue, Kinoite) | podman is included; layer the RPM Fusion repositories first, then `rpm-ostree install steam`. Bazzite ships Steam. |
-| Debian 12+, Ubuntu 24.04+ | `sudo apt install podman steam-installer` (Debian: contrib and i386; Ubuntu: multiverse); older releases ship podman below 4 |
-| Arch | `sudo pacman -S podman steam` (Steam from multilib) |
+| Debian 12+, Ubuntu 24.04+ | `sudo apt install podman passt steam-installer` (Debian: contrib and i386; Ubuntu: multiverse); older releases ship podman below 4 |
+| Arch | `sudo pacman -S podman passt steam` (Steam from multilib) |
 
-The Steam flatpak is not found: podstage looks for a native Steam under
-`~/.steam` and `~/.local/share/Steam`.
+## Install the AppImage
 
-## Install
-
-All three ways run the same code and build the same images.
-
-**AppImage**: download `podstage-<version>-x86_64.AppImage` and its
-`.sha256` from the [latest release](https://github.com/slooock-dev/podstage/releases/latest).
+Download `podstage-<version>-x86_64.AppImage` and its `.sha256` from the
+[latest release](https://github.com/slooock-dev/podstage/releases/latest).
 
 ```bash
 f=podstage-<version>-x86_64.AppImage
 echo "$(cat $f.sha256)  $f" | sha256sum -c     # the .sha256 holds the bare hash
 chmod +x $f
-./$f                                           # the desktop app
-./$f runtime build                             # any argument runs the CLI
+./$f                                           # tray icon, web UI in the browser
+./$f doctor                                    # any argument runs the CLI
 ```
 
-It bundles Python, PyQt6 and the image sources; podman and the root step for
-the udev rules come from the host. Without arguments on SteamOS it starts the
-[podstage client](client.md) instead of the desktop app. Sandboxes go to
-`~/.local/share/podstage/homes/`.
+The file holds the CLI and web service, the podstage client and the image
+sources; podman and the root steps come from the host. Started without
+arguments on SteamOS, or under a file name that contains `client`, it is the
+[podstage client](devices.md#install-the-client-on-a-steam-deck); `client` as
+the first argument does the same. These pages write `podstage` for the AppImage
+file. Building from the source tree: [CONTRIBUTING.md](../CONTRIBUTING.md).
 
-**pipx**, from a release tag, CLI and desktop app (`podstage`, `podstage-ui`):
+## Pass the setup checks
+
+The web UI opens on Setup while a check fails. *Fix all* runs the fixes for
+the udev rules (with `uinput` and `cuse`), the firewall, the unit, linger and
+the desktop entries; the two root ones run behind one pkexec prompt. The image,
+avahi, `ntsync` and the leftovers of an older version have a button on their
+own row. *What setup does …* lists the commands first.
 
 ```bash
-pipx install "podstage[ui] @ git+https://github.com/slooock-dev/podstage@v<version>"
-podstage runtime build
+podstage doctor              # the same checks, with the fix for each
+podstage setup --fix-all     # runs the user fixes, prints the root ones as one sudo line
 ```
-
-**From source**, the development setup. Sandboxes go to `homes/` in the
-checkout:
-
-```bash
-git clone https://github.com/slooock-dev/podstage && cd podstage
-python3 -m venv .venv && . .venv/bin/activate
-pip install -e '.[ui]'       # core + CLI + desktop app; drop [ui] for CLI only
-podstage runtime build
-```
-
-### Sandbox location
-
-The sandbox root is a setting (Setup page, or `sessions_home_root` in
-`~/.config/podstage/config.toml`). A checkout with sandboxes writes its
-location there at the first start, so a later switch to the AppImage keeps
-them. Sandboxes are gigabytes large and hold logged-in Steam credentials.
-
-## First setup with the desktop app
-
-Start the AppImage, `podstage-ui` (pipx) or `./ui.sh` (checkout). The window
-opens on Setup while a check fails.
-
-1. **Setup**: *Fix all* runs the fixes of every red or amber check, the root
-   ones (udev rules, firewall: mDNS for discovery, the sandbox's Moonlight
-   port block for the stream, the web port for browsers and the Deck) behind
-   one pkexec prompt. *Build image* builds the runtime image; it takes some
-   minutes, once. Everything after this runs without a password.
-2. **Add device** (Setup, *Web service*) shows a one-time code and the
-   host's addresses.
-3. **On the Deck in Desktop Mode**: open the address, *Install client*, make
-   the file executable and start it. Host and code are in its file name; the
-   assistant signs in, then sets up Moonlight and the Steam shortcut
-   ([client.md](client.md)).
-4. **In Gaming Mode**: *podstage*, a sandbox tile (or *New sandbox*), *Steam
-   login*. The first connect pairs Moonlight; once Steam is signed in, the
-   session continues into the library by itself.
 
 <p align="center">
-  <img src="images/app-setup.png" width="49%" alt="Setup page, every check green">
-  <img src="images/app-session.png" width="49%" alt="Session page with a running session">
+  <img src="images/web-manage-setup-fix.png" width="70%" alt="Setup page with a failed check, two warnings, Fix all and Show command on the root fixes">
 </p>
 
-From the desktop app instead: the Sandboxes page creates a sandbox (name,
-resolution, port, backend). *Streamed login* (also *Steam login* on the
-Session page) boots it into Big Picture's sign-in for any Moonlight; *Start
-Steam login* opens the isolated Steam on the desktop, for settings Big
-Picture does not expose. After the sign-in the Session page offers
-*Continue with your library*; later starts are *Start*, then *Pair* with the
-PIN Moonlight shows.
+| Group | Checks |
+|---|---|
+| Host | `podman`, `pasta`, `nvidia cdi`, `gpu vendor`, `gpu/encoder`, `session capacity`, `cpu weight`, `ntsync`, `steam`, `udev rules`, `uinput`, `cuse`, `session pads and desktop Steam`, `image`, `stream encoder`, `stale images`, `old images`, `non-Steam games`, `desktop entries` |
+| Streaming | `head ports`, `host identity`, `mdns firewall`, `stream firewall`, `discovery` |
+| Access from the network | `web port`, `web firewall`, `unit`, `linger`, `old unit` |
 
-The [web service](web.md) is on for a new install; an existing one asks
-once. The Setup page's *Web service* card switches it and adds devices.
+- `cpu weight` names podman's cgroup manager. Without the systemd manager or
+  a cpu controller delegated to the user manager, sessions start and the stream
+  has no CPU weight of its own.
+- `ntsync` is optional: without it Proton uses fsync or esync.
+- `session capacity` names the GPU, its memory and `max_sessions`. The GeForce
+  driver encodes 12 streams at once: a session past that starts and never
+  streams.
+- `old images` and `old unit` find what a version before 0.11 left behind.
+- A signed-in device runs no root step: it gets the command to run on the host.
 
-## Start at login
+## Build the session image
 
-Setup → *Desktop integration* → *At login*: *Do nothing*, *Start podstage in
-the tray* or *Open the podstage window*. It writes
-`~/.config/autostart/podstage.desktop`; `podstage desktop autostart
-tray|on|off` does the same. With a tray, the first start of the desktop app
-offers the tray entry once.
+Setup → *Build image*, or `podstage runtime build`. It compiles the streaming
+host from source on this machine and takes some minutes, once per version. No
+session starts without it. A program newer than its image is reported as the
+`image` check; *Clean up images* (`podstage runtime prune-images`) removes the
+ones nothing uses. Without a failed check Setup reads *All set*, or *Ready, n
+warning(s).* while a warning is left:
 
-- **Tray**: session state, load, start and stop per sandbox, the pairing
-  PIN, access requests, the web UI and *Add device*. Closing the window
-  hides it there; *Quit* asks whether a running session keeps streaming.
-  *Load in the tray*: *Always*, *While the window is open* or *Off*.
-- **Desktops**: KDE Plasma may put the icon in the tray's overflow; pin it
-  there. GNOME has no tray without the AppIndicator extension: the tray
-  option is disabled, and a tray start opens the window after 15 s.
-- **One instance**: a second start brings up the running window.
-- **AppImage updates**: the entries and the web unit name the AppImage
-  file. Start a new AppImage once: it moves autostart, menu entry and web
-  unit to itself. Deleted before that, the old file leaves entries that
-  start nothing; `podstage doctor` reports them (`desktop entries`). An older
-  AppImage given a tray entry starts nothing either.
-- **Keep the AppImage in ~/Applications** (Setup, or a checkbox in the login
-  offer for a file in Downloads) moves the file there and restarts from it.
-  A running session keeps streaming.
+<p align="center">
+  <img src="images/web-manage-setup.png" width="70%" alt="Setup page: all checks passed">
+</p>
 
-## Headless, from the CLI
+## Allow access from the network
+
+Setup asks once whether devices in the network may reach podstage. Until then
+the service listens on `127.0.0.1` only and no device, client or browser gets
+in.
 
 ```bash
-podstage doctor                              # what is missing
-podstage setup                               # prints the (sudo) setup commands
-podstage setup --applied                     # ...and records the ufw ones as done
-podstage setup --fix-all                     # runs the user fixes, prints the root ones as one sudo line
-podstage sandbox add deck
-podstage sandbox login deck                  # first Steam login, over the stream
-podstage session start deck
-podstage session pair deck 1234              # PIN from Moonlight
+podstage web enable       # allow it, print the addresses
+podstage web status       # on or off, unit state, address
+podstage web disable      # loopback only
 ```
 
-`sandbox login` boots a fresh sandbox into Big Picture's sign-in over the
-stream (QR code through the Steam Mobile App, or the on-screen keyboard), and
-Steam bootstraps inside the container. Only `sandbox setup` wants a desktop:
-it opens the sandbox's Steam visibly on the host.
+It opens no firewall port by itself: the `web firewall` check offers that fix
+(firewalld or ufw). Answered before *Fix all*, the web port opens in the same
+prompt as the stream ports. Next: [connect a device](devices.md).
 
-## Uninstall
+## Keep the service running
 
-`podstage uninstall` (or Setup → *Remove podstage*) detects and removes what
-setup created: udev rules, firewall ports, the runtime images, the web unit,
-sandboxes, data, configuration and the desktop integration.
+`podstage serve` carries the web UI, the API, the tray and Moonlight's pairing
+and launches. It runs as the user unit `podstage.service`, started on demand by
+the AppImage or the menu entry, and at login while access from the network or
+the tray start is on.
 
-| Option | Effect |
-|---|---|
-| `--dry-run` | list what would be removed |
-| `--keep-sandboxes` | keep the sandbox HOMEs; save sync snapshots go with the runtime data |
-| `--all` | also remove shared pieces other software may use: the mDNS firewall service, the NVIDIA CDI spec |
-| `--yes` | no confirmation prompt |
+```bash
+podstage open                            # the web UI on this host, as a local session
+podstage serve --bind lan --port 47900   # in the foreground instead
+journalctl --user -u podstage            # its log
+```
 
-The program itself goes last: delete the AppImage, `pipx uninstall podstage`,
-or the checkout. Removing the client is described in
-[client.md](client.md#removal).
+- **Local session**: `podstage open` and the tray sign in with a one-time
+  ticket valid for 60 seconds. It needs no code and can do everything on the
+  host, root steps behind pkexec included.
+- **Linger**: without `loginctl enable-linger` the unit runs only while you are
+  logged in (check `linger`).
+- **Moves**: after an AppImage update, Setup and `podstage setup` point the unit
+  at the running install and restart it. Running sessions stay up.
+- **Discovery**: the service announces `_podstage._tcp` over mDNS through
+  `avahi-daemon`; an address typed by hand always works.
+- In a container: [container.md](container.md).
+
+## Move the sandbox folder
+
+Sandboxes live in `~/.local/share/podstage/homes/`, are gigabytes large and
+hold logged-in Steam credentials. Setup → *Sandbox folder* → *Move* moves every
+sandbox; `app.sandbox_root` in [`podstage.toml`](configuration.md#app) names
+the folder. Only the host itself can change it.
+
+## Set up without a desktop
+
+```bash
+podstage doctor                    # what is missing
+podstage setup                     # writes the user unit, prints the root commands
+podstage setup --applied           # records firewall commands the doctor cannot verify (ufw) as done
+podstage runtime build
+podstage web enable
+podstage sandbox login sandbox-steam   # first Steam login, over the stream
+podstage device pair 1234          # the PIN Moonlight shows; check the address it prints is your device's
+podstage session stop sandbox-steam    # after signing in in the stream
+podstage session start sandbox-steam
+```
+
+`podstage setup` enables the unit when access from the network or the tray
+start is on; otherwise start `podstage serve --bind lan` yourself: pairing and
+Moonlight launches need the service. `sandbox login` starts the sandbox at Big
+Picture's sign-in and prints the address to add in Moonlight. There is no tray,
+no pkexec and no Steam login on the host's screen.
 
 ## See also
 
-- [architecture.md](architecture.md)
-- [configuration.md](configuration.md)
+- [first-stream-on-a-deck.md](first-stream-on-a-deck.md)
+- [devices.md](devices.md)
+- [maintain.md](maintain.md): tray, start at login, updates, uninstall
 - [troubleshooting.md](troubleshooting.md)

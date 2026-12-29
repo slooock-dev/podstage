@@ -1,0 +1,85 @@
+# Single source of the design tokens. `cargo xtask tokens` generates
+# web/tokens.css from it; the gate fails when it differs. Dark only. Every key is `name = value`, one per line.
+
+# Sections: color (#rrggbb), font (string), alpha (unitless 0..1 overlay
+# strength applied to the accent, white or err colour), every other section
+# is a size in px.
+
+[color]
+window = "#141619"
+card = "#1a1d21"
+well = "#101214"
+border = "#282c32"
+border-hover = "#3c434c"
+text = "#e8eaed"
+text-secondary = "#aab0ba"
+text-muted = "#7f858f"
+text-faint = "#565c66"
+accent = "#3d7eff"
+accent-hover = "#5a91ff"
+accent-disabled = "#26354f"
+ok = "#3fb968"
+warn = "#d9a53f"
+error = "#e05263"
+button = "#22262c"
+button-hover = "#2e343c"
+button-pressed = "#1e2227"
+button-disabled = "#1c1f24"
+input = "#1e2227"
+danger-border = "#53333a"
+danger-border-disabled = "#2c2529"
+scroll-handle = "#33383f"
+scroll-handle-hover = "#40464e"
+# The SDL client, stream overlay and launcher (crates/sdlui).
+console-background = "#0e1014"
+console-surface = "#171a20"
+console-raised = "#1f232b"
+console-stroke = "#2a2f38"
+console-text = "#f1f3f6"
+console-text-secondary = "#a3abb8"
+console-text-faint = "#5d6573"
+console-accent = "#4c8dff"
+console-success = "#3fb950"
+console-warning = "#d29922"
+console-danger = "#f05d6c"
+console-scrim = "#080a0e"
+console-white = "#ffffff"
+
+[font]
+mono = "'JetBrains Mono', 'Fira Code', monospace"
+sans = "system-ui, sans-serif"
+
+[alpha]
+hover = 0.04
+row-alt = 0.02
+nav-selected = 0.14
+segment-checked = 0.18
+table-selected = 0.16
+cover-selected = 0.10
+text-selection = 0.20
+danger-hover = 0.12
+
+[space]
+4 = 4
+8 = 8
+12 = 12
+16 = 16
+24 = 24
+32 = 32
+
+[radius]
+s = 4
+m = 6
+l = 8
+
+[type]
+caption = 11
+base = 12
+body = 14
+state = 15
+page = 16
+title = 18
+
+[sofa]
+text = 24
+target = 64

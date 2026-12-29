@@ -1,0 +1,26 @@
+[package]
+name = "podstage-play"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+podstage-proto.workspace = true
+podstage-sdlui = { path = "../sdlui" }
+serde.workspace = true
+serde_json.workspace = true
+signal-hook.workspace = true
+
+# moonlight-common-c, enet and nanors from vendor/src through cc; bindings of
+# them, opus and FFmpeg through bindgen; include paths and link lines of the
+# system libraries through pkg-config.
+[build-dependencies]
+bindgen = { version = "0.73.2", default-features = false, features = ["runtime"] }
+cc = "1.16.0"
+pkg-config = "0.3.34"
+
+[dev-dependencies]
+podstage-testkit.workspace = true
+rustix = { workspace = true, features = ["process"] }
+tempfile.workspace = true

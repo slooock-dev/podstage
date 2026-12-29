@@ -1,0 +1,5 @@
+area = "seccomp"
+case = "unparsable"
+function = "podstage.core.runtime.ensure_seccomp_profile"
+inputs = "a default profile that is not JSON: nothing is written"
+ids = ["R-RUN-17"]

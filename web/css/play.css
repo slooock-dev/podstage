@@ -1,0 +1,165 @@
+/* Play mode: tiles, session screen and overlays at sofa distance.
+   Sized for 1280x800 (the Deck shows the page fullscreen): text from
+   --sofa-text (24 px), targets from --sofa-target (64 px). Base sizes for
+   buttons and fields come from base.css under body[data-mode="play"]. */
+
+/* The page fills the screen so the legend sits at the bottom edge. */
+body[data-mode="play"] { display: flex; flex-direction: column; min-height: 100vh; }
+#play.play {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--grid) * 5);
+}
+
+.play .mono, .overlay .mono { font-family: var(--mono); }
+
+/* -- legend --------------------------------------------------------------- */
+.legend {
+  margin-top: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--grid) * 8);
+  color: var(--secondary);
+}
+.legend-item { display: inline-flex; align-items: center; gap: calc(var(--grid) * 2); }
+.glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.6em;
+  height: 1.6em;
+  padding: 0 calc(var(--grid) * 2);
+  border: 2px solid var(--faint);
+  border-radius: 999px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+/* -- tiles ---------------------------------------------------------------- */
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: calc(var(--grid) * 6);
+}
+body[data-mode="play"] .tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--grid);
+  min-height: 200px;
+  padding: calc(var(--grid) * 5);
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.tile-name { font-size: calc(var(--sofa-text) * 1.25); font-weight: 600; overflow-wrap: anywhere; }
+.tile-state.ok::before, .state-label.ok::before { content: "● "; }
+.tile-meta { color: var(--muted); }
+body[data-mode="play"] .tile-new { justify-content: center; align-items: center; color: var(--secondary); }
+.tile-plus { font-size: calc(var(--sofa-text) * 2); line-height: 1; }
+
+/* -- session screen ------------------------------------------------------- */
+.session-head {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--grid) * 6);
+}
+.session-head > * { white-space: nowrap; flex: none; }
+.session-head .back { font-weight: 600; }
+.session-head .run-time { margin-left: auto; color: var(--secondary); }
+.session-body { display: grid; gap: calc(var(--grid) * 3); }
+.session-body p { margin: 0; }
+.reasons { margin: 0; padding-left: 1.2em; display: grid; gap: calc(var(--grid) * 2); }
+
+.live {
+  display: grid;
+  grid-template-columns: minmax(0, 480px) 1fr;
+  gap: calc(var(--grid) * 8);
+  align-items: start;
+}
+/* A phone in portrait: preview above the numbers, else the second column
+   is a few characters wide and every word breaks. */
+@media (max-width: 640px) {
+  .live { grid-template-columns: minmax(0, 1fr); }
+  .session-head { flex-wrap: wrap; gap: calc(var(--grid) * 3); }
+}
+.preview {
+  aspect-ratio: 16 / 10;
+  background: var(--sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.preview-img { width: 100%; height: 100%; object-fit: contain; }
+.preview-msg { padding: calc(var(--grid) * 4); text-align: center; }
+.stats { display: grid; gap: calc(var(--grid) * 3); }
+.stats p { margin: 0; }
+.stats .game { font-size: calc(var(--sofa-text) * 1.25); font-weight: 600; overflow-wrap: anywhere; }
+.job-line { min-height: 1.4em; overflow-wrap: anywhere; }
+
+.play .actions, .overlay .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--grid) * 4);
+}
+.play .actions .main { min-width: 320px; }
+
+.surface-line { display: flex; align-items: center; flex-wrap: wrap; gap: calc(var(--grid) * 2) calc(var(--grid) * 3); }
+.surface-line > .muted { flex: 0 0 auto; }
+.surface-pick { display: flex; align-items: center; gap: calc(var(--grid) * 2); min-width: 0; flex: 0 1 480px; }
+.surface-value { flex: 1 1 auto; min-width: 0; text-align: center; overflow-wrap: anywhere; }
+.surface-step { min-width: var(--sofa-target); min-height: var(--sofa-target); font-weight: 600; }
+@media (max-width: 640px) {
+  .surface-line > .muted { flex-basis: 100%; }
+}
+
+/* Stop: a hold button. The fill grows over --hold-ms while held and drops
+   back at once on release. */
+.stop-row { display: flex; }
+.hold { position: relative; overflow: hidden; }
+.hold .fill {
+  position: absolute;
+  inset: 0;
+  background: var(--err);
+  opacity: 0.35;
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: none;
+  pointer-events: none;
+}
+.hold.holding .fill { transform: scaleX(1); transition: transform var(--hold-ms, 1000ms) linear; }
+.hold .label { position: relative; }
+.note { margin: 0; }
+
+/* -- overlays ------------------------------------------------------------- */
+.overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgb(0 0 0 / 0.6);
+  font-size: var(--sofa-text);
+  z-index: 10;
+}
+.overlay-box { display: grid; gap: calc(var(--grid) * 4); max-width: min(1000px, 94vw); max-height: 94vh; overflow: auto; }
+.overlay-box h2 { font-size: calc(var(--sofa-text) * 1.25); margin: 0; }
+.overlay-box p { margin: 0; }
+.overlay button, .overlay input {
+  min-height: var(--sofa-target);
+  min-width: var(--sofa-target);
+  padding: calc(var(--grid) * 2) calc(var(--grid) * 6);
+  border-radius: var(--radius-l);
+}
+.overlay [data-focus]:focus { outline-width: 4px; outline-offset: 3px; }
+.new-sandbox { display: grid; gap: calc(var(--grid) * 4); }
+.new-sandbox label { display: grid; gap: var(--grid); color: var(--secondary); }
+.new-sandbox input { width: 100%; color: var(--fg); }
+
+/* -- Moonlight ------------------------------------------------------------ */
+.connect { display: grid; gap: var(--grid); }
+.connect p { margin: 0; overflow-wrap: anywhere; }

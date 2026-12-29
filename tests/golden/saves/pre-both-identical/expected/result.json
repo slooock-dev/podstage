@@ -1,0 +1,9 @@
+[
+  {
+    "args": {},
+    "call": "pre",
+    "returned": [
+      "2001-02-03T04:05:06Z pre pair 0: both changed identically"
+    ]
+  }
+]

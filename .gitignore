@@ -37,3 +37,9 @@ clients/android/captures/
 *.iml
 *.jks
 *.keystore
+
+# Rust
+/target
+
+# Vendored sources (tools/fetch_vendor.sh)
+/vendor/src/

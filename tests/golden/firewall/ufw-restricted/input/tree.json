@@ -1,0 +1,38 @@
+[
+  {
+    "mode": "0755",
+    "path": "/fix/etc",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/etc/ufw",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/etc/ufw/ufw.conf",
+    "sha256": "665d0228600fed99218a4ac8e6a24283cfa9bc0618d76cf9bb438a3e61139bd2",
+    "size": 35,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/etc/ufw/user.rules",
+    "sha256": "6a0b0f4b30998650b611f12475371c68e1b907b6c7a36eec771e3dea3e788e60",
+    "size": 379,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sbin",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sbin/ufw",
+    "sha256": "a8076d3d28d21e02012b20eaf7dbf75409a6277134439025f282e368e3305abf",
+    "size": 10,
+    "type": "file"
+  }
+]

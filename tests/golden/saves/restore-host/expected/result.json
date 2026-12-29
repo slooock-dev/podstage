@@ -1,0 +1,11 @@
+[
+  {
+    "args": {
+      "snapshot": "20000101T000000Z-host-sync"
+    },
+    "call": "restore",
+    "returned": [
+      "2001-02-03T04:05:06Z restore pair 0: restored 20000101T000000Z-host-sync into host"
+    ]
+  }
+]

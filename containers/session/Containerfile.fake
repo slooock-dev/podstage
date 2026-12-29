@@ -1,0 +1,47 @@
+# Development variant of the session image: the main image with the
+# testkit's fake streamer in place of the stream host's `session` mode. With
+# it the session layer runs real starts and stops without a stream, through
+# the main image's init, entrypoint and save watcher; `head`, `caps` and
+# `identity` stay the image's own. Built only by `cargo xtask dev-image`, on
+# the development instance's tag; `podstage runtime build` never builds it,
+# so no user's image carries its labels. io.podstage.dev-variant marks the
+# variant: xtask refuses to build a variant on top of one.
+ARG BASE_IMAGE=localhost/podstage-session-dev:latest
+FROM ${BASE_IMAGE}
+
+# Path of the static fake-streamer binary in the build context. No default:
+# without it the COPY fails the build.
+ARG FAKE_STREAMER
+# The host contract the fake streamer answers in `hello`. The label carries
+# the same value, read by the start gate before any container runs; one
+# argument for both keeps them equal.
+ARG HOST_CONTRACT=2
+
+COPY --chmod=755 ${FAKE_STREAMER} /usr/local/bin/fake-streamer
+
+# The image's own stream host moves aside; the wrapper below takes its path,
+# which the entrypoint runs.
+USER root
+RUN mkdir -p /usr/local/lib/podstage && \
+    mv /usr/local/bin/podstage-host /usr/local/lib/podstage/podstage-host
+USER player
+
+# `session [--config FILE] [ARGS...]`: the fake streamer on the share dir
+# with ARGS (`stream --die-after 5` reaches it as `--die-after 5`). Every
+# other mode: the image's own stream host. No ENTRYPOINT here, every mode
+# goes through the main image's one.
+COPY --chmod=755 <<'EOF' /usr/local/bin/podstage-host
+#!/bin/sh
+if [ "${1:-}" != session ]; then
+    exec /usr/local/lib/podstage/podstage-host "$@"
+fi
+shift
+if [ "${1:-}" = --config ]; then
+    shift 2
+fi
+exec fake-streamer --share /run/podstage --contract "$PS_HOST_CONTRACT" "$@"
+EOF
+
+ENV PS_HOST_CONTRACT=${HOST_CONTRACT}
+LABEL io.podstage.host-contract=${HOST_CONTRACT} \
+      io.podstage.dev-variant=1

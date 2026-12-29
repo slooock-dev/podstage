@@ -1,0 +1,5 @@
+area = "slugs"
+case = "table"
+function = "podstage.config.game_slug"
+inputs = "30 (name, taken ids) pairs, non-ASCII and over-long names included"
+ids = ["T-GAM-05"]

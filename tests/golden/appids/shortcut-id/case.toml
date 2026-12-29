@@ -1,0 +1,5 @@
+area = "appids"
+case = "shortcut-id"
+function = "podstage.core.binvdf.shortcut_id"
+inputs = "six (exe, name) string pairs, exe as Steam stores it"
+ids = ["F-GAM-03", "T-GAM-01"]

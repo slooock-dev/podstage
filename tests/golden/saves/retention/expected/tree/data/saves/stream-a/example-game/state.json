@@ -1,0 +1,36 @@
+{
+ "last_sync": 981173106.0,
+ "pairs": {
+  "0": {
+   "identity": [
+    "/fix/real/saves-0",
+    "/fix/sandbox/saves-0"
+   ],
+   "manifest": {
+    "save.dat": [
+     2,
+     981086716000000000,
+     "fb04dcb6970e4c3d1873de51fd5a50d7bb46b3383113602665c350ec40b5f990"
+    ]
+   },
+   "status": "synced",
+   "synced_at": 981173106.0
+  },
+  "1": {
+   "conflict": {
+    "host_mtime": 1.0,
+    "host_snapshot": "19990102T000000Z-host-conflict",
+    "sandbox_mtime": null,
+    "sandbox_snapshot": null
+   },
+   "status": "conflict"
+  }
+ },
+ "running": {
+  "game": "example-game",
+  "ns": "pid:[4026531836]",
+  "pid": 4242,
+  "since": 981173106.0,
+  "start": "777000"
+ }
+}

@@ -1,0 +1,14 @@
+{
+ "demo-racer-2": {
+  "prefix": "/fix/data/games/demo-racer-2/prefix",
+  "stamp": null
+ },
+ "example-game": {
+  "prefix": "/fix/data/games/example-game/prefix",
+  "stamp": 981086706000000000
+ },
+ "left-out": {
+  "prefix": "/y",
+  "stamp": 5
+ }
+}

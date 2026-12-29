@@ -1,0 +1,43 @@
+# podstage serve as a container:
+#   mkdir -p $XDG_RUNTIME_DIR/podstage-api $XDG_RUNTIME_DIR/podstage-sessions \
+#       $HOME/.config/podstage $HOME/.local/share/podstage
+#   podman compose -f containers/control-rs/compose.yaml up -d --build
+# Every bind source must exist: podman refuses a missing one.
+# Needs the user's podman socket (systemctl --user enable --now podman.socket).
+# HOME and XDG_RUNTIME_DIR come from the shell that runs compose, so mounts
+# keep the host paths that the host's podman resolves for the session
+# containers. network_mode host is part of the local rule: without it a
+# caller on this machine cannot be told from any other.
+# NVIDIA: a session started from this container is degraded, silently. It
+# has no nvidia-ctk, so no hook-free CDI spec is generated (the one in the
+# data folder is removed) and the host's spec with its hook applies, which
+# breaks nested sandboxes such as Proton's runtime. The 32-bit GL, the GLX
+# module and the DLSS files are looked up in the container's own /usr, which
+# has none, so they are not mounted.
+# The image and the container are named podstage-control, as 0.10's control
+# container was: building or starting this one replaces that one.
+name: podstage
+services:
+  podstage:
+    build:
+      context: ../..
+      dockerfile: containers/control-rs/Containerfile
+    image: podstage-control
+    network_mode: host
+    pid: host
+    restart: unless-stopped
+    security_opt:
+      - label=disable
+    environment:
+      HOME: ${HOME}
+      XDG_RUNTIME_DIR: ${XDG_RUNTIME_DIR}
+      CONTAINER_HOST: unix:///run/podman.sock
+    volumes:
+      - ${XDG_RUNTIME_DIR}/podman/podman.sock:/run/podman.sock
+      - ${HOME}/.config/podstage:${HOME}/.config/podstage
+      - ${HOME}/.local/share/podstage:${HOME}/.local/share/podstage
+      - ${XDG_RUNTIME_DIR}/podstage-api:${XDG_RUNTIME_DIR}/podstage-api
+      - ${XDG_RUNTIME_DIR}/podstage-sessions:${XDG_RUNTIME_DIR}/podstage-sessions
+      - ${HOME}/.local/share/Steam:${HOME}/.local/share/Steam
+      # A custom sessions_home_root or another Steam library: one more line,
+      # same path on both sides.

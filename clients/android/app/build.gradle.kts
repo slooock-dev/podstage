@@ -6,11 +6,11 @@ plugins {
 // them the release build stays unsigned.
 val keystore = providers.gradleProperty("podstageKeystore").orNull
 
-// The podstage version the APK was built from (src/podstage/__init__.py):
+// The podstage version the APK was built from (the workspace Cargo.toml):
 // versionName as is, versionCode as major * 10000 + minor * 100 + patch.
-val podstageVersion = Regex("__version__ = \"((\\d+)\\.(\\d+)\\.(\\d+)[^\"]*)\"")
-    .find(rootProject.file("../../src/podstage/__init__.py").readText())
-    ?: error("no __version__ in src/podstage/__init__.py")
+val podstageVersion = Regex("(?m)^version = \"((\\d+)\\.(\\d+)\\.(\\d+)[^\"]*)\"")
+    .find(rootProject.file("../../Cargo.toml").readText())
+    ?: error("no version in Cargo.toml")
 
 android {
     namespace = "io.github.slooock_dev.podstage"

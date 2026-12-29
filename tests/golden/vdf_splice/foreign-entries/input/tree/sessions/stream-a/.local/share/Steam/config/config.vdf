@@ -1,0 +1,39 @@
+"InstallConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"AutoUpdateWindowEnabled"		"0"
+				"CompatToolMapping"
+				{
+					"0"
+					{
+						"name"		"proton_experimental"
+						"config"		""
+						"priority"		"75"
+					}
+					"1001"
+					{
+						"name"		"GE-Proton7-55"
+						"config"		""
+						"priority"		"250"
+					}
+					"4001"
+					{
+						"name"		"Custom-Tool"
+						"config"		""
+						"priority"		"250"
+					}
+				}
+				"CompatToolMappingNote"		"x"
+			}
+		}
+	}
+	"Music"
+	{
+		"CrawlSteamInstallFolders"		"1"
+	}
+}

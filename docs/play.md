@@ -1,0 +1,152 @@
+# Play
+
+How to start a session from the podstage client, a browser or Moonlight, what
+the stream offers while it runs, and how it ends. The device is connected as in
+[devices.md](devices.md).
+
+## Start a session
+
+**podstage client**: a tile per sandbox. A opens it; *Start* starts the session
+and its stream, *Connect* joins a running one, *Steam login* shows for a sandbox
+without a Steam login.
+
+<p align="center">
+  <img src="images/deck-tiles.png" width="49%" alt="podstage client: a tile per sandbox with its state">
+  <img src="images/deck-session.png" width="49%" alt="podstage client: a running session with Connect, Pointer and Surface">
+</p>
+
+**Browser**: the Play view has the same tiles for a gamepad, touch or mouse.
+Opening one starts the session or shows the running one with its game, FPS,
+load and preview, and names the host and app to open in Moonlight. The top bar
+switches between Play and Manage.
+
+<p align="center">
+  <img src="images/web-play-tiles.png" width="49%" alt="Play view: sandbox tiles">
+  <img src="images/web-play-session.png" width="49%" alt="Play view: a running session">
+</p>
+
+**Moonlight**: open the app named like the sandbox; the launch starts the
+session. **CLI**: `podstage session start <sandbox>`. The tray has *Start* too.
+
+Big Picture starts when the first client connects, in that client's display
+mode. Steam's first start in a new sandbox takes minutes.
+
+## Answer the questions before a start
+
+A start that needs a decision asks on its own screen, in the client and in the
+web UI alike; `podstage session start` takes the answer as a flag.
+
+| Question | Answers | Flag |
+|---|---|---|
+| The desktop Steam would be closed | *Close desktop Steam and start*, *Always close* | `--close-desktop-steam`, `--always-close-desktop-steam` |
+| A game of the sandbox runs on the desktop (host lock) | *Start anyway*: that game runs without save sync | `--force` |
+| A game runs in the desktop's prefix and the desktop uses it, or its Steam has the same account | *Start without the taken-over games* | `--leave-out-taken-over` |
+| The sandbox's Steam is open on the host's screen | *Close the sandbox Steam and start* | `--close-sandbox-steam` |
+| The sandbox's resolution is `ask` | a mode | `--resolution WxH@R` |
+
+*Always close* answers the first question for every later start from a device
+(Setup: *Also for remote starts, without asking*).
+
+## Sign in to Steam over the stream
+
+A sandbox without a Steam login offers *Steam login* (client) or *Sign in over
+the stream* (Play view, shown in Moonlight): Big Picture's sign-in, by QR code
+through the Steam Mobile App or the on-screen keyboard. Once you are signed in,
+the client ends that stream, the host restarts the sandbox as a regular session
+with the library provisioned, and the client connects to it. In the Play view
+press *Finish sign-in* for that restart. From the CLI:
+`podstage sandbox login <sandbox>`, then stop and start the session.
+
+## Use the overlay in the stream
+
+In the podstage client, hold Select+Start+L1+R1 for one second, or press
+Ctrl+Alt+Shift+M: *Disconnect* (the session keeps running and you are back in
+the client), *Show stats* / *Hide stats*, *End session* (hold Y).
+
+<p align="center">
+  <img src="images/deck-overlay.png" width="60%" alt="Overlay in the stream: Disconnect, stats, End session">
+</p>
+
+Hold Select/Back for two seconds to press Guide, which opens the Steam menu
+(`host.guide_hold_ms`, 0 disables). Moonlight has its own quit combination;
+the Android app's bar is in [android.md](android.md#use).
+
+## Set the pointer mode
+
+*Pointer* on the client's session screen, per sandbox:
+
+- *Games*: a relative mouse, what games expect.
+- *Desktop*: an absolute mouse; taps and trackpad clicks hit windows, mouse-look
+  breaks. For a game that starts with a launcher window.
+
+With Moonlight on a Deck: *Optimize mouse for remote desktop instead of games*
+on, and the right trackpad of the Moonlight shortcut *As mouse*.
+
+With `host.mouse_keyboard` off, a session started afterwards drops every
+client's mouse and keyboard, and the client shows *Pointer* disabled with the
+reason. `podstage-play` then leaves the pointer free; the overlay shortcuts
+still work. A running session keeps its value; the client and the Sessions page
+say when it differs from the setting.
+
+## Change the stream settings
+
+Client menu (≡) → *Stream*, kept on the device per host, applied from the next
+connection.
+
+<p align="center">
+  <img src="images/deck-stream-settings.png" width="60%" alt="Stream settings of the client">
+</p>
+
+| Setting | Values |
+|---|---|
+| Resolution | *Automatic (device)*, 720p, 800p, 1080p, 1440p, 4K |
+| Frame rate | *Automatic (device)*, 30, 60, 90, 120 |
+| Bitrate | *Automatic* (Moonlight's default for the mode) or 1 to 150 Mbit/s |
+| Codec | *Automatic*, H.264, HEVC, AV1: only codecs the device decodes and the host encoded in its last stream. A stored codec outside that set is kept, and the screen shows the one used instead |
+| Audio | Stereo, 5.1, 7.1 |
+| V-Sync | off or on: no tearing, up to one refresh more latency |
+
+A session that already runs keeps its mode. A sandbox with a fixed resolution
+(`dynamic_resolution = false`) ignores the client's.
+
+## Pick Big Picture or the podstage surface
+
+*Surface* on the session screen, in the Play view and on the Sessions page
+(`podstage session start --surface bigpicture|podstage`); locked while the
+session runs. The podstage surface is a launcher with the sandbox's non-Steam
+games; a sandbox without Steam always shows it.
+
+<p align="center">
+  <img src="images/launcher-home.png" width="60%" alt="podstage surface: recently played and all games">
+</p>
+
+- A starts a game, hold Y shows its details, Start opens the menu: *Resolve
+  save conflicts*, volume in 5 % steps, *About*, *End session*.
+- Over a running game, Guide (hold Select) shows *Back to the game*, *Menu* and
+  *End game* on a hold.
+- In a sandbox without Steam, a game set to Valve's own Proton (the default
+  included) is marked *needs Big Picture* and does not start.
+
+## Disconnect, resume, end
+
+- **Disconnect** (overlay, or quitting Moonlight's stream) keeps the session.
+  Any permitted device resumes it within `disconnect_grace_min` minutes (10,
+  *Keep without client* on the Sessions page). A browser is the exception: it
+  joins only a stream a browser started and that neither Moonlight nor the
+  podstage client has resumed since. One device streams a session at a time: a
+  second one is refused while the first is connected.
+- **After the grace** Big Picture and the game end. A session that a Moonlight
+  launch started stops; one started from the client, the web UI, the tray or
+  the CLI stays and starts Big Picture again with the next connection.
+- **End**: hold Y in the client or the Play view, *Stop* on the Sessions page
+  or in the tray, `podstage session stop <sandbox>`. A stop ends an open game
+  and syncs its saves.
+
+The session screen shows fps, bitrate, round trip and loss, and names the part
+that cannot keep up: see [troubleshooting.md](troubleshooting.md#stream-quality).
+
+## See also
+
+- [sandboxes.md](sandboxes.md): several sessions, the Sessions page
+- [games.md](games.md)
+- [first-stream-on-a-deck.md](first-stream-on-a-deck.md)

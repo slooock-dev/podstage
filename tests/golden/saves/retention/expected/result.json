@@ -1,0 +1,66 @@
+[
+  {
+    "args": {},
+    "call": "pre",
+    "returned": [
+      "2001-02-03T04:05:06Z pre pair 0: host changed, host -> sandbox"
+    ]
+  },
+  {
+    "args": {},
+    "call": "status",
+    "returned": {
+      "conflicts": {},
+      "last_sync": 981173106.0,
+      "pairs": {
+        "0": {
+          "identity": [
+            "/fix/real/saves-0",
+            "/fix/sandbox/saves-0"
+          ],
+          "manifest": {
+            "save.dat": [
+              2,
+              981086716000000000,
+              "fb04dcb6970e4c3d1873de51fd5a50d7bb46b3383113602665c350ec40b5f990"
+            ]
+          },
+          "status": "synced",
+          "synced_at": 981173106.0
+        },
+        "1": {
+          "conflict": {
+            "host_mtime": 1.0,
+            "host_snapshot": "19990102T000000Z-host-conflict",
+            "sandbox_mtime": null,
+            "sandbox_snapshot": null
+          },
+          "status": "conflict"
+        }
+      },
+      "pending_resolution": null,
+      "running": {
+        "game": "example-game",
+        "ns": "pid:[4026531836]",
+        "pid": 4242,
+        "since": 981173106.0,
+        "start": "777000"
+      },
+      "snapshots": [
+        "19990101T000000Z-host-from-stream-b-20000101T000000Z",
+        "19990102T000000Z-host-conflict",
+        "20000101T000200Z-sandbox-sync",
+        "20000101T000300Z-sandbox-sync",
+        "20000101T000400Z-sandbox-sync",
+        "20000101T000500Z-sandbox-sync",
+        "20000101T000600Z-sandbox-sync",
+        "20000101T000700Z-sandbox-sync",
+        "20000101T000800Z-sandbox-sync",
+        "20000101T000900Z-sandbox-sync",
+        "20000102T000000Z-sandbox-sync",
+        "20010203T040506Z-sandbox-sync"
+      ],
+      "status": "synced"
+    }
+  }
+]

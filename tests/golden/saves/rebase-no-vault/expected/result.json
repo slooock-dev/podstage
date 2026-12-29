@@ -1,0 +1,30 @@
+[
+  {
+    "args": {
+      "new": "/fix/moved",
+      "old": "/fix/sandbox"
+    },
+    "call": "rebase_identities",
+    "returned": null
+  },
+  {
+    "args": {
+      "root": "/fix/sandbox/saves-0"
+    },
+    "call": "names_root",
+    "returned": false
+  },
+  {
+    "args": {},
+    "call": "status",
+    "returned": {
+      "conflicts": {},
+      "last_sync": null,
+      "pairs": {},
+      "pending_resolution": null,
+      "running": null,
+      "snapshots": [],
+      "status": "new"
+    }
+  }
+]

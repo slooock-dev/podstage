@@ -1,0 +1,6 @@
+area = "manifest"
+case = "six-games"
+function = "podstage.core.sessionfiles.write_session_files"
+inputs = "six kept games of every kind and prefix mode plus one left out; sandbox stream-a; started = the recorder's clock; language de; guide hold 3000"
+ids = ["F-GAM-09", "R-GRN-02", "F-SAV-10", "F-GRN-06"]
+notes = ["run.py and savesync.py (copies of the Python runner and engine) are left out of the expected tree", "lock names are the ones derived from the /fix spelling"]

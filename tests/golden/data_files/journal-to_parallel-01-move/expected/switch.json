@@ -1,0 +1,12 @@
+{
+ "op": "to_parallel",
+ "game": "example-game",
+ "step": "move",
+ "stamp": "20010203T040506Z",
+ "kind": "proton",
+ "at": "2001-02-03T04:05:06+00:00",
+ "aside": {
+  "/fix/sessions/stream-b/.local/share/Steam/steamapps/compatdata/2512678696": "/fix/sessions/stream-b/.local/share/Steam/steamapps/compatdata/2512678696.backup-20010203T040506Z"
+ },
+ "save_sync": true
+}

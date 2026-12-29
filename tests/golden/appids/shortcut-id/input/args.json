@@ -1,0 +1,26 @@
+[
+  {
+    "exe": "/games/SomeGame/game.exe",
+    "name": "Some Game"
+  },
+  {
+    "exe": "\"/fix/games/Example Game/game.exe\"",
+    "name": "Example Game"
+  },
+  {
+    "exe": "\"/fix/games/Demo Racer/racer.exe\"",
+    "name": "Demo Racer"
+  },
+  {
+    "exe": "",
+    "name": ""
+  },
+  {
+    "exe": "",
+    "name": "Sample Quest"
+  },
+  {
+    "exe": "\"/home/player/.local/share/podstage/launchers/sample-quest.sh\"",
+    "name": "Sample Quest"
+  }
+]

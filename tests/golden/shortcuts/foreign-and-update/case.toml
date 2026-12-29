@@ -1,0 +1,5 @@
+area = "shortcuts"
+case = "foreign-and-update"
+function = "podstage.core.steamsync.sync"
+inputs = "a foreign shortcut, a podstage one to update, one to remove (art and mapping go), a renamed one; one game pinned to a shared custom tool and one to an absolute path"
+ids = ["F-GAM-08", "R-GAM-20", "T-GAM-08", "T-GAM-10"]

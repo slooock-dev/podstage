@@ -1,0 +1,1 @@
+{"stream firewall": ["47984/tcp", "47989/tcp", "48010/tcp", "47998/udp", "47999/udp", "48000/udp", "48100/udp", "48200/udp"], "mdns firewall": true, "web firewall": ["47800/tcp"]}

@@ -1,0 +1,10 @@
+[
+  {
+    "args": {},
+    "call": "pre",
+    "returned": [
+      "2001-02-03T04:05:06Z pre pair 0: folders changed, synced as a new pair",
+      "2001-02-03T04:05:06Z pre pair 0: conflict, both sides changed"
+    ]
+  }
+]

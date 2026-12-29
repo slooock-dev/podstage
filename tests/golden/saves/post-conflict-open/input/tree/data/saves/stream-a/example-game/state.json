@@ -1,0 +1,25 @@
+{
+ "last_sync": 981173106.0,
+ "pairs": {
+  "0": {
+   "conflict": {
+    "host_mtime": 981086706.0,
+    "host_snapshot": "20010203T040506Z-host-conflict",
+    "sandbox_mtime": 981086708.0,
+    "sandbox_snapshot": "20010203T040507Z-sandbox-conflict"
+   },
+   "identity": [
+    "/fix/real/saves-0",
+    "/fix/sandbox/saves-0"
+   ],
+   "status": "conflict"
+  }
+ },
+ "running": {
+  "game": "example-game",
+  "ns": "pid:[4026531836]",
+  "pid": 4242,
+  "since": 981173106.0,
+  "start": "777000"
+ }
+}

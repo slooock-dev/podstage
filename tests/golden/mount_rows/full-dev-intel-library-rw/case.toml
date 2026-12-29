@@ -1,0 +1,6 @@
+area = "mount_rows"
+case = "full-dev-intel-library-rw"
+function = "podstage.core.runtime.podman_run_args"
+inputs = "GPU intel; stream spec full_dev True, needs_kcmp True, nested_procfs True; library_rw True; library paths, extra mounts, binds and env as in input/args.json; host files as in input/tree"
+ids = ["R-RUN-20", "T-RUN-15", "T-RUN-19", "R-RUN-17", "R-CFG-16"]
+notes = ["expected args: the full list without the -e pairs and without the image name"]

@@ -1,0 +1,44 @@
+# podstage serve as a Quadlet unit, in place of the user unit of the program.
+# Copy to ~/.config/containers/systemd/, then:
+#   podman build -f containers/control-rs/Containerfile -t podstage-control .
+#   systemctl --user enable --now podman.socket
+#   systemctl --user daemon-reload && systemctl --user start podstage-control
+# %h is your home, %t your XDG_RUNTIME_DIR: mounts keep the host paths.
+# Network=host is part of the local rule: without it a caller on this machine
+# cannot be told from any other.
+# NVIDIA: a session started from this container is degraded, silently. It
+# has no nvidia-ctk, so no hook-free CDI spec is generated (the one in the
+# data folder is removed) and the host's spec with its hook applies, which
+# breaks nested sandboxes such as Proton's runtime. The 32-bit GL, the GLX
+# module and the DLSS files are looked up in the container's own /usr, which
+# has none, so they are not mounted.
+# The image and the container are named podstage-control, as 0.10's control
+# container was: building or starting this one replaces that one.
+[Unit]
+Description=podstage service (control container)
+Requires=podman.socket
+After=podman.socket network-online.target
+
+[Container]
+Image=localhost/podstage-control
+ContainerName=podstage-control
+Network=host
+PodmanArgs=--pid=host
+SecurityLabelDisable=true
+Environment=HOME=%h XDG_RUNTIME_DIR=%t CONTAINER_HOST=unix:///run/podman.sock
+Volume=%t/podman/podman.sock:/run/podman.sock
+Volume=%h/.config/podstage:%h/.config/podstage
+Volume=%h/.local/share/podstage:%h/.local/share/podstage
+Volume=%t/podstage-api:%t/podstage-api
+Volume=%t/podstage-sessions:%t/podstage-sessions
+Volume=%h/.local/share/Steam:%h/.local/share/Steam
+# A custom sessions_home_root or another Steam library: one more Volume line,
+# same path on both sides.
+
+[Service]
+# Every bind source must exist: podman refuses a missing one.
+ExecStartPre=/usr/bin/mkdir -p %t/podstage-api %t/podstage-sessions %h/.config/podstage %h/.local/share/podstage
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

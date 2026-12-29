@@ -1,0 +1,4 @@
+{
+  "default_profile": "/fix/share/containers/seccomp.json",
+  "profile": "/fix/data/runtime/seccomp-kcmp.json"
+}

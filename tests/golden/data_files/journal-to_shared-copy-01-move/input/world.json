@@ -1,0 +1,121 @@
+{
+  "games": [
+    {
+      "compat_tool": "GE-Proton9-20",
+      "id": "example-game",
+      "kind": "proton",
+      "name": "Example Game",
+      "prefix_per_sandbox": true,
+      "saves": [
+        {
+          "host": "~/Saved/Example",
+          "sandbox": "${PREFIX}/drive_c/users/steamuser/Saved Games/Example"
+        }
+      ],
+      "target": "/fix/games/Example Game/game.exe"
+    },
+    {
+      "compat_tool": "GE-Proton9-20",
+      "desktop_appid": 4242,
+      "id": "demo-racer",
+      "kind": "proton",
+      "name": "Demo Racer",
+      "own_files": [
+        "/fix/games/Demo Racer/settings.ini"
+      ],
+      "shared_prefix": "/fix/home/player1/.local/share/Steam/steamapps/compatdata/4242",
+      "source": "desktop-steam",
+      "target": "/fix/games/Demo Racer/racer.exe"
+    },
+    {
+      "compat_tool": "proton_experimental",
+      "id": "sample-quest",
+      "kind": "proton",
+      "name": "Sample Quest",
+      "prefix_per_sandbox": true,
+      "target": "/fix/games/Sample Quest/quest.exe"
+    },
+    {
+      "id": "umu-a",
+      "kind": "umu",
+      "name": "Example Game Umu",
+      "prefix_per_sandbox": true,
+      "target": "/fix/games/Umu A/a.exe",
+      "umu_legacy_prefix": true
+    },
+    {
+      "id": "umu-b",
+      "kind": "umu",
+      "name": "Demo Racer Umu",
+      "prefix_per_sandbox": true,
+      "target": "/fix/games/Umu B/b.exe",
+      "umu_legacy_prefix": true
+    }
+  ],
+  "operations": [
+    {
+      "operation": "savesync.pre",
+      "outcome": [
+        "2001-02-03T04:05:06Z pre pair 0: first sync, sides equal"
+      ]
+    },
+    {
+      "operation": "savesync.post",
+      "outcome": [
+        "2001-02-03T04:05:06Z post pair 0: sandbox unchanged"
+      ]
+    },
+    {
+      "operation": "to_shared",
+      "outcome": [
+        "example-game: prefix of stream-a moved",
+        "example-game: backup /fix/sessions/stream-b/.local/share/Steam/steamapps/compatdata/2512678696 (65 B, not chosen)",
+        "example-game: backup /fix/data/games/example-game/prefix.replaced-20010203T040506Z (50 B, replaced)"
+      ]
+    },
+    {
+      "operation": "to_parallel",
+      "outcome": [
+        "example-game: backup /fix/sessions/stream-b/.local/share/Steam/steamapps/compatdata/2512678696.backup-20010203T040506Z (65 B, not chosen)"
+      ]
+    },
+    {
+      "operation": "detach",
+      "outcome": [
+        "demo-racer: prefix copied from the desktop, the desktop's folder stays as it is"
+      ]
+    },
+    {
+      "operation": "to_shared-copy",
+      "outcome": [
+        "sample-quest: prefix of stream-a copied, the source stays as a backup",
+        "sample-quest: backup /fix/sessions/stream-b/.local/share/Steam/steamapps/compatdata/3785318065 (65 B, not chosen)",
+        "sample-quest: backup /fix/sessions/stream-a/.local/share/Steam/steamapps/compatdata/3785318065 (65 B, copied source)"
+      ]
+    },
+    {
+      "operation": "to_shared-umu-a",
+      "outcome": [
+        "umu-a: no prefix to move, starts empty",
+        "umu-a: backup /fix/sessions/stream-a/Games/umu/umu-default (40 B, umu-run's default folder, another umu game runs in it)",
+        "umu-a: backup /fix/sessions/stream-b/Games/umu/umu-default (40 B, umu-run's default folder, another umu game runs in it)",
+        "umu-a: /fix/sessions/stream-a/Games/umu/umu-default is umu-run's default folder of stream-a, another umu game runs in it too; it stays, listed as a backup",
+        "umu-a: /fix/sessions/stream-b/Games/umu/umu-default is umu-run's default folder of stream-b, another umu game runs in it too; it stays, listed as a backup"
+      ]
+    },
+    {
+      "operation": "to_shared-umu-b",
+      "outcome": [
+        "umu-b: no prefix to move, starts empty",
+        "umu-b: backup /fix/sessions/stream-a/Games/umu/umu-default (40 B, umu-run's default folder, an earlier switch kept it)",
+        "umu-b: backup /fix/sessions/stream-b/Games/umu/umu-default (40 B, umu-run's default folder, an earlier switch kept it)",
+        "umu-b: /fix/sessions/stream-a/Games/umu/umu-default is umu-run's default folder of stream-a, an earlier switch kept it; it stays, listed as a backup",
+        "umu-b: /fix/sessions/stream-b/Games/umu/umu-default is umu-run's default folder of stream-b, an earlier switch kept it; it stays, listed as a backup"
+      ]
+    },
+    {
+      "operation": "protonpin.check",
+      "outcome": "Sample Quest: Proton changed from proton-10.0-1 to proton-9.0-4 (last run in stream-a); a prefix can break when a build goes back"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+[package]
+name = "podstage-sdlui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+log.workspace = true
+png = "0.18.1"
+sdl3 = { version = "0.24.0", features = ["ttf", "use-pkg-config"] }
+toml.workspace = true
+
+[dev-dependencies]
+podstage-testkit.workspace = true

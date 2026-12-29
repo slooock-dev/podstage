@@ -1,0 +1,130 @@
+{
+  "games": [
+    {
+      "id": "example-game",
+      "name": "Example Game",
+      "kind": "proton",
+      "target": "/games/Example Game/game.exe",
+      "args": "",
+      "workdir": "",
+      "env": {},
+      "compat_tool": "GE-Proton9-20",
+      "prefix_mode": "parallel",
+      "prefix_path": "",
+      "prefix_base": "shared",
+      "mounts": [],
+      "art": {},
+      "host_lock": "",
+      "saves": [],
+      "own_files": [],
+      "desktop_appid": 1000010,
+      "source": "desktop-steam",
+      "source_ref": "",
+      "proton_drift_ok": false,
+      "save_sync": false,
+      "appears_in": [
+        {
+          "sandbox": "stream-a",
+          "autostart": false,
+          "status": "ready",
+          "left_out": ""
+        }
+      ],
+      "hidden_in": [],
+      "sandbox_count": 1,
+      "takes_over": false,
+      "has_source": true,
+      "prefix_shown": "",
+      "shared_blocked": "",
+      "problems": [],
+      "art_slots": [
+        "grid",
+        "hero"
+      ]
+    },
+    {
+      "id": "demo-racer",
+      "name": "Demo Racer",
+      "kind": "proton",
+      "target": "/games/Demo Racer/game.exe",
+      "args": "",
+      "workdir": "",
+      "env": {},
+      "compat_tool": "GE-Proton9-20",
+      "prefix_mode": "parallel",
+      "prefix_path": "",
+      "prefix_base": "shared",
+      "mounts": [],
+      "art": {},
+      "host_lock": "",
+      "saves": [],
+      "own_files": [],
+      "desktop_appid": 1000020,
+      "source": "desktop-steam",
+      "source_ref": "",
+      "proton_drift_ok": false,
+      "save_sync": false,
+      "appears_in": [
+        {
+          "sandbox": "stream-a",
+          "autostart": false,
+          "status": "ready",
+          "left_out": ""
+        }
+      ],
+      "hidden_in": [],
+      "sandbox_count": 1,
+      "takes_over": false,
+      "has_source": true,
+      "prefix_shown": "",
+      "shared_blocked": "",
+      "problems": [],
+      "art_slots": [
+        "grid",
+        "hero"
+      ]
+    },
+    {
+      "id": "sample-quest",
+      "name": "Sample Quest",
+      "kind": "proton",
+      "target": "/games/Sample Quest/game.exe",
+      "args": "",
+      "workdir": "",
+      "env": {},
+      "compat_tool": "GE-Proton9-20",
+      "prefix_mode": "parallel",
+      "prefix_path": "",
+      "prefix_base": "shared",
+      "mounts": [],
+      "art": {},
+      "host_lock": "",
+      "saves": [],
+      "own_files": [],
+      "desktop_appid": 1000030,
+      "source": "desktop-steam",
+      "source_ref": "",
+      "proton_drift_ok": false,
+      "save_sync": false,
+      "appears_in": [
+        {
+          "sandbox": "stream-a",
+          "autostart": false,
+          "status": "ready",
+          "left_out": ""
+        }
+      ],
+      "hidden_in": [],
+      "sandbox_count": 1,
+      "takes_over": false,
+      "has_source": true,
+      "prefix_shown": "",
+      "shared_blocked": "",
+      "problems": [],
+      "art_slots": [
+        "grid",
+        "hero"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "app_ids": [
+    1001,
+    1003
+  ],
+  "data_dir": "/fix/data",
+  "steam_root": "/fix/home/player1/.local/share/Steam",
+  "stream_home": "/fix/sessions/stream-a"
+}

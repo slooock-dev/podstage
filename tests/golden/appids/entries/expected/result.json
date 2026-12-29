@@ -1,0 +1,146 @@
+[
+  {
+    "appid": 2512678696,
+    "exe": "\"/fix/games/Example Game/game.exe\"",
+    "game_id64": 10791872824709480448,
+    "stub": "/home/player/.local/share/podstage/launchers/example-game.sh"
+  },
+  {
+    "appid": 2512678696,
+    "exe": "\"/fix/games/Example Game/game.exe\"",
+    "game_id64": 10791872824709480448,
+    "stub": "/home/player/.local/share/podstage/launchers/example-game.sh"
+  },
+  {
+    "appid": 4138236298,
+    "exe": "\"/fix/home/player1/Games/Demo Racer/racer.exe\"",
+    "game_id64": 17773589563063664640,
+    "stub": "/home/player/.local/share/podstage/launchers/demo-racer.sh"
+  },
+  {
+    "appid": 4138236298,
+    "exe": "\"/fix/home/player1/Games/Demo Racer/racer.exe\"",
+    "game_id64": 17773589563063664640,
+    "stub": "/home/player/.local/share/podstage/launchers/demo-racer.sh"
+  },
+  {
+    "appid": 2660328200,
+    "exe": "\"/home/player/Games/Demo Racer/racer.exe\"",
+    "game_id64": 11426022615660101632,
+    "stub": "/home/player/.local/share/podstage/launchers/demo-racer.sh"
+  },
+  {
+    "appid": 3395179326,
+    "exe": "\"/home/player/.local/share/podstage/launchers/sample-quest.sh\"",
+    "game_id64": 14582184169258876928,
+    "stub": "/home/player/.local/share/podstage/launchers/sample-quest.sh"
+  },
+  {
+    "appid": 3395179326,
+    "exe": "\"/home/player/.local/share/podstage/launchers/sample-quest.sh\"",
+    "game_id64": 14582184169258876928,
+    "stub": "/home/player/.local/share/podstage/launchers/sample-quest.sh"
+  },
+  {
+    "appid": 3395179326,
+    "exe": "\"/home/player/.local/share/podstage/launchers/sample-quest.sh\"",
+    "game_id64": 14582184169258876928,
+    "stub": "/home/player/.local/share/podstage/launchers/sample-quest.sh"
+  },
+  {
+    "appid": 3066058948,
+    "exe": "\"/home/player/.local/share/podstage/launchers/sample-quest-2.sh\"",
+    "game_id64": 13168622909301719040,
+    "stub": "/home/player/.local/share/podstage/launchers/sample-quest-2.sh"
+  },
+  {
+    "appid": 3696010192,
+    "exe": "\"/fix/games/Example Game/game.exe\"",
+    "game_id64": 15874242900356235264,
+    "stub": "/home/player/.local/share/podstage/launchers/example-game.sh"
+  },
+  {
+    "appid": 2915507182,
+    "exe": "\"/fix/games/Example Game/game.exe\"",
+    "game_id64": 12522007997976674304,
+    "stub": "/home/player/.local/share/podstage/launchers/example-game.sh"
+  },
+  {
+    "appid": 2551349987,
+    "exe": "\"/fix/games/Démo Racer/racer.exe\"",
+    "game_id64": 10957964754848579584,
+    "stub": "/home/player/.local/share/podstage/launchers/d-mo-racer.sh"
+  },
+  {
+    "appid": 2262765315,
+    "exe": "\"/fix/games/sample/quest.exe\"",
+    "game_id64": 9718503026481692672,
+    "stub": "/home/player/.local/share/podstage/launchers/sample-quest.sh"
+  },
+  {
+    "appid": 3955280138,
+    "exe": "\"/fix/games/Example Game/game.exe\"",
+    "game_id64": 16987798839261921280,
+    "stub": "/home/player/.local/share/podstage/launchers/example-game.sh"
+  },
+  {
+    "appid": 3689755580,
+    "exe": "\"/home/player/.local/share/podstage/launchers/example-game.sh\"",
+    "game_id64": 15847379546367066112,
+    "stub": "/home/player/.local/share/podstage/launchers/example-game.sh"
+  },
+  {
+    "appid": 2815734363,
+    "exe": "\"racer.exe\"",
+    "game_id64": 12093487003341946880,
+    "stub": "/home/player/.local/share/podstage/launchers/demo-racer.sh"
+  },
+  {
+    "appid": 3429870649,
+    "exe": "\"\"",
+    "game_id64": 14731182266998849536,
+    "stub": "/home/player/.local/share/podstage/launchers/demo-racer.sh"
+  },
+  {
+    "appid": 3778523042,
+    "exe": "\"/fix/games/Demo Racer/racer.exe\"",
+    "game_id64": 16228632892605988864,
+    "stub": "/home/player/.local/share/podstage/launchers/demo-racer.sh"
+  },
+  {
+    "appid": 4075682047,
+    "exe": "\"/fix/games/Example \"Quoted\"/game.exe\"",
+    "game_id64": 17504921100792889344,
+    "stub": "/home/player/.local/share/podstage/launchers/example-game.sh"
+  },
+  {
+    "appid": 3499259851,
+    "exe": "\"/fix/games/Example Game/Game.EXE\"",
+    "game_id64": 15029206620284387328,
+    "stub": "/home/player/.local/share/podstage/launchers/example-game.sh"
+  },
+  {
+    "appid": 3736328081,
+    "exe": "\"/fix/games/Example Game/sub/../game.exe\"",
+    "game_id64": 16047406915054993408,
+    "stub": "/home/player/.local/share/podstage/launchers/example-game.sh"
+  },
+  {
+    "appid": 2534702197,
+    "exe": "\"/home/player/.local/share/podstage/launchers/x.sh\"",
+    "game_id64": 10886463041247903744,
+    "stub": "/home/player/.local/share/podstage/launchers/x.sh"
+  },
+  {
+    "appid": 3449181881,
+    "exe": "\"/home/player/.local/share/podstage/launchers/a-very-long-id-for-the-example-game-entry-with-many-words.sh\"",
+    "game_id64": 14814123376884318208,
+    "stub": "/home/player/.local/share/podstage/launchers/a-very-long-id-for-the-example-game-entry-with-many-words.sh"
+  },
+  {
+    "appid": 3241937487,
+    "exe": "\"/fix/games/Sample Quest/quest.exe\"",
+    "game_id64": 13924015482374979584,
+    "stub": "/home/player/.local/share/podstage/launchers/sample-quest.sh"
+  }
+]

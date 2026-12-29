@@ -1,0 +1,104 @@
+{
+  "autostart_game": "example-game",
+  "data_dir": "/fix/data",
+  "guide_hold_ms": 3000,
+  "home": "/fix/sessions/stream-a",
+  "host_home": "/fix/home/player1",
+  "kept": [
+    {
+      "args": "-windowed --fps 60",
+      "art": {
+        "grid": "/fix/art/example-grid.png",
+        "hero": "/fix/art/missing.png",
+        "logo": "/fix/art/logo.gif"
+      },
+      "id": "example-game",
+      "name": "Example Game",
+      "saves": [
+        {
+          "host": "~/Documents/Example Game",
+          "sandbox": "${PREFIX}/drive_c/users/steamuser/Documents/Example Game"
+        }
+      ],
+      "source": "manual",
+      "target": "/fix/games/Example Game/game.exe"
+    },
+    {
+      "env": {
+        "DATA": "${HOST_HOME}/demo",
+        "DEMO_MODE": "1"
+      },
+      "id": "demo-racer",
+      "kind": "native",
+      "name": "Demo Racer",
+      "saves": [
+        {
+          "host": "~/.local/share/demo-racer"
+        }
+      ],
+      "target": "/fix/games/Demo Racer/racer.sh",
+      "workdir": "/fix/games/Demo Racer"
+    },
+    {
+      "env": {
+        "GAMEID": "umu-1234",
+        "PROTONPATH": "GE-Proton",
+        "WINEPREFIX": ""
+      },
+      "id": "sample-quest",
+      "kind": "umu",
+      "name": "Sample Quest",
+      "prefix_per_sandbox": true,
+      "target": "/fix/games/Sample Quest/quest.exe"
+    },
+    {
+      "compat_tool": "proton_experimental",
+      "desktop_appid": 4242,
+      "id": "example-game-2",
+      "name": "Example Game 2",
+      "own_files": [
+        "/fix/games/Example Game 2/settings.ini"
+      ],
+      "shared_prefix": "/fix/home/player1/.local/share/Steam/steamapps/compatdata/4242",
+      "target": "/fix/games/Example Game 2/game.exe"
+    },
+    {
+      "compat_tool": "/fix/tools/proton-custom",
+      "id": "demo-racer-2",
+      "name": "Demo Racer 2",
+      "save_sync": false,
+      "saves": [
+        {
+          "host": "~/demo2"
+        }
+      ],
+      "target": "/fix/games/Demo Racer 2/racer.exe"
+    },
+    {
+      "args": "--name 'unbalanced",
+      "compat_tool": "GE-Proton9-20",
+      "id": "sample-quest-2",
+      "kind": "umu",
+      "name": "Sample Quest 2",
+      "prefix": "/fix/prefixes/quest",
+      "saves": [
+        {
+          "host": "${PREFIX}/drive_c/saves"
+        }
+      ],
+      "target": "/fix/games/Sample Quest 2/quest.exe"
+    }
+  ],
+  "language": "de",
+  "left_out": {
+    "left-game": "the prefix is in use on the desktop"
+  },
+  "left_out_entry": {
+    "id": "left-game",
+    "kind": "native",
+    "name": "Left Game",
+    "target": "/fix/games/Left Game/run.sh"
+  },
+  "sandbox": "stream-a",
+  "started": 981173106
+}

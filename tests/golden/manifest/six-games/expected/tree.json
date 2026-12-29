@@ -1,0 +1,136 @@
+[
+  {
+    "mode": "0755",
+    "path": "/fix/data",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/_shared",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/_shared/example-game",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/data/saves/_shared/example-game/pairs.json",
+    "sha256": "39d6688e539194a88f881f0b282e29b356d4fffbc24f96b0bb5f307c378a1ff7",
+    "size": 270,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/stream-a",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/stream-a/demo-racer",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/data/saves/stream-a/demo-racer/pairs.json",
+    "sha256": "4bb80684a0ab5d709b342bf98ec925b6f5c5f07785d2b7e569a05f6e9cf6810e",
+    "size": 168,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/stream-a/sample-quest-2",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/data/saves/stream-a/sample-quest-2/pairs.json",
+    "sha256": "518e4fae5acfb8d07dd8f5a9e6bc7328fc7dc968d44a87a641d9ef9cdc42dab2",
+    "size": 151,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/podstage",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/podstage/art",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/sessions/stream-a/.local/share/podstage/art/example-game-grid.png",
+    "sha256": "cb67801ce2c03e5b232a14109b8b02aa75f54d879e79f2e848b839d17ba4d13d",
+    "size": 24,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/sessions/stream-a/.local/share/podstage/games.json",
+    "sha256": "78bd3d20096eba6cfb98ed4cf5cf0184ece8db1dca76305f7fe3838118996255",
+    "size": 6079,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/podstage/launchers",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/podstage/launchers/demo-racer-2.sh",
+    "sha256": "ffff7899c0626b8623e192cf035a0386ae8bcd46cced2f61e40a3eee9270d0c4",
+    "size": 83,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/podstage/launchers/demo-racer.sh",
+    "sha256": "dc7ee430a12c5a56d0b0a5d76e79266215b130edc03e37102558069613e668df",
+    "size": 81,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/podstage/launchers/example-game-2.sh",
+    "sha256": "9d261ecb20bdaf9307baa74fa04b520cd0e5ea00d4e0370eabe1e66fd4e95237",
+    "size": 85,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/podstage/launchers/example-game.sh",
+    "sha256": "07145ce3e071223fd9cfde76dc37b7c1888fedbc0dd028c29d92e60081e600ee",
+    "size": 83,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/sessions/stream-a/.local/share/podstage/launchers/notes.txt",
+    "sha256": "78051faade059d70866df6a3fb83ef348721fd74a87e93ef95c493f87d0d236b",
+    "size": 5,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/podstage/launchers/sample-quest-2.sh",
+    "sha256": "e6eddb14ad185fcb23578077c96ca988eea0f06476d616644bfa885e0c042ca3",
+    "size": 85,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/podstage/launchers/sample-quest.sh",
+    "sha256": "041207df3055c86fb18afe60d1e3b6d0add1b4bd80e76bb7a66add6741a6bcc8",
+    "size": 83,
+    "type": "file"
+  }
+]

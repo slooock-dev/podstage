@@ -1,0 +1,5 @@
+area = "saves"
+case = "pre-host-unavailable"
+function = "podstage.core.savesync.pre"
+inputs = "host folder absent"
+ids = ["R-SAV-01", "R-SAV-02", "R-SAV-03", "R-SAV-04", "R-SAV-05", "R-SAV-06", "R-SAV-07", "R-SAV-08", "R-SAV-09", "R-SAV-10"]

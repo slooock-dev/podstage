@@ -1,0 +1,1243 @@
+Why: a PING on the video or audio port moves that stream to its sender, and upstream ties it to the client by the ping payload alone (a legacy client's PING by nothing while no guest streams): a host on the network that sends one takes the stream. RtspGate lets the embedding host admit each RTSP step by its peer. New IDs admit no address until the session manager opens them (no gate) or binds them. A gated server binds every client's keys to no address until its admitted SETUP and then to that address (a second /resume keeps it until its own SETUP), refuses PINGs from any other address, drops a stored address that new keys do not admit, and offers neither roaming nor the client microphone port. The binding is an IP: a program on the bound IP counts as the client (client_ids states the limits).
+diff --git a/src/rtsp/gate.rs b/src/rtsp/gate.rs
+new file mode 100644
+index 0000000..de6cabc
+--- /dev/null
++++ b/src/rtsp/gate.rs
+@@ -0,0 +1,77 @@
++//! A gate for a program that admits clients itself: it judges every RTSP request by its sender
++//! and its step. Without one, the server answers every client while a session exists.
++
++use std::net::SocketAddr;
++
++use rtsp_types::Method;
++
++/// One RTSP request, as an [`RtspGate`] judges it. A SETUP names its stream (`video`, `audio`,
++/// `control`, `mic`).
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum RtspStep {
++	Options,
++	Describe,
++	Setup(String),
++	Announce,
++	Play,
++	Other,
++}
++
++impl RtspStep {
++	pub(super) fn of(request: &rtsp_types::Request<Vec<u8>>) -> Self {
++		match request.method() {
++			Method::Options => Self::Options,
++			Method::Describe => Self::Describe,
++			Method::Setup => {
++				let stream = request
++					.request_uri()
++					.and_then(|uri| uri.query_pairs().find(|(key, _)| key == "streamid"))
++					.and_then(|(_, value)| value.split('/').next().map(str::to_string))
++					.unwrap_or_default();
++				Self::Setup(stream)
++			},
++			Method::Announce => Self::Announce,
++			Method::Play => Self::Play,
++			_ => Self::Other,
++		}
++	}
++}
++
++/// Decides which RTSP requests the server answers; a refused request gets 403 Forbidden. With a
++/// gate, an admitted SETUP also binds the client's streams to the address it came from
++/// (`SessionManager::setup_ids`), and every client's streams count from no address before it.
++pub trait RtspGate: Send + Sync + 'static {
++	fn admit(&self, peer: SocketAddr, step: &RtspStep) -> bool;
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++
++	fn step(text: &str) -> RtspStep {
++		match rtsp_types::Message::<Vec<u8>>::parse(text.as_bytes()).unwrap().0 {
++			rtsp_types::Message::Request(request) => RtspStep::of(&request),
++			_ => panic!("no request"),
++		}
++	}
++
++	#[test]
++	fn rtsp_steps_name_the_setup_stream() {
++		assert_eq!(
++			step("SETUP rtsp://localhost?streamid=video/0/0 RTSP/1.0\r\nCSeq: 3\r\n\r\n"),
++			RtspStep::Setup("video".to_string())
++		);
++		assert_eq!(
++			step("SETUP rtsp://localhost?streamid=control/13/0 RTSP/1.0\r\nCSeq: 5\r\n\r\n"),
++			RtspStep::Setup("control".to_string())
++		);
++		assert_eq!(
++			step("OPTIONS rtsp://localhost:48010 RTSP/1.0\r\nCSeq: 1\r\n\r\n"),
++			RtspStep::Options
++		);
++		assert_eq!(
++			step("TEARDOWN rtsp://localhost:48010 RTSP/1.0\r\nCSeq: 9\r\n\r\n"),
++			RtspStep::Other
++		);
++	}
++}
+diff --git a/src/rtsp/mod.rs b/src/rtsp/mod.rs
+index da08cde..dfb2542 100644
+--- a/src/rtsp/mod.rs
++++ b/src/rtsp/mod.rs
+@@ -10,6 +10,9 @@ use tokio::net::TcpListener;
+ use tokio::net::TcpStream;
+ 
+ mod announce;
++mod gate;
++
++pub use gate::{RtspGate, RtspStep};
+ 
+ use crate::ShutdownReason;
+ use crate::extensions::LaunchExtensions;
+@@ -58,6 +61,21 @@ fn replace_bytes(haystack: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+ 	result
+ }
+ 
++/// Whether clients may send their microphone to its own port. A gated server offers none: the
++/// embedding host admits the streams it knows, and nothing binds a microphone datagram to the
++/// SETUP address.
++fn client_microphone_offered(microphone: bool, gated: bool) -> bool {
++	microphone && !gated
++}
++
++/// The DESCRIBE lines without the offer of client roaming.
++fn without_roaming(lines: &str) -> String {
++	lines
++		.split_inclusive('\n')
++		.filter(|line| !line.starts_with("a=x-rl-roaming:"))
++		.collect()
++}
++
+ async fn read_rtsp_chunk<R: tokio::io::AsyncRead + Unpin>(
+ 	reader: &mut R,
+ 	buffer: &mut [u8],
+@@ -93,6 +111,7 @@ pub struct RtspServer {
+ 	/// The codecs the GPU can encode, as in `ServerCodecModeSupport`.
+ 	supported_codecs: u32,
+ 	gpu: GpuContext,
++	gate: Option<std::sync::Arc<dyn RtspGate>>,
+ }
+ 
+ impl RtspServer {
+@@ -108,6 +127,39 @@ impl RtspServer {
+ 		gpu: GpuContext,
+ 		shutdown: ShutdownManager<ShutdownReason>,
+ 	) -> Self {
++		Self::with_gate(
++			address,
++			rtsp_port,
++			video_config,
++			audio_config,
++			control_config,
++			session_manager,
++			supported_codecs,
++			gpu,
++			shutdown,
++			None,
++		)
++	}
++
++	/// [`RtspServer::new`] that answers only the requests `gate` admits and binds the client's
++	/// streams to the address of its SETUP. With a gate, `session_manager` binds every client's
++	/// keys to no address until that SETUP: create it for this server, before its first session.
++	#[allow(clippy::too_many_arguments)]
++	pub fn with_gate(
++		address: String,
++		rtsp_port: u16,
++		video_config: VideoStreamConfig,
++		audio_config: AudioStreamConfig,
++		control_config: ControlStreamConfig,
++		session_manager: SessionManager,
++		supported_codecs: u32,
++		gpu: GpuContext,
++		shutdown: ShutdownManager<ShutdownReason>,
++		gate: Option<std::sync::Arc<dyn RtspGate>>,
++	) -> Self {
++		if gate.is_some() {
++			session_manager.gate_streams();
++		}
+ 		let server = Self {
+ 			address,
+ 			rtsp_port,
+@@ -117,6 +169,7 @@ impl RtspServer {
+ 			session_manager,
+ 			supported_codecs,
+ 			gpu,
++			gate,
+ 		};
+ 
+ 		tokio::spawn({
+@@ -231,7 +284,7 @@ impl RtspServer {
+ 			result.push_str(&format!("a=fmtp:97 surround-params={}\n", config.comma_params()));
+ 		}
+ 
+-		if self.audio_config.microphone {
++		if client_microphone_offered(self.audio_config.microphone, self.gate.is_some()) {
+ 			result.push_str(&microphone_stream::describe_lines(self.audio_config.microphone_port));
+ 		}
+ 
+@@ -247,6 +300,11 @@ impl RtspServer {
+ 			},
+ 		));
+ 
++		// A gated client's streams count only from the address of its SETUP, so it cannot roam.
++		if self.gate.is_some() {
++			result = without_roaming(&result);
++		}
++
+ 		result
+ 	}
+ 
+@@ -311,7 +369,7 @@ impl RtspServer {
+ 						Some("video") => ("video", self.video_config.port),
+ 						Some("audio") => ("audio", self.audio_config.port),
+ 						Some("control") => ("control", self.control_config.port),
+-						Some("mic") if self.audio_config.microphone => {
++						Some("mic") if client_microphone_offered(self.audio_config.microphone, self.gate.is_some()) => {
+ 							tracing::debug!(
+ 								"Responding with server_port={} for stream 'mic'.",
+ 								self.audio_config.microphone_port
+@@ -539,12 +597,23 @@ impl RtspServer {
+ 				let link = connection
+ 					.local_addr()
+ 					.map_or_else(|_| NetworkLink::default(), |local| NetworkLink::of(local.ip()));
++				let admitted = self
++					.gate
++					.as_ref()
++					.is_none_or(|gate| gate.admit(address, &RtspStep::of(request)));
+ 				match request.method() {
++					// Any host that reaches the port can ask: no warning per request.
++					_ if !admitted => {
++						tracing::debug!("Refused RTSP {:?} request from {address}.", request.method());
++						rtsp_response(cseq, request.version(), rtsp_types::StatusCode::Forbidden)
++					},
+ 					Method::Announce => self.handle_announce_request(request, cseq, link).await,
+ 					Method::Describe => self.handle_describe_request(request, cseq, link).await,
+ 					Method::Options => self.handle_options_request(request, cseq),
+ 					Method::Setup => {
+-						let ids = self.session_manager.client_ids().await;
++						// Behind a gate, the streams of this handshake's keys count only from its
++						// address from now on.
++						let ids = self.session_manager.setup_ids(address.ip()).await;
+ 						self.handle_setup_request(request, cseq, ids)
+ 					},
+ 					Method::Play => self.handle_play_request(request, cseq).await,
+@@ -660,6 +729,75 @@ fn packed_444_fits(gpu: &GpuContext, format: VideoFormat, ten_bit: bool, width:
+ mod tests {
+ 	use super::*;
+ 
++	#[test]
++	fn a_gated_describe_offers_no_roaming() {
++		let lines = crate::extensions::describe_lines(
++			&LaunchExtensions::default(),
++			&crate::extensions::HostOffers {
++				adaptive_bitrate: false,
++				quick_suspend: false,
++				stream_dvr: false,
++				usb: false,
++				dynamic_hdr: false,
++				packed444_modes: 0,
++			},
++		);
++		assert!(
++			lines.contains("a=x-rl-roaming:1\n"),
++			"the offer this test removes is gone"
++		);
++		let gated = without_roaming(&lines);
++		assert!(!gated.contains("roaming"));
++		assert_eq!(gated.len(), lines.len() - "a=x-rl-roaming:1\n".len());
++		assert!(gated.ends_with('\n'));
++	}
++
++	/// A server with a gate makes its session manager bind every client's streams to its SETUP;
++	/// one without a gate leaves them open.
++	#[tokio::test]
++	async fn a_gated_server_binds_its_manager_s_streams() {
++		struct Everyone;
++		impl RtspGate for Everyone {
++			fn admit(&self, _: SocketAddr, _: &RtspStep) -> bool {
++				true
++			}
++		}
++		let gates: [Option<std::sync::Arc<dyn RtspGate>>; 2] = [None, Some(std::sync::Arc::new(Everyone))];
++		for gate in gates {
++			let gated = gate.is_some();
++			let settings = crate::session::manager::SessionSettings::from(&crate::config::Config::default());
++			let shutdown = ShutdownManager::new();
++			let manager = SessionManager::new(
++				settings.clone(),
++				"127.0.0.1".to_string(),
++				"test",
++				GpuContext::new(),
++				shutdown.clone(),
++			)
++			.expect("a manager");
++			let _server = RtspServer::with_gate(
++				"127.0.0.1".to_string(),
++				0,
++				settings.video,
++				settings.audio,
++				settings.control,
++				manager.clone(),
++				0,
++				GpuContext::new(),
++				shutdown,
++				gate,
++			);
++			assert_eq!(manager.gated(), gated);
++		}
++	}
++
++	#[test]
++	fn a_gated_server_offers_no_client_microphone() {
++		assert!(client_microphone_offered(true, false));
++		assert!(!client_microphone_offered(true, true));
++		assert!(!client_microphone_offered(false, false));
++	}
++
+ 	#[tokio::test]
+ 	async fn partial_reads_do_not_reset_request_deadline() {
+ 		let (mut reader, mut writer) = tokio::io::duplex(16);
+diff --git a/src/session/handshake.rs b/src/session/handshake.rs
+index c509b01..fa9eb8f 100644
+--- a/src/session/handshake.rs
++++ b/src/session/handshake.rs
+@@ -14,7 +14,7 @@ use crate::clients::Permissions;
+ use crate::extensions::HdrFormat;
+ use crate::session::stream::audio::AudioStreamContext;
+ use crate::session::stream::cipher::SessionCiphers;
+-use crate::session::stream::client_ids::ClientIds;
++use crate::session::stream::client_ids::{Binding, ClientIds};
+ use crate::session::stream::control::GuestPermission;
+ use crate::session::stream::control::guests::GuestMedia;
+ use crate::session::stream::video::VideoStreamContext;
+@@ -129,7 +129,12 @@ impl ResumeState {
+ 		}
+ 	}
+ 
+-	pub fn stage(&mut self, keys: SessionKeyData) {
++	/// Hold the keys of a `/resume` until its PLAY. They take the address that a SETUP bound the
++	/// keys they replace to, until their own SETUP binds them ([`Binding::handed_on`]).
++	pub fn stage(&mut self, mut keys: SessionKeyData) {
++		if let Some(waiting) = self.pending_keys() {
++			keys.ids.binding = waiting.ids.binding.handed_on(keys.ids.binding);
++		}
+ 		self.pending = PendingResume::Staged(keys);
+ 	}
+ 
+@@ -160,6 +165,18 @@ impl ResumeState {
+ 		}
+ 	}
+ 
++	/// The address that the resuming client set its streams up from, for its keys. False without
++	/// a resume that waits.
++	fn set_peer(&mut self, peer: std::net::IpAddr) -> bool {
++		match &mut self.pending {
++			PendingResume::Staged(keys) | PendingResume::Announced(keys) => {
++				keys.ids.binding = Binding::Peer(peer);
++				true
++			},
++			PendingResume::None => false,
++		}
++	}
++
+ 	/// The ciphers that the announced client picked, for its keys.
+ 	fn set_ciphers(&mut self, ciphers: SessionCiphers) {
+ 		if let PendingResume::Announced(keys) = &mut self.pending {
+@@ -236,14 +253,29 @@ impl ResumeState {
+ 	}
+ }
+ 
++/// The joining guest of `slot`, while its handshake has time left.
++fn live_guest(slot: &mut Option<GuestHandshake>) -> Option<&mut GuestHandshake> {
++	if (slot.as_ref()).is_some_and(|guest| guest.since.elapsed() >= GUEST_HANDSHAKE) {
++		tracing::info!("A joining guest's handshake took too long.");
++		*slot = None;
++	}
++	slot.as_mut()
++}
++
++/// Bind the keys of the handshake into the running session to `peer`, the address of its RTSP
++/// SETUP: a joining guest's, or else a resume's that waits for its PLAY. False when neither runs.
++fn bind_handshake(guest: &mut Option<GuestHandshake>, resume: &mut ResumeState, peer: std::net::IpAddr) -> bool {
++	if let Some(guest) = live_guest(guest) {
++		guest.keys_tx.send_modify(|keys| keys.ids.binding = Binding::Peer(peer));
++		return true;
++	}
++	resume.set_peer(peer)
++}
++
+ impl ActiveSession {
+ 	/// The joining guest, while its handshake has time left.
+ 	pub(super) fn guest_handshake(&mut self) -> Option<&mut GuestHandshake> {
+-		if (self.guest_handshake.as_ref()).is_some_and(|guest| guest.since.elapsed() >= GUEST_HANDSHAKE) {
+-			tracing::info!("A joining guest's handshake took too long.");
+-			self.guest_handshake = None;
+-		}
+-		self.guest_handshake.as_mut()
++		live_guest(&mut self.guest_handshake)
+ 	}
+ 
+ 	/// The stream IDs of the client whose handshake runs, if one does.
+@@ -254,6 +286,12 @@ impl ActiveSession {
+ 		self.resume.pending_keys().map(|keys| keys.ids)
+ 	}
+ 
++	/// The address that the client whose handshake runs set its streams up from. False when no
++	/// handshake into the running session runs: the address is then the session's own client's.
++	pub(super) fn set_handshake_peer(&mut self, peer: std::net::IpAddr) -> bool {
++		bind_handshake(&mut self.guest_handshake, &mut self.resume, peer)
++	}
++
+ 	/// The ANNOUNCE of a client that gets into the running session.
+ 	pub(super) fn announce(
+ 		&mut self,
+@@ -415,6 +453,109 @@ mod tests {
+ 		)
+ 	}
+ 
++	fn unbound(id: i64) -> SessionKeyData {
++		let mut keys = keys(id);
++		keys.ids.binding = Binding::Unbound;
++		keys
++	}
++
++	fn guest(keys: &SessionKeyData) -> GuestHandshake {
++		let choices = GuestChoices {
++			media: GuestMedia::Full,
++			gamepad: None,
++			second_screen: false,
++		};
++		GuestHandshake::new(
++			1,
++			"guest",
++			None,
++			Permissions(Permissions::INPUT),
++			"fingerprint",
++			choices,
++			keys,
++		)
++	}
++
++	const FIRST: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7));
++	const SECOND: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 8));
++
++	/// A resume's SETUP binds the keys that wait, staged or announced, and they carry the address
++	/// to PLAY. Without a resume that waits nothing is bound.
++	#[test]
++	fn a_resume_s_setup_binds_the_keys_that_wait() {
++		let (video, audio) = stream_contexts(VideoFormat::Av1);
++		let mut resume = ResumeState::new(video.clone(), audio.clone());
++		assert!(!resume.set_peer(FIRST), "no resume");
++		resume.stage(unbound(1));
++		assert!(resume.set_peer(FIRST));
++		assert_eq!(
++			resume.pending_keys().map(|keys| keys.ids.binding),
++			Some(Binding::Peer(FIRST))
++		);
++		resume.announce(&video, &audio).expect("the announce matches");
++		assert!(resume.set_peer(SECOND), "announced keys wait as well");
++		let applied = resume.take_announced().expect("announced keys");
++		assert_eq!(applied.ids.binding, Binding::Peer(SECOND));
++		assert!(!resume.set_peer(FIRST), "nothing waits after PLAY");
++	}
++
++	/// A second `/resume` between a SETUP and its PLAY: its keys keep the address that SETUP bound
++	/// until their own SETUP binds theirs, staged over staged or over announced keys.
++	#[test]
++	fn a_second_resume_keeps_the_bound_address() {
++		let (video, audio) = stream_contexts(VideoFormat::Av1);
++		let mut resume = ResumeState::new(video.clone(), audio.clone());
++		resume.stage(unbound(1));
++		resume.stage(unbound(2));
++		assert_eq!(
++			resume.pending_keys().map(|keys| keys.ids.binding),
++			Some(Binding::Unbound)
++		);
++		assert!(resume.set_peer(FIRST));
++		resume.stage(unbound(3));
++		let staged = resume.pending_keys().expect("staged keys");
++		assert_eq!(
++			(staged.remote_input_key_id, staged.ids.binding),
++			(3, Binding::Peer(FIRST))
++		);
++		assert!(resume.set_peer(SECOND));
++		resume.announce(&video, &audio).expect("the announce matches");
++		resume.stage(unbound(4));
++		let staged = resume.pending_keys().expect("staged keys");
++		assert_eq!(
++			(staged.remote_input_key_id, staged.ids.binding),
++			(4, Binding::Peer(SECOND))
++		);
++	}
++
++	/// A SETUP binds the guest's keys while a guest's handshake runs, the resume's once that
++	/// handshake expired, and nothing without either.
++	#[test]
++	fn a_setup_binds_the_handshake_that_runs() {
++		let (video, audio) = stream_contexts(VideoFormat::Av1);
++		let mut resume = ResumeState::new(video, audio);
++		resume.stage(unbound(1));
++		let mut joining = Some(guest(&unbound(5)));
++		assert!(bind_handshake(&mut joining, &mut resume, FIRST));
++		let guest_binding = joining.as_ref().map(|guest| guest.keys_tx.borrow().ids.binding);
++		assert_eq!(guest_binding, Some(Binding::Peer(FIRST)));
++		assert_eq!(
++			resume.pending_keys().map(|keys| keys.ids.binding),
++			Some(Binding::Unbound)
++		);
++		if let Some(guest) = joining.as_mut() {
++			guest.since = Instant::now().checked_sub(GUEST_HANDSHAKE).expect("the clock runs");
++		}
++		assert!(bind_handshake(&mut joining, &mut resume, SECOND));
++		assert!(joining.is_none(), "the expired handshake is given up");
++		assert_eq!(
++			resume.pending_keys().map(|keys| keys.ids.binding),
++			Some(Binding::Peer(SECOND))
++		);
++		resume.clear();
++		assert!(!bind_handshake(&mut joining, &mut resume, FIRST));
++	}
++
+ 	#[test]
+ 	fn announce_without_staged_resume_returns_no_staged_resume() -> Result<(), &'static str> {
+ 		let (video, audio) = stream_contexts(VideoFormat::Av1);
+diff --git a/src/session/manager.rs b/src/session/manager.rs
+index c7adfd4..8edb5f6 100644
+--- a/src/session/manager.rs
++++ b/src/session/manager.rs
+@@ -1,6 +1,6 @@
+ use std::collections::HashMap;
+ use std::sync::Arc;
+-use std::sync::atomic::{AtomicU32, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+ use std::time::SystemTime;
+ 
+ use async_shutdown::ShutdownManager;
+@@ -8,7 +8,7 @@ use tokio::sync::{Mutex, broadcast, watch};
+ 
+ use super::current::{CurrentSession, SessionState};
+ use super::handshake::GuestHandshake;
+-use super::{ActiveSession, InitializedSession, SessionContext, SessionKeyData, SessionKeys};
++use super::{ActiveSession, InitializedSession, SessionContext, SessionKeyData, SessionKeys, SessionKeysSender};
+ use crate::ShutdownReason;
+ use crate::clients::Permissions;
+ use crate::config::Config;
+@@ -19,6 +19,7 @@ use crate::session::compositor::CompositorConfig;
+ use crate::session::guest_list::{self, Admission, Answer, GuestList, ListError, refusal};
+ use crate::session::stream::audio::{AudioStreamConfig, AudioStreamContext};
+ use crate::session::stream::cipher::SessionCiphers;
++use crate::session::stream::client_ids::{Binding, ClientIds};
+ use crate::session::stream::control::guests::GuestMedia;
+ use crate::session::stream::control::input::pointer::OWNER;
+ use crate::session::stream::control::{ControlStreamConfig, GuestJoin};
+@@ -300,6 +301,8 @@ impl Drop for SessionManagerInner {
+ pub struct SessionManager {
+ 	inner: Arc<Mutex<SessionManagerInner>>,
+ 	stats_tx: StatsSender,
++	/// The RTSP server binds the clients' streams to their SETUP address (see [`Binding`]).
++	gated: Arc<AtomicBool>,
+ }
+ 
+ impl SessionManager {
+@@ -342,7 +345,29 @@ impl SessionManager {
+ 		let stats_tx = inner.stats_tx.clone();
+ 		let inner = Arc::new(Mutex::new(inner));
+ 
+-		Ok(Self { inner, stats_tx })
++		Ok(Self {
++			inner,
++			stats_tx,
++			gated: Arc::default(),
++		})
++	}
++
++	/// Bind each client's streams to the address of its admitted RTSP SETUP, and to no address
++	/// before it ([`Binding::Unbound`]): `RtspServer::with_gate` sets this before any session. Keys
++	/// of a session that exists already keep their binding.
++	pub(crate) fn gate_streams(&self) {
++		self.gated.store(true, Ordering::Relaxed);
++	}
++
++	/// Whether the clients' streams wait for their SETUP's address ([`Self::gate_streams`]).
++	pub(crate) fn gated(&self) -> bool {
++		self.gated.load(Ordering::Relaxed)
++	}
++
++	/// A client's new keys, bound as [`arriving_binding`] says.
++	fn arriving(&self, mut keys: SessionKeyData) -> SessionKeyData {
++		keys.ids.binding = arriving_binding(self.gated());
++		keys
+ 	}
+ 
+ 	/// Returns a receiver for video statistics: each stream's start with its parameters, every
+@@ -502,15 +527,7 @@ impl SessionManager {
+ 		}
+ 
+ 		// Extract the raw keys from context and create the watch channel.
+-		let session_keys = match context.keys {
+-			SessionKeys::Keys(data) => data,
+-			SessionKeys::Rx(_) => {
+-				tracing::error!("Session keys already initialized as a watch receiver");
+-				return Err(());
+-			},
+-		};
+-		let (keys_tx, rx) = watch::channel(session_keys);
+-		context.keys = SessionKeys::Rx(rx);
++		let keys_tx = keys_channel(&mut context.keys, self.gated())?;
+ 
+ 		let stop = ShutdownManager::new();
+ 		// Until a device is known (the browser, or a launch without a certificate), any input.
+@@ -780,11 +797,16 @@ impl SessionManager {
+ 		Ok(())
+ 	}
+ 
+-	/// The stream IDs of the client whose RTSP handshake runs: a joining guest's, or else those of
+-	/// the client that launched or resumed the session last, also of one that resumes it now.
+-	pub(crate) async fn client_ids(&self) -> Option<crate::session::stream::client_ids::ClientIds> {
++	/// The stream IDs for an RTSP SETUP from `peer`: a joining guest's, or else those of the client
++	/// that launched or resumed the session last, also of one that resumes it now. A gated manager
++	/// first binds these keys to `peer` ([`bind_setup`]).
++	pub(crate) async fn setup_ids(&self, peer: std::net::IpAddr) -> Option<ClientIds> {
++		let gated = self.gated();
+ 		let mut guard = self.inner.lock().await;
+ 		let session = guard.session.as_mut()?;
++		if gated {
++			bind_setup(session, peer.to_canonical());
++		}
+ 		let joining = session.active_mut().and_then(ActiveSession::handshake_ids);
+ 		Some(joining.unwrap_or_else(|| session.keys_tx.borrow().ids))
+ 	}
+@@ -801,6 +823,8 @@ impl SessionManager {
+ 		keys: &SessionKeyData,
+ 		choices: GuestChoices,
+ 	) -> Join {
++		// A guest's streams count from no address until its SETUP, as an owner's do.
++		let keys = &self.arriving(keys.clone());
+ 		let mut guard = self.inner.lock().await;
+ 		let inner = &mut *guard;
+ 		let (Some(session), Some(fingerprint)) = (&mut inner.session, fingerprint) else {
+@@ -1202,6 +1226,7 @@ impl SessionManager {
+ 	/// Store keys from `/resume` until RTSP PLAY activates them.
+ 	/// The running client keeps its keys until then because ANNOUNCE can reject the new client.
+ 	pub(crate) async fn stage_resume_keys(&self, keys: SessionKeyData) -> Result<(), ()> {
++		let keys = self.arriving(keys);
+ 		let mut guard = self.inner.lock().await;
+ 		let Some(session) = &mut guard.session else {
+ 			tracing::warn!("No active streaming session to resume.");
+@@ -1283,6 +1308,49 @@ fn spawn_session_watchdog(
+ 	})
+ }
+ 
++/// The binding of a client's new keys: every address without a gate, and with one no address
++/// until the client's RTSP SETUP. A browser, which sends none, never gets the GameStream media.
++/// New IDs admit no address already: a path that skips this stays closed.
++fn arriving_binding(gated: bool) -> Binding {
++	if gated { Binding::Unbound } else { Binding::Open }
++}
++
++/// The watch channel of a new session's `keys`, which become its receiver, bound as the manager
++/// binds new keys. `Err` for keys that are a receiver already.
++fn keys_channel(keys: &mut SessionKeys, gated: bool) -> Result<SessionKeysSender, ()> {
++	let SessionKeys::Keys(data) = keys else {
++		tracing::error!("Session keys already initialized as a watch receiver");
++		return Err(());
++	};
++	let mut data = data.clone();
++	data.ids.binding = arriving_binding(gated);
++	let (keys_tx, rx) = watch::channel(data);
++	*keys = SessionKeys::Rx(rx);
++	Ok(keys_tx)
++}
++
++/// Bind the keys of the handshake that runs to `peer`, the address of its admitted RTSP SETUP. From
++/// then on the video and audio PINGs and the control stream of these keys count only from there,
++/// so another host can neither turn the media to its own address nor take the control stream.
++///
++/// Into running streams, the handshake's keys take the address (a resume's or a guest's), and it
++/// takes effect with them at PLAY. Before the streams run, the session's own keys take it.
++fn bind_setup(session: &mut CurrentSession, peer: std::net::IpAddr) {
++	match session.active_mut() {
++		Some(active) => {
++			// No handshake into the running streams waits (it expired, its ANNOUNCE was refused, or
++			// a browser attached): the streaming client keeps its binding. Binding it here would
++			// hand its media to the SETUP's host at once, and its own stream would stop silently.
++			if !active.set_handshake_peer(peer) {
++				tracing::warn!("Keeping the stream's binding: a SETUP from {peer} came with no handshake waiting.");
++			}
++		},
++		None => session
++			.keys_tx
++			.send_modify(|keys| keys.ids.binding = Binding::Peer(peer)),
++	}
++}
++
+ /// Wait for the session to shut down within the given timeout.
+ ///
+ /// If the session does not shut down in time, triggers a global application
+@@ -1335,4 +1403,91 @@ mod tests {
+ 		assert!(!moved.kept_by(Some("c")));
+ 		assert!(!moved.kept_by(None));
+ 	}
++
++	/// Run `test` with a manager on a runtime of its own. The manager outlives the runtime: one
++	/// that holds a session blocks on its end when it is dropped inside a runtime.
++	fn with_manager(gated: bool, test: impl AsyncFnOnce(&SessionManager)) {
++		let manager = SessionManager::new(
++			SessionSettings::from(&Config::default()),
++			"127.0.0.1".to_string(),
++			"test",
++			GpuContext::new(),
++			ShutdownManager::new(),
++		)
++		.expect("a manager");
++		if gated {
++			manager.gate_streams();
++		}
++		let runtime = tokio::runtime::Builder::new_current_thread()
++			.enable_all()
++			.build()
++			.expect("a runtime");
++		runtime.block_on(test(&manager));
++		drop(runtime);
++	}
++
++	/// Give `manager` a session with new keys, between two of its states: no process runs, and the
++	/// manager's calls see it as a session that changes its state.
++	async fn hold_session(manager: &SessionManager) {
++		let mut keys = SessionKeys::new(vec![1; 16], 1);
++		let keys_tx = keys_channel(&mut keys, manager.gated()).expect("raw keys");
++		let mut guard = manager.inner.lock().await;
++		let input_permissions = Arc::new(AtomicU32::new(Permissions::SESSION));
++		guard.session = Some(CurrentSession {
++			number: 1,
++			state: SessionState::Changing,
++			stop: ShutdownManager::new(),
++			keys_tx,
++			watchdog: None,
++			owner: None,
++			moved: None,
++			input_permissions,
++			started: SystemTime::now(),
++		});
++	}
++
++	async fn session_binding(manager: &SessionManager) -> Option<Binding> {
++		let guard = manager.inner.lock().await;
++		guard
++			.session
++			.as_ref()
++			.map(|session| session.keys_tx.borrow().ids.binding)
++	}
++
++	/// A gated manager's new session keys admit no address until their SETUP, also those of a
++	/// browser's session, which sends none; without a gate they admit every address.
++	#[test]
++	fn a_gated_session_s_keys_wait_for_their_setup() {
++		for (gated, binding) in [(true, Binding::Unbound), (false, Binding::Open)] {
++			let mut keys = SessionKeys::new(vec![1; 16], 1);
++			let keys_tx = keys_channel(&mut keys, gated).expect("raw keys");
++			assert_eq!(keys_tx.borrow().ids.binding, binding);
++			let rx = keys.clone_rx().expect("the context holds the receiver");
++			assert_eq!(rx.borrow().ids.binding, binding);
++			assert!(keys_channel(&mut keys, gated).is_err(), "a receiver is no raw key");
++		}
++	}
++
++	/// A gated manager's SETUP binds the keys it answers with to its address (IPv4-mapped as plain
++	/// IPv4): the session's own keys, before the streams run. Without a gate nothing is bound.
++	#[test]
++	fn a_gated_setup_binds_the_session_s_keys() {
++		let setup_from = std::net::IpAddr::from(std::net::Ipv4Addr::new(192, 0, 2, 7).to_ipv6_mapped());
++		let bound = Binding::Peer(std::net::IpAddr::from([192, 0, 2, 7]));
++		with_manager(true, async |manager| {
++			assert_eq!(manager.setup_ids(setup_from).await, None, "no session");
++			hold_session(manager).await;
++			assert_eq!(session_binding(manager).await, Some(Binding::Unbound));
++			let ids = manager.setup_ids(setup_from).await.expect("the session's IDs");
++			assert_eq!(ids.binding, bound);
++			assert_eq!(session_binding(manager).await, Some(bound));
++		});
++		with_manager(false, async |manager| {
++			hold_session(manager).await;
++			let ids = manager.setup_ids(setup_from).await.expect("the session's IDs");
++			assert_eq!(ids.binding, Binding::Open);
++			assert_eq!(session_binding(manager).await, Some(Binding::Open));
++		});
++	}
++
+ }
+diff --git a/src/session/stream/audio/mod.rs b/src/session/stream/audio/mod.rs
+index 5397275..71a3a5d 100644
+--- a/src/session/stream/audio/mod.rs
++++ b/src/session/stream/audio/mod.rs
+@@ -923,6 +923,8 @@ fn spawn_audio_port(socket: Arc<UdpSocket>, routes: PingRoutes, stop: ShutdownMa
+ 				Routed::Client => tracing::trace!("Received audio stream PING message from {address}."),
+ 				// A client from an earlier connection, which still pings: its stream ended.
+ 				Routed::Stale => tracing::trace!("Ignoring an audio PING for another client from {address}."),
++				// Another host than the one the client set its streams up from.
++				Routed::Refused => tracing::debug!("Ignored an audio PING from {address}, not the stream's client."),
+ 				Routed::Unknown => tracing::warn!("Received unknown message on audio stream of length {len}."),
+ 			}
+ 		}
+@@ -988,10 +990,10 @@ fn spawn_handle_audio_packets(
+ 				},
+ 
+ 				ping = address.next_ping() => {
+-					let Some(ping_address) = ping else {
++					let Some(ping) = ping else {
+ 						break;
+ 					};
+-					client_address = Some(ping_address);
++					client_address = ping;
+ 				},
+ 			}
+ 		}
+diff --git a/src/session/stream/client_ids.rs b/src/session/stream/client_ids.rs
+index 9280496..a707566 100644
+--- a/src/session/stream/client_ids.rs
++++ b/src/session/stream/client_ids.rs
+@@ -5,6 +5,22 @@
+ //! the payload in its PINGs and the value in its connect, so the host knows whose stream a PING
+ //! or a connect is for, whatever address it comes from. A client that does not know these sends
+ //! the plain `PING` and connects with 0.
++//!
++//! A program that admits clients itself (an `RtspGate`) also binds the streams to the address the
++//! client's RTSP SETUP came from ([`Binding`]): a PING or a control connection from another
++//! address is not the client's, whatever it carries. Until that SETUP, and for a client that
++//! sends none (a browser), no address is. New IDs admit no address; a session manager without a
++//! gate opens them, so keys that miss that step stay closed.
++//!
++//! The binding is by IP address alone, and a PING carries no proof of the key. A host at another
++//! address can neither turn a bound client's media to itself nor take its control stream. Every
++//! program that sends from the bound address counts as the client, though: for a client on the
++//! streaming host itself, any program of that host can turn the media to a port of its own with
++//! a plain PING. On the LAN, a PING with the client's address forged as its source turns the
++//! media to another port of the client: the picture stops, nobody else gets it. The control
++//! stream asks for the key besides the address.
++
++use std::net::{IpAddr, SocketAddr};
+ 
+ use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+ 
+@@ -26,6 +42,32 @@ pub struct ClientIds {
+ 	pub audio_ping: [u8; PING_PAYLOAD_LEN],
+ 	/// The data of the client's ENet connect. Never 0, which a client without IDs sends.
+ 	pub connect_data: u32,
++	/// Where the client's PINGs and control stream count from.
++	pub binding: Binding,
++}
++
++/// Which addresses a client's PINGs and control connections count from.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Binding {
++	/// Every address: a server without a gate.
++	Open,
++	/// None: a gated server's client before its RTSP SETUP, or one that sends none (a browser).
++	/// Its media go nowhere and its control stream takes no connection.
++	Unbound,
++	/// Only this one: the address of the client's admitted RTSP SETUP.
++	Peer(IpAddr),
++}
++
++impl Binding {
++	/// The binding of keys that replace keys bound as `self`, before the new keys' own SETUP: an
++	/// address a SETUP bound passes on. Keys staged between a SETUP and its PLAY (a second
++	/// `/resume`) are then never less bound than the ones they replace.
++	pub fn handed_on(self, new: Binding) -> Binding {
++		match self {
++			Binding::Peer(peer) => Binding::Peer(peer),
++			Binding::Open | Binding::Unbound => new,
++		}
++	}
+ }
+ 
+ /// What a datagram on a media port is, for a client's IDs.
+@@ -53,13 +95,24 @@ pub enum Connect {
+ }
+ 
+ impl ClientIds {
+-	/// New random IDs.
++	/// New random IDs, which admit no address until the session manager opens or binds them.
+ 	pub fn generate() -> Self {
+ 		let random = SystemRandom::new();
+ 		Self {
+ 			video_ping: ping_payload(&random),
+ 			audio_ping: ping_payload(&random),
+ 			connect_data: connect_data(&random),
++			binding: Binding::Unbound,
++		}
++	}
++
++	/// Whether `from` may be this client, by its [`Binding`]. An IPv4 client of a dual-stack socket
++	/// is the same host as its plain IPv4 address.
++	pub fn admits(&self, from: SocketAddr) -> bool {
++		match self.binding {
++			Binding::Open => true,
++			Binding::Unbound => false,
++			Binding::Peer(peer) => peer == from.ip().to_canonical(),
+ 		}
+ 	}
+ 
+@@ -135,6 +188,35 @@ fn connect_data(random: &SystemRandom) -> u32 {
+ mod tests {
+ 	use super::*;
+ 
++	/// New IDs admit no address until the session manager opens or binds them; Open admits every
++	/// address, a bound client only its own address (any port, also IPv4-mapped).
++	#[test]
++	fn a_binding_admits_only_its_addresses() {
++		let mut ids = ClientIds::generate();
++		let (client, stranger): (SocketAddr, SocketAddr) =
++			("192.0.2.7:50000".parse().unwrap(), "192.0.2.8:50000".parse().unwrap());
++		assert_eq!(ids.binding, Binding::Unbound, "new IDs");
++		assert!(!ids.admits(client) && !ids.admits(stranger), "unbound: no address");
++		ids.binding = Binding::Open;
++		assert!(ids.admits(client) && ids.admits(stranger), "open: every address");
++		ids.binding = Binding::Peer(client.ip());
++		assert!(ids.admits(client));
++		assert!(ids.admits("192.0.2.7:1".parse().unwrap()), "any port of the address");
++		assert!(ids.admits("[::ffff:192.0.2.7]:50000".parse().unwrap()), "IPv4-mapped");
++		assert!(!ids.admits(stranger));
++	}
++
++	/// New keys in place of bound ones keep the address until their own SETUP; in place of open
++	/// or unbound ones they keep their own binding.
++	#[test]
++	fn a_bound_address_passes_to_the_keys_that_replace_it() {
++		let peer = Binding::Peer(IpAddr::from([192, 0, 2, 7]));
++		assert_eq!(peer.handed_on(Binding::Unbound), peer);
++		assert_eq!(peer.handed_on(Binding::Peer(IpAddr::from([192, 0, 2, 8]))), peer);
++		assert_eq!(Binding::Unbound.handed_on(Binding::Unbound), Binding::Unbound);
++		assert_eq!(Binding::Open.handed_on(Binding::Open), Binding::Open);
++	}
++
+ 	fn ping(payload: &[u8; PING_PAYLOAD_LEN], sequence: u32) -> Vec<u8> {
+ 		let mut datagram = payload.to_vec();
+ 		datagram.extend_from_slice(&sequence.to_be_bytes());
+diff --git a/src/session/stream/ping_routes.rs b/src/session/stream/ping_routes.rs
+index b8cb548..0acd853 100644
+--- a/src/session/stream/ping_routes.rs
++++ b/src/session/stream/ping_routes.rs
+@@ -6,6 +6,11 @@
+ //! from a client without IDs, goes to the owner: only the owner can be such a client. While a
+ //! guest streams, it goes to the owner only from the owner's address, so a guest without IDs
+ //! cannot take the owner's stream.
++//!
++//! A client gets its PINGs only from the addresses its IDs admit ([`ClientIds::binding`]): one
++//! from another host is refused, with the client's payload or plain, so that host cannot turn the
++//! client's media to itself. New keys that do not admit the address of the client's last PING
++//! take it away from the client's sender at once.
+ 
+ use std::net::SocketAddr;
+ use std::sync::{Arc, Mutex, Weak};
+@@ -40,8 +45,12 @@ struct Route {
+ /// one from the same address. The route ends when this is dropped.
+ pub(crate) struct ClientAddress {
+ 	/// Keeps the route.
+-	_sender: Arc<watch::Sender<Option<SocketAddr>>>,
++	sender: Arc<watch::Sender<Option<SocketAddr>>>,
+ 	receiver: watch::Receiver<Option<SocketAddr>>,
++	/// The client's keys, whose binding the address has to pass.
++	keys_rx: SessionKeysReceiver,
++	/// The keys' sender is gone (a guest's keys do not change after its start).
++	keys_final: bool,
+ }
+ 
+ /// Where a PING went.
+@@ -51,6 +60,8 @@ pub(crate) enum Routed {
+ 	Client,
+ 	/// It carries a payload that no client has: a client from an earlier connection.
+ 	Stale,
++	/// It is a client's PING, from another address than the one the client is bound to.
++	Refused,
+ 	/// It is no PING.
+ 	Unknown,
+ }
+@@ -70,13 +81,17 @@ impl PingRoutes {
+ 		let mut routes = self.routes.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+ 		routes.retain(|route| route.address.strong_count() > 0);
+ 		routes.push(Route {
+-			keys_rx,
++			keys_rx: keys_rx.clone(),
+ 			address: Arc::downgrade(&sender),
+ 			owner,
+ 		});
++		let mut keys_rx = keys_rx;
++		keys_rx.mark_unchanged();
+ 		ClientAddress {
+-			_sender: sender,
++			sender,
+ 			receiver,
++			keys_rx,
++			keys_final: false,
+ 		}
+ 	}
+ 
+@@ -87,6 +102,7 @@ impl PingRoutes {
+ 			.iter()
+ 			.any(|route| !route.owner && route.address.strong_count() > 0);
+ 		let mut stale = false;
++		let mut refused = false;
+ 		for route in routes.iter() {
+ 			let ids: ClientIds = route.keys_rx.borrow().ids;
+ 			let ping = match self.port {
+@@ -109,12 +125,22 @@ impl PingRoutes {
+ 				},
+ 				Ping::Unknown => return Routed::Unknown,
+ 			};
++			if ours && !ids.admits(from) {
++				refused = true;
++				continue;
++			}
+ 			if ours && let Some(address) = route.address.upgrade() {
+ 				address.send_replace(Some(from));
+ 				return Routed::Client;
+ 			}
+ 		}
+-		if stale { Routed::Stale } else { Routed::Unknown }
++		if refused {
++			Routed::Refused
++		} else if stale {
++			Routed::Stale
++		} else {
++			Routed::Unknown
++		}
+ 	}
+ }
+ 
+@@ -124,15 +150,38 @@ impl ClientAddress {
+ 		self.receiver.clone()
+ 	}
+ 
+-	/// The address of the client's newest PING, if one came.
++	/// The address of the client's newest PING, if one came and the client's keys admit it.
+ 	pub(crate) fn current(&self) -> Option<SocketAddr> {
+-		*self.receiver.borrow()
++		let ids = self.keys_rx.borrow().ids;
++		self.receiver.borrow().filter(|address| ids.admits(*address))
+ 	}
+ 
+-	/// Wait for the client's next PING, and give its address. `None`: the route was dropped.
+-	pub(crate) async fn next_ping(&mut self) -> Option<SocketAddr> {
+-		self.receiver.changed().await.ok()?;
+-		*self.receiver.borrow_and_update()
++	/// Wait for the client's next PING, and give its address. `Some(None)`: the client's new keys
++	/// do not admit the address of its last PING, and its media have nowhere to go until it pings
++	/// from an address they admit. `None`: the route was dropped.
++	pub(crate) async fn next_ping(&mut self) -> Option<Option<SocketAddr>> {
++		loop {
++			tokio::select! {
++				changed = self.receiver.changed() => {
++					changed.ok()?;
++					return Some(*self.receiver.borrow_and_update());
++				},
++				changed = self.keys_rx.changed(), if !self.keys_final => {
++					if changed.is_err() {
++						self.keys_final = true;
++						continue;
++					}
++					let ids = self.keys_rx.borrow_and_update().ids;
++					let address = *self.receiver.borrow();
++					if address.is_some_and(|address| !ids.admits(address)) {
++						// Off the route as well, so that no PING beside a guest counts from it.
++						self.sender.send_replace(None);
++						self.receiver.mark_unchanged();
++						return Some(None);
++					}
++				},
++			}
++		}
+ 	}
+ }
+ 
+@@ -140,9 +189,16 @@ impl ClientAddress {
+ mod tests {
+ 	use super::*;
+ 	use crate::session::SessionKeyData;
++	use crate::session::stream::client_ids::Binding;
++
++	/// `keys` as a session manager without a gate opens them.
++	fn open(mut keys: SessionKeyData) -> SessionKeyData {
++		keys.ids.binding = Binding::Open;
++		keys
++	}
+ 
+ 	fn keys() -> (watch::Sender<SessionKeyData>, SessionKeysReceiver) {
+-		watch::channel(SessionKeyData::new(vec![0; 16], 1))
++		watch::channel(open(SessionKeyData::new(vec![0; 16], 1)))
+ 	}
+ 
+ 	fn ping(payload: &[u8; 16]) -> Vec<u8> {
+@@ -199,13 +255,120 @@ mod tests {
+ 		let (owner_keys, owner_rx) = keys();
+ 		let owner = routes.add(owner_rx, true);
+ 		let old = ping(&owner_keys.borrow().ids.video_ping);
+-		owner_keys.send_replace(SessionKeyData::new(vec![1; 16], 2));
++		owner_keys.send_replace(open(SessionKeyData::new(vec![1; 16], 2)));
+ 		let new = ping(&owner_keys.borrow().ids.video_ping);
+ 		assert_eq!(routes.route(&old, address(1)), Routed::Stale);
+ 		assert_eq!(routes.route(&new, address(3)), Routed::Client);
+ 		assert_eq!(owner.current(), Some(address(3)));
+ 	}
+ 
++	/// A bound client's PINGs count only from its address: from another one neither its payload
++	/// nor a plain PING turns its stream there, on the video and on the audio port.
++	#[test]
++	fn a_bound_client_s_ping_from_another_address_is_refused() {
++		for port in [Port::Video, Port::Audio] {
++			let routes = PingRoutes::new(port);
++			let (owner_keys, owner_rx) = keys();
++			let owner = routes.add(owner_rx, true);
++			owner_keys.send_modify(|keys| keys.ids.binding = Binding::Peer(address(1).ip()));
++			let ids = owner_keys.borrow().ids;
++			let payload = ping(match port {
++				Port::Video => &ids.video_ping,
++				Port::Audio => &ids.audio_ping,
++			});
++			let stranger = SocketAddr::from(([127, 0, 0, 2], 1));
++			assert_eq!(routes.route(&payload, stranger), Routed::Refused);
++			assert_eq!(routes.route(b"PING", stranger), Routed::Refused);
++			assert_eq!(owner.current(), None);
++			assert_eq!(routes.route(&payload, address(1)), Routed::Client);
++			assert_eq!(owner.current(), Some(address(1)));
++			// Another port of the client's address is the client; the stranger still is not.
++			assert_eq!(routes.route(b"PING", address(9)), Routed::Client);
++			assert_eq!(routes.route(&payload, stranger), Routed::Refused);
++			assert_eq!(owner.current(), Some(address(9)));
++		}
++	}
++
++	/// A resume's keys carry the address of its own handshake: the old address stops counting
++	/// with the old keys.
++	#[test]
++	fn a_resume_s_address_replaces_the_bound_one() {
++		let routes = PingRoutes::new(Port::Video);
++		let (owner_keys, owner_rx) = keys();
++		let owner = routes.add(owner_rx, true);
++		owner_keys.send_modify(|keys| keys.ids.binding = Binding::Peer(address(1).ip()));
++		let mut resumed = SessionKeyData::new(vec![1; 16], 2);
++		let moved = SocketAddr::from(([127, 0, 0, 3], 5));
++		resumed.ids.binding = Binding::Peer(moved.ip());
++		owner_keys.send_replace(resumed);
++		let new = ping(&owner_keys.borrow().ids.video_ping);
++		assert_eq!(routes.route(&new, address(1)), Routed::Refused);
++		assert_eq!(routes.route(&new, moved), Routed::Client);
++		assert_eq!(owner.current(), Some(moved));
++	}
++
++	/// A gated server's client before its SETUP (or a browser's, which sends none) takes no PING
++	/// from any address, plain or with its payload: its media go to nobody.
++	#[test]
++	fn a_gated_unbound_client_takes_no_ping() {
++		for port in [Port::Video, Port::Audio] {
++			let routes = PingRoutes::new(port);
++			let (owner_keys, owner_rx) = keys();
++			owner_keys.send_modify(|keys| keys.ids.binding = Binding::Unbound);
++			let owner = routes.add(owner_rx, true);
++			let ids = owner_keys.borrow().ids;
++			let payload = ping(match port {
++				Port::Video => &ids.video_ping,
++				Port::Audio => &ids.audio_ping,
++			});
++			for from in [address(1), SocketAddr::from(([127, 0, 0, 2], 1))] {
++				assert_eq!(
++					routes.route(b"PING", from),
++					Routed::Refused,
++					"{port:?} plain from {from}"
++				);
++				assert_eq!(
++					routes.route(&payload, from),
++					Routed::Refused,
++					"{port:?} payload from {from}"
++				);
++			}
++			assert_eq!(owner.current(), None);
++		}
++	}
++
++	/// New keys that do not admit the address of the client's last PING take it from the client's
++	/// sender at once, not at the next PING: the media stop going there, and a stream that starts
++	/// before the sender saw the keys does not start with it. Keys that still admit it change
++	/// nothing.
++	#[tokio::test]
++	async fn new_keys_take_away_an_address_they_do_not_admit() {
++		let routes = PingRoutes::new(Port::Video);
++		let (owner_keys, owner_rx) = keys();
++		owner_keys.send_modify(|keys| keys.ids.binding = Binding::Peer(address(1).ip()));
++		let mut owner = routes.add(owner_rx, true);
++		let first = ping(&owner_keys.borrow().ids.video_ping);
++		assert_eq!(routes.route(&first, address(1)), Routed::Client);
++		assert_eq!(owner.next_ping().await, Some(Some(address(1))));
++		// The client's ciphers change: its address stays.
++		owner_keys.send_modify(|keys| keys.ciphers.audio_aead = true);
++		let wait = std::time::Duration::from_millis(20);
++		assert!(tokio::time::timeout(wait, owner.next_ping()).await.is_err());
++		assert_eq!(owner.current(), Some(address(1)));
++		// A resume from another host: the old address goes before the new client pings.
++		let moved = SocketAddr::from(([127, 0, 0, 3], 5));
++		let mut resumed = SessionKeyData::new(vec![1; 16], 2);
++		resumed.ids.binding = Binding::Peer(moved.ip());
++		owner_keys.send_replace(resumed);
++		assert_eq!(owner.current(), None, "a stream that starts now");
++		assert_eq!(tokio::time::timeout(wait, owner.next_ping()).await, Ok(Some(None)));
++		assert_eq!(owner.current(), None);
++		let new = ping(&owner_keys.borrow().ids.video_ping);
++		assert_eq!(routes.route(&new, moved), Routed::Client);
++		assert_eq!(owner.next_ping().await, Some(Some(moved)));
++		assert_eq!(owner.current(), Some(moved));
++	}
++
+ 	#[tokio::test]
+ 	async fn every_ping_wakes_the_client() {
+ 		let routes = PingRoutes::new(Port::Video);
+@@ -213,9 +376,9 @@ mod tests {
+ 		let mut owner = routes.add(owner_rx, true);
+ 		let owner_ping = ping(&owner_keys.borrow().ids.video_ping);
+ 		routes.route(&owner_ping, address(1));
+-		assert_eq!(owner.next_ping().await, Some(address(1)));
++		assert_eq!(owner.next_ping().await, Some(Some(address(1))));
+ 		// The same address again is still a PING.
+ 		routes.route(&owner_ping, address(1));
+-		assert_eq!(owner.next_ping().await, Some(address(1)));
++		assert_eq!(owner.next_ping().await, Some(Some(address(1))));
+ 	}
+ }
+diff --git a/src/session/stream/video/mod.rs b/src/session/stream/video/mod.rs
+index ef5b560..1f729b1 100644
+--- a/src/session/stream/video/mod.rs
++++ b/src/session/stream/video/mod.rs
+@@ -1088,6 +1088,8 @@ fn spawn_video_port(socket: Arc<UdpGsoSocket>, routes: PingRoutes, stop: Shutdow
+ 				Routed::Client => {},
+ 				// A client from an earlier connection, which still pings: its stream ended.
+ 				Routed::Stale => tracing::trace!("Ignoring a video PING for another client from {address}."),
++				// Another host than the one the client set its streams up from.
++				Routed::Refused => tracing::debug!("Ignored a video PING from {address}, not the stream's client."),
+ 				Routed::Unknown => tracing::warn!("Received unknown message on video stream of length {len}."),
+ 			}
+ 		}
+@@ -1255,11 +1257,15 @@ fn spawn_handle_video_packets(
+ 				},
+ 
+ 				ping = address.next_ping() => {
+-					let Some(ping_address) = ping else {
++					let Some(ping) = ping else {
+ 						break;
+ 					};
++					client_address = ping;
++					// New keys took the address away; the client's next PING brings one.
++					let Some(ping_address) = ping else {
++						continue;
++					};
+ 					tracing::trace!("Received video stream PING message from {ping_address}.");
+-					client_address = Some(ping_address);
+ 
+ 					// Fire a resume's reset now that frames reach the client's current address.
+ 					if resume_pending.swap(false, Ordering::Relaxed) {

@@ -1,0 +1,9 @@
+[
+ {
+  "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/compatdata/2512678696.backup-20010203T040506Z",
+  "sandbox": "stream-a",
+  "why": "not chosen",
+  "size": 30,
+  "measured": "2001-02-03T04:05:06+00:00"
+ }
+]

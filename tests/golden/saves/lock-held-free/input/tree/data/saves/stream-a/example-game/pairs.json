@@ -1,0 +1,8 @@
+[
+ {
+  "host": "/fix/host/saves-0",
+  "sandbox": "/fix/sandbox/saves-0",
+  "host_real": "/fix/real/saves-0",
+  "lock": "/fix/data/locks/0123456789abcdef.lock"
+ }
+]

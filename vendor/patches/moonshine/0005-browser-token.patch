@@ -1,0 +1,503 @@
+Why: a host that serves the stream page itself runs the browser stream alone: it needs the WebTransport server without the control panel (a backend trait of its own), tokens issued from its own check of the source (its port forwarder rewrites the browser's address) and bound to its own ticket (the page's start names the ticket its token was issued for, and a page that sends no start within a token's lifetime of the redeem is closed), and the page's origin admitted when it is not the panel's.
+diff --git a/ui/Cargo.toml b/ui/Cargo.toml
+index 66813c3..6b72991 100644
+--- a/ui/Cargo.toml
++++ b/ui/Cargo.toml
+@@ -22,3 +22,7 @@ tokio-rustls = { version = "0.26", default-features = false }
+ tracing = "0.1.44"
+ tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std"] }
+ wtransport = { version = "0.7.2", default-features = false, features = ["aws-lc-rs", "self-signed", "quinn"] }
++
++[dev-dependencies]
++# A paused clock for the test of the start deadline.
++tokio = { version = "1.52.3", features = ["test-util"] }
+diff --git a/ui/src/lib.rs b/ui/src/lib.rs
+index 1878e6b..026f777 100644
+--- a/ui/src/lib.rs
++++ b/ui/src/lib.rs
+@@ -233,6 +233,7 @@ pub async fn serve<B: Backend>(backend: Arc<B>, mut options: Options, logs: LogB
+ 	let stream_access = Arc::new(stream::Access {
+ 		allowed_networks: options.allowed_networks.clone(),
+ 		host_names: options.host_names.clone(),
++		origins: Vec::new(),
+ 	});
+ 	let certificate = std::mem::replace(
+ 		&mut options.stream_certificate,
+diff --git a/ui/src/stream.rs b/ui/src/stream.rs
+index f193b7e..2212eeb 100644
+--- a/ui/src/stream.rs
++++ b/ui/src/stream.rs
+@@ -3,7 +3,9 @@
+ //! The page asks for a token (`POST /api/stream/token`), opens a WebTransport session at
+ //! `https://<host>:<port>/stream?token=<token>` on the control panel's port (UDP) and opens one
+ //! bidirectional stream for control messages. Its first message is `start`, with what it wants to
+-//! stream; only then does the [`Backend`] start a session, or attach the browser again to its own.
++//! stream; only then does the [`StreamBackend`] start a session, or attach the browser again to its
++//! own. A host that serves the page itself runs [`serve`] alone and issues the tokens
++//! ([`WebTransport::issue_token_for`]).
+ //!
+ //! # Wire protocol
+ //!
+@@ -54,14 +56,13 @@ use std::time::{Duration, Instant};
+ 
+ use futures_util::{Stream, StreamExt};
+ use serde::{Deserialize, Serialize};
+-use tokio::io::AsyncReadExt;
++use tokio::io::{AsyncRead, AsyncReadExt};
+ use tokio::sync::mpsc;
+ use tokio::task::JoinHandle;
+ use wtransport::endpoint::IncomingSession;
+ use wtransport::error::SendDatagramError;
+ use wtransport::{Connection, Endpoint, Identity, RecvStream, SendStream, ServerConfig};
+ 
+-use crate::Backend;
+ use crate::access::{self, Network};
+ use crate::congestion::{self, StreamControllerFactory};
+ 
+@@ -237,7 +238,7 @@ const SERVER_MICROPHONE: u8 = 6;
+ 
+ /// What the page needs to open WebTransport.
+ #[derive(Debug, Serialize)]
+-pub(crate) struct TokenResponse {
++pub struct TokenResponse {
+ 	pub token: String,
+ 	/// The address or name to connect to, or `None` for the one in the page's own URL.
+ 	pub host: Option<String>,
+@@ -248,13 +249,22 @@ pub(crate) struct TokenResponse {
+ }
+ 
+ struct Token {
+-	/// The browser's address, or `None` when it is not known (behind a reverse proxy).
+-	peer: Option<IpAddr>,
++	peer: TokenPeer,
++	/// What the issuer names the token's ticket by, handed to [`StreamBackend::start_stream`].
++	ticket: u64,
+ 	expires: Instant,
+ }
+ 
+-/// The WebTransport side of the control panel.
+-pub(crate) struct WebTransport {
++/// Who may redeem a token.
++enum TokenPeer {
++	/// The browser's address, or `None` when it is not known (behind a reverse proxy).
++	Address(Option<IpAddr>),
++	/// Whoever the host's check admits, given the address in IPv4 notation where it has one.
++	Checked(Box<dyn Fn(IpAddr) -> bool + Send + Sync>),
++}
++
++/// The WebTransport side of the control panel, or of a host that serves the page itself.
++pub struct WebTransport {
+ 	port: u16,
+ 	/// The hash of the current self-signed certificate.
+ 	certificate_hash: Mutex<Option<Vec<u8>>>,
+@@ -271,6 +281,25 @@ impl WebTransport {
+ 
+ 	/// A new single-use token for a page at `peer` that streams from `host`.
+ 	pub fn issue_token(&self, peer: Option<IpAddr>, host: Option<String>) -> Result<TokenResponse, String> {
++		self.issue(TokenPeer::Address(peer.map(canonical)), 0, host)
++	}
++
++	/// A new single-use token that only a browser at an address `admits` accepts can redeem, for
++	/// a host whose port forwarder rewrites the source of some connections: the host knows which
++	/// addresses then stand for the browser. `admits` gets the address in IPv4 notation where it
++	/// has one; no family or loopback rule of [`Self::issue_token`] applies. The page's start
++	/// reaches [`StreamBackend::start_stream`] with `ticket`, so the host starts the ticket the
++	/// token was issued for and no other.
++	pub fn issue_token_for(
++		&self,
++		admits: impl Fn(IpAddr) -> bool + Send + Sync + 'static,
++		ticket: u64,
++		host: Option<String>,
++	) -> Result<TokenResponse, String> {
++		self.issue(TokenPeer::Checked(Box::new(admits)), ticket, host)
++	}
++
++	fn issue(&self, peer: TokenPeer, ticket: u64, host: Option<String>) -> Result<TokenResponse, String> {
+ 		let mut bytes = [0u8; 24];
+ 		getrandom::fill(&mut bytes).map_err(|e| format!("Failed to make a token: {e}"))?;
+ 		let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+@@ -281,7 +310,8 @@ impl WebTransport {
+ 		tokens.insert(
+ 			token.clone(),
+ 			Token {
+-				peer: peer.map(canonical),
++				peer,
++				ticket,
+ 				expires: now + TOKEN_LIFETIME,
+ 			},
+ 		);
+@@ -298,15 +328,21 @@ impl WebTransport {
+ 		})
+ 	}
+ 
+-	/// Take a token, if it is valid and was issued to `peer`.
+-	fn redeem(&self, token: &str, peer: IpAddr) -> bool {
+-		let mut tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
+-		match tokens.remove(token) {
+-			Some(entry) => {
+-				entry.expires > Instant::now() && entry.peer.is_none_or(|expected| same_peer(expected, canonical(peer)))
+-			},
+-			None => false,
+-		}
++	/// Take a token, if it is valid and was issued to `peer`: the ticket it was issued for. The
++	/// token leaves the map under the lock and the check runs without it, so of two redeems of
++	/// one token at most one wins.
++	fn redeem(&self, token: &str, peer: IpAddr) -> Option<u64> {
++		let entry = self
++			.tokens
++			.lock()
++			.unwrap_or_else(PoisonError::into_inner)
++			.remove(token)?;
++		let valid = entry.expires > Instant::now()
++			&& match &entry.peer {
++				TokenPeer::Address(expected) => expected.is_none_or(|expected| same_peer(expected, canonical(peer))),
++				TokenPeer::Checked(admits) => admits(canonical(peer)),
++			};
++		valid.then_some(entry.ticket)
+ 	}
+ 
+ 	fn micros(&self, at: Instant) -> u64 {
+@@ -344,13 +380,41 @@ pub enum WebTransportCertificate {
+ }
+ 
+ /// The settings that the WebTransport server shares with the rest of the control panel.
+-pub(crate) struct Access {
++pub struct Access {
+ 	pub allowed_networks: Vec<Network>,
+ 	pub host_names: Vec<String>,
++	/// Page origins allowed besides the control panel's own, compared exactly (scheme, host and
++	/// port), such as an app's own asset origin. A page from any other origin is refused.
++	pub origins: Vec<String>,
++}
++
++impl Access {
++	/// Whether a page whose `Origin` is `origin` may stream from `authority`, the address the
++	/// browser connected to.
++	fn page_allowed(&self, origin: Option<&str>, authority: &str) -> bool {
++		let origin_ok = origin.is_some_and(|origin| {
++			self.origins.iter().any(|allowed| allowed == origin)
++				|| access::origin_allowed(origin, authority, &self.host_names)
++		});
++		origin_ok && access::host_allowed(authority, &self.host_names)
++	}
++}
++
++/// What [`serve`] needs: a session that streams to the browser.
++pub trait StreamBackend: Send + Sync + 'static {
++	/// Stream to a browser: start a session, or join the running one. `ticket` is what the page's
++	/// token was issued for ([`WebTransport::issue_token_for`]), 0 for the control panel's tokens.
++	fn start_stream(&self, request: StreamRequest, ticket: u64) -> impl Future<Output = Result<StreamLink, String>> + Send;
++}
++
++impl<B: crate::Backend> StreamBackend for B {
++	fn start_stream(&self, request: StreamRequest, _ticket: u64) -> impl Future<Output = Result<StreamLink, String>> + Send {
++		crate::Backend::start_stream(self, request)
++	}
+ }
+ 
+ /// Start the WebTransport server on `addresses` (UDP).
+-pub(crate) async fn serve<B: Backend>(
++pub async fn serve<B: StreamBackend>(
+ 	backend: Arc<B>,
+ 	addresses: &[SocketAddr],
+ 	port: u16,
+@@ -461,7 +525,7 @@ fn server_config(address: SocketAddr, identity: Identity) -> ServerConfig {
+ 	builder.with_custom_transport(identity, transport).build()
+ }
+ 
+-async fn accept<B: Backend>(
++async fn accept<B: StreamBackend>(
+ 	endpoint: Arc<Endpoint<wtransport::endpoint::endpoint_side::Server>>,
+ 	backend: Arc<B>,
+ 	webtransport: Arc<WebTransport>,
+@@ -487,7 +551,7 @@ async fn accept<B: Backend>(
+ 	}
+ }
+ 
+-async fn session<B: Backend>(
++async fn session<B: StreamBackend>(
+ 	incoming: IncomingSession,
+ 	backend: Arc<B>,
+ 	webtransport: Arc<WebTransport>,
+@@ -503,10 +567,7 @@ async fn session<B: Backend>(
+ 	let peer = request.remote_address();
+ 
+ 	let authority = request.authority().to_string();
+-	let origin_ok = request
+-		.origin()
+-		.is_some_and(|origin| access::origin_allowed(origin, &authority, &access.host_names));
+-	if !access::host_allowed(&authority, &access.host_names) || !origin_ok {
++	if !access.page_allowed(request.origin(), &authority) {
+ 		tracing::debug!("Refused a browser stream from {peer}: it does not come from the control panel.");
+ 		request.forbidden().await;
+ 		return;
+@@ -517,11 +578,14 @@ async fn session<B: Backend>(
+ 		.strip_prefix("/stream?")
+ 		.and_then(|query| query.split('&').find_map(|pair| pair.strip_prefix("token=")))
+ 		.unwrap_or_default();
+-	if !webtransport.redeem(token, peer.ip()) {
++	let Some(ticket) = webtransport.redeem(token, peer.ip()) else {
+ 		tracing::debug!("Refused a browser stream from {peer}: no valid token.");
+ 		request.forbidden().await;
+ 		return;
+-	}
++	};
++	// A page gets a token's lifetime from the redeem to send its start, no more: what its token
++	// was issued for has run out by then, and the connection closes.
++	let start_by = tokio::time::Instant::now() + TOKEN_LIFETIME;
+ 
+ 	let connection = match request.accept().await {
+ 		Ok(connection) => connection,
+@@ -539,34 +603,20 @@ async fn session<B: Backend>(
+ 		},
+ 	};
+ 
+-	// The first message says what to stream.
+-	let request: StreamRequest = match read_message(&mut recv).await {
+-		Some((CLIENT_START, payload)) => match serde_json::from_slice(&payload) {
+-			Ok(request) => request,
+-			Err(e) => {
+-				let _ = write_message(
+-					&mut send,
+-					SERVER_ERROR,
+-					format!("The start message is not valid: {e}").as_bytes(),
+-				)
+-				.await;
+-				return;
+-			},
++	let link = match start(backend.as_ref(), ticket, &mut recv, start_by, peer).await {
++		Start::Link(link) => link,
++		Start::Invalid(text) => {
++			let _ = write_message(&mut send, SERVER_ERROR, text.as_bytes()).await;
++			return;
+ 		},
+-		_ => return,
+-	};
+-
+-	tracing::info!("A browser at {peer} starts a stream: {request:?}");
+-	let link = match backend.start_stream(request).await {
+-		Ok(link) => link,
+-		Err(e) => {
+-			tracing::warn!("The browser stream from {peer} failed to start: {e}");
+-			let _ = write_message(&mut send, SERVER_ERROR, e.as_bytes()).await;
++		Start::Failed(text) => {
++			let _ = write_message(&mut send, SERVER_ERROR, text.as_bytes()).await;
+ 			let _ = send.finish().await;
+ 			// Give the message time to arrive before the connection closes.
+ 			tokio::time::sleep(Duration::from_millis(500)).await;
+ 			return;
+ 		},
++		Start::Closed => return,
+ 	};
+ 
+ 	let params = serde_json::to_vec(&link.params).unwrap_or_default();
+@@ -578,6 +628,52 @@ async fn session<B: Backend>(
+ 	tracing::info!("The browser stream from {peer} ended.");
+ }
+ 
++/// What the page's first message led to.
++enum Start {
++	/// The backend streams to the page.
++	Link(StreamLink),
++	/// The start message does not parse: answer this, then close.
++	Invalid(String),
++	/// The backend refused: answer this, then close.
++	Failed(String),
++	/// No start by the deadline, another message first, or the stream closed: close.
++	Closed,
++}
++
++/// The page's start: its first message by `start_by`, then the backend's session for `ticket`.
++async fn start<B: StreamBackend, R: AsyncRead + Unpin>(
++	backend: &B,
++	ticket: u64,
++	recv: &mut R,
++	start_by: tokio::time::Instant,
++	peer: SocketAddr,
++) -> Start {
++	// The first message says what to stream.
++	let first = match tokio::time::timeout_at(start_by, read_message(recv)).await {
++		Ok(first) => first,
++		Err(_) => {
++			tracing::debug!("The browser at {peer} sent no start message.");
++			return Start::Closed;
++		},
++	};
++	let request: StreamRequest = match first {
++		Some((CLIENT_START, payload)) => match serde_json::from_slice(&payload) {
++			Ok(request) => request,
++			Err(e) => return Start::Invalid(format!("The start message is not valid: {e}")),
++		},
++		_ => return Start::Closed,
++	};
++
++	tracing::info!("A browser at {peer} starts a stream: {request:?}");
++	match backend.start_stream(request, ticket).await {
++		Ok(link) => Start::Link(link),
++		Err(e) => {
++			tracing::warn!("The browser stream from {peer} failed to start: {e}");
++			Start::Failed(e)
++		},
++	}
++}
++
+ async fn run(
+ 	connection: Connection,
+ 	mut send: SendStream,
+@@ -912,7 +1008,7 @@ fn microphone_packet(datagram: &[u8]) -> Option<ClientEvent> {
+ 	})
+ }
+ 
+-async fn read_message(recv: &mut RecvStream) -> Option<(u8, Vec<u8>)> {
++async fn read_message<R: AsyncRead + Unpin>(recv: &mut R) -> Option<(u8, Vec<u8>)> {
+ 	let length = recv.read_u32_le().await.ok()? as usize;
+ 	if length == 0 || length > MAX_CONTROL_MESSAGE {
+ 		return None;
+@@ -945,25 +1041,139 @@ mod tests {
+ 		};
+ 		let peer: IpAddr = "192.168.1.2".parse().unwrap();
+ 		let token = webtransport.issue_token(Some(peer), None).unwrap().token;
+-		assert!(!webtransport.redeem(&token, "192.168.1.3".parse().unwrap()));
++		assert!(webtransport.redeem(&token, "192.0.2.3".parse().unwrap()).is_none());
+ 
+ 		let token = webtransport.issue_token(Some(peer), None).unwrap().token;
+-		assert!(webtransport.redeem(&token, "::ffff:192.168.1.2".parse().unwrap()));
+-		assert!(!webtransport.redeem(&token, peer));
+-		assert!(!webtransport.redeem("", peer));
++		assert!(webtransport.redeem(&token, "::ffff:192.168.1.2".parse().unwrap()).is_some());
++		assert!(webtransport.redeem(&token, peer).is_none());
++		assert!(webtransport.redeem("", peer).is_none());
+ 
+ 		let loopback = webtransport
+ 			.issue_token(Some("127.0.0.1".parse().unwrap()), None)
+ 			.unwrap()
+ 			.token;
+-		assert!(webtransport.redeem(&loopback, "::1".parse().unwrap()));
++		assert!(webtransport.redeem(&loopback, "::1".parse().unwrap()).is_some());
+ 		let remote = webtransport.issue_token(Some(peer), None).unwrap().token;
+-		assert!(!webtransport.redeem(&remote, "127.0.0.1".parse().unwrap()));
++		assert!(webtransport.redeem(&remote, "127.0.0.1".parse().unwrap()).is_none());
+ 
+ 		// Behind a reverse proxy that does not say who the browser is, any address can redeem.
+ 		let proxied = webtransport.issue_token(None, None).unwrap().token;
+-		assert!(webtransport.redeem(&proxied, "100.64.0.9".parse().unwrap()));
+-		assert!(!webtransport.redeem(&proxied, "100.64.0.9".parse().unwrap()));
++		assert!(webtransport.redeem(&proxied, "100.64.0.9".parse().unwrap()).is_some());
++		assert!(webtransport.redeem(&proxied, "100.64.0.9".parse().unwrap()).is_none());
++	}
++
++	fn webtransport() -> WebTransport {
++		WebTransport {
++			port: 1,
++			certificate_hash: Mutex::new(None),
++			tokens: Mutex::new(HashMap::new()),
++			epoch: Instant::now(),
++		}
++	}
++
++	#[test]
++	fn a_checked_token_admits_what_its_check_admits_once() {
++		let webtransport = webtransport();
++		let local: IpAddr = "169.254.1.2".parse().unwrap();
++		let admits = move |peer: IpAddr| peer == local;
++		let token = webtransport.issue_token_for(admits, 7, None).unwrap().token;
++		// The check decides alone: no loopback or family rule widens it.
++		assert!(webtransport.redeem(&token, "127.0.0.1".parse().unwrap()).is_none());
++		let token = webtransport.issue_token_for(admits, 7, None).unwrap().token;
++		assert!(webtransport.redeem(&token, "fe80::1".parse().unwrap()).is_none());
++		// A redeemed token names the ticket it was issued for, once.
++		let token = webtransport.issue_token_for(admits, 7, None).unwrap().token;
++		let other = webtransport.issue_token_for(admits, 8, None).unwrap().token;
++		assert_eq!(webtransport.redeem(&token, "::ffff:169.254.1.2".parse().unwrap()), Some(7));
++		assert!(webtransport.redeem(&token, local).is_none());
++		assert_eq!(webtransport.redeem(&other, local), Some(8));
++		let panel = webtransport.issue_token(Some(local), None).unwrap().token;
++		assert_eq!(webtransport.redeem(&panel, local), Some(0));
++
++		let expired = webtransport.issue_token_for(|_| true, 9, None).unwrap().token;
++		webtransport
++			.tokens
++			.lock()
++			.unwrap()
++			.get_mut(&expired)
++			.unwrap()
++			.expires = Instant::now();
++		assert!(webtransport.redeem(&expired, local).is_none());
++	}
++
++	/// Records the tickets it is asked to start, and refuses them.
++	#[derive(Default)]
++	struct Recorder(Mutex<Vec<u64>>);
++
++	impl StreamBackend for Recorder {
++		fn start_stream(
++			&self,
++			_request: StreamRequest,
++			ticket: u64,
++		) -> impl Future<Output = Result<StreamLink, String>> + Send {
++			self.0.lock().unwrap().push(ticket);
++			std::future::ready(Err("recorded".to_string()))
++		}
++	}
++
++	/// The start of a page that sends it `after` its token was redeemed, against the wait that
++	/// [`session`] begins at the redeem; the tickets the backend was asked to start.
++	async fn start_after(after: Duration) -> (Start, Vec<u64>) {
++		use tokio::io::AsyncWriteExt;
++
++		let backend = Recorder::default();
++		let (mut page, mut recv) = tokio::io::duplex(1024);
++		let start_by = tokio::time::Instant::now() + TOKEN_LIFETIME;
++		let sender = tokio::spawn(async move {
++			tokio::time::sleep(after).await;
++			let request = br#"{"application_id":1,"width":1280,"height":720,"fps":60,"bitrate_kbps":10000,"codecs":["h264"]}"#;
++			let mut message = (request.len() as u32 + 1).to_le_bytes().to_vec();
++			message.push(CLIENT_START);
++			message.extend_from_slice(request);
++			page.write_all(&message).await.unwrap();
++			// The page keeps its side open.
++			std::future::pending::<()>().await;
++		});
++		let started = start(&backend, 7, &mut recv, start_by, "192.0.2.2:50000".parse().unwrap()).await;
++		sender.abort();
++		let tickets = backend.0.lock().unwrap().clone();
++		(started, tickets)
++	}
++
++	#[tokio::test(start_paused = true)]
++	async fn a_page_has_a_token_lifetime_from_the_redeem_to_start() {
++		// At 29 s the start reaches the backend with the token's ticket.
++		let (started, tickets) = start_after(Duration::from_secs(29)).await;
++		assert!(matches!(started, Start::Failed(text) if text == "recorded"));
++		assert_eq!(tickets, [7]);
++		// Just past 30 s the wait is over: nothing starts, and `session` closes the connection.
++		let (started, tickets) = start_after(TOKEN_LIFETIME + Duration::from_millis(1)).await;
++		assert!(matches!(started, Start::Closed));
++		assert!(tickets.is_empty());
++	}
++
++	#[test]
++	fn an_extra_page_origin_is_compared_exactly() {
++		let access = Access {
++			allowed_networks: Vec::new(),
++			host_names: Vec::new(),
++			origins: vec!["https://appassets.androidplatform.net".to_string()],
++		};
++		let stream = "192.168.1.50:48100";
++		assert!(access.page_allowed(Some("https://appassets.androidplatform.net"), stream));
++		assert!(access.page_allowed(Some("http://192.168.1.50:48100"), stream));
++		for origin in [
++			"http://appassets.androidplatform.net",
++			"https://appassets.androidplatform.net:444",
++			"https://appassets.androidplatform.net.example",
++			"https://APPASSETS.androidplatform.net",
++			"null",
++		] {
++			assert!(!access.page_allowed(Some(origin), stream), "{origin}");
++		}
++		assert!(!access.page_allowed(None, stream));
++		// The browser must have connected to an address, never to a name it resolved.
++		assert!(!access.page_allowed(Some("https://appassets.androidplatform.net"), "example.net:48100"));
+ 	}
+ 
+ 	/// Writes test vectors for `ui/tests/fec.mjs`, which checks the browser's decoder against

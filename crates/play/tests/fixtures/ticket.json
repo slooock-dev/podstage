@@ -1,0 +1,22 @@
+{
+  "sandbox": "stream-a",
+  "address": "192.168.1.50",
+  "rtsp_port": 52021,
+  "app_id": 3,
+  "keys": {
+    "key": "000102030405060708090a0b0c0d0e0f",
+    "key_id": 7
+  },
+  "mode": {
+    "width": 1280,
+    "height": 800,
+    "fps": 60
+  },
+  "audio": {
+    "channels": 2,
+    "mask": 3
+  },
+  "codecs": 257,
+  "hdr": false,
+  "mouse_keyboard": true
+}

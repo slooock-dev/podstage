@@ -1,0 +1,646 @@
+[
+  {
+    "compat_dir": "/fix/data/games/example-game/prefix",
+    "entry_rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Example Game",
+        "writable": false
+      }
+    ],
+    "outside_prefix_dir": "/fix/data/games/example-game/prefix",
+    "prefix_mode": "shared",
+    "prefix_root": "/fix/data/games/example-game/prefix/pfx",
+    "pv_ro": [
+      "/fix/games/Example Game"
+    ],
+    "pv_rw": [
+      "/fix/data/games/example-game",
+      "/fix/data/locks"
+    ],
+    "rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Example Game",
+        "writable": false
+      },
+      {
+        "origin": "prefix",
+        "path": "/fix/data/games/example-game",
+        "writable": true
+      },
+      {
+        "origin": "lock",
+        "path": "/fix/data/locks",
+        "writable": true
+      }
+    ]
+  },
+  {
+    "compat_dir": "/home/player/.local/share/Steam/steamapps/compatdata/2512678696",
+    "entry_rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Example Game",
+        "writable": false
+      }
+    ],
+    "outside_prefix_dir": null,
+    "prefix_mode": "parallel",
+    "prefix_root": "/home/player/.local/share/Steam/steamapps/compatdata/2512678696/pfx",
+    "pv_ro": [
+      "/fix/games/Example Game"
+    ],
+    "pv_rw": [],
+    "rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Example Game",
+        "writable": false
+      }
+    ]
+  },
+  {
+    "compat_dir": "/home/player/.local/share/Steam/steamapps/compatdata/2817682704",
+    "entry_rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Example Game/bin",
+        "writable": false
+      },
+      {
+        "origin": "workdir",
+        "path": "/fix/games/Example Game",
+        "writable": false
+      }
+    ],
+    "outside_prefix_dir": null,
+    "prefix_mode": "parallel",
+    "prefix_root": "/home/player/.local/share/Steam/steamapps/compatdata/2817682704/pfx",
+    "pv_ro": [
+      "/fix/games/Example Game"
+    ],
+    "pv_rw": [],
+    "rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Example Game/bin",
+        "writable": false
+      },
+      {
+        "origin": "workdir",
+        "path": "/fix/games/Example Game",
+        "writable": false
+      }
+    ]
+  },
+  {
+    "compat_dir": "/fix/data/games/demo-racer/prefix",
+    "entry_rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Demo Racer",
+        "writable": false
+      },
+      {
+        "origin": "proton",
+        "path": "/fix/tools/proton-custom",
+        "writable": false
+      }
+    ],
+    "outside_prefix_dir": "/fix/data/games/demo-racer/prefix",
+    "prefix_mode": "shared",
+    "prefix_root": "/fix/data/games/demo-racer/prefix/pfx",
+    "pv_ro": [
+      "/fix/games/Demo Racer",
+      "/fix/tools/proton-custom"
+    ],
+    "pv_rw": [
+      "/fix/data/games/demo-racer",
+      "/fix/data/locks"
+    ],
+    "rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Demo Racer",
+        "writable": false
+      },
+      {
+        "origin": "proton",
+        "path": "/fix/tools/proton-custom",
+        "writable": false
+      },
+      {
+        "origin": "prefix",
+        "path": "/fix/data/games/demo-racer",
+        "writable": true
+      },
+      {
+        "origin": "lock",
+        "path": "/fix/data/locks",
+        "writable": true
+      }
+    ]
+  },
+  {
+    "compat_dir": "/fix/data/games/demo-racer/prefix",
+    "entry_rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Demo Racer",
+        "writable": false
+      }
+    ],
+    "outside_prefix_dir": "/fix/data/games/demo-racer/prefix",
+    "prefix_mode": "shared",
+    "prefix_root": "/fix/data/games/demo-racer/prefix/pfx",
+    "pv_ro": [
+      "/fix/games/Demo Racer"
+    ],
+    "pv_rw": [
+      "/fix/data/games/demo-racer",
+      "/fix/data/locks"
+    ],
+    "rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Demo Racer",
+        "writable": false
+      },
+      {
+        "origin": "prefix",
+        "path": "/fix/data/games/demo-racer",
+        "writable": true
+      },
+      {
+        "origin": "lock",
+        "path": "/fix/data/locks",
+        "writable": true
+      }
+    ]
+  },
+  {
+    "compat_dir": "/fix/home/player1/.local/share/Steam/steamapps/compatdata/4242",
+    "entry_rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Example Game",
+        "writable": false
+      },
+      {
+        "origin": "prefix",
+        "path": "/fix/home/player1/.local/share/Steam/steamapps/compatdata/4242",
+        "writable": true
+      }
+    ],
+    "outside_prefix_dir": "/fix/home/player1/.local/share/Steam/steamapps/compatdata/4242",
+    "prefix_mode": "desktop",
+    "prefix_root": "/fix/home/player1/.local/share/Steam/steamapps/compatdata/4242/pfx",
+    "pv_ro": [
+      "/fix/games/Example Game"
+    ],
+    "pv_rw": [
+      "/fix/data/locks",
+      "/fix/home/player1/.local/share/Steam/steamapps/compatdata/4242"
+    ],
+    "rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Example Game",
+        "writable": false
+      },
+      {
+        "origin": "prefix",
+        "path": "/fix/home/player1/.local/share/Steam/steamapps/compatdata/4242",
+        "writable": true
+      },
+      {
+        "origin": "lock",
+        "path": "/fix/data/locks",
+        "writable": true
+      }
+    ]
+  },
+  {
+    "compat_dir": "/fix/prefixes/example",
+    "entry_rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Example Game",
+        "writable": false
+      }
+    ],
+    "outside_prefix_dir": null,
+    "prefix_mode": "parallel",
+    "prefix_root": "/home/player/.local/share/Steam/steamapps/compatdata/2512678696/pfx",
+    "pv_ro": [
+      "/fix/games/Example Game"
+    ],
+    "pv_rw": [],
+    "rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Example Game",
+        "writable": false
+      }
+    ]
+  },
+  {
+    "compat_dir": "/fix/prefixes/quest",
+    "entry_rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Sample Quest",
+        "writable": false
+      },
+      {
+        "origin": "prefix",
+        "path": "/fix/prefixes/quest",
+        "writable": true
+      }
+    ],
+    "outside_prefix_dir": "/fix/prefixes/quest",
+    "prefix_mode": "desktop",
+    "prefix_root": "/fix/prefixes/quest",
+    "pv_ro": [
+      "/fix/games/Sample Quest"
+    ],
+    "pv_rw": [
+      "/fix/data/locks",
+      "/fix/prefixes/quest"
+    ],
+    "rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Sample Quest",
+        "writable": false
+      },
+      {
+        "origin": "prefix",
+        "path": "/fix/prefixes/quest",
+        "writable": true
+      },
+      {
+        "origin": "lock",
+        "path": "/fix/data/locks",
+        "writable": true
+      }
+    ]
+  },
+  {
+    "compat_dir": "/fix/data/games/sample-quest/prefix",
+    "entry_rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Sample Quest",
+        "writable": false
+      }
+    ],
+    "outside_prefix_dir": "/fix/data/games/sample-quest/prefix",
+    "prefix_mode": "shared",
+    "prefix_root": "/fix/data/games/sample-quest/prefix/pfx",
+    "pv_ro": [
+      "/fix/games/Sample Quest"
+    ],
+    "pv_rw": [
+      "/fix/data/games/sample-quest",
+      "/fix/data/locks"
+    ],
+    "rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Sample Quest",
+        "writable": false
+      },
+      {
+        "origin": "prefix",
+        "path": "/fix/data/games/sample-quest",
+        "writable": true
+      },
+      {
+        "origin": "lock",
+        "path": "/fix/data/locks",
+        "writable": true
+      }
+    ]
+  },
+  {
+    "compat_dir": "/home/player/Games/umu/umu-default",
+    "entry_rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Sample Quest",
+        "writable": false
+      }
+    ],
+    "outside_prefix_dir": null,
+    "prefix_mode": "parallel",
+    "prefix_root": "/home/player/Games/umu/umu-default",
+    "pv_ro": [
+      "/fix/games/Sample Quest"
+    ],
+    "pv_rw": [],
+    "rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Sample Quest",
+        "writable": false
+      }
+    ]
+  },
+  {
+    "compat_dir": "",
+    "entry_rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Demo Racer",
+        "writable": false
+      }
+    ],
+    "outside_prefix_dir": null,
+    "prefix_mode": "none",
+    "prefix_root": "",
+    "pv_ro": [
+      "/fix/games/Demo Racer"
+    ],
+    "pv_rw": [],
+    "rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Demo Racer",
+        "writable": false
+      }
+    ]
+  },
+  {
+    "compat_dir": "",
+    "entry_rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Demo Racer",
+        "writable": false
+      },
+      {
+        "origin": "added",
+        "path": "/fix/data-extra",
+        "writable": false
+      },
+      {
+        "origin": "added",
+        "path": "/fix/saves",
+        "writable": true
+      }
+    ],
+    "outside_prefix_dir": null,
+    "prefix_mode": "none",
+    "prefix_root": "",
+    "pv_ro": [
+      "/fix/data-extra",
+      "/fix/games/Demo Racer"
+    ],
+    "pv_rw": [
+      "/fix/saves"
+    ],
+    "rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Demo Racer",
+        "writable": false
+      },
+      {
+        "origin": "added",
+        "path": "/fix/data-extra",
+        "writable": false
+      },
+      {
+        "origin": "added",
+        "path": "/fix/saves",
+        "writable": true
+      }
+    ]
+  },
+  {
+    "compat_dir": "",
+    "entry_rows": [
+      {
+        "origin": "target",
+        "path": "/fix/home/player1/Games/Demo Racer",
+        "writable": false
+      },
+      {
+        "origin": "added",
+        "path": "/fix/home/player1/Games/shared",
+        "writable": true
+      }
+    ],
+    "outside_prefix_dir": null,
+    "prefix_mode": "none",
+    "prefix_root": "",
+    "pv_ro": [
+      "/fix/home/player1/Games/Demo Racer"
+    ],
+    "pv_rw": [
+      "/fix/home/player1/Games/shared"
+    ],
+    "rows": [
+      {
+        "origin": "target",
+        "path": "/fix/home/player1/Games/Demo Racer",
+        "writable": false
+      },
+      {
+        "origin": "added",
+        "path": "/fix/home/player1/Games/shared",
+        "writable": true
+      }
+    ]
+  },
+  {
+    "compat_dir": "",
+    "entry_rows": {
+      "error": "extra mount must be an absolute path (got 'games/relative')"
+    },
+    "outside_prefix_dir": null,
+    "prefix_mode": "none",
+    "prefix_root": "",
+    "pv_ro": [],
+    "pv_rw": [],
+    "rows": {
+      "error": "extra mount must be an absolute path (got 'games/relative')"
+    }
+  },
+  {
+    "compat_dir": "",
+    "entry_rows": {
+      "error": "game 'demo-racer': /usr/share/demo would hide the session's own system"
+    },
+    "outside_prefix_dir": null,
+    "prefix_mode": "none",
+    "prefix_root": "",
+    "pv_ro": [],
+    "pv_rw": [],
+    "rows": {
+      "error": "game 'demo-racer': /usr/share/demo would hide the session's own system"
+    }
+  },
+  {
+    "compat_dir": "",
+    "entry_rows": [],
+    "outside_prefix_dir": null,
+    "prefix_mode": "none",
+    "prefix_root": "",
+    "pv_ro": [],
+    "pv_rw": [],
+    "rows": []
+  },
+  {
+    "compat_dir": "/fix/data/games/demo-racer/prefix",
+    "entry_rows": [],
+    "outside_prefix_dir": "/fix/data/games/demo-racer/prefix",
+    "prefix_mode": "shared",
+    "prefix_root": "/fix/data/games/demo-racer/prefix/pfx",
+    "pv_ro": [],
+    "pv_rw": [
+      "/fix/data/games/demo-racer",
+      "/fix/data/locks"
+    ],
+    "rows": [
+      {
+        "origin": "prefix",
+        "path": "/fix/data/games/demo-racer",
+        "writable": true
+      },
+      {
+        "origin": "lock",
+        "path": "/fix/data/locks",
+        "writable": true
+      }
+    ]
+  },
+  {
+    "compat_dir": "/fix/data/games/demo-racer/prefix",
+    "entry_rows": [],
+    "outside_prefix_dir": "/fix/data/games/demo-racer/prefix",
+    "prefix_mode": "shared",
+    "prefix_root": "/fix/data/games/demo-racer/prefix/pfx",
+    "pv_ro": [],
+    "pv_rw": [
+      "/fix/data/games/demo-racer",
+      "/fix/data/locks"
+    ],
+    "rows": [
+      {
+        "origin": "prefix",
+        "path": "/fix/data/games/demo-racer",
+        "writable": true
+      },
+      {
+        "origin": "lock",
+        "path": "/fix/data/locks",
+        "writable": true
+      }
+    ]
+  },
+  {
+    "compat_dir": "/home/player/.local/share/Steam/steamapps/compatdata/3559531637",
+    "entry_rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Example:Game",
+        "writable": false
+      }
+    ],
+    "outside_prefix_dir": null,
+    "prefix_mode": "parallel",
+    "prefix_root": "/home/player/.local/share/Steam/steamapps/compatdata/3559531637/pfx",
+    "pv_ro": [],
+    "pv_rw": [],
+    "rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Example:Game",
+        "writable": false
+      }
+    ]
+  },
+  {
+    "compat_dir": "",
+    "entry_rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Sample Quest/bin",
+        "writable": false
+      },
+      {
+        "origin": "added",
+        "path": "/fix/games/Sample Quest",
+        "writable": true
+      }
+    ],
+    "outside_prefix_dir": null,
+    "prefix_mode": "none",
+    "prefix_root": "",
+    "pv_ro": [],
+    "pv_rw": [
+      "/fix/games/Sample Quest"
+    ],
+    "rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Sample Quest/bin",
+        "writable": false
+      },
+      {
+        "origin": "added",
+        "path": "/fix/games/Sample Quest",
+        "writable": true
+      }
+    ]
+  },
+  {
+    "compat_dir": "",
+    "entry_rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Sample Quest/bin",
+        "writable": false
+      },
+      {
+        "origin": "added",
+        "path": "/fix/games/Sample Quest",
+        "writable": false
+      },
+      {
+        "origin": "added",
+        "path": "/fix/games/Sample Quest/saves",
+        "writable": true
+      }
+    ],
+    "outside_prefix_dir": null,
+    "prefix_mode": "none",
+    "prefix_root": "",
+    "pv_ro": [
+      "/fix/games/Sample Quest"
+    ],
+    "pv_rw": [
+      "/fix/games/Sample Quest/saves"
+    ],
+    "rows": [
+      {
+        "origin": "target",
+        "path": "/fix/games/Sample Quest/bin",
+        "writable": false
+      },
+      {
+        "origin": "added",
+        "path": "/fix/games/Sample Quest",
+        "writable": false
+      },
+      {
+        "origin": "added",
+        "path": "/fix/games/Sample Quest/saves",
+        "writable": true
+      }
+    ]
+  }
+]

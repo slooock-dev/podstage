@@ -1,0 +1,143 @@
+[
+  {
+    "mode": "0755",
+    "path": "/fix/sessions",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/compatibilitytools.d",
+    "type": "dir"
+  },
+  {
+    "path": "/fix/sessions/stream-a/.local/share/Steam/compatibilitytools.d/GE-Proton9-20",
+    "target": "/fix/home/player1/.local/share/Steam/compatibilitytools.d/GE-Proton9-20",
+    "type": "link"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/config",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/config/config.vdf",
+    "sha256": "5a4fc72134486769fd6a7c459cf44e1344d473c112324019a3b4b91a3c79b460",
+    "size": 408,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/config/loginusers.vdf",
+    "sha256": "7ab0c1d7e5be172b10d286f9d1e6040be3e7db95ea883bcd6d4045e3329cd577",
+    "size": 113,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/compatdata",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/compatdata/2512678696",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/compatdata/2512678696/pfx",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/compatdata/2512678696/pfx.lock",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "size": 0,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/compatdata/2512678696/pfx/system.reg",
+    "sha256": "55465b6e8e663b1b95e4a6890dac437aa2986efbf64744ccea7bf1eba085db64",
+    "size": 24,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/userdata",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/userdata/12345678",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/userdata/12345678/config",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/userdata/12345678/config/grid",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/userdata/12345678/config/grid/2512678696_icon.png",
+    "sha256": "0f6c3a09018d44c79811cb205e1e03f0f214fdd8728f82e6e92aaaf95da5ee49",
+    "size": 12,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/userdata/12345678/config/grid/2512678696p.png",
+    "sha256": "241bf8c68558ee6c2fa2e43b89919ee47bec95c3a00fe5da1a2dfb914c2f02da",
+    "size": 32,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/userdata/12345678/config/shortcuts.vdf",
+    "sha256": "e7c0455e6316c25aa985d1970058a42ecf1a130e4daf9274ca3041371b7e760f",
+    "size": 1807,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/podstage",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/sessions/stream-a/.local/share/podstage/own-prefix-stamps.json",
+    "sha256": "d2f022af9c08876d573a75856a0f214c14d22363e6dfab0f30d0ffc976efb9b5",
+    "size": 247,
+    "type": "file"
+  }
+]

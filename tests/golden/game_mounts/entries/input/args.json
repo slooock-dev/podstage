@@ -1,0 +1,158 @@
+{
+  "entries": [
+    {
+      "id": "example-game",
+      "name": "Example Game",
+      "target": "/fix/games/Example Game/game.exe"
+    },
+    {
+      "id": "example-game",
+      "name": "Example Game",
+      "prefix_per_sandbox": true,
+      "target": "/fix/games/Example Game/game.exe"
+    },
+    {
+      "id": "example-game",
+      "name": "Example Game",
+      "prefix_per_sandbox": true,
+      "target": "/fix/games/Example Game/bin/game.exe",
+      "workdir": "/fix/games/Example Game"
+    },
+    {
+      "compat_tool": "/fix/tools/proton-custom",
+      "id": "demo-racer",
+      "name": "Demo Racer",
+      "target": "/fix/games/Demo Racer/racer.exe"
+    },
+    {
+      "compat_tool": "GE-Proton9-20",
+      "id": "demo-racer",
+      "name": "Demo Racer",
+      "target": "/fix/games/Demo Racer/racer.exe"
+    },
+    {
+      "desktop_appid": 4242,
+      "id": "example-game",
+      "name": "Example Game",
+      "shared_prefix": "~/.local/share/Steam/steamapps/compatdata/4242",
+      "target": "/fix/games/Example Game/game.exe"
+    },
+    {
+      "env": {
+        "STEAM_COMPAT_DATA_PATH": "/fix/prefixes/example"
+      },
+      "id": "example-game",
+      "name": "Example Game",
+      "target": "/fix/games/Example Game/game.exe"
+    },
+    {
+      "id": "sample-quest",
+      "kind": "umu",
+      "name": "Sample Quest",
+      "prefix": "/fix/prefixes/quest",
+      "target": "/fix/games/Sample Quest/quest.exe"
+    },
+    {
+      "id": "sample-quest",
+      "kind": "umu",
+      "name": "Sample Quest",
+      "target": "/fix/games/Sample Quest/quest.exe"
+    },
+    {
+      "id": "sample-quest",
+      "kind": "umu",
+      "name": "Sample Quest",
+      "prefix_per_sandbox": true,
+      "target": "/fix/games/Sample Quest/quest.exe",
+      "umu_legacy_prefix": true
+    },
+    {
+      "id": "demo-racer",
+      "kind": "native",
+      "name": "Demo Racer",
+      "target": "/fix/games/Demo Racer/racer.sh"
+    },
+    {
+      "id": "demo-racer",
+      "kind": "native",
+      "mounts": [
+        "/fix/data-extra",
+        "/fix/saves:rw"
+      ],
+      "name": "Demo Racer",
+      "target": "/fix/games/Demo Racer/racer.sh"
+    },
+    {
+      "id": "demo-racer",
+      "kind": "native",
+      "mounts": [
+        "~/Games/shared:rw"
+      ],
+      "name": "Demo Racer",
+      "target": "~/Games/Demo Racer/racer.sh"
+    },
+    {
+      "id": "demo-racer",
+      "kind": "native",
+      "mounts": [
+        "games/relative"
+      ],
+      "name": "Demo Racer",
+      "target": "/fix/games/Demo Racer/racer.sh"
+    },
+    {
+      "id": "demo-racer",
+      "kind": "native",
+      "mounts": [
+        "/usr/share/demo"
+      ],
+      "name": "Demo Racer",
+      "target": "/fix/games/Demo Racer/racer.sh"
+    },
+    {
+      "id": "demo-racer",
+      "kind": "native",
+      "name": "Demo Racer",
+      "target": "/usr/bin/true"
+    },
+    {
+      "id": "demo-racer",
+      "name": "Demo Racer",
+      "target": "racer.exe"
+    },
+    {
+      "id": "demo-racer",
+      "name": "Demo Racer",
+      "target": "${SANDBOX_HOME}/Games/Demo Racer/racer.exe"
+    },
+    {
+      "id": "example-game",
+      "name": "Example Game",
+      "prefix_per_sandbox": true,
+      "target": "/fix/games/Example:Game/game.exe"
+    },
+    {
+      "id": "sample-quest",
+      "kind": "native",
+      "mounts": [
+        "/fix/games/Sample Quest:rw"
+      ],
+      "name": "Sample Quest",
+      "target": "/fix/games/Sample Quest/bin/quest.sh"
+    },
+    {
+      "id": "sample-quest",
+      "kind": "native",
+      "mounts": [
+        "/fix/games/Sample Quest",
+        "/fix/games/Sample Quest/saves:rw"
+      ],
+      "name": "Sample Quest",
+      "target": "/fix/games/Sample Quest/bin/quest.sh"
+    }
+  ],
+  "games_dir": "/fix/data/games",
+  "home_link": null,
+  "host_home": "/fix/home/player1",
+  "locks_dir": "/fix/data/locks"
+}

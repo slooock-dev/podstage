@@ -1,0 +1,632 @@
+{
+  "version": 1,
+  "notes": [
+    "Scope: the files the host and the code in a session exchange (share dir, sandbox HOME, the lock holder records), and the data files of 0.10 that 0.10.5 reads and writes in the layout 0.10 wrote (vault files, prefix move journals and backups, appid and own-prefix records, build records, lock files). One object per file, named *File; its note starts with Path: and states, in this order, Path, Shape, Atomic, Missing, Empty, Unparsable, Unknown keys and Runtime, then Root for the bind it lies under, Guard for a field the host must not trust, Time for its time fields and Format for a text file. The reader behaviour stated for a 0.10 file is the reference's (0.10.0, f3d965a), except where the opening rule, the kept-file rule or the note says otherwise.",
+    "Bases: share_dir is $XDG_RUNTIME_DIR/podstage-sessions/<sid>/ on the host, bound at /run/podstage in the container. HOME is the sandbox HOME, /home/player in the container. DATA_DIR is $XDG_DATA_HOME/podstage. Bound into a session at the same path: DATA_DIR/locks read-only when a kept game takes a prefix lock or syncs saves; writable the sandbox's vault root DATA_DIR/saves/<sandbox> when a per-sandbox vault syncs, each shared vault that syncs, and DATA_DIR/games/<game> for a game on a shared prefix; read-only over itself the lock of each bound vault and the .backups.lock of each bound game folder. <vault> is DATA_DIR/saves/<sandbox>/<game>, or DATA_DIR/saves/_shared/<game> for a game on a shared prefix; _shared is a folder name, not a sandbox.",
+    "Roles: service is the core on the host (podstage serve and the CLI). streamer is the session's stream process. runner is podstage game-run in the session. engine is the save engine, which runs inside the session only: the runner's pre and post, the watcher, and resolve, restore and the final reconcile, which the service starts with the staged binary through podman exec in the running session (0.10.5 design 6.14). On the host the service reads state.json and records a pending resolution in it while no session runs, and a prefix move rewrites the identities in state.json and the snapshot files and retires pairs.json; neither runs the engine on the host nor follows a path read from pairs.json, which a game can write. launcher is the podstage surface in the session (its port is 0.11). image is a helper program of the session image (perf probe, launch helper, entrypoint). prefix-move is the core's prefix switch, detach and appid carry, on the host.",
+    "Trust: each file object's trust (section trust) says who writes it and whether a process inside a session can. Every value allows a game to write the file while its folder is bound into the game's session: the host reads such a file under the opening rule and the limits, as input a game controls, and never trusts a field the Guard of its note names.",
+    "Opening (normative): the host opens every file of this contract as input a game controls. It resolves the path beneath the file's root (note Roots) and follows no link in any component below that root, the folders between the root and the file included (openat2 with RESOLVE_BENEATH and RESOLVE_NO_SYMLINKS, or every folder opened with O_DIRECTORY and O_NOFOLLOW from the root's descriptor): it never reads or writes below a folder reached through a link out of the named root. It opens the file with O_RDONLY, O_NOFOLLOW, O_NONBLOCK and O_CLOEXEC and refuses it unless fstat shows a regular file: a FIFO, socket or device in place of request.json must not hang the poll, a link must not redirect the read. It reads at most the object's limits bytes plus one and refuses the file when that byte arrives. A refused file is treated as its note's Unparsable case and logged with its path. The host writes such a file through a temp file created with O_CREAT, O_EXCL and O_NOFOLLOW in the same folder, opened the same way, and renamed over the target: a link in the target's place is replaced, never followed. A failure of this rule is silent: the host reads or writes a file a game chose.",
+    "Roots (normative): a root is a folder a session cannot replace: the source of a bind mount as the service passes it to podman, resolved once before the start with no link followed, never a folder below one; the host opens a file of that family beneath the same folder whether a session runs or not. Everything below a root is opened beneath it with no link followed in any component, a sandbox vault's <game> folder included: a folder between the root and the file can be renamed, replaced or made a link from inside the session. The roots: `share_dir` (the share dir files and the holder records); `HOME` (the sandbox HOME as bound: the HOME files and a sandbox's own prefix folder); `DATA_DIR/locks` (the lock files, bound read-only); `DATA_DIR/saves/<sandbox>` (the sandbox's vault root: a sandbox vault, whose folder <game> lies below the root); `DATA_DIR/saves/_shared/<game>` (a shared vault); `DATA_DIR/games/<game>` (a game's shared folder: switch.json, the journals, backups.json, .backups.lock, proton-build, proton-change and the copier record of a shared prefix's copy). Each file object's Root: names its root. A failure of this rule is silent: a game points a link or a folder of its choosing where the host reads or writes state.json.",
+    "Journal paths (normative, R-PFX-07): switch.json and a finished journal lie in DATA_DIR/games/<game>, which a session of a game on the shared prefix can write; a game that writes paths of its choosing there gets host folders renamed, copied or set aside at the user's next retry. A path in these files is a claim, never an instruction. Computed: the host computes, from the config as it is when the step runs or the reader reads, the game id and the journal's stamp T, these folders and nothing else; the kind a row names is the entry's kind in the config, never the journal's. P(n): the game's own prefix folder in sandbox n, below that sandbox's HOME, computed whether or not the game runs per sandbox now: `<Steam>/steamapps/compatdata/<shortcut appid>` for proton, `Games/umu/podstage-<game>` for umu; never the whole `Games/umu`, none for native and for a prefix named in env (prefixmove/common.py:233-247, gamepaths.py:287-312). U(n): for a game of kind umu, umu-run's default folder in sandbox n, `Games/umu/<GAMEID>` below that sandbox's HOME: GAMEID is the value of that key in the entry's env, `umu-default` when the entry has none or an empty one (gamepaths.py:281-284, prefixmove/common.py:250-254); none when GAMEID holds a `/` or is `.` or `..`, so U(n) is one folder directly in `Games/umu`. U(n) is computed for every umu game, whether or not the game runs there: 0.10 runs a migrated umu game in it (`umu_legacy_prefix`, gamepaths.py:310-311), writes it as source, others and kept of that game's switch to the shared prefix (switch.py:505-535) and clears the mark at that switch's commit (steps.py:364), so the config that reads the finished journal and its backups says nothing of the folder. U(n) is not this game's alone: every umu game of the config with the same GAMEID computes it, all those without one compute `Games/umu/umu-default`, and the config does not say which of them holds a prefix there (0.10.5 design 6.13 carries no `umu_legacy_prefix`). A game is alone in U(n) when no other game of the config, shown or hidden, computes that folder as its P(n), its U(n) or an aside name of its P(n), and no other game of the config runs in it; the reference asks the mark instead (switch.py:31-45). S: the shared prefix `DATA_DIR/games/<game>/prefix` (config.py:156-158). V(n): the vault `DATA_DIR/saves/<n>/<game>`; SV: the shared vault `DATA_DIR/saves/_shared/<game>` (config.py:127-141). O(n): the own-copy folder `DATA_DIR/own/<n>/<game>` (config.py:163-169), not below `Games/umu`. D: for a detach only, the desktop folder the config names for the game, resolved as the plan resolves it (gamepaths.py:140-156, switch.py:615). R(n) and R: the session paths of the prefix root before and after the change (gamepaths.py:315-337, prefixmove/common.py:226-229). R(n) is, in the session's spelling of the HOME, `<P(n)>/pfx` for proton and P(n) itself for umu, for kind umu also U(n), the root of a migrated umu game of 0.10; for a detach it is the desktop folder as the entry names it, not resolved, with `/pfx` for proton. R is `S/pfx`. The aside names, built from a folder and T: `<P(n)>.backup-T` (switch.py:711-723, carry.py:246-247), none of U(n); `prefix.replaced-T` beside S and `<game>.replaced-T` beside SV (switch.py:190-198). n is a sandbox of the config, the game shown there or hidden: the plan surveys both (switch.py:492-493). Checks: stamp has the reference's form, 8 digits, T, 6 digits, Z (prefixmove/common.py:141-145); any other stamp refuses the file, and so does a game other than the id of the folder the file lies in. A path that holds an empty, `.` or `..` part is refused before any comparison. A path field is then accepted only when it equals, as text, a folder or aside name its row admits, in the host's spelling of that folder: DATA_DIR from $HOME as given (config.py:37-40), a sandbox HOME as the config gives it (config.py:606-611), D as the plan resolves it (switch.py:615, 633), which can be the other spelling of the home than DATA_DIR has (gamepaths.py:75-81). No path read from the file is resolved; a value in another spelling equals no folder. A field that names something inside a folder says so and how deep. Each folder a step uses is opened beneath its root with no link followed in any component: P(n) and U(n) beneath that sandbox's `HOME`; S, its aside names and the copies beneath `DATA_DIR/games/<game>`; V(n) beneath `DATA_DIR/saves/<n>`; SV as the root `DATA_DIR/saves/_shared/<game>`, its aside name in DATA_DIR/saves/_shared, which no session binds; O(n) beneath DATA_DIR/own, which no session binds as a folder (each own copy is bound as a file, ownfiles.py:192-221). D is only read: copied and compared, never renamed or written (switch.py:645-648). When: a field is compared when a step or a reader uses it, against the config as it is then, not only when the file is read; reading checks the shape, game, stamp and the parts of every path. A step renames, copies or deletes only while no session runs that binds a folder it touches and no sandbox Steam is open on the desktop in a HOME that holds one: such a Steam writes its sandbox's compatdata outside any session (session.py:152-157). The reference's guard is stronger: a switch and its resume run under the session lock (switch.py:273-286) only while no session runs or starts and no sandbox Steam at all is open (guard.py:60-72, through switch.py:220-233), a carry and a seed under the prefix guard (guard.py:105-132). Unfinished: a switch.json that is not finished leaves the game out of every start until the same switch, run again, finishes it (journal.py:196-208, games.py:155-159). It goes on only from the prefix kind it starts from: a to_shared while the game runs per sandbox, a to_parallel while it runs on its shared prefix, a detach while it runs in the desktop's prefix and D equals source (switch.py:201-212, 373-374); another switch of the game is refused meanwhile (switch.py:361-362). A session can write this file only for a game on its shared prefix, so of a journal it plants only a to_parallel goes on, within its rows. A switch.json not finished whose check fails is refused: the step does nothing, nothing is moved, the file is kept as it is, and the game stays left out until a person repairs or removes the file; the reason names the file's path and the first field that failed. The left-out reason is text without a code. It reaches a person as `reason` of the game's record in games.json, beside startable false and an empty reason_code and reason_args (ManifestGame: sessionfiles.py:123-126, 226-227), as one line of the start's log (session.py:265-267, games.py:230-232) and as `left_out` of the game in each sandbox in the games list of the client contract (GameAppearance: core/actions/games.py:417-421). Finished: a journal is finished when it is a switch.json at done, a file in journals, or a switch.json at commit whose change the config already holds (to_parallel: the game runs per sandbox; to_shared and detach: on its shared prefix), which the next switch of the game marks done (journal.py:351-370, switch.py:353-356). Two kinds of reader take the entries of a journal and of backups.json. Readers that act use an entry to rename, list, size or delete a folder: the steps of a switch that is not finished; the proof of a deletion, which takes from the journals of the game itself the values of others, the values of aside and the source of any op but detach (cleanup.py:114-121); a carry's planned aside name, from the aside of the game's carry journals (carry.py:234-235, 243-252); and the listing, set-aside and deletion of the entries of backups.json (Backups). They take an entry only when it passes its row. A finished journal proves nothing through an entry that fails: its reader skips that entry, logs it with the file's path and does nothing with it, and skips the whole file when reading it fails (the reference skips an unusable finished journal, journal.py:146-154); the game is never left out for it. For a finished journal a row holds by value: the value equals a folder the row admits for any sandbox of the config, and the sandbox key is not compared. A sandbox rename keeps the HOME and rewrites no journal (core/actions/sandboxes.py:365), so an entry keyed by the old name names P(n) or U(n) of the renamed sandbox. Readers that only protect use an entry to leave a folder alone, never to move, size or delete one: the taken set, the folders the survey of another game does not use as a source (every path of every other game's backups.json and the source and others values of its journals: journal.py:260-278, read at switch.py:71-73); the kept set, the folders a survey keeps and lists and no deletion removes while they exist (the kept values of every game's journals: journal.py:336-348, read at switch.py:45, 505-520 and cleanup.py:199-204); a seed, which fills no folder the game's backups.json lists (seed.py:130-133); a carry, which moves no folder the game's backups.json lists (carry.py:271-273). For them every text value at those places counts: of a journal at any step (journal.py:157-160), whatever its key, its row, the game's kind or the sandboxes of the config, of a journal the checks above refuse, and of a game folder whose game left the config (journal.py:264-271). The folder such a reader asks about is one the host computed; it is protected when a value equals it as text, the home in either spelling (gamepaths.py:75-81). So an entry that fails its row for the readers that act protects all the same: a failing entry never frees a folder. They read both files by key, entry by entry and not through its type: of a journal that is a JSON object the text of `source` and every text value of `others` and `kept`, of a backups.json that is a list every `path` that is text, whatever else the entry or the file holds (journal.py:225-229). The reference takes no value of a journal that fails its shape check (journal.py:146-154); these readers take them. A file that gives no entry (no JSON, another outer shape, over its size limit, refused by the opening rule) protects nothing and is logged, as in the reference for the first two; a file over its size limit and a file the opening rule refuses are the port's own cases, which the reference does not have, and are treated the same; a session can spoil or remove only the files of its own game, so it frees only what that game's files protected, and U(n) stays under the alone rule whatever a file says. The doctor's list of leftover prefixes only shows: a listed folder is no leftover (cleanup.py:21-70). Backups: an entry of backups.json is acted on (sized, set aside, deleted) only when its path equals, as text, P(n) or U(n) of a sandbox of the config, `<P(n)>.backup-T`, `prefix.replaced-T` beside S or `<game>.replaced-T` beside SV, T being any stamp of the form: the list has no stamp of its own, and the reference takes any (cleanup.py:105-110, 124-126). Such a path lies directly in one of their parents: a sandbox's compatdata or `Games/umu`, DATA_DIR/games/<game> or DATA_DIR/saves/_shared. S and SV themselves are no backup: no writer lists either (steps.py:23-35, 251-271, 289-309, carry.py:243-258) and the reference deletes neither (cleanup.py:105-110). A deletion needs more: for a folder in a sandbox the proof of a finished journal of the game (Finished), and the reference's deletion rule on top (cleanup.py:132-218; BackupEntry, R-PFX-01): no change of the game is half way (cleanup.py:190-196), no journal of any game keeps the folder and the entry's own why is neither umu reason (cleanup.py:199-204), no game of the config runs in it, in a folder inside it or in one around it (cleanup.py:73-91, 157-160), for U(n) the game is alone in it (Computed), and no desktop process uses it (cleanup.py:208-211). An entry whose folder is gone is dropped from the list by its deletion, nothing being deleted (cleanup.py:147-148, 212-215); one the rule refuses stays listed (cleanup.py:202-211). Any other entry is shown as not checked, never as not found: never sized, never deleted. A deletion asked for it removes no folder: it opens the entry's path beneath a root of the config (a sandbox HOME, `DATA_DIR/games/<game>`, `DATA_DIR/saves/_shared`) with no link followed and drops the entry only when the path is absent there; a folder that is present stays listed and the deletion answers `backup_kept`; a path under no such root is junk and is dropped. A backup beside a former appid can be a real prefix: dropped untested, its folder would stay on disk with no record. The reference tests such a path and deletes or keeps the folder by its shape rule (cleanup.py:94-129). History the config does not explain falls under skipped or not checked, never under left out. A backup beside a former appid after a rename of the game (`compatdata/<old appid>` or its aside name) is no computed folder: its entry shows as not checked and the proof naming it is skipped; a person removes the folder by hand. The same holds for U(n) of a GAMEID the entry had before, and for the sandbox folders of a game that left the config; the two replaced names of such a game stay computed, from its id alone. A sandbox rename keeps the HOME (core/actions/sandboxes.py:365): the folders of the old name are P(n) and U(n) of the renamed sandbox, found, sized and proven by value. It moves the vault root (core/actions/sandboxes.py:391-397): a vault path in vaults (`DATA_DIR/saves/<old name>/<game>`) has a key that is no sandbox of the config, and nothing is lost, since no reader of a finished journal takes vaults and no backup entry names a sandbox vault. A sandbox removed from the config has no P(n) and no U(n): its backups show as not checked and the entries naming them are skipped. An unfinished switch whose sandbox was renamed or removed since leaves the game out (Unfinished). A move of the sandbox root rewrites every journal and backups.json (journal.py:306-333), so they equal the computation after it. Reach: every folder the rows admit is computed from this game's id, its shortcut appid or its GAMEID, so no field names a vault or an own copy of another game, and a planted journal reaches no folder that a switch the host plans for this game could not name. Two games compute one sandbox folder in three cases, the last with two forms: P(n) of two entries with one shortcut appid, a duplicate shown or hidden (games.py:16-35, journal.py:261-262); U(n) of two umu games with the same GAMEID, all those without one sharing `Games/umu/umu-default`; U(n) of a umu game whose GAMEID is `podstage-<other id>`, which is P(n) of that other game (gamepaths.py:281-284, 312), or `podstage-<other id>.backup-<stamp>`, which is an aside name of that other game's P(n); a device can set GAMEID. What protects the other game there, by use. As the source of a to_shared: the host plans it, and no session can write its journal while it is not finished (Unfinished); at the move the survey's rules pass again (switch.py:31-45, 60-100): the folder is not in the taken set, and U(n) moves only while the game is alone in it and the kept set does not hold it. A duplicate is one Steam shortcut with one prefix folder in a sandbox: P(n) moves with the first entry that switches and the second finds none, as in the reference (journal.py:261-262). As the set-aside of a to_parallel, the one journal a session can plant and have go on: P(n) is renamed only while no other game of the config runs in it (row aside). As a backup: it is deleted only under the reference's kept and live checks (cleanup.py:199-204, 73-91), no journal of any game keeps it and no game of the config runs in it, hidden ones included, and U(n) only while the game is alone in it (Backups). U(n) can also hold the prefix of a game umu-run started in the sandbox without podstage: no check knows that prefix, in the reference as here (cleanup.py:99-101), so a deletion there rests on the journal and on the person who asks for it by the listed path. A value planted for the readers that only protect keeps a folder where it is and nothing more: a survey names it in its plan as another game's and does not use it (switch.py:71-73), a deletion refuses it. Table, one row per field:\nfield | what the host computes | how the file's value is used\n`op` | nothing | one of `to_shared`, `detach`, `to_parallel`, `carry`: decides the change; another value makes the file unusable (journal.py:56-123). A switch that is not finished goes on only from the prefix kind it starts from (Unfinished)\n`game` | the id of the folder the file lies in | equal, else the file is refused\n`sandbox` | the sandboxes of the config | to_shared: empty for an empty start, else a sandbox of the config, the one whose folder is the source; detach: empty; to_parallel: absent; anything else refuses the file. carry: the sandbox the carry ran in, written and read by no reader (carry.py:248-251)\n`source` | to_shared: P(sandbox), for kind umu P(sandbox) or U(sandbox); detach: D | a step of a to_shared: empty exactly when sandbox is empty and method is empty, else equal; the move runs the survey's checks on it again (switch.py:60-100, 31-45): not in the taken set, no symbolic link, inside the sandbox's HOME, and for U(sandbox) the game is alone in it and the kept set does not hold it; a resumed move whose source is absent while S exists finished its rename, and these checks are skipped then, nothing being moved (steps.py:77-82). A step of a detach: equal to D whatever the method (switch.py:633-634), under the detach's own checks: the game runs in the desktop's prefix and D, resolved from the config, equals the value (switch.py:210-212), and D reads as a folder or is absent (switch.py:615-621); D is only read. to_parallel, carry: absent, no step of theirs reads one (steps.py:388-395). Anything else refuses the file. A finished journal: proof of a deletion for any op but detach when equal to P(n) or U(n) of any sandbox of the config (cleanup.py:117-118); taken set: any value\n`method` | nothing | one of `rename`, `copy`, `empty`: how source becomes S. to_shared: any of them, the move writes copy over rename when the source lies on another filesystem (steps.py:83-89); detach: copy or empty only, rename refuses the file: the desktop's folder is copied, never moved (switch.py:634, 645-648), and a rename would move D (steps.py:74-89); to_parallel: absent or empty, another value makes the file unusable (journal.py:104-107); carry: written without, read by no reader\n`step` | nothing | one of `move`, `vault`, `pin`, `backups`, `own`, `commit`, `done`: the step reached; another value makes the file unusable. A carry is written at done (journal.py:100-101); commit with the change in the config is finished (Finished)\n`stamp` | nothing | `%Y%m%dT%H%M%SZ`: 8 digits, T, 6 digits, Z, else the file is refused; T of every aside name of this journal\n`replaced` | `prefix.replaced-T` beside S | empty or equal, else the file is refused\n`vault_replaced` | `<game>.replaced-T` beside SV | empty or equal, else the file is refused\n`others` | P(n), for kind umu P(n) or U(n) | a step of a to_shared or a detach: each key a sandbox of the config, each value equal to P(key) or, for kind umu, U(key); the backups step lists each as a not chosen backup (steps.py:27-28), nothing is moved; no step of a to_parallel reads one (steps.py:394). A finished journal: proof of a deletion when the value is equal to P(n) or U(n) of any sandbox of the config (cleanup.py:116); taken set: any value\n`kept` | U(n) | a step of a to_shared or a detach: each key a sandbox of the config, each value equal to U(key); the backups step lists each as a backup with its reason of kept_why (steps.py:32-34); never a source, never renamed. A finished journal: read by the kept set only, where any value counts (journal.py:336-348): no survey uses the folder as a source and no deletion removes it while it exists (cleanup.py:199-204)\n`kept_why` | nothing | one of `umu-run's default folder, another umu game runs in it`, `umu-run's default folder, an earlier switch kept it`: the reason per key of kept (prefixmove/common.py:30-32). It becomes the why of the backup entry (steps.py:32-34), which the kept check of a deletion reads (cleanup.py:199-201). A key of kept without a value here, or with another text, reads as the first; no value frees a folder kept names\n`vaults` | V(n) | each key a sandbox of the config, each value equal to V(key); the vault step merges them into SV; read by no reader of a finished journal\n`roots` | R(n) | each key a sandbox of the config, each value equal to a root R(key) admits; text of the identity rewrite, never opened; read by no reader of a finished journal\n`new_root` | R | equal; text of the identity rewrite, never opened\n`pin` | nothing: never compared with a recomputation, the mapping it came from may have changed since | empty, or a tool name that passes the name rule for a tool (not empty, no `/`, not `.` or `..`), or equal to the entry's own compat_tool at use, a folder the config already names (R-GAM-04); anything else refuses the file. It is used twice. The pin step of a to_shared with a source reads the tool's build in sandbox (steps.py:225-243): an official name from that sandbox's install or the host library, another name as `compatibilitytools.d/<pin>/version` of the host's Steam, a folder as `<pin>/version` (protonpin.py:268-283). The commit of a to_shared or a detach writes it into compat_tool (steps.py:365-366), which changes nothing for the entry's own value; a to_parallel's commit reads none (steps.py:352-355). The host's own reading of the sandbox Steam's tool mapping is input a session writes: only a name of that form is taken from it.\n`kind` | nothing | one of `proton`, `native`, `umu`: the entry's kind as the plan wrote it (GameKind), never native in a journal a plan wrote, a native game has no prefix to switch. Read as text and in one place: umu makes the move point the pfx of S at its own folder (steps.py:112-113), any other text does not. The kind the other rows name is the entry's in the config\n`count` | nothing | read by no reader\n`at` | nothing | read by no reader\n`state_from` | the keys of vaults | detach: empty or a key of vaults, the sandbox whose state SV takes (steps.py:187-201); other changes: absent; anything else refuses the file\n`own` | O(n) | each pair names two files directly in one O(n), one level deep, each named `<12 hex digits>-<file name>` (config.py:179-183); the own step renames the first to the second when the second is free (steps.py:318-331); anything else refuses the file\n`own_files` | not read from the journal | the commit re-roots own_files from the entry as it is then (steps.py:357-362); no comparison\n`aside` | `<P(n)>.backup-T` | a step of a to_parallel: each key equal to P(n) of a sandbox of the config, each value equal to the key's aside name with this journal's T; the move renames key to value, the backups step lists the entry at the value, keeps it at the key when the move did not rename the key (below), and drops it only when neither folder is there (steps.py:274-309). A key another game of the config runs in (the live check of a deletion, cleanup.py:73-91) is not renamed: it stays where it is and stays listed there, with one line in the log; the reference renames it. A finished journal of a to_parallel or a carry: a pair counts when its key is equal to P(n) of any sandbox of the config and its value to that key's aside name with the journal's T; the value is proof of a deletion (cleanup.py:116), the pair a carry's planned name (carry.py:234-235, 243-252)\n`save_sync` | nothing | to_parallel: true, false or null, the person's choice at plan time, a typed value the commit writes (steps.py:353-355); no claim\n`copier` | its dest: a folder directly in DATA_DIR/games/<game>, one level deep, named `prefix.partial-<8 digits>T<12 digits>Z` (steps.py:93-94) | dest of that form, else the record is not used and no process is signalled; pid and start under the Guard of CopierFile\n`error` | nothing | shown in the left-out reason only\n`busy` | a name of the form of copier's dest | shown in the left-out reason only when it has that form (journal.py:211-218), else ignored, never opened",
+    "Locks: the flocks of this contract, each with its takers and the bound of a wait: the prefix lock and the save lock (LockFile), the vault lock (VaultLockFile), the backups lock (BackupsLockFile), and the folder lock: the flock of DATA_DIR/games/<game>/ itself around the read-modify-write of proton-change (protonpin.py:317-327, R-PLK-07). The folder lock is taken only by the service on the host, by the Proton check of a start (protonpin.py:371-418) and by a dismissal (protonpin.py:434-443), never by a session; a session that binds the folder can still hold it, so the service waits at most ProtonChangeFile.wait: a start then marks no change and logs one line, a dismissal refuses with `busy` and changes nothing. Every other taker waits at most the .wait of its object and then acts as that note says. A refusal of the host names a code of the client contract: `busy`, without a job, for a lock another process holds (the reference's answer to a held lock, web/router.py:219-221) where the note names no other. The bounds are per lock, and no shorter bound holds for an operation: one that takes several locks in turn waits at most the number of locks times the wait of each, a start that checks N games N times ProtonChangeFile.wait for their folder locks (session.py:474-476), a stop's final reconcile of N vaults N times VaultLockFile.wait (session.py:725). A failure of this rule is silent: an unbounded wait for a lock a game holds stops a start or a host operation for good.",
+    "Locks, open point: flock works through a read-only bind under rootless podman (measured: LOCK_EX on an O_RDONLY descriptor, seen as held by the host's probe and by a runner of another session). The named fallback where it does not, not built, is one bind per lock file, writable, in place of the read-only folder: a bound file cannot be unlinked or renamed over from inside the session, and the runner then opens it with O_RDWR. Its cost: through a writable bind a session can change the file's mode; a lock file the host cannot open counts as held (R-PLK-05), and the mode outlives the session. With the fallback the service therefore opens every such lock file before each start with O_PATH|O_NOFOLLOW, refuses the start unless fstat shows a regular file of the user, and restores mode 0644 with chmod on `/proc/self/fd/<N>` when it differs; until then a probe reads that lock as held. An open for reading fails with EACCES on a mode without owner read, the case to repair, and fchmod refuses an O_PATH descriptor with EBADF. On NFS, where flock refuses LOCK_EX on a read-only descriptor (R-PLK-05), the fallback is the only way.",
+    "Limits: section limits names <Object>.bytes, the most bytes a reader reads of that file, <Object>.items or <Object>.<field>.items, the most entries of that list or map, <Object>.depth, the deepest nesting of blocks in a text file, and <Object>.wait, the most milliseconds a taker waits for that lock (for ProtonChangeFile, the flock of its folder). Each is checked by the reader of the file before it uses the content, and the Shape of each object names every limit of its object, the byte limit included (Bounded by). A file over a limit is refused and treated as its note's Unparsable case; VaultLogFile is read from its end instead. A taker whose wait runs out acts as its note says. A file whose content is never read has no byte limit; the socket's lines are bounded by the host contract.",
+    "Kept files (normative): a file of the 0.10 layout that a write merges into or rewrites from what it read: played.json, game-appids.json, own-prefix-stamps.json, state.json, a snapshot's <pair>.json, backups.json, switch.json and proton-change. When it exists and does not read through its type (no JSON, an empty file and a file the opening rule refuses included), the operation that would write it refuses with a message naming the file, and nothing writes over it; a reader that only shows it treats it as its Unparsable case. A missing file is no such case. Without this rule the next write after an unreadable read drops every entry, silently; backups.json is the only list of the user's set-aside prefixes. Values 0.10 tolerated read through the types (a played.json value that is no text, an odd appid or move entry, an own-prefix stamp entry of another shape, an identity that is no pair, a sandbox name Sid refuses), so only a file of another shape meets the rule.",
+    "Share folder (normative): share_dir(sid) lies on the runtime tmpfs and outlives a run until reboot. The service creates it with mode 0700 and empties it (removes every entry, a link as a link) before it writes session.json, so no file of an earlier run is read as this run's. session.json's started is the start's one stamp (R-RUN-03); a reader ignores a share folder file whose since, at or ts lies before it. session.json holds no secret: the input stream's keys go only through prepare on the socket, and a game can read the share folder.",
+    "Atomic: yes means a reader never sees half a file: the writer writes a temp file in the same folder and renames it over the target. A non-atomic file can be read half written; its reader treats a half file as unparsable.",
+    "Sandbox ids: a sandbox name in a file this version writes whole for one session (session.json, games.json) reads through Sid, which also takes _runtime; Runtime: states per file whether a writer ever produces it. Files of the 0.10 layout hold sandbox names as plain text: 0.10 accepted names Sid refuses (longer than 64 bytes, adopt-check, adoptable), and such a name must not make a kept file unreadable.",
+    "Strict files: a file whose writer and readers are this binary, staged into the session (0.10.5 design 6.14), refuses unknown keys: playing.json, refused.json, saves-elsewhere.json, the lock holder record and request.json; each note says what a refused file means to its reader. Files the streamer or the image writes, and session.json as the streamer reads it, ignore unknown keys and enum values they do not know: the two sides can differ by a version.",
+    "Bytes: the reference wrote JSON with Python's json.dumps, indent 1 or no indent, with or without a trailing LF, keys in insertion or sorted order; each object's field order here is the reference's, so a rewrite through the type reproduces the bytes. The exception is named per file. Unknown keys a type keeps keep their values, not their place among the named fields: a rewrite writes them after the named fields, unless the file's keys are sorted and its writer sorts. A key twice: a map type (map<...> here, a map keyed by game or sandbox) keeps the last value, as the reference did, and one that keeps the order read (Ordered) puts the last value at the first key's place; a named field twice makes an object unreadable, its file's Unparsable case, where the reference took the last value; an unknown key twice keeps its last value. Non-ASCII text: the reference escaped it as \\u sequences except in games.json; serde writes UTF-8. Both read alike.",
+    "Not carried: stop-request (0.10's stop watch) is replaced by request.json; the stop watch and the in-container final pass do not exist (0.10.5 design 6.14)."
+  ],
+  "trust": {
+    "session": "Written or held by code in the session: runner, engine, launcher, streamer or a helper of the image. Where its folder is bound writable, any process of the session, a game included, can write, replace or remove it, or put a link, FIFO or folder in its place; a lock file it can open, it can hold.",
+    "service": "Written by the service or a prefix move on the host, into a folder bound writable into the session (share dir, sandbox HOME, a vault). A process of the session can replace it between two writes of the host, as under session.",
+    "shared-folder": "In DATA_DIR/games/<game>/, written on the host and, for proton-build, by the runner. The folder is bound writable into a session that keeps the game on a shared prefix; such a session can write it as under session, every other session cannot."
+  },
+  "enums": {
+    "StreamPhase": ["idle", "starting", "streaming", "grace"],
+    "Codec": ["h264", "hevc", "av1", "pyrowave"],
+    "DynamicRange": ["sdr", "hdr"],
+    "Chroma": ["yuv420", "yuv444"],
+    "LaunchState": ["interstitial"],
+    "Surface": ["bigpicture", "podstage"],
+    "GameKind": ["proton", "native", "umu"],
+    "PrefixMode": ["none", "desktop", "parallel", "shared"],
+    "ReasonCode": ["", "bad_args", "proton_missing", "needs_big_picture"],
+    "RequestOp": ["stop", "resolve"],
+    "Side": ["host", "sandbox"],
+    "JournalOp": ["to_shared", "detach", "to_parallel", "carry"],
+    "JournalStep": ["move", "vault", "pin", "backups", "own", "commit", "done"],
+    "MoveMethod": ["rename", "copy", "empty"],
+    "KeptWhy": [
+      "umu-run's default folder, another umu game runs in it",
+      "umu-run's default folder, an earlier switch kept it"
+    ]
+  },
+  "limits": {
+    "AnswerFile.bytes": 65536,
+    "AutostartFile.bytes": 64,
+    "BackupsFile.bytes": 4194304,
+    "BackupsFile.items": 10000,
+    "BackupsLockFile.wait": 5000,
+    "CompatBaselineFile.bytes": 1048576,
+    "CompatBaselineFile.depth": 8,
+    "CopierFile.bytes": 4096,
+    "GameAppidsFile.bytes": 1048576,
+    "GameAppidsFile.items": 4096,
+    "GamesFile.bytes": 8388608,
+    "GamesFile.games.items": 4096,
+    "JournalFile.aside.items": 4096,
+    "JournalFile.bytes": 4194304,
+    "JournalFile.kept.items": 4096,
+    "JournalFile.kept_why.items": 4096,
+    "JournalFile.others.items": 4096,
+    "JournalFile.own.items": 4096,
+    "JournalFile.own_files.items": 100000,
+    "JournalFile.roots.items": 4096,
+    "JournalFile.vaults.items": 4096,
+    "LaunchFile.bytes": 4096,
+    "LockFile.wait": 1000,
+    "LockHolderFile.bytes": 4096,
+    "OwnPrefixStampsFile.bytes": 1048576,
+    "OwnPrefixStampsFile.items": 4096,
+    "PairState.manifest.items": 200000,
+    "PerfFile.bytes": 4096,
+    "PlayedFile.bytes": 1048576,
+    "PlayedFile.items": 4096,
+    "PlayingFile.bytes": 16384,
+    "ProtonBuildFile.bytes": 4096,
+    "ProtonChangeFile.bytes": 4096,
+    "ProtonChangeFile.wait": 5000,
+    "RefusedFile.bytes": 4096,
+    "RequestFile.bytes": 4096,
+    "RetiredPairsFile.bytes": 1048576,
+    "RetiredPairsFile.items": 1024,
+    "RunningMarker.tree.items": 4096,
+    "SavesElsewhereFile.bytes": 1048576,
+    "SavesElsewhereFile.items": 4096,
+    "SessionFile.bytes": 65536,
+    "SnapshotIdentityFile.bytes": 65536,
+    "StatsFile.bytes": 16384,
+    "StreamFile.bytes": 16384,
+    "SwitchFile.aside.items": 4096,
+    "SwitchFile.bytes": 4194304,
+    "SwitchFile.kept.items": 4096,
+    "SwitchFile.kept_why.items": 4096,
+    "SwitchFile.others.items": 4096,
+    "SwitchFile.own.items": 4096,
+    "SwitchFile.own_files.items": 100000,
+    "SwitchFile.roots.items": 4096,
+    "SwitchFile.vaults.items": 4096,
+    "VaultLockFile.wait": 60000,
+    "VaultLogFile.bytes": 1048576,
+    "VaultPairsFile.bytes": 1048576,
+    "VaultPairsFile.items": 1024,
+    "VaultStateFile.bytes": 67108864,
+    "VaultStateFile.pairs.items": 1024
+  },
+  "objects": {
+    "SessionFile": {
+      "note": "Path: `share_dir/session.json`. Shape: object. Bounded by SessionFile.bytes. Atomic: yes; written once before podman run, after the service emptied the share folder and made its app folder `share_dir/app` (mode 0700), never while the session runs. The app sandbox sees the share dir read-only except `share_dir/app`, where PerfFile, LaunchFile and LockHolderFile lie: a game can neither replace host.sock nor rewrite this file, StreamFile or StatsFile. Missing: the streamer exits with a message, the start fails at its settle. Empty: as unparsable. Unparsable: the streamer exits with a message naming the file, the start fails. Unknown keys: ignored by the streamer, because the streamer and the service can differ by a version (another build of the session image or the staged binary), and a surface it does not know reads as an unknown value; dropped: the service writes the file whole. Runtime: `_runtime` never occurs, only a sandbox's session streams (0.11 design 6.8). session is the sid, which is the sandbox name; there is no separate sandbox field. address defaults to 0.0.0.0, stream_timeout_s (the disconnect grace, seconds) to 60, the other optional fields to the streamer's own defaults. There is no network field: the container's network is its own (pasta). map_guest_addr: the address pasta maps the host to in the session, pinned by the service's podman run (--map-guest-addr); a connection the host opens to its own address reaches the session from it, so the streamer admits it as a source of a local client's RTSP handshake (host contract, prepare). Absent: only loopback and the session's interface addresses are local sources. browser_origins: the page origins the browser stream admits besides its own (scheme, host and port, compared exactly): the Android app's asset origin https://appassets.androidplatform.net. Absent or empty: only the stream's own origin, http:// or https:// followed by the IP and port the page connected to (host contract, browser.prepare); every page needs a token. Nothing secret goes in (share folder rule). Root: `share_dir`. Time: started (Unix seconds, wall clock): the start's one stamp, equal to games.json's started and PS_STARTED (R-RUN-03).",
+      "trust": "service",
+      "emitter": "service",
+      "readers": ["streamer"],
+      "fields": {
+        "session": "string", "started": "integer", "address": "string", "ports": "StreamPorts",
+        "stream_timeout_s": "integer", "fec_percentage": "integer", "keyboard_layout": "string",
+        "keyboard_variant": "string", "guide_hold_ms": "integer", "hdr": "boolean", "surface": "Surface",
+        "app": "AppCommand", "share_dir": "string", "map_guest_addr": "string",
+        "browser_origins": "array<string>"
+      },
+      "required": ["session", "started", "ports", "hdr", "surface", "app", "share_dir"],
+      "optional": [
+        "address", "stream_timeout_s", "fec_percentage", "keyboard_layout", "keyboard_variant", "guide_hold_ms",
+        "map_guest_addr", "browser_origins"
+      ],
+      "nullable": []
+    },
+    "StreamPorts": {
+      "note": "The stream ports by role, each published by podman (-p n:n): rtsp TCP; video, control, audio and browser UDP. The client learns all but rtsp from RTSP. browser: the browser stream's port (WebTransport over QUIC, port base +111), absent: the session streams to no browser.",
+      "emitter": "service",
+      "readers": ["streamer"],
+      "fields": {"rtsp": "integer", "video": "integer", "control": "integer", "audio": "integer", "browser": "integer"},
+      "required": ["rtsp", "video", "control", "audio"],
+      "optional": ["browser"],
+      "nullable": []
+    },
+    "AppCommand": {
+      "note": "The app of the stream session: a title and an argv.",
+      "emitter": "service",
+      "readers": ["streamer"],
+      "fields": {"title": "string", "command": "array<string>"},
+      "required": ["title", "command"],
+      "optional": [],
+      "nullable": []
+    },
+    "StreamFile": {
+      "note": "Path: `share_dir/stream.json`. Shape: object. Bounded by StreamFile.bytes. Atomic: yes; rewritten once a second. Missing: the stream state is unknown, never idle; the service asks status on the socket. Empty: as missing. Unparsable: as missing; so is a file whose since lies before session.json's started (a file of an earlier run). Unknown keys: ignored, because the streamer and the service can differ by a version; a state or codec the service does not know reads as unknown (host contract note Enum values). Dropped: the streamer writes the file whole. Runtime: `_runtime` never occurs, the file has no sandbox field. The same object as the host contract's StreamState. Root: `share_dir`. Time: since (Unix seconds, wall clock): the last change of state or device.",
+      "trust": "session",
+      "emitter": "streamer",
+      "readers": ["service"],
+      "fields": {
+        "state": "StreamPhase", "device": "string", "app_id": "integer", "since": "integer", "mode": "Mode",
+        "codec": "Codec"
+      },
+      "required": ["state", "device", "app_id", "since", "mode", "codec"],
+      "optional": [],
+      "nullable": ["device", "app_id", "mode", "codec"]
+    },
+    "Mode": {
+      "note": "Pixels and frames per second.",
+      "emitter": "streamer",
+      "readers": ["service"],
+      "fields": {"width": "integer", "height": "integer", "fps": "integer"},
+      "required": ["width", "height", "fps"],
+      "optional": [],
+      "nullable": []
+    },
+    "StatsFile": {
+      "note": "Path: `share_dir/stats.json`. Shape: object. Bounded by StatsFile.bytes. Atomic: yes; rewritten once a second. Missing: no stream figures are shown. Empty: as missing. Unparsable: as missing; so is a file whose at lies before session.json's started (a file of an earlier run). Unknown keys: ignored, because the streamer and the service can differ by a version; a codec, dynamic range or chroma the service does not know reads as unknown. Dropped: the streamer writes the file whole. Runtime: `_runtime` never occurs, the file has no sandbox field. Figures of the last second: fps frames sent, bitrate_kbps kbit/s sent, encode_ms mean capture to sent per frame, gpu_encode_ms mean GPU encode time (null without GPU timestamps). frames_total and key_frames_total count from the streamer's start. round_trip_ms: the round trip the stream's ENet link measured to the connected client, moved an eighth toward each acknowledgement's sample; null until the first acknowledgement and while no client is connected. loss_percent: the larger of two shares of the last second's video, at most 100; null while no stream runs. Packets: those the client reported missing against those sent (parity included). The client's report is its frame FEC status, sent for each frame block it recovered by FEC or dropped: for a dropped block every packet that never came, for a recovered one the gaps before its highest received packet; moonlight-common-c queues at most 8 such statuses per 100 ms and sends them unsequenced, so some never arrive. Frames: those the client reported lost by reference frame invalidation, each frame once, against those sent. A frame of which no packet came sends no FEC status and shows only as a lost frame; a key frame request counts none, since the client also sends one without a loss. The larger share counts a frame both report once. A client that sends neither report (the browser stream) reads 0. loss_unmeasured: true while the stream's frames go out whole (the browser stream), absent otherwise; the client then reports no packet loss, so loss_percent says nothing and a reader shows the loss as not measured. stream: the negotiated stream, null while none runs. Root: `share_dir`. Time: at (Unix seconds, wall clock): when the figures were taken.",
+      "trust": "session",
+      "emitter": "streamer",
+      "readers": ["service"],
+      "fields": {
+        "at": "integer", "fps": "number", "bitrate_kbps": "number", "encode_ms": "number",
+        "gpu_encode_ms": "number", "frames_total": "integer", "key_frames_total": "integer",
+        "round_trip_ms": "number", "loss_percent": "number", "stream": "StreamInfo",
+        "loss_unmeasured": "boolean"
+      },
+      "required": [
+        "at", "fps", "bitrate_kbps", "encode_ms", "gpu_encode_ms", "frames_total", "key_frames_total",
+        "round_trip_ms", "loss_percent", "stream"
+      ],
+      "optional": ["loss_unmeasured"],
+      "nullable": ["gpu_encode_ms", "round_trip_ms", "loss_percent", "stream"]
+    },
+    "StreamInfo": {
+      "note": "The negotiated stream; bitrate in bits per second.",
+      "emitter": "streamer",
+      "readers": ["service"],
+      "fields": {
+        "width": "integer", "height": "integer", "fps": "integer", "bitrate": "integer", "codec": "Codec",
+        "dynamic_range": "DynamicRange", "chroma": "Chroma"
+      },
+      "required": ["width", "height", "fps", "bitrate", "codec", "dynamic_range", "chroma"],
+      "optional": [],
+      "nullable": []
+    },
+    "PerfFile": {
+      "note": "Path: `share_dir/app/perf.json`. Shape: object. Bounded by PerfFile.bytes. Atomic: yes, a .tmp sibling renamed; the entrypoint deletes the file when the container starts. Missing: no game figures (probe off, or a compositor without the frame time query). A file older than 6 s by its mtime counts as missing. Empty: as missing. Unparsable: as missing; so is a file whose ts lies before session.json's started (a file of an earlier run), whose samples is no integer from 0, or whose fps is no number (the reference read a bad samples as 0 and a bad fps as none and kept the rest; the probe writes neither). Unknown keys: ignored, because the probe in the image and the service can differ by a version; dropped: the probe writes the file whole. Runtime: `_runtime` never occurs, the file has no sandbox field. schema is 1, source gamescope_control; app_id the compositor's app id of the measured window; samples the frames in the last second, 0 for none; fps their mean rate, absent when samples is 0; an fps of 0 or below reads as no rate. Root: `share_dir`; the folder app is opened beneath it. Time: ts (Unix seconds, wall clock): when the window was measured. Bytes: one line, written by printf, fps with one decimal.",
+      "trust": "session",
+      "emitter": "image",
+      "readers": ["service"],
+      "fields": {
+        "schema": "integer", "source": "string", "ts": "integer", "app_id": "integer", "samples": "integer",
+        "fps": "number"
+      },
+      "required": ["schema", "source", "ts", "app_id", "samples"],
+      "optional": ["fps"],
+      "nullable": []
+    },
+    "LaunchFile": {
+      "note": "Path: `share_dir/app/launch.json`. Shape: object. Bounded by LaunchFile.bytes. Atomic: yes, a .tmp sibling moved over it. Missing: no launch is held. Empty: as missing. Unparsable: as missing; so is a file whose app is no digits, or whose since is no integer or lies before session.json's started (a file of an earlier run). A state other than interstitial reads as an unknown value: no launch is held. Unknown keys: ignored, because the launch helper in the image and the service can differ by a version; dropped: the helper writes the file whole. Runtime: `_runtime` never occurs, the file has no sandbox field. The launch helper writes it while Steam holds a game launch behind an interstitial; app is the launched id in decimal digits. Root: `share_dir`; the folder app is opened beneath it. Time: since (Unix seconds, wall clock): when the hold was seen. Bytes: one line, `{\"app\": \"<digits>\", \"state\": \"interstitial\", \"since\": <n>}`.",
+      "trust": "session",
+      "emitter": "image",
+      "readers": ["service"],
+      "fields": {"app": "string", "state": "LaunchState", "since": "integer"},
+      "required": ["app", "state", "since"],
+      "optional": [],
+      "nullable": []
+    },
+    "HostSocketFile": {
+      "note": "Path: `share_dir/host.sock` (host contract note Peer proof). Shape: socket. Atomic: no; the streamer binds it at start and removes it at exit. Missing: no streamer runs; hello cannot be sent and the session counts as without stream. Empty: does not apply. Unparsable: does not apply. Unknown keys: does not apply. Runtime: `_runtime` never occurs, the runtime container runs no streamer. Root: `share_dir`. Guard: the listener behind the name is not trusted: a process of the session can bind its own in its place; the service sends nothing but hello before the peer is proven (host contract note Peer proof). Format: a unix stream socket speaking contracts/host-v2.json, mode 0600, with the peer check of that contract.",
+      "trust": "session",
+      "emitter": "streamer",
+      "readers": ["service"],
+      "fields": {},
+      "required": [],
+      "optional": [],
+      "nullable": []
+    },
+    "GamesFile": {
+      "note": "Path: `HOME/.local/share/podstage/games.json`. Shape: object. Bounded by GamesFile.bytes, GamesFile.games.items. Atomic: yes, temp file, fsync and rename; rewritten at every start only when its bytes change. Missing: the runner refuses the game (exit 2) with a line naming the file; the launcher shows an empty library and its menu. Empty: as unparsable. Unparsable: as missing; a record without an id is skipped by the launcher. Unknown keys: ignored by both readers, dropped: the service writes the file whole. Runtime: `_runtime` never occurs, the runtime container gets no manifest. version is 1; written, read by no reader in 0.10. autostart: a game id, empty for none. games: the kept games in their order, then each game the start left out, with startable false and its reason. Root: `HOME`; the folders below it on the path are opened beneath it. Time: started (Unix seconds, wall clock): the start's one stamp, equal to PS_STARTED and the state file's started; another value makes the stop request and the playing.json check miss, silently. Bytes: json.dumps indent 1 with UTF-8 text and a trailing LF, keys of env, art and reason_args in the order of the game entry, which the type keeps.",
+      "trust": "service",
+      "emitter": "service",
+      "readers": ["runner", "launcher"],
+      "fields": {
+        "version": "integer", "sandbox": "string", "started": "integer", "language": "string",
+        "guide_hold_ms": "integer", "autostart": "string", "games": "array<ManifestGame>"
+      },
+      "required": ["version", "sandbox", "started", "language", "guide_hold_ms", "autostart", "games"],
+      "optional": [],
+      "nullable": []
+    },
+    "ManifestGame": {
+      "note": "One game of the manifest. Empty text means none for source, compat_dir, proton, lock and vault. argv, cwd, env: what the runner starts, paths as the session sees them. pv_rw, pv_ro: folders the Steam runtime container gets writable and read-only. compat_external: the prefix lies outside the game's own compatdata. proton_pinned: the entry names its tool (false: the default tool). gameid: the umu GAMEID. lock: the prefix lock file. vault: the save vault. build_record: where the runner records the Proton build, null where the build check does not apply. art: slot to a path below HOME/.local/share/podstage. reason, reason_code, reason_args: why it does not start or runs only under Big Picture. A game the start left out, a prefix change that did not finish among the causes (head note Journal paths), has startable false, the reason as text in reason and an empty reason_code and reason_args (sessionfiles.py:123-126): ReasonCode has no value for it.",
+      "emitter": "service",
+      "readers": ["runner", "launcher"],
+      "fields": {
+        "id": "string", "name": "string", "kind": "GameKind", "source": "string", "prefix_kind": "PrefixMode",
+        "argv": "array<string>", "cwd": "string", "env": "map<string>", "pv_rw": "array<string>",
+        "pv_ro": "array<string>", "compat_dir": "string", "compat_external": "boolean", "proton": "string",
+        "proton_name": "string", "proton_pinned": "boolean", "gameid": "string", "lock": "string",
+        "vault": "string", "build_record": "BuildRecordRef", "art": "map<string>", "startable": "boolean",
+        "startable_nosteam": "boolean", "reason": "string", "reason_code": "ReasonCode",
+        "reason_args": "map<string>"
+      },
+      "required": [
+        "id", "name", "kind", "source", "prefix_kind", "argv", "cwd", "env", "pv_rw", "pv_ro", "compat_dir",
+        "compat_external", "proton", "proton_name", "proton_pinned", "gameid", "lock", "vault", "build_record",
+        "art", "startable", "startable_nosteam", "reason", "reason_code", "reason_args"
+      ],
+      "optional": [],
+      "nullable": ["build_record"]
+    },
+    "BuildRecordRef": {
+      "note": "path: the game's ProtonBuildFile; sandbox and tool go into the record the runner writes.",
+      "emitter": "service",
+      "readers": ["runner", "launcher"],
+      "fields": {"path": "string", "sandbox": "string", "tool": "string"},
+      "required": ["path", "sandbox", "tool"],
+      "optional": [],
+      "nullable": []
+    },
+    "PlayingFile": {
+      "note": "Path: `HOME/.cache/podstage/playing.json`. Shape: object. Bounded by PlayingFile.bytes. Atomic: yes, a temp sibling named <name>.<pid> replaced over it, no fsync; the runner removes it when its game ends, only while it names that game. Missing: no podstage game runs. Empty: as unparsable. Unparsable: as missing. A record whose started differs from the session's, whose id is empty, or whose runner is gone (pid and pid_start checked against /proc) also reads as missing: a killed runner leaves the file. Unknown keys: refused: the runner writes it and the service reads it with the same staged binary; a record that does not read means no podstage game runs, for the service and for the launcher (it adopts no game). Runtime: `_runtime` never occurs, the file has no sandbox field. id: a game id of this version's manifest. Root: `HOME`; the folders below it on the path are opened beneath it. Guard: pid is the runner's pid in the container's pid namespace; the service compares it only after mapping it through the NSpid line of the processes it scans (T-MON-01), never as a host pid. Time: since (ISO 8601 text, UTC, seconds, +00:00): when the game started; pid_start (clock ticks since boot, field 22 of /proc/<pid>/stat, the same in every pid namespace): null when it could not be read; started (Unix seconds, wall clock): the session's start stamp. Bytes: one line, json.dumps without indent, trailing LF.",
+      "trust": "session",
+      "emitter": "runner",
+      "readers": ["service", "launcher"],
+      "fields": {
+        "id": "string", "name": "string", "since": "string", "pid": "integer", "pid_start": "integer",
+        "started": "integer"
+      },
+      "required": ["id", "name", "since", "pid", "pid_start", "started"],
+      "optional": [],
+      "nullable": ["pid_start"]
+    },
+    "PlayedFile": {
+      "note": "Path: `HOME/.local/share/podstage/played.json`. Shape: map<string>, game id to the end of its last run as ISO 8601 text, UTC, seconds, +00:00. Bounded by PlayedFile.bytes, PlayedFile.items. Atomic: yes, a temp sibling named <name>.<pid> replaced over it, no fsync. Missing: no game has run; the runner starts a new map. Empty: as unparsable. Unparsable: the launcher reads it as empty; a write refuses (kept-file rule): the runner records no end. Unknown keys: every key is a game id; the runner merges its entry and every other id is kept with its value as read. A value that is no text reads and is kept; the launcher skips that entry. Runtime: `_runtime` never occurs, the file has no sandbox field. Two games ending in the same instant can lose one entry; its next end writes it again. Root: `HOME`; the folders below it on the path are opened beneath it. Bytes: json.dumps indent 1, sorted keys, trailing LF.",
+      "trust": "session",
+      "emitter": "runner",
+      "readers": ["launcher"],
+      "fields": {},
+      "required": [],
+      "optional": [],
+      "nullable": []
+    },
+    "RequestFile": {
+      "note": "Path: `HOME/.cache/podstage/request.json`. Shape: object. Bounded by RequestFile.bytes. Atomic: yes, the launcher renames a temp sibling over it. Missing: no request. Empty: as unparsable. Unparsable: refused: the service removes the request and writes an answer with op and started null and code bad_request. Unknown keys: refused: a request that holds one is answered with ok false and removed; a game can write this file. Runtime: `_runtime` never occurs, the file has no sandbox field. The service reads it once a second for each running session and accepts only stop and resolve, only with the session's own started stamp, and resolve only for a game the sandbox shows, with game and keep set. It runs the stop or the save resolve with the desktop check and the final reconcile (0.11 design 6.10), removes the request and writes answer.json. Root: `HOME`; the folders below it on the path are opened beneath it. Time: started (Unix seconds, wall clock): the session's start stamp; another stamp is refused.",
+      "trust": "session",
+      "emitter": "launcher",
+      "readers": ["service"],
+      "fields": {"op": "RequestOp", "started": "integer", "game": "string", "keep": "Side"},
+      "required": ["op", "started"],
+      "optional": ["game", "keep"],
+      "nullable": []
+    },
+    "AnswerFile": {
+      "note": "Path: `HOME/.cache/podstage/answer.json`. Shape: object. Bounded by AnswerFile.bytes. Atomic: yes, temp file and rename. Missing: the request is not answered yet. Empty: as unparsable. Unparsable: as missing. Unknown keys: ignored, dropped: the service writes the file whole. Runtime: `_runtime` never occurs, the file has no sandbox field. op, started and game repeat the request it answers; op and started are null when the request did not read. code: a code of contracts/client-v2.json (the proto Code type), null when ok. detail: text for the user, empty when ok. Root: `HOME`; the folders below it on the path are opened beneath it. Time: started (Unix seconds, wall clock): the answered request's stamp.",
+      "trust": "service",
+      "emitter": "service",
+      "readers": ["launcher"],
+      "fields": {
+        "op": "RequestOp", "started": "integer", "game": "string", "ok": "boolean", "code": "string",
+        "detail": "string"
+      },
+      "required": ["op", "started", "ok", "code", "detail"],
+      "optional": ["game"],
+      "nullable": ["op", "started", "code"]
+    },
+    "RefusedFile": {
+      "note": "Path: `HOME/.cache/podstage/refused.json`. Shape: object. Bounded by RefusedFile.bytes. Atomic: yes, temp file and rename. Missing: no game was refused. Empty: as unparsable. Unparsable: as missing: no notice. Unknown keys: refused: runner and service are the same staged binary; a file that does not read shows no notice. Runtime: `_runtime` never occurs, the file has no sandbox field. The runner writes it when it exits 75 because the game's prefix lock is held: by a runner of another session, by a prefix operation on the host (the guard of a game's deletion holds the lock without a holder record), or by a running launch of a game on that prefix in the same session. It names no holder: the holder record lies in the holding session's share folder, which this session cannot see; the service names the holder when it shows the notice, by the sandbox whose share folder holds a record of that lock among the running sessions, or none. The service shows it for 60 s after since: without it the game returns to the library silently. Root: `HOME`; the folders below it on the path are opened beneath it. Time: since (Unix seconds, wall clock): the refusal.",
+      "trust": "session",
+      "emitter": "runner",
+      "readers": ["service"],
+      "fields": {"game": "string", "since": "integer"},
+      "required": ["game", "since"],
+      "optional": [],
+      "nullable": []
+    },
+    "SavesElsewhereFile": {
+      "note": "Path: `HOME/.cache/podstage/saves-elsewhere.json`. Shape: map<SavesElsewhereRecord>, game id to its record. Bounded by SavesElsewhereFile.bytes, SavesElsewhereFile.items. Atomic: yes, temp file and rename. Missing: no game started without save sync. Empty: as unparsable. Unparsable: as missing: no notice. Unknown keys: refused in a record: runner and service are the same staged binary; a file that does not read shows no notice. Runtime: `_runtime` never occurs, the file has no sandbox field. The runner sets its game's record when it starts the game without pre and post, logging one line (0.10.5 design 6.15), for one of two causes: another session holds the game's save lock (LockFile), or the vault's lock does not come free within VaultLockFile.wait at pre (VaultLockFile); it removes that record when it starts the game with save sync, and drops every record whose started is not its manifest's when it writes. Readers ignore a record whose started is not the running session's: the folder is persistent, and a record of an earlier session must not show. Root: `HOME`; the folders below it on the path are opened beneath it.",
+      "trust": "session",
+      "emitter": "runner",
+      "readers": ["service"],
+      "fields": {},
+      "required": [],
+      "optional": [],
+      "nullable": []
+    },
+    "SavesElsewhereRecord": {
+      "note": "No holder and no cause: as in refused.json, the service names the holder when it shows the notice, by the sandbox whose share folder holds a record of the game's save lock among the other running sessions. When the vault's lock was the cause there is none: its holder writes no record (LockHolderFile is a runner's, for a prefix or save lock), and the notice names no holder. Time: since (Unix seconds, wall clock): the start without save sync; started (Unix seconds, wall clock): the start stamp of the session the record belongs to.",
+      "emitter": "runner",
+      "readers": ["service"],
+      "fields": {"since": "integer", "started": "integer"},
+      "required": ["since", "started"],
+      "optional": [],
+      "nullable": []
+    },
+    "AutostartFile": {
+      "note": "Path: `HOME/.cache/podstage/launcher-autostart`. Shape: text. Bounded by AutostartFile.bytes. Atomic: yes, a .tmp sibling replaced over it. Missing: the autostart game has not started in this session; the launcher writes the mark, then starts it. Empty: as another session's mark. Unparsable: as another session's mark. Unknown keys: does not apply. Runtime: `_runtime` never occurs, the file has no sandbox field. Persistent across sessions; nothing is bound over its folder. A mark that cannot be written starts nothing: an autostart never runs twice. Root: `HOME`; the folders below it on the path are opened beneath it. Format: the session's started stamp in decimal, no LF; equal to the manifest's started means the autostart is done.",
+      "trust": "session",
+      "emitter": "launcher",
+      "readers": ["launcher"],
+      "fields": {},
+      "required": [],
+      "optional": [],
+      "nullable": []
+    },
+    "CompatBaselineFile": {
+      "note": "Path: `HOME/.cache/podstage/compat-baseline.vdf`. Shape: text. Bounded by CompatBaselineFile.bytes, CompatBaselineFile.depth. Atomic: no, written in place at every start. Missing: no baseline; the merge of Steam's compat tool mappings treats every sandbox entry as the sandbox's own. Empty: as missing. Unparsable: as missing. Unknown keys: does not apply. Runtime: `_runtime` never occurs, the file has no sandbox field. Persistent across sessions; bound over, the mapping merge goes wrong silently after a reboot (0.11 design 6.8). A failed write only costs the next start its knowledge of who changed what. Root: `HOME`; the folders below it on the path are opened beneath it. Format: the host's CompatToolMapping block as Steam's text VDF, indented for the sandbox's config.vdf.",
+      "trust": "service",
+      "emitter": "service",
+      "readers": ["service"],
+      "fields": {},
+      "required": [],
+      "optional": [],
+      "nullable": []
+    },
+    "LockFile": {
+      "note": "Path: `DATA_DIR/locks/<name>.lock`. Shape: text. Bounded by LockFile.wait. Atomic: no, created empty, never written and never unlinked. Created by the service before a start, for every lock the session may take; on the host by the deletion guard when absent (prefixlock.py:41-56). Taken by the runner (the prefix lock and the save lock, LOCK_EX, waiting at most LockFile.wait; a held prefix lock exits 75, R-PLK-02, a held save lock starts the game without save sync, SavesElsewhereFile), the service (its probe with LOCK_EX|LOCK_NB and the deletion guard: R-PLK-05, core/actions/games.py:785-827) and the launcher (its probe, launcher/model.py:167-199). Missing: on the host the lock is free; a probe opens it without creating it (R-PLK-05). Inside a session an error: the runner exits 1 and never runs unlocked (R-PLK-02). Empty: the normal state. Unparsable: does not apply, the content is never read. Unknown keys: does not apply. Runtime: `_runtime` never occurs, the file has no sandbox field. <name> is the first 16 hex digits of the SHA-1 of the prefix's real path for a prefix lock, save-<game> for a game's save lock. A file that exists but cannot be opened or probed counts as held. Root: `DATA_DIR/locks`. Guard: an unlinked or replaced lock file lets the next opener lock a fresh inode (R-PLK-03): a session that could remove or replace one would let a third session take a prefix another runner still holds, two Wine servers on one prefix, silently. A session can neither remove nor replace a lock file: the folder is bound read-only (Bases), and the service creates every lock file a session may take before its start (the prefix lock of each kept game on a prefix outside the sandbox, the save lock of each kept game that syncs saves) with O_CREAT, O_EXCL and O_NOFOLLOW; one in place that is no regular file refuses the start. The runner opens it with O_RDONLY and O_NOFOLLOW and locks it with flock (open point Locks). A session still holds any lock file it can open: the host's probe then reads it as held. Format: empty; an flock target (exclusive while a game runs, a probe takes LOCK_EX|LOCK_NB for microseconds).",
+      "trust": "session",
+      "emitter": "service",
+      "readers": ["runner", "service", "launcher"],
+      "fields": {},
+      "required": [],
+      "optional": [],
+      "nullable": []
+    },
+    "LockHolderFile": {
+      "note": "Path: `share_dir/app/locks/<name>.json`. Shape: object. Bounded by LockHolderFile.bytes. Atomic: yes, a temp sibling named <name>.json.<pid> replaced over it, no fsync; written by the runner that took the lock into its own session's share folder, the lock folder being read-only in the session. The name is the reference's: the lock file's name with .lock replaced by .json (gamerun.py:210-213). Missing: no holder is named. Empty: as missing. Unparsable: as missing. Unknown keys: refused: runner and service are the same staged binary; a refused record names no holder. Runtime: `_runtime` never occurs: session is the sandbox of the runner's manifest as text, empty when it has none. The record is a hint: it names a holder in messages and never decides whether a lock is free; only a probe of the lock decides, and a lock held without a record (the host's deletion guard) shows as held by an unknown holder. The service reads the records in the share folders of the running sessions and names a holder by the sandbox whose share folder the record lies in, never by the record's session text, which a game can write; a runner sees only its own session's, so a runner refused by another session's lock names no holder. A 0.10 record beside the lock in DATA_DIR/locks is ignored. Root: `share_dir`; the folders app and locks are opened beneath it. Guard: pid is the runner's pid in its session's pid namespace: it is never signalled or looked up on the host (R-PLK-04), only shown. Time: since (ISO 8601 text, local time of the runner with its UTC offset as +hhmm, seconds): when the lock was taken. Bytes: one line, json.dumps without indent, trailing LF.",
+      "trust": "session",
+      "emitter": "runner",
+      "readers": ["runner", "service", "launcher"],
+      "fields": {"game": "string", "session": "string", "since": "string", "pid": "integer"},
+      "required": ["game", "session", "since", "pid"],
+      "optional": [],
+      "nullable": []
+    },
+    "VaultPairsFile": {
+      "note": "Path: `<vault>/pairs.json`. Shape: array<VaultPair>. Bounded by VaultPairsFile.bytes, VaultPairsFile.items. Atomic: yes, temp file, fsync and rename; rewritten at every start that syncs the game, only when the content changes. Missing: the vault has no pairs, nothing syncs. Empty: as unparsable. Unparsable: no pairs. Unknown keys: ignored, dropped: the service writes the file whole. Runtime: `_runtime` never occurs, the file has no sandbox field. Root: `DATA_DIR/saves/<sandbox>` for a sandbox's vault, whose folder <game> is opened beneath it; `DATA_DIR/saves/_shared/<game>` for a shared vault. Bytes: json.dumps indent 1, trailing LF.",
+      "trust": "service",
+      "emitter": "service",
+      "readers": ["engine"],
+      "fields": {},
+      "required": [],
+      "optional": [],
+      "nullable": []
+    },
+    "VaultPair": {
+      "note": "host: the host folder as the session sees it (a staging bind below /run/podstage-saves or the host path). sandbox: the save folder in the prefix or HOME. host_real: the host folder behind host; absent, host stands for it. lock: the prefix lock file, for a pair of a shared prefix only. The pair identity is [host_real, sandbox].",
+      "emitter": "service",
+      "readers": ["engine"],
+      "fields": {"host": "string", "sandbox": "string", "host_real": "string", "lock": "string"},
+      "required": ["host", "sandbox"],
+      "optional": ["host_real", "lock"],
+      "nullable": []
+    },
+    "RetiredPairsFile": {
+      "note": "Path: `<vault>/pairs.json.retired`. Shape: array<VaultPair>. Bounded by RetiredPairsFile.bytes, RetiredPairsFile.items. Atomic: yes, a rename of the source vault's pairs.json by to_shared. Missing: the vault was not merged away. Empty: as unparsable. Unparsable: nothing reads it as pairs; it documents what the merged vault held. Unknown keys: ignored, dropped. Runtime: `_runtime` never occurs, the file has no sandbox field. Root: `DATA_DIR/saves/<sandbox>` for a sandbox's vault, whose folder <game> is opened beneath it; `DATA_DIR/saves/_shared/<game>` for a shared vault. Bytes: those of the renamed pairs.json.",
+      "trust": "service",
+      "emitter": "prefix-move",
+      "readers": ["service"],
+      "fields": {},
+      "required": [],
+      "optional": [],
+      "nullable": []
+    },
+    "VaultStateFile": {
+      "note": "Path: `<vault>/state.json`. Shape: object. Bounded by VaultStateFile.bytes, VaultStateFile.pairs.items. Atomic: yes, a temp sibling <name>.tmp replaced over it, no fsync, under the vault's lock; the one writer without that lock is a prefix switch, which writes the shared vault's state with a temp file, fsync and rename under its own guard (VaultLockFile). Missing: no agreed state; every pair syncs as new (first-sync rule). Empty: as unparsable. Unparsable: a status shows no agreed state; a write refuses (kept-file rule): the engine refuses pre, post, resolve and restore for the vault, the service records no pending resolution. A missing or unreadable side folder is never an empty side; that is the engine's rule, not this file's. Unknown keys: kept on every rewrite at every level: the engine rewrites the whole dict it read. Runtime: `_runtime` never occurs, the file has no sandbox field. pairs: pair index as text to its state. pending_resolution: host or sandbox, a resolution to apply at the next run; the service writes it while no session runs. running: the marker of the game that runs, absent when none. Root: `DATA_DIR/saves/<sandbox>` for a sandbox's vault, whose folder <game> is opened beneath it; `DATA_DIR/saves/_shared/<game>` for a shared vault. Time: last_sync (Unix seconds as a float, wall clock): the last pre or post that changed the state. Bytes: the engine writes json.dumps indent 1 with sorted keys and no trailing LF (savesync.py:237); a prefix switch writes json.dumps indent 1 with sorted keys and a trailing LF (prefixmove/steps.py:200). Both reproduce through the type, whose fields are in sorted order; an unknown key keeps its place only through a writer that sorts.",
+      "trust": "session",
+      "emitter": "engine",
+      "readers": ["engine", "service"],
+      "fields": {
+        "last_sync": "number", "pairs": "map<PairState>", "pending_resolution": "string",
+        "running": "RunningMarker"
+      },
+      "required": ["last_sync", "pairs"],
+      "optional": ["pending_resolution", "running"],
+      "nullable": []
+    },
+    "PairState": {
+      "note": "Every key may be absent: without identity the entry adopts the current pair's identity, without manifest it has no agreed state; an identity that differs from the pair's clears the entry; one that is no pair of texts differs from every pair. manifest: relative path to [size in bytes, mtime in nanoseconds, SHA-256 in hex]. status: synced or conflict. Bounded by PairState.manifest.items. Time: synced_at (Unix seconds as a float, wall clock): the last agreement.",
+      "emitter": "engine",
+      "readers": ["engine", "service"],
+      "fields": {
+        "conflict": "PairConflict", "identity": "array<string>", "manifest": "map<array>", "status": "string",
+        "synced_at": "number"
+      },
+      "required": [],
+      "optional": ["conflict", "identity", "manifest", "status", "synced_at"],
+      "nullable": []
+    },
+    "PairConflict": {
+      "note": "The snapshot names of both sides, null where a side had nothing to snapshot; an empty object is valid. Time: host_mtime (Unix seconds as a float, file system clock): the newest file mtime of the host side, null without files; sandbox_mtime (Unix seconds as a float, file system clock): the same for the sandbox side.",
+      "emitter": "engine",
+      "readers": ["engine", "service"],
+      "fields": {
+        "host_mtime": "number", "host_snapshot": "string", "sandbox_mtime": "number", "sandbox_snapshot": "string"
+      },
+      "required": [],
+      "optional": ["host_mtime", "host_snapshot", "sandbox_mtime", "sandbox_snapshot"],
+      "nullable": ["host_mtime", "host_snapshot", "sandbox_mtime", "sandbox_snapshot"]
+    },
+    "RunningMarker": {
+      "note": "The game the engine's pre saw start. pid: the runner's pid in the session. ns: the engine's own /proc/self/ns/pid at pre, as pid:[<inode>] (R-SAV-11); runner and engine share the session's pid namespace. A null ns or start makes the pid not count as alive. error and fingerprint record a post that failed; the post is retried once the fingerprint of both sides changed. Bounded by RunningMarker.tree.items: a longer tree reads as null and is never written. tree: the processes below the runner when it deferred its post, absent without a deferral, null when the runner could not read them or they were more than the bound; once the runner is gone the post waits while one of them lives; with no tree it waits while any process that cannot be read lives, with a null tree always. A marker whose ns is known and is not the asker's counts as alive only while a process of the asker's own namespace carries the game's marker or the asker cannot list its processes: neither pid, tree, a null tree nor an unreadable process holds it, the prefix lock the vault names decides. A null ns, or an asker whose own namespace cannot be read, keeps the rules above. Guard: pid is a pid of the session's pid namespace: the engine in that session checks it with ns and start; on the host it is shown only, never used to signal or to decide. The service reads only whether a marker is set: a sandbox vault that keeps one while no session of the sandbox runs refuses the delete of the sandbox's HOME. Time: failed_at (Unix seconds as a float, wall clock): the failed post; since (Unix seconds as a float, wall clock): the pre; start (clock ticks since boot as decimal text, field 22 of /proc/<pid>/stat): null when unreadable.",
+      "emitter": "engine",
+      "readers": ["engine", "service"],
+      "fields": {
+        "error": "string", "failed_at": "number", "fingerprint": "string", "game": "string", "ns": "string",
+        "pid": "integer", "since": "number", "start": "string", "tree": "array<TreeProcess>"
+      },
+      "required": ["game", "ns", "pid", "since", "start"],
+      "optional": ["error", "failed_at", "fingerprint", "tree"],
+      "nullable": ["ns", "start", "tree"]
+    },
+    "TreeProcess": {
+      "note": "One process of a game's launch tree when the runner deferred its post. pid: a pid of the session's pid namespace (the marker's ns). It counts while a process with that pid and that start runs; a null start counts while the pid exists. Time: start (clock ticks since boot as decimal text, field 22 of /proc/<pid>/stat): null when unreadable.",
+      "emitter": "engine",
+      "readers": ["engine", "service"],
+      "fields": {
+        "pid": "integer", "start": "string"
+      },
+      "required": ["pid", "start"],
+      "optional": [],
+      "nullable": ["start"]
+    },
+    "SnapshotIdentityFile": {
+      "note": "Path: `<vault>/snapshots/<snapshot>/<pair>.json`. Shape: object. Bounded by SnapshotIdentityFile.bytes. Atomic: yes, a temp sibling <name>.tmp replaced over it. Missing: the snapshot has no recorded identity: restore maps it by index, and only while no pair was removed. Empty: as unparsable. Unparsable: as missing for restore; a write refuses (kept-file rule): the identity rebase leaves the file as it is. Unknown keys: kept: the rebase writes the read object back with the new identity. Runtime: `_runtime` never occurs, the file has no sandbox field. <snapshot> is <%Y%m%dT%H%M%SZ>-<side>-<reason>; a reason starting with from- is never pruned. identity: the pair's [host_real, sandbox] when the snapshot was taken; any other value reads as no identity and is written back as it is. Root: `DATA_DIR/saves/<sandbox>` for a sandbox's vault, whose folder <game> is opened beneath it; `DATA_DIR/saves/_shared/<game>` for a shared vault; snapshots/<snapshot> is opened beneath the root. Bytes: the engine writes one line without indent and without LF; a prefix switch writes indent 1 with a trailing LF.",
+      "trust": "session",
+      "emitter": "engine",
+      "readers": ["engine"],
+      "fields": {"identity": "array<string>"},
+      "required": ["identity"],
+      "optional": [],
+      "nullable": []
+    },
+    "VaultLogFile": {
+      "note": "Path: `<vault>/log.txt`. Shape: text. Bounded by VaultLogFile.bytes. Atomic: no, appended under the vault's lock; a failed append is ignored. Missing: no action logged yet. Empty: as missing. Unparsable: does not apply, the service shows its lines as they are. Unknown keys: does not apply. Runtime: `_runtime` never occurs, the file has no sandbox field. Root: `DATA_DIR/saves/<sandbox>` for a sandbox's vault, whose folder <game> is opened beneath it; `DATA_DIR/saves/_shared/<game>` for a shared vault. Format: one line per action, <%Y-%m-%dT%H:%M:%SZ> <phase> <message>, the stamp in UTC.",
+      "trust": "session",
+      "emitter": "engine",
+      "readers": ["service"],
+      "fields": {},
+      "required": [],
+      "optional": [],
+      "nullable": []
+    },
+    "VaultLockFile": {
+      "note": "Path: `<vault>/lock`. Shape: text. Bounded by VaultLockFile.wait. Atomic: no, created empty, never written and never unlinked. Created by the service before a start that binds the vault; on the host by its first holder. Taken by the engine (pre, post, the watcher, resolve, restore, the final reconcile), the service (the pending resolution of a stopped sandbox, session.py:803-805 with savesync.py:825-833) and the prefix-move (a carry's identity rebase, carry.py:318-323 with savesync.py:755-780). Every taker waits at most VaultLockFile.wait, where the reference waited without a bound (savesync.py:248-255); when the wait runs out nothing in the vault changes and the run reports the vault busy elsewhere: for pre the runner starts the game without save sync and writes its record in SavesElsewhereFile, the outcome of a save lock another session holds; a post leaves the running marker, so the next pre posts; the pending resolution refuses with `lock_busy`, the client contract's code of a game busy elsewhere, and records nothing; a carry's rebase keeps its move under way for the next start, as on a failed rebase (carry.py:318-329). Not taken by a switch: its vault step writes the shared vault's state.json, moves the snapshots in, rewrites their identity files and renames each source vault's pairs.json without a vault lock (steps.py:172-216). It runs under the session lock (switch.py:273-286) and only while no session runs or starts and no sandbox Steam is open (guard.py:60-72), so no engine runs; the shared vault is the game's vault only after the commit; and the plan refuses a source vault with an open conflict or a running marker (guard.py:75-91, switch.py:586, 695), without which the service records no pending resolution (session.py:793-794). Missing: inside a session an error, the engine refuses the run; on the host its first holder creates it. Empty: the normal state. Unparsable: does not apply, the content is never read. Unknown keys: does not apply. Runtime: `_runtime` never occurs, the file has no sandbox field. Root: `DATA_DIR/saves/<sandbox>` for a sandbox's vault, whose folder <game> is opened beneath it; `DATA_DIR/saves/_shared/<game>` for a shared vault. Guard: an unlinked or replaced lock lets the next opener lock a fresh inode: a session that removed or replaced a shared vault's lock would let its engine and another session's, or the host's pending resolution, write state.json at once. The service creates the lock of every vault a session syncs before the start, and the file is bound over itself, read-only: a bound file cannot be unlinked or renamed over from inside. The engine opens it with O_RDONLY and O_NOFOLLOW and locks it with flock (open point Locks). A per-sandbox vault lies below the bound vault root DATA_DIR/saves/<sandbox>, so a session can rename the vault folder with its bound lock in it: that lock guards only that sandbox's vault, data the session can write anyway, and such a rename races only engine runs on its own sandbox's vault. Harmless under one condition, which the reference meets: the host takes a per-sandbox vault's lock only while that sandbox's session is stopped: the pending resolution only when the sandbox's session does not run (session.py:803-805), a carry's rebase under the prefix guard (guard.py:105-132, carry.py:318-323). A host taker while that session runs would lock an inode the session moved away, and two writers would rewrite state.json at once, silently. Format: empty; the flock target that serialises pre, post, resolve, restore and the rebase.",
+      "trust": "session",
+      "emitter": "service",
+      "readers": ["engine", "service", "prefix-move"],
+      "fields": {},
+      "required": [],
+      "optional": [],
+      "nullable": []
+    },
+    "BackupsFile": {
+      "note": "Path: `DATA_DIR/games/<game>/backups.json`. Shape: array<BackupEntry>. Bounded by BackupsFile.bytes, BackupsFile.items. Atomic: yes, temp file, fsync and rename, under the game's .backups.lock. Missing: no backups. Empty: as unparsable. Unparsable: readers show no backups; a write refuses (kept-file rule): every prefix change of the game and every backup deletion refuses until the file reads. An entry the type cannot read makes the file unreadable: 0.10 skipped such an entry and dropped it at its next write. Unknown keys: kept in every entry: a path rebase writes each entry back with its keys. Runtime: `_runtime` never occurs: sandbox names a sandbox as text or is empty. A move of the sandbox root rewrites every path string at or below the old root and nothing else (prefixmove/journal.py:306). Root: `DATA_DIR/games/<game>`. Guard: an entry is acted on (sized, set aside, deleted) only when its path equals P(n) or U(n) of a sandbox of the config, an aside name of P(n) or one of the two replaced names, with any stamp of the form (head note Journal paths, R-PFX-07); the shared prefix and the shared vault themselves are no backup. Any other entry is shown as not checked, never as not found, and never sized or deleted; a deletion asked for it removes no folder and drops it from the list only once its path, opened beneath a root of the config with no link followed, is absent: a present folder stays listed (`backup_kept`), a path under no root is dropped as junk. A reader that only protects a folder (the survey of another game, a seed, a carry) reads the list entry by entry and takes every path that is text, whatever else the file holds. Bytes: json.dumps indent 1, trailing LF.",
+      "trust": "shared-folder",
+      "emitter": "prefix-move",
+      "readers": ["prefix-move", "service"],
+      "fields": {},
+      "required": [],
+      "optional": [],
+      "nullable": []
+    },
+    "BackupsLockFile": {
+      "note": "Path: `DATA_DIR/games/<game>/.backups.lock`. Shape: text. Bounded by BackupsLockFile.wait. Atomic: no, created empty, never written, never unlinked. Created by the service before a start that binds the game folder; on the host otherwise by its first holder. Taken by the prefix-move (a switch's backups step and set-aside, a carry's set-aside: steps.py:264, steps.py:296, carry.py:230) and the service (a backup deletion, cleanup.py:180, and a move of the sandbox root, journal.py:289-303 under config.py:1164), each waiting at most BackupsLockFile.wait (journal.py:256-257), the root move not at all, and refusing when the wait runs out. The refusals as the reference maps them, each a code of the client contract where one is answered: a deletion deletes nothing and fails with `backup_kept` (core/actions/games_prefix.py:336-345: the lock's error is one of the engine's refusals there); a switch's step fails with `prefix_change_failed` and the switch stays unfinished at that step (steps.py:454-465); a carry keeps its move for the next start and logs one line (carry.py:259-262); a root move refuses before anything moves (journal.py:289-303). Missing: on the host created by the first holder. Empty: the normal state. Unparsable: does not apply, the content is never read. Unknown keys: does not apply. Runtime: `_runtime` never occurs, the file has no sandbox field. Root: `DATA_DIR/games/<game>`. Guard: a session never takes it: only the host's prefix moves, carries, backup deletions and a move of the sandbox root do (R-PLK-07). The folder is bound writable into a session of a game on its shared prefix, and an unlinked or replaced lock lets the next opener lock a fresh inode: two host operations would then rewrite backups.json at once and drop entries, silently. So the service creates it before such a start and the file is bound over itself, read-only: a session can neither remove nor replace it. It can still hold it: the host then waits BackupsLockFile.wait and refuses the change. Format: empty; the flock target around every read-modify-write of backups.json, waited for up to BackupsLockFile.wait (R-PLK-07).",
+      "trust": "shared-folder",
+      "emitter": "service",
+      "readers": ["prefix-move", "service"],
+      "fields": {},
+      "required": [],
+      "optional": [],
+      "nullable": []
+    },
+    "BackupEntry": {
+      "note": "A folder a change left in place. sandbox: the sandbox it came from, empty for one of none. why: one of not chosen, copied source, replaced, umu-run's default folder, another umu game runs in it, and umu-run's default folder, an earlier switch kept it; an entry with one of the two umu reasons (KeptWhy, which shares its name with podman::image::KeptWhy of the core: where both meet one is imported under an alias, neither is renamed; a journal's kept_why) is never deleted by podstage while its folder exists (cleanup.py:199-204). size: bytes at measured; an entry without size or measured is measured again. Time: measured (ISO 8601 text, UTC, seconds, +00:00): when size was taken, empty when it was not. Guard (R-PFX-01): before anything is deleted on path, path is absolute, holds no `..`, is no symbolic link and is reached through none (the home alias aside); its real path has a shape a prefix change keeps (DATA_DIR/games/<game>/prefix.replaced-<stamp>, DATA_DIR/saves/_shared/<game>.replaced-<stamp>, or a folder one of the game's journals names in others, aside or a source other than a detach's, lying in a sandbox's compatdata as <digits> or <digits>.backup-<stamp> or in a sandbox's Games/umu); it is no live prefix nor inside or around one, holds none of DATA_DIR, the saves, the locks, a HOME and the config folder; no change of the game is half way; no desktop process uses it. backups.json and the journals lie where a game can write them: the shape rule, not the list, bounds what is deleted.",
+      "emitter": "prefix-move",
+      "readers": ["prefix-move", "service"],
+      "fields": {"path": "string", "sandbox": "string", "why": "string", "size": "integer", "measured": "string"},
+      "required": ["path", "sandbox", "why", "size", "measured"],
+      "optional": [],
+      "nullable": []
+    },
+    "SwitchFile": {
+      "note": "Path: `DATA_DIR/games/<game>/switch.json`. Shape: object. Bounded by SwitchFile.aside.items, SwitchFile.bytes, SwitchFile.kept.items, SwitchFile.kept_why.items, SwitchFile.others.items, SwitchFile.own.items, SwitchFile.own_files.items, SwitchFile.roots.items, SwitchFile.vaults.items. Atomic: yes, temp file, fsync and rename, rewritten at every step. Missing: no change of the game is under way. Empty: as unparsable. Unparsable: the change cannot be used: the game is left out of every start until a person repairs or removes the file (it is never treated as absent, journal.py:196-208); a write refuses (kept-file rule). A journal that is no object, has an unknown op, step or method, a required key of another type, a map that is not text to text, a vault without its root, a carry not at done, or a to_parallel that names a move, cannot be used either. A switch.json that reads but fails a check of head note Journal paths is refused there: not finished it leaves the game out; finished (at done, or at commit with the change in the config) the entries that fail are skipped by the readers that act and count for the readers that only protect. Unknown keys: kept: every step rewrites the whole journal it read. Runtime: `_runtime` never occurs: the sandbox names and the keys of others, kept, kept_why, vaults and roots are sandboxes, plain text as 0.10 wrote them; aside maps a folder's path to its aside name. A move of the sandbox root rewrites every path string at or below the old root, keys and values, and nothing else (prefixmove/journal.py:306); a sandbox rename rewrites nothing here. Keys by op: every op has op, game, step, stamp, kind; to_shared and detach add sandbox (empty when the move chose none: detach, an empty move), source, method, replaced, vault_replaced, others, vaults, roots, new_root, pin (all required), count and at, to_shared also kept and kept_why, detach also state_from, own and own_files (required); to_parallel adds at, aside and save_sync (true, false or null); carry adds sandbox, at and aside. copier names a seed copy under way (CopierFile, its unknown keys kept), error the failure that stopped the change, busy a folder a copy still writes. count and at are written and read by no reader in 0.10. Root: `DATA_DIR/games/<game>`. Guard: every field is used as the table of head note Journal paths (R-PFX-07) says: a path is a claim, never an instruction, accepted only when it equals a folder the host computes; a session of a game on the shared prefix can write this file. pin is a tool name of the form there or the entry's own compat_tool at use. The host's own reading of the sandbox Steam's tool mapping is input a session writes: only a name of that form is taken from it. Time: stamp (text %Y%m%dT%H%M%SZ, UTC): the change's start, also in its backup names; at (ISO 8601 text, local time with UTC offset, seconds): when the journal was begun. Bytes: json.dumps indent 1, trailing LF; the maps keep the order they were read in, so a rewrite through the type reproduces them for to_shared, detach and to_parallel whatever the order of the sandboxes. A carry journal puts sandbox after kind: its rewrite keeps the values, not that order.",
+      "trust": "shared-folder",
+      "emitter": "prefix-move",
+      "readers": ["prefix-move", "service"],
+      "fields": {
+        "op": "JournalOp", "game": "string", "sandbox": "string", "source": "string", "method": "MoveMethod",
+        "step": "JournalStep", "stamp": "string", "replaced": "string", "vault_replaced": "string",
+        "others": "map<string>", "kept": "map<string>", "kept_why": "map<string>", "vaults": "map<string>",
+        "roots": "map<string>", "new_root": "string", "pin": "string", "kind": "string", "count": "integer",
+        "at": "string", "state_from": "string", "own": "array<array>", "own_files": "array<string>",
+        "aside": "map<string>", "save_sync": "boolean", "copier": "CopierFile", "error": "string",
+        "busy": "string"
+      },
+      "required": ["op", "game", "step", "stamp", "kind"],
+      "optional": [
+        "sandbox", "source", "method", "replaced", "vault_replaced", "others", "kept", "kept_why", "vaults",
+        "roots", "new_root", "pin", "count", "at", "state_from", "own", "own_files", "aside", "save_sync",
+        "copier", "error", "busy"
+      ],
+      "nullable": ["save_sync"]
+    },
+    "JournalFile": {
+      "note": "Path: `DATA_DIR/games/<game>/journals/<n>-<stamp>-<op>.json`. Shape: SwitchFile. Bounded by JournalFile.aside.items, JournalFile.bytes, JournalFile.kept.items, JournalFile.kept_why.items, JournalFile.others.items, JournalFile.own.items, JournalFile.own_files.items, JournalFile.roots.items, JournalFile.vaults.items. Atomic: yes; the done switch.json moves here unchanged, a carry's journal is written here finished. Missing: the change did not finish. Empty: as unparsable. Unparsable: skipped and logged: a finished journal that cannot be used proves nothing (journal.py:146-154), and the game is never left out for it; one that is a JSON object still protects through its text values (Guard). Unknown keys: kept, as in switch.json. Runtime: `_runtime` never occurs: as in switch.json. Nothing rewrites a finished journal but a move of the sandbox root, which rewrites every path string at or below the old root, keys and values, and nothing else (prefixmove/journal.py:306); a sandbox rename rewrites nothing here. <n> counts from 0000. A journal's others, its aside names and a source other than a detach's are the proof a backup in a sandbox may be deleted (cleanup.py:114-121). Root: `DATA_DIR/games/<game>`; the folder journals is opened beneath it. Guard: as in switch.json, every path is a claim (head note Journal paths, R-PFX-07): a reader that acts takes only the entries that pass, by value for any sandbox of the config, and a deletion it would prove passes the R-PFX-01 rule as well; a reader that only protects a folder takes every text value of source, others and kept, also of a journal these checks refuse. Bytes: as switch.json.",
+      "trust": "shared-folder",
+      "emitter": "prefix-move",
+      "readers": ["prefix-move", "service"],
+      "fields": {},
+      "required": [],
+      "optional": [],
+      "nullable": []
+    },
+    "CopierFile": {
+      "note": "Path: `<copy>.copier`. Shape: object. Bounded by CopierFile.bytes. Atomic: yes, temp file, fsync and rename; beside a seed copy's folder <copy> (DATA_DIR/games/<game>/prefix.partial-<stamp> or a sandbox's own prefix folder), and as copier in switch.json. Missing: no copier is known; a leftover copy is removed. Empty: as unparsable. Unparsable: as missing. Unknown keys: kept by the type, as switch.json keeps its copier; the record file itself is written whole and never rewritten from what was read. Runtime: `_runtime` never occurs, the file has no sandbox field. dest: the copy's folder. Root: `DATA_DIR/games/<game>` for a shared prefix's copy; `HOME` for a sandbox's own prefix folder, whose folders below HOME are opened beneath it. Guard: pid is a host process (the seed copy runs on the host), and the record lies where a game can write it: the copier is stopped only while pid, start (equal to field 22 of /proc/<pid>/stat) and dest (found in the process's command line, /proc/<pid>/cmdline) all match, checked and signalled through a pidfd opened first, so a signal cannot reach a later holder of the pid (core/prefixmove/copier.py). Time: start (clock ticks since boot as decimal text, field 22 of /proc/<pid>/stat).",
+      "trust": "service",
+      "emitter": "prefix-move",
+      "readers": ["prefix-move", "service"],
+      "fields": {"pid": "integer", "start": "string", "dest": "string"},
+      "required": ["pid", "start", "dest"],
+      "optional": [],
+      "nullable": []
+    },
+    "GameAppidsFile": {
+      "note": "Path: `HOME/.local/share/podstage/game-appids.json`. Shape: object. Bounded by GameAppidsFile.bytes, GameAppidsFile.items. Atomic: yes, temp file, fsync and rename, the folder synced. Missing: no game was carried; each game's appid is recorded at its first start. Empty: as unparsable. Unparsable: readers read it as missing; a write refuses (kept-file rule): no prefix is carried, the record stays for a later carry. Unknown keys: every key other than ~moving is a game id with the appid (integer from 0) its prefix was carried for; the type keeps every id on a rewrite, while the carry writes back only the ids of the games it lists (0.10 behaviour), so an unknown id is kept by the type only. A value that is no integer from 0 counts as no recorded appid for its game (no carry) and is kept until that game's carry writes its appid. Runtime: `_runtime` never occurs, the file has no sandbox field. ~moving: game id to [old appid, new appid, inode of the moved folder, its stamp in nanoseconds], the moves under way, synced before the folder moves; absent when none. An ~moving that is no object, or an entry that is no list of four integers, counts as no move under way and is kept as read. Root: `HOME`; the folders below it on the path are opened beneath it. Bytes: json.dumps indent 1, sorted keys, trailing LF.",
+      "trust": "service",
+      "emitter": "prefix-move",
+      "readers": ["prefix-move"],
+      "fields": {"~moving": "map<array>"},
+      "required": [],
+      "optional": ["~moving"],
+      "nullable": []
+    },
+    "OwnPrefixStampsFile": {
+      "note": "Path: `HOME/.local/share/podstage/own-prefix-stamps.json`. Shape: map<OwnPrefixStamp>, game id to its stamp. Bounded by OwnPrefixStampsFile.bytes, OwnPrefixStampsFile.items. Atomic: yes, temp file, fsync and rename, only when the content changes. Missing: no stamp taken yet. Empty: as unparsable. Unparsable: as missing for a reader; a write refuses (kept-file rule): no stamp is taken until the file reads. Unknown keys: kept: ids of games left out of a start keep their entry, and an entry whose prefix is unchanged is written back as read. An entry that is no object or whose prefix is no text counts as no stamp (steamsync.py:146-197): a start with that game takes a new one, any other start keeps the entry as read; a stamp that is neither an integer nor null counts the own prefix as used, as 0.10 read it, and stays. Runtime: `_runtime` never occurs, the file has no sandbox field. Root: `HOME`; the folders below it on the path are opened beneath it. Bytes: json.dumps indent 1, sorted keys, trailing LF.",
+      "trust": "service",
+      "emitter": "service",
+      "readers": ["service"],
+      "fields": {},
+      "required": [],
+      "optional": [],
+      "nullable": []
+    },
+    "OwnPrefixStamp": {
+      "note": "prefix: the shared prefix path the stamp belongs to; a new path takes a new stamp. Time: stamp (nanoseconds since the epoch, file system clock): the newest file mtime at the top of the game's own compatdata folder and its pfx at the first start with prefix, null when it had no pfx then.",
+      "emitter": "service",
+      "readers": ["service"],
+      "fields": {"prefix": "string", "stamp": "integer"},
+      "required": ["prefix", "stamp"],
+      "optional": [],
+      "nullable": ["stamp"]
+    },
+    "ProtonBuildFile": {
+      "note": "Path: `DATA_DIR/games/<game>/proton-build`. Shape: object. Bounded by ProtonBuildFile.bytes. Atomic: yes, the runner through a temp sibling <name>.<pid> replaced over it, a prefix switch through a temp file with fsync. Missing: no build ran the prefix yet; the start check has nothing to compare. Empty: as unparsable. Unparsable: the start check warns that the record is unreadable. Unknown keys: ignored, dropped: both writers write it whole. Runtime: `_runtime` never occurs: sandbox is the sandbox the build ran in, as text. build: the leading number and name of the tool's version line. tool: the configured tool. tool and at are written and read by no reader in 0.10 (the start check reads build and sandbox). Root: `DATA_DIR/games/<game>`. Time: at (ISO 8601 text, local time with UTC offset, seconds): the runner writes the offset as +hhmm, a prefix switch as +hh:mm. Bytes: the runner writes one line without indent and a trailing LF, a prefix switch indent 1 and a trailing LF.",
+      "trust": "shared-folder",
+      "emitter": "runner",
+      "readers": ["service"],
+      "fields": {"build": "string", "sandbox": "string", "tool": "string", "at": "string"},
+      "required": ["build", "sandbox", "tool", "at"],
+      "optional": [],
+      "nullable": []
+    },
+    "ProtonChangeFile": {
+      "note": "Path: `DATA_DIR/games/<game>/proton-change`. Shape: object. Bounded by ProtonChangeFile.bytes, ProtonChangeFile.wait. Atomic: yes, temp file, fsync and rename, under the flock of the folder DATA_DIR/games/<game>/ itself (R-PLK-07, head note Locks), waited for at most ProtonChangeFile.wait. Missing: no build change is marked. Empty: as unparsable. Unparsable: no mark is shown; a write refuses (kept-file rule): no new mark and no dismissal until the file reads. Unknown keys: kept: a dismissal rewrites the record with its keys; a new mark is written whole. Runtime: `_runtime` never occurs: sandbox is the sandbox the newer build ran in, as text. from, to: the builds; older: to is older than from, or their order is unknown. dismissed: a dismissed change is not marked again. Root: `DATA_DIR/games/<game>`. Time: at (ISO 8601 text, local time with UTC offset +hh:mm, seconds): when the change was marked. Bytes: json.dumps indent 1, trailing LF.",
+      "trust": "shared-folder",
+      "emitter": "service",
+      "readers": ["service"],
+      "fields": {
+        "from": "string", "to": "string", "sandbox": "string", "older": "boolean", "at": "string",
+        "dismissed": "boolean"
+      },
+      "required": ["from", "to", "sandbox", "older", "at", "dismissed"],
+      "optional": [],
+      "nullable": []
+    }
+  }
+}

@@ -1,0 +1,14 @@
+[
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/config",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/config/config.vdf",
+    "sha256": "fa55a6dd08c67cc94c98dea2032985a80d5798bb926181af463d3142a5b31292",
+    "size": 25,
+    "type": "file"
+  }
+]

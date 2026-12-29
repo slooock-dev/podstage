@@ -1,0 +1,1 @@
+{"a": {"b": [3, 2, 1], "y": 1}, "defaultAction": "SCMP_ACT_ERRNO", "syscalls": [{"action": "SCMP_ACT_ALLOW", "comment": "Gr\u00fc\u00dfe", "names": ["write"]}, {"action": "SCMP_ACT_ALLOW", "names": ["kcmp"]}], "z": "letzte"}

@@ -1,0 +1,20 @@
+{
+  "check_mdns": {
+    "detail": "ufw is active and its rule list is not readable, so mDNS cannot be verified",
+    "fix": "sudo ufw allow 5353/udp",
+    "name": "mdns firewall",
+    "status": "WARN"
+  },
+  "check_stream_firewall": {
+    "detail": "ufw is active and its rule list is not readable, so the Moonlight ports cannot be verified",
+    "fix": "sudo ufw allow 48995/tcp && sudo ufw allow 49000/tcp && sudo ufw allow 49021/tcp && sudo ufw allow 49009/udp && sudo ufw allow 49010/udp && sudo ufw allow 49011/udp && sudo ufw allow 49111/udp && sudo ufw allow 49211/udp",
+    "name": "stream firewall",
+    "status": "WARN"
+  },
+  "check_web_firewall": {
+    "detail": "ufw is active and its rule list is not readable, so 47802/tcp cannot be verified",
+    "fix": "sudo ufw allow 47802/tcp",
+    "name": "web firewall",
+    "status": "WARN"
+  }
+}

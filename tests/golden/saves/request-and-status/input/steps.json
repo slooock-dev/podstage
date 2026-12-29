@@ -1,0 +1,55 @@
+{
+  "calls": [
+    {
+      "args": {
+        "keep": "sandbox"
+      },
+      "call": "request"
+    },
+    {
+      "args": {},
+      "call": "status"
+    },
+    {
+      "args": {
+        "keep": "x"
+      },
+      "call": "request"
+    }
+  ],
+  "game": "example-game",
+  "held": [],
+  "pid": 4242,
+  "proc": "/fix/proc",
+  "setup": [
+    {
+      "args": {},
+      "call": "pre",
+      "returned": [
+        "2001-02-03T04:05:06Z pre pair 0: first sync, sides equal"
+      ]
+    },
+    {
+      "args": {},
+      "call": "post",
+      "returned": [
+        "2001-02-03T04:05:06Z post pair 0: sandbox unchanged"
+      ]
+    },
+    {
+      "args": {},
+      "call": "pre",
+      "returned": [
+        "2001-02-03T04:05:06Z pre pair 0: conflict, both sides changed"
+      ]
+    },
+    {
+      "args": {},
+      "call": "post",
+      "returned": [
+        "2001-02-03T04:05:06Z post pair 0: conflict open, nothing changed"
+      ]
+    }
+  ],
+  "vault": "/fix/data/saves/stream-a/example-game"
+}

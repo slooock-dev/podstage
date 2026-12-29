@@ -1,0 +1,10 @@
+[
+  {
+    "args": {
+      "keep": "both"
+    },
+    "call": "resolve",
+    "error": "ValueError",
+    "message": "keep must be 'host' or 'sandbox', not 'both'"
+  }
+]

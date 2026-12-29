@@ -1,0 +1,6 @@
+area = "provision"
+case = "shared-earlier"
+function = "podstage.core.provisioner.ensure_all"
+inputs = "earlier provisioning: a sandbox-updated manifest, a stale link and manifest, a depot update, an app the host uninstalled, an app the sandbox installed itself, overlay uppers, download staging, a session compat choice"
+ids = ["F-PRV-04", "F-PRV-05", "F-PRV-06", "R-PRV-02", "R-PRV-05", "R-PRV-07", "R-PRV-08", "T-PRV-01", "T-PRV-02", "R-CFG-16"]
+notes = ["overlay folder names are the ones derived from the /fix spelling of the sandbox home and library", "result games sorted; the reference lists them in directory order per library"]

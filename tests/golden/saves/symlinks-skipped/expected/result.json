@@ -1,0 +1,11 @@
+[
+  {
+    "args": {},
+    "call": "pre",
+    "returned": [
+      "2001-02-03T04:05:06Z pre pair 0: skipped symlink or special file link.dat",
+      "2001-02-03T04:05:06Z pre pair 0: skipped symlink or special file linked",
+      "2001-02-03T04:05:06Z pre pair 0: first sync, sandbox -> host"
+    ]
+  }
+]

@@ -11,217 +11,155 @@ Changes are reviewed, tested and verified on real hardware before they land.
 What could not be verified is marked as such in the CHANGELOG. Contributions
 are held to the same bar, whatever tooling produced them.
 
+## License
+
+Contributions are accepted under GPL-3.0-or-later. Versions up to and
+including 0.9.5 were released under the MIT License, later versions are
+GPL-3.0-or-later; code contributed under MIT keeps its notice in
+`LICENSES/MIT.txt`.
+
 ## Development setup
+
+Builds and tests run in a pinned development container; it needs podman, and
+the network on the first run. The host's cargo is not used.
 
 ```bash
 git clone https://github.com/slooock-dev/podstage && cd podstage
-python3 -m venv .venv && . .venv/bin/activate
-pip install -e '.[ui,dev]'
-podstage doctor        # confirm your machine can stream
-pytest
+tools/gate.sh                                  # the full gate, as CI runs it
+tools/gate.sh --run cargo test -p podstage-cli # one crate
+tools/gate.sh --run python3 -m unittest discover -s tools/migrate   # the migration script
 ```
 
-The runtime is a container. Build it once to exercise the full pipeline:
+The development image (`containers/dev/Containerfile`) holds the Rust
+toolchain, chromium for the browser tests and the build dependencies of the
+stream crates. `tools/gate.sh` tags it with the hash of the file and builds it
+when that tag is missing. Its cargo cache is the volume `podstage-dev-cargo`,
+and all worktrees build into one target directory, the volume
+`podstage-dev-target` (not `target/`); runs on it wait for each other. A change
+of toolchain empties it, also when branches with different toolchains take
+turns. Clear it with `podman volume rm podstage-dev-target`. With `THELAB_RUN=1`
+(a build server that runs worktrees side by side) each worktree builds into its
+own `target/gate` instead and takes compiled crates from the sccache volume
+`podstage-sccache`. Downloaded vendor sources are cached in the volume
+`podstage-vendor-cache`; clear it with `podman volume rm podstage-vendor-cache`.
 
-```bash
-podstage runtime build
-```
+The gate's last step, `advisories`, checks the locked crates against the RustSec
+database (`cargo deny check advisories`) and needs the network. It fetches the
+database and the crates.io index on every run and fails when it cannot, so an
+offline run reports every other step and then fails as unchecked. A new advisory
+can fail a commit that changed no dependency: update the crate, or ignore the
+advisory by id in `deny.toml` with its reason.
 
-This stamps a hash of `containers/runtime/` into the image; `doctor` flags an
-image whose sources changed since the build (a plain `podman build` counts as
-stale because it lacks the label).
+## Workspace
 
-The moonshine backend has its own image, built on top of that one and only
-needed if you work on that path (it compiles moonshine from source, so expect
-a long first build):
+| Path | Responsibility |
+|------|----------------|
+| `crates/core` | what is decided: sessions, podman, sandboxes, games, saves, setup, doctor |
+| `crates/cli` | the `podstage` binary |
+| `crates/service` | `podstage serve`: HTTP routes, device auth, companion, tray |
+| `crates/host` | `podstage-host`: the head and session streamer of the image, on the vendored stream library |
+| `crates/launcher` | the in-session launcher (the podstage surface) |
+| `crates/remote` | `podstage-remote`, the podstage client |
+| `crates/play` | `podstage-play`, the client's stream player |
+| `crates/sdlui` | the SDL toolkit of client and launcher |
+| `crates/proto`, `crates/client` | wire types and the API client |
+| `crates/testkit`, `xtask` | test support and the gate's checks |
+| `web` | the web UI, static, no build step |
+| `containers/session` | the session image |
+| `containers/control-rs`, `containers/dev` | the control container, the development image |
+| `clients/android` | the Android app |
+| `i18n` | catalogs, English source as key |
+| `design` | design tokens |
 
-```bash
-podstage runtime build --backend moonshine
-```
+Design: [docs/architecture.md](docs/architecture.md). A dedicated runtime user
+was considered and rejected; the reasons are under
+[Rejected designs](docs/architecture.md#rejected-designs).
 
-## Architecture at a glance
+## Contracts
 
-| Layer | Package | Responsibility |
-|-------|---------|----------------|
-| GUI | `podstage.ui` | PyQt6 desktop app (session, sandboxes, games, setup, logs) |
-| CLI | `podstage.cli` | scriptable surface; `doctor`, `setup`, `runtime`, `sandbox`, `session`, `game`, `serve`, `web`, … |
-| Actions | `podstage.core.actions` | the operations every surface calls, with their rules and refusals; `@public` ones are reachable over the web |
-| Core | `podstage.core` | `backends`, `runtime`, `udev`, `provisioner`, `monitor`, `sandbox`, `games`, `savesync`, `takeover`, `locks`, `doctor`, `elevate`, `sunshine_api`, `moonshine_api`, `steam`, `session`, `teardown` |
-| Web | `podstage.web` | `podstage serve`: stdlib HTTP server, `/api/v1` routes, device auth, the user unit, the client package |
-| Web front end | `assets/web` | the Play and Manage views (HTML, CSS, ES modules, no build step) |
-| Client | `podstage.client` | the Linux client made for the Steam Deck, over `/api/v1`, Moonlight, the Steam shortcut, self-update |
-| Client assets | `assets/client` | artwork, `install.sh` (served by the invite page), `launch.sh` (the shortcut's target, rollback) |
-| Image | `containers/runtime` | the self-contained streaming sandbox (labwc → gamescope → Steam + sunshine) |
-| Image | `containers/moonshine` | the alternative backend image (moonshine → gamescope → Steam), built FROM the one above |
+The files in `contracts/` are the interfaces between the parts; the gate checks
+code against them.
 
-**`core/runtime.py` is the single source of truth** for the `podman run`
-invocation. The CLI, the GUI and the web service build the container command
-from it, so they cannot drift. Change container flags there.
+| File | What |
+|---|---|
+| `client-v2.json` | the HTTP API: routes and objects, read by web UI and client |
+| `host-v2.json` | the messages between the service and the streamer |
+| `session-files-v1.json` | the files shared with a session container |
+| `surface.toml` | every page, action and field each front end offers |
+| `features.toml` | the feature inventory; every test names the ids it covers |
 
-**`podstage.client` imports nothing from `podstage.core` or `podstage.config`
-except `podstage.core.binvdf`**, and nothing outside `client/ui/` imports
-PyQt6: the client runs on the Deck or another PC, where neither the host's core nor its
-config exists. `tests/test_client_imports.py` holds both rules.
+A change of a public interface is a contract change: a test that declares each
+route, a handler and the surface entry go in the same commit.
 
-**Non-Python files are resolved through `podstage.resources.ROOT`**: the repo
-root in a checkout, `podstage/_assets` in a wheel or the AppImage
-(`force-include` in `pyproject.toml`). Both carry `containers/`, `host/` and
-`assets/` with the same relative layout, so a new file under one of those dirs
-ships without further changes, and the image source hash is identical. A file
-outside them is not packaged. Root cannot read the AppImage's FUSE mount:
-copy anything a pkexec step reads into the staging dir first, as
-`udev.stage()` does.
+## Vendored sources
 
-### Design
+`vendor/pins.toml` pins the sources the image and the client are built from
+(url, commit, sha256); `vendor/patches/<name>/NNNN-*.patch` changes them.
+`tools/fetch_vendor.sh` fetches into `vendor/src/<name>` and applies the patches,
+one commit per patch, so `git diff` in that tree is the next patch of the
+series. The gate runs the tests of the patched stream library.
 
-Sandboxes, the overlay library, provisioning, input isolation and the
-session lifecycle are described in
-[docs/architecture.md](docs/architecture.md). A dedicated runtime user was
-considered and rejected; the reasons are under
-[Rejected designs](docs/architecture.md#rejected-designs). One session runs at
-a time, by design.
+## Building the artifacts
 
-## The GUI needs a Qt-capable Python
-
-pytest and the CLI/core run under any Python ≥ 3.11, but **the GUI imports
-PyQt6**, which may live in a different interpreter than your system Python (on the
-reference host it is Homebrew's). `./ui.sh` locates a Python with PyQt6 and points
-Qt at its plugin path. `PS_QT_PYTHON` overrides the interpreter.
-
-**Consequence for testing:** `pytest` does **not** import the `ui.*` widget
-modules (no PyQt6 under the system Python), so a syntax error there stays green in
-pytest. When you touch `src/podstage/ui/`, also run:
-
-```bash
-ruff check src/ tests/                                     # lint (must be clean)
-python -m compileall src/podstage/ui                       # catches syntax errors
-QT_QPA_PLATFORM=offscreen <qt-python> tools/gui_smoke.py   # boots the window, visits every page
-```
-
-CI runs the same two steps in its `gui-smoke` job. For interactive poking,
-`QT_QPA_PLATFORM=offscreen PS_QT_PYTHON=<qt-python> ./ui.sh` plus an offscreen
-`win.grab().save("out.png")` verifies a page renders without a display.
+- **Session image**: `podstage runtime build`; rebuild it after a change under
+  `containers/session/`, `crates/host`, `crates/launcher` or `vendor/`.
+- **AppImage**: `tools/build_appimage.sh` builds
+  `dist/podstage-<version>-x86_64.AppImage` with CLI, client and player; its
+  tool pins sit at the top with their sha256. `tools/build_play.sh` builds the
+  player and client alone. Publishing a GitHub release attaches the AppImage,
+  its `.sha256` and `.zsync`, and the migration script with its `.sha256`
+  (`.github/workflows/release.yml`).
+- **Android**: `tools/build_apk.sh`, see [docs/android.md](docs/android.md).
 
 ## Translations (i18n)
 
-The GUI is English-source with a lightweight dict-based translation layer: no
-build step, no binary catalogs. To add or edit a language:
-
-- Wrap every user-facing string in `tr("English source")` (`from ..i18n import
-  tr`); interpolate with named fields: `tr("Saved '{name}'.", name=x)`.
-- Add/extend a catalog in `src/podstage/ui/translations/<code>.py` as a plain
-  `{english_source: translation}` dict and register it in `translations/__init__.py`.
-- `tests/test_i18n.py` runs under the system Python and guards catalog integrity
-  (no orphan keys, matching placeholders). Keep it green.
-
-Language selection: `config.language` (`auto`/`en`/`de`, set in the Setup panel)
-→ `PS_LANG` env → system locale → English.
+Every sentence a user sees has its English source as the key and a German entry
+in `i18n/de.toml`, added in the same commit; the gate's `catalog` check fails
+otherwise. `cargo xtask catalog --emit` writes the files the web UI loads.
 
 ## Conventions
 
-- Python ≥ 3.11, standard library first. Keep the core dependency-light.
-- **A new feature is one action in `core/actions`, one route, and one thin
-  piece per front end; `tests/test_web_parity.py` fails otherwise.** The
-  rules live in the action, once for the CLI, the desktop app and the web
-  service. An action registered with `@public` needs a route naming it, a
-  play or manage route names a public action, and a Manage page module
-  under `assets/web/js/manage/` is imported by `shell.mjs`.
-- Add checks to `core/doctor.py` whenever a new external dependency is introduced.
-  Doctor detail strings are English technical diagnostics (shared with the CLI)
-  and are intentionally not translated.
-- Experimental features live in exactly one place: the `EXPERIMENTAL_FEATURES`
-  registry in `config.py` (key → container env) plus labels/tooltips in
-  `ui/pages/setup_page.py` (Setup → *Experimental features*). Add new switches
-  there, drop the entry when a feature stabilizes or dies. No experimental
-  toggles anywhere else.
-- Run `pytest` and `ruff check` before opening a PR. Touch the GUI → also do
-  the offscreen smoke test above.
-- CI type-checks with a pinned pyright (`npx pyright@1.1.414`, settings in
-  `[tool.pyright]`). Run it against a venv that has PyQt6 from PyPI
-  (`pip install -e '.[ui]'`). A PyQt6 from elsewhere may ship no `.pyi`
-  stubs, and pyright then skips every Qt-typed check and reports a clean run
-  that CI does not agree with. Check with
-  `find <prefix> -name QtWidgets.pyi`.
-- After changing `containers/runtime/`, rebuild the image (Setup → *Build
-  image* or `podstage runtime build`). The next start picks it up directly
-  from your user's image store. `doctor` warns while the image is stale. Each
-  backend hashes its own `containers/<x>/`, so the two do not invalidate each
-  other, but the moonshine image is layered on the runtime one and needs a
-  rebuild after a base change.
-- **`core/backends.py` holds everything that differs between the two
-  streaming backends** (image, port env, whether the host publishes mDNS,
-  whether there is a live config API). Add a backend trait there and read it in
-  `core/runtime.py`. Do not branch on the backend name at call sites.
-- **Updating the pinned versions**: `tools/bump_pins.py` compares the
-  Containerfile pins (Arch base digest, sunshine release) against upstream.
-  `--apply` writes them. Then `podstage runtime build`, `podstage doctor`,
-  and one real stream before committing. The AppImage's pins (Python
-  AppImage, appimagetool, PyQt6) sit at the top of `tools/build_appimage.sh`
-  with their sha256.
-- **AppImage**: `tools/build_appimage.sh` builds
-  `dist/podstage-<version>-x86_64.AppImage` (needs curl and network, no FUSE).
-  CI builds it on every change; publishing a GitHub release attaches it and
-  its `.sha256` (`.github/workflows/release.yml`). Without arguments it
-  starts the client on SteamOS (`ID=steamos` in `/etc/os-release`) and
-  the GUI elsewhere; `client` starts the client anywhere, any other
-  argument runs the CLI.
+- Keep the core dependency-light. Every external program goes through `Runner`.
+- Add checks to the doctor whenever a new external dependency is introduced.
+  Doctor detail strings are English technical diagnostics and are not
+  translated.
+- Every test names the inventory ids it covers (`contracts/features.toml`).
+- Recordings under `tests/golden` are reference data: change them only with
+  their `MANIFEST`.
 
 ## Docs
 
-Every topic has one home: the README gives the overview in a few sentences
-and links into `docs/` (index: [docs/README.md](docs/README.md)); the files
-there do not repeat each other. Each starts with a two-sentence purpose and
-ends with "See also". Links are relative (`docs/games.md#saves`, never a
-GitHub URL into this repo), so they hold in tags and forks.
-`tests/test_docs_links.py` checks every relative link, anchor and image path
-in the README, CONTRIBUTING and `docs/*.md`; a renamed heading breaks it.
-After a behaviour change, grep the docs for the old claim, not only for
-identifiers.
+Every task has one home: the README gives the overview and links into `docs/`
+(index: [docs/README.md](docs/README.md)); the files there do not repeat each
+other.
 
-## Screenshots
-
-The images under `docs/images/` are generated, never taken by hand:
-
-```bash
-QT_QPA_PLATFORM=offscreen PYTHONPATH=src <qt-python> tools/screenshots.py   # all
-... tools/screenshots.py --only web       # one surface: app, web, deck
-python tools/screenshots.py --check      # surfaces whose sources changed
-```
-
-- Needs PyQt6 with QtWebEngine (`pip install PyQt6-WebEngine`).
-- All data comes from `tools/demo_fixture.py`: host `gaming-pc`, sandboxes
-  `living-room`, `handheld`, `guest`, games "Example Game", "Demo Racer",
-  "Sample Quest", "ExampleList", drawn artwork. Nothing from your machine.
-- The run re-executes itself in a user, mount and network namespace: your
-  home and the checkout's `homes/` are empty tmpfs mounts, only loopback
-  exists, HOME and every XDG directory point at a temp tree, and host probes
-  return fixture answers. In the Python code an audit hook refuses
-  subprocesses, connections other than the service on 127.0.0.1:47801 and
-  reads of the real home, `homes/` and `/run/user`; every text shown, field
-  contents included, is checked against your user name, host name and home.
-  Any hit writes nothing. `--no-namespace` (CI) has no network namespace.
-- The clock is fixed and the secrets seeded (`demo_fixture.freeze`, TZ=UTC),
-  so a rerun on the same machine gives byte-identical PNGs; a changed image
-  is a changed UI.
-- It writes the PNGs (1 px border, no metadata), `manifest.json` (a source
-  hash per surface) and a contact sheet to the temp dir. Look at the contact
-  sheet, and every changed image, before committing.
-- Regenerate when a UI surface changes and before every release (`--check`
-  lists stale surfaces; `tests/test_docs_images.py` warns). A new image must
-  be referenced from a doc; [social-preview.png](docs/images/social-preview.png)
-  (1280x640) is uploaded by hand under the repository's Settings → Social
-  preview.
-- CI's `screenshots` job runs the pipeline and uploads the images as an
-  artifact; it compares nothing and commits nothing.
+- **Task pages** (`install`, `devices`, `play`, `sandboxes`, `games`, `saves`,
+  `maintain`): each task is an `##` heading in the imperative and stays
+  short: what holds, the path in the web UI, the CLI line, what breaks. A task
+  with several cases (a table, a list of rules, numbered steps) runs longer;
+  split it once it holds two tasks. A new feature becomes a new task or a line
+  in one; it gets no page of its own.
+- **The walkthrough** (`first-stream-on-a-deck.md`) names each step once and
+  links to the task for depth.
+- **Reference pages** (`cli`, `configuration`, `architecture`, `security`,
+  `troubleshooting`) hold tables and facts, no procedures.
+- Each page starts with a two-sentence purpose and ends with "See also".
+- Links are relative (`docs/saves.md#resolve-a-conflict`, never a GitHub URL
+  into this repo), so they hold in tags and forks. The gate's `links` check
+  fails on a missing file or heading.
+- `docs/migrating-with-an-agent.md`, `docs/troubleshooting.md` and
+  `docs/android.md` are named by code, tests or templates and keep their paths.
+- Screenshots come from fixtures (the offscreen shot tests, the web harness),
+  never from a real install; look at every image before it ships.
+- After a behaviour change, grep the docs for the old claim, not only for
+  identifiers.
 
 ## Releases
 
-1. Bump `__version__` in `src/podstage/__init__.py` (single source), move
-   the `[Unreleased]` section of `CHANGELOG.md` under the new version and
-   add its `<release>` on top in
-   `host/io.github.slooock_dev.podstage.metainfo.xml` (same date;
-   `tests/test_metainfo.py` checks both).
-2. `tools/screenshots.py --check`; regenerate and review if stale.
+1. Set `version` in `Cargo.toml`, move the `[Unreleased]` section of
+   `CHANGELOG.md` under the new version and add its `<release>` on top in
+   `packaging/metainfo.xml` (same date).
+2. Run `tools/gate.sh`.
 3. Commit, `git tag vX.Y.Z`, push both.
 4. Create the release with only that version's CHANGELOG section as notes:
 
@@ -231,4 +169,4 @@ python tools/screenshots.py --check      # surfaces whose sources changed
    ```
 
    Put two lines above the section: the AppImage to download and how to
-   check it against its `.sha256`. `release.yml` then attaches both files.
+   check it against its `.sha256`. `release.yml` then attaches the files.

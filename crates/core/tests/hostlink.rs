@@ -1,0 +1,21 @@
+//! The session's link to its streamer and what goes with it (design 6.11,
+//! host contract): a start that ends at `hello` and stops again without
+//! one that fits, the contract label gate, a stop that tells a proven
+//! streamer to stop, the login kind, the runtime session (healthcheck and
+//! attached), the maintenance guards while it runs, the link's own bounds
+//! and the requests code inside a session sends as files. The
+//! streamer is the testkit's fake, on a real socket; podman is the fake
+//! table.
+
+#[path = "hostlink/attached.rs"]
+mod attached;
+#[path = "hostlink/requests.rs"]
+mod requests;
+#[path = "hostlink/runtime.rs"]
+mod runtime;
+#[path = "lifecycle/scene.rs"]
+mod scene;
+#[path = "hostlink/start.rs"]
+mod start;
+#[path = "hostlink/wire.rs"]
+mod wire;

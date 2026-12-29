@@ -1,0 +1,5 @@
+area = "vdf_splice"
+case = "set-unchanged"
+function = "podstage.core.provisioner.set_compat_mappings"
+inputs = "wanted equals the file, drop names no entry"
+ids = ["F-GAM-08", "R-GAM-20"]

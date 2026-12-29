@@ -1,0 +1,426 @@
+Why: the control stream's owner is the peer whose connect data matches, and that data crossed RTSP in the clear: a host that read it could connect first and own the session's input. A connect from an address the client's binding does not admit (any while it is unbound) is refused, a guest's likewise against the guest's binding, a bound client becomes the owner only once a message under its key opens, and roaming or direct input datagrams from other addresses get no key.
+diff --git a/src/session/stream/control/client.rs b/src/session/stream/control/client.rs
+index 6c97295..6e14123 100644
+--- a/src/session/stream/control/client.rs
++++ b/src/session/stream/control/client.rs
+@@ -4,6 +4,7 @@
+ //! these the same way for both. What only the owner may ask for (the session's size, clipboard,
+ //! commands and so on) is in [`super::extension`].
+ 
++use std::net::SocketAddr;
+ use std::sync::Arc;
+ use std::task::{Context, Poll, ready};
+ use std::time::Instant;
+@@ -164,9 +165,12 @@ impl Client {
+ 		None
+ 	}
+ 
+-	/// Handle an input datagram sent beside the ENet connection. False when it is another client's.
+-	pub(crate) async fn direct_input(&mut self, data: &[u8], now: Instant) -> bool {
+-		let launch_key = self.keys_rx.borrow().remote_input_key.clone();
++	/// Handle an input datagram sent beside the ENet connection from `from`. False when it is
++	/// another client's, also one from an address this client's streams do not count from.
++	pub(crate) async fn direct_input(&mut self, data: &[u8], from: SocketAddr, now: Instant) -> bool {
++		let Some(launch_key) = super::datagram_key(&self.keys_rx.borrow(), from) else {
++			return false;
++		};
+ 		if !self.repeat_input.is_from(&launch_key, data) {
+ 			return false;
+ 		}
+diff --git a/src/session/stream/control/mod.rs b/src/session/stream/control/mod.rs
+index 9f9e117..fdd83ec 100644
+--- a/src/session/stream/control/mod.rs
++++ b/src/session/stream/control/mod.rs
+@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
+ use tokio::sync::watch;
+ use tokio_enet::{Event, Host, HostConfig, PacketMode, Timeouts};
+ 
+-use crate::session::stream::client_ids::Connect;
++use crate::session::stream::client_ids::{Binding, ClientIds, Connect};
+ use client::Client;
+ use guests::{ConnectedGuest, ConnectedGuests, GuestLinks};
+ pub use guests::{GuestJoin, GuestPermission};
+@@ -653,6 +653,89 @@ fn send_cursor(host: &mut Host, owner: &mut Client, message: cursor::Message) {
+ 	owner.send(host, &command.as_packet(), mode);
+ }
+ 
++/// Whether a control peer, packet or datagram from `from` may be the client with `ids`: only from
++/// an address its [`Binding`] admits. A peer whose address is not known is not.
++fn from_client(ids: &ClientIds, from: Option<SocketAddr>) -> bool {
++	from.is_some_and(|from| ids.admits(from))
++}
++
++/// Whether a connect with the client's own data takes the client's place at once: only in a
++/// server without a gate. A bound client's does not: the data travels in the clear over RTSP, and
++/// for a stream on the host the bound address is one every program of the host shares. Its peer
++/// waits like one without IDs until a message of it opens with the client's key.
++fn proven_by_connect(ids: &ClientIds) -> bool {
++	ids.binding == Binding::Open
++}
++
++/// What the control stream makes of a connect.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Joined {
++	/// Disconnected: from an address the client's streams do not count from (another host's, or
++	/// any while they are unbound).
++	NotTheClient,
++	/// Disconnected: a client without IDs while a guest streams cannot be told from the guest.
++	LegacyBesideGuest,
++	/// Disconnected: data that no client of the session has, a client from an earlier connection.
++	NoSuchClient,
++	/// It becomes the owner once a message of it opens with the client's key.
++	Unproven,
++	/// The owner's device, at once.
++	Owner,
++	/// The joining guest whose connect data it carries.
++	Guest,
++}
++
++/// What a connect from `from` with `data` is, for the client with `ids` and for `guest`, the IDs
++/// of the guest whose connect data is `data`, if there is one. `owner_connected`: the owner's
++/// device holds the control stream; `guests_connected`: a guest's device is connected.
++fn connect_decision(
++	ids: &ClientIds,
++	guest: Option<&ClientIds>,
++	from: Option<SocketAddr>,
++	data: u32,
++	owner_connected: bool,
++	guests_connected: bool,
++) -> Joined {
++	match ids.connect(data) {
++		// The client's control stream comes from the address that set its streams up.
++		Connect::Legacy | Connect::Ours if !from_client(ids, from) => Joined::NotTheClient,
++		// A client without IDs beside a guest: it cannot be told from a guest, so it does not
++		// replace the owner.
++		Connect::Legacy if owner_connected && guests_connected => Joined::LegacyBesideGuest,
++		// Anybody can connect without connect data: the client takes its place only once a
++		// message of it opens with its key.
++		Connect::Legacy => Joined::Unproven,
++		// The connect data travels in the clear over RTSP. A bound client takes its place like one
++		// without IDs: no program that only knows the data takes the place of a client that
++		// streams.
++		Connect::Ours if !proven_by_connect(ids) => Joined::Unproven,
++		Connect::Ours => Joined::Owner,
++		// A guest's control stream comes from the address that set the guest's streams up.
++		Connect::Other => match guest {
++			Some(guest) if from_client(guest, from) => Joined::Guest,
++			Some(_) => Joined::NotTheClient,
++			None => Joined::NoSuchClient,
++		},
++	}
++}
++
++/// The message of a control packet from `from` for the client with `keys`: only from an address
++/// its streams count from, and only sealed with its key. A peer that connected before a resume
++/// from another address is not the client.
++fn owner_message(keys: &SessionKeyData, from: Option<SocketAddr>, data: &[u8]) -> Option<Vec<u8>> {
++	if !from_client(&keys.ids, from) {
++		return None;
++	}
++	open_message(keys, data)
++}
++
++/// The key that opens a datagram from `from` beside ENet (direct input, roaming) for the client
++/// with `keys`: none from an address its streams do not count from. A bound client therefore
++/// neither roams to another host nor takes direct input from one.
++fn datagram_key(keys: &SessionKeyData, from: SocketAddr) -> Option<Vec<u8>> {
++	from_client(&keys.ids, Some(from)).then(|| keys.remote_input_key.clone())
++}
++
+ /// The owner's device connected its control stream as `peer_id`.
+ fn owner_connected(
+ 	owner: &mut Client,
+@@ -837,43 +920,60 @@ async fn run_control_loop(
+ 					"Control connect with data {data} (this client's: {}).",
+ 					ids.connect_data
+ 				);
+-				match ids.connect(data) {
+-					Connect::Legacy if owner.peer.is_some() && !guests.is_empty() => {
+-						// A client without IDs beside a guest: it cannot be told from a guest, so it
+-						// does not replace the owner.
++				let from = host.peer(peer_id).map(|peer| peer.address());
++				let guest = match ids.connect(data) {
++					Connect::Other => guest_links.find(data),
++					_ => None,
++				};
++				let guest_ids = guest.as_ref().map(|link| link.keys_rx.borrow().ids);
++				let joined = connect_decision(
++					&ids,
++					guest_ids.as_ref(),
++					from,
++					data,
++					owner.peer.is_some(),
++					!guests.is_empty(),
++				);
++				match (joined, guest) {
++					(Joined::NotTheClient, _) => {
++						// Any host that reaches the port can connect: no warning for each.
++						tracing::debug!(
++							"Refusing a control connection from {from:?}: the streams count from another address."
++						);
++						host.disconnect_now(peer_id, 0);
++					},
++					(Joined::LegacyBesideGuest, _) => {
+ 						tracing::info!("Refusing a control connection without IDs while a guest streams.");
+ 						host.disconnect_now(peer_id, 0);
+ 					},
+-					Connect::Legacy => {
++					(Joined::Unproven, _) => {
+ 						unproven.insert(peer_id);
+ 					},
+-					Connect::Ours => {
++					(Joined::Owner, _) => {
+ 						owner_connected(&mut owner, peer_id, &mut features, &guest_links);
+ 					},
+-					Connect::Other => match guest_links.find(data) {
+-						Some(link) => {
+-							tracing::info!("Guest {} connected to the control stream.", link.name);
+-							let client = Client::guest(&link, peer_id, context.hdr);
+-							if let Some(body) = context.launch_curtain.for_guest() {
+-								let _ = client.feedback_tx.try_send(FeedbackCommand::Extension {
+-									kind: launch_curtain::LAUNCH_CURTAIN_MESSAGE,
+-									body,
+-								});
+-							}
+-							guests.insert(
+-								peer_id,
+-								ConnectedGuest {
+-									link,
+-									client,
+-									last_seen: Instant::now(),
+-								},
+-							);
+-						},
+-						None => {
+-							// A client from an earlier connection: the session is another client's now.
+-							tracing::info!("Refusing a control connection for another client.");
+-							host.disconnect_now(peer_id, 0);
+-						},
++					(Joined::Guest, Some(link)) => {
++						tracing::info!("Guest {} connected to the control stream.", link.name);
++						let client = Client::guest(&link, peer_id, context.hdr);
++						if let Some(body) = context.launch_curtain.for_guest() {
++							let _ = client.feedback_tx.try_send(FeedbackCommand::Extension {
++								kind: launch_curtain::LAUNCH_CURTAIN_MESSAGE,
++								body,
++							});
++						}
++						guests.insert(
++							peer_id,
++							ConnectedGuest {
++								link,
++								client,
++								last_seen: Instant::now(),
++							},
++						);
++					},
++					(Joined::NoSuchClient | Joined::Guest, _) => {
++						// A client from an earlier connection: the session is another client's now.
++						tracing::info!("Refusing a control connection for another client.");
++						host.disconnect_now(peer_id, 0);
+ 					},
+ 				}
+ 			},
+@@ -890,11 +990,12 @@ async fn run_control_loop(
+ 					owner.stream.reset();
+ 				}
+ 			},
+-			Event::Intercepted { data, .. } if repeat_input::is_direct_input(&data) => {
++			// Each client's direct input counts only from an address its streams count from.
++			Event::Intercepted { address, data } if repeat_input::is_direct_input(&data) => {
+ 				let now = Instant::now();
+-				if !owner.direct_input(&data, now).await {
++				if !owner.direct_input(&data, address, now).await {
+ 					for guest in guests.values_mut() {
+-						if guest.client.direct_input(&data, now).await {
++						if guest.client.direct_input(&data, address, now).await {
+ 							break;
+ 						}
+ 					}
+@@ -904,7 +1005,11 @@ async fn run_control_loop(
+ 				let current = owner
+ 					.peer
+ 					.and_then(|peer_id| Some((peer_id, host.peer(peer_id)?.address())));
+-				let launch_key = context.keys_rx.borrow().remote_input_key.clone();
++				// A bound client does not roam to another host.
++				let Some(launch_key) = datagram_key(&context.keys_rx.borrow(), address) else {
++					tracing::trace!("Dropping a datagram from {address}, which did not set up the streams.");
++					continue;
++				};
+ 				match roaming.handle(
+ 					&launch_key,
+ 					&data,
+@@ -935,7 +1040,8 @@ async fn run_control_loop(
+ 					guest_message(guest, packet.data()).await;
+ 					continue;
+ 				}
+-				let Some(opened) = open_message(&context.keys_rx.borrow(), packet.data()) else {
++				let from = host.peer(peer_id).map(|peer| peer.address());
++				let Some(opened) = owner_message(&context.keys_rx.borrow(), from, packet.data()) else {
+ 					continue;
+ 				};
+ 				if unproven.remove(&peer_id) {
+@@ -1004,6 +1110,163 @@ mod tests {
+ 		}
+ 	}
+ 
++	const CLIENT: &str = "192.0.2.7:50000";
++	const STRANGER: &str = "192.0.2.8:50000";
++
++	fn at(address: &str) -> Option<SocketAddr> {
++		Some(address.parse().expect("an address"))
++	}
++
++	fn bound_to(address: &str) -> Binding {
++		Binding::Peer(at(address).expect("an address").ip())
++	}
++
++	/// Every connect against the client's binding: an open client's own data makes the owner at
++	/// once, a bound one waits for its key, an unbound one or one from another host is
++	/// disconnected. A guest's connect counts only from the guest's own address.
++	#[test]
++	fn a_connect_takes_the_client_s_place_only_from_its_address() {
++		use Joined::*;
++		let mut ids = ClientIds::generate();
++		ids.binding = Binding::Open;
++		let (ours, guest_data) = (ids.connect_data, ids.connect_data ^ 1);
++		let decide = |ids: &ClientIds, guest: Option<&ClientIds>, from: Option<SocketAddr>, data: u32| {
++			connect_decision(ids, guest, from, data, false, false)
++		};
++		for from in [at(CLIENT), at(STRANGER)] {
++			assert_eq!(decide(&ids, None, from, 0), Unproven, "open, legacy from {from:?}");
++			assert_eq!(decide(&ids, None, from, ours), Owner, "open, ours from {from:?}");
++			assert_eq!(
++				decide(&ids, None, from, guest_data),
++				NoSuchClient,
++				"open, other from {from:?}"
++			);
++		}
++		assert_eq!(
++			connect_decision(&ids, None, at(CLIENT), 0, true, true),
++			LegacyBesideGuest
++		);
++		assert_eq!(decide(&ids, None, None, ours), NotTheClient, "no known address");
++
++		ids.binding = Binding::Unbound;
++		for from in [at(CLIENT), at(STRANGER), None] {
++			assert_eq!(
++				decide(&ids, None, from, 0),
++				NotTheClient,
++				"unbound, legacy from {from:?}"
++			);
++			assert_eq!(
++				decide(&ids, None, from, ours),
++				NotTheClient,
++				"unbound, ours from {from:?}"
++			);
++		}
++
++		ids.binding = bound_to(CLIENT);
++		assert_eq!(decide(&ids, None, at(CLIENT), 0), Unproven);
++		assert_eq!(
++			decide(&ids, None, at(CLIENT), ours),
++			Unproven,
++			"a bound client proves its key"
++		);
++		assert_eq!(
++			decide(&ids, None, at("[::ffff:192.0.2.7]:50001"), ours),
++			Unproven,
++			"IPv4-mapped"
++		);
++		assert_eq!(
++			connect_decision(&ids, None, at(CLIENT), 0, true, true),
++			LegacyBesideGuest
++		);
++		for from in [at(STRANGER), None] {
++			assert_eq!(decide(&ids, None, from, 0), NotTheClient, "bound, legacy from {from:?}");
++			assert_eq!(
++				decide(&ids, None, from, ours),
++				NotTheClient,
++				"bound, ours from {from:?}"
++			);
++		}
++
++		let mut guest = ClientIds::generate();
++		guest.connect_data = guest_data;
++		guest.binding = bound_to(STRANGER);
++		assert_eq!(decide(&ids, Some(&guest), at(STRANGER), guest_data), Guest);
++		assert_eq!(
++			decide(&ids, Some(&guest), at(CLIENT), guest_data),
++			NotTheClient,
++			"the guest's data from the owner's host"
++		);
++		guest.binding = Binding::Unbound;
++		assert_eq!(
++			decide(&ids, Some(&guest), at(STRANGER), guest_data),
++			NotTheClient,
++			"a guest before its SETUP"
++		);
++	}
++
++	/// A control message under the client's key, as the client seals it.
++	fn sealed(keys: &SessionKeyData) -> Vec<u8> {
++		let mut payload = vec![0x02, 0x03, 0, 0];
++		let tag = Aead::session(keys.ciphers.cipher, keys)
++			.unwrap()
++			.seal(&control_nonce(7, b'C'), b"", &mut payload)
++			.unwrap();
++		let length = (4 + ENCRYPTION_TAG_LENGTH + payload.len()) as u16;
++		EncryptedControlMessage {
++			length,
++			sequence_number: 7,
++			tag,
++			payload,
++		}
++		.as_bytes()
++	}
++
++	/// The client's packets open only from an address its binding admits, and only under its key.
++	#[test]
++	fn only_the_client_s_address_opens_its_messages() {
++		let mut keys = SessionKeyData::new(vec![1; 16], 1);
++		keys.ids.binding = Binding::Open;
++		let message = sealed(&keys);
++		let opened = Some(vec![0x02, 0x03, 0, 0]);
++		assert_eq!(
++			owner_message(&keys, at(STRANGER), &message),
++			opened,
++			"open: any address"
++		);
++		keys.ids.binding = Binding::Unbound;
++		assert_eq!(owner_message(&keys, at(CLIENT), &message), None, "unbound: none");
++		keys.ids.binding = bound_to(CLIENT);
++		assert_eq!(owner_message(&keys, at(CLIENT), &message), opened);
++		assert_eq!(owner_message(&keys, at(STRANGER), &message), None);
++		assert_eq!(owner_message(&keys, None, &message), None);
++		assert_eq!(
++			owner_message(&keys, at(CLIENT), &[0x02, 0x03, 0, 0]),
++			None,
++			"not sealed"
++		);
++	}
++
++	/// Direct input and roaming datagrams get the client's key only from an address its binding
++	/// admits: a bound client neither roams to another host nor takes direct input from one.
++	#[test]
++	fn datagrams_beside_enet_open_only_from_the_client_s_address() {
++		let mut keys = SessionKeyData::new(vec![1; 16], 1);
++		keys.ids.binding = Binding::Open;
++		let key = Some(vec![1; 16]);
++		let (client, stranger) = (at(CLIENT).unwrap(), at(STRANGER).unwrap());
++		assert_eq!(datagram_key(&keys, stranger), key, "open: any address");
++		keys.ids.binding = Binding::Unbound;
++		assert_eq!(datagram_key(&keys, client), None, "unbound: none");
++		keys.ids.binding = bound_to(CLIENT);
++		assert_eq!(datagram_key(&keys, client), key);
++		assert_eq!(
++			datagram_key(&keys, at("[::ffff:192.0.2.7]:9").unwrap()),
++			key,
++			"IPv4-mapped, any port"
++		);
++		assert_eq!(datagram_key(&keys, stranger), None);
++	}
++
+ 	#[test]
+ 	fn only_messages_under_the_clients_key_open() {
+ 		let seal = |keys: &SessionKeyData| {

@@ -1,0 +1,132 @@
+[
+  {
+    "mode": "0755",
+    "path": "/fix/data",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/runtime",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/runtime/cdi",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/data/runtime/cdi/nvidia.yaml",
+    "sha256": "6e7c4983ace5139b67d8a319ea5a17468b78ffd053e50d44e0f1f654ed37674f",
+    "size": 18,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/usr",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/usr/lib",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/usr/lib/i386-linux-gnu",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/usr/lib/i386-linux-gnu/libGLX_nvidia.so.0",
+    "sha256": "b83242f558728b18db3e85cb2887b07964ae03bb28de9ab03b1e889551d37c8b",
+    "size": 16,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/usr/lib/i386-linux-gnu/libnvidia-glcore.so.555.1",
+    "sha256": "b83242f558728b18db3e85cb2887b07964ae03bb28de9ab03b1e889551d37c8b",
+    "size": 16,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/usr/lib/libnvidia-eglcore.so.555.1",
+    "sha256": "b83242f558728b18db3e85cb2887b07964ae03bb28de9ab03b1e889551d37c8b",
+    "size": 16,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/usr/lib/libnvidia-tls.so.555.1",
+    "sha256": "f10c77e839dad3fa69743609a9c7b4fc08909d1fa295b902dddc2469345be4c9",
+    "size": 16,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/usr/lib/nvidia",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/usr/lib/nvidia/wine",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/usr/lib/nvidia/wine/nvngx.dll",
+    "sha256": "0343b13708cd52d33ecbb1043b5ae145e73a532bdccf7de6925db5cce6054fd3",
+    "size": 3,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/usr/lib/xorg",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/usr/lib/xorg/modules",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/usr/lib/xorg/modules/extensions",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/usr/lib/xorg/modules/extensions/libglxserver_nvidia.so",
+    "sha256": "f10c77e839dad3fa69743609a9c7b4fc08909d1fa295b902dddc2469345be4c9",
+    "size": 16,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/usr/lib32",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/usr/lib32/libEGL_nvidia.so.0",
+    "sha256": "b83242f558728b18db3e85cb2887b07964ae03bb28de9ab03b1e889551d37c8b",
+    "size": 16,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/usr/lib32/libGLX_nvidia.so.0",
+    "sha256": "b83242f558728b18db3e85cb2887b07964ae03bb28de9ab03b1e889551d37c8b",
+    "size": 16,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/usr/lib32/libnvidia-glcore.so.555.1",
+    "sha256": "eb40ab68d4c139ccbe2806845462738625bbc51b2890b42c38e23630c0df3e49",
+    "size": 10,
+    "type": "file"
+  }
+]

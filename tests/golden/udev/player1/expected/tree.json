@@ -1,0 +1,28 @@
+[
+  {
+    "mode": "0755",
+    "path": "/fix/data/setup",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/data/setup/71-podstage-input-owner.rules",
+    "sha256": "04b5d8727a38a564c7948eed2ed837bd7b4ed90ac87459bcbca084a14da57977",
+    "size": 1733,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/data/setup/99-podstage-virtual-inputs.rules",
+    "sha256": "241473806bd5e29a4019dca83fd138f1269c7a5143a702c18a821b3774e100e3",
+    "size": 2313,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/data/setup/podstage.conf",
+    "sha256": "6a3d733feaa15821e9492a00438efd66a3a2f321abfb4a33a216d93a652f4671",
+    "size": 155,
+    "type": "file"
+  }
+]

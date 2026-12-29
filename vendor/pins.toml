@@ -1,0 +1,66 @@
+# Vendored sources, fetched into vendor/src/<name> by tools/fetch_vendor.sh,
+# which applies vendor/patches/<name>/NNNN-*.patch. `image = true`: the
+# session image builds it (`fetch_vendor.sh --image`).
+
+[[pin]]
+name = "moonshine"
+url = "https://github.com/hgaiser/moonshine.git"
+rev = "v0.24.0"
+commit = "b239e6fc1126e94db768190dc3d9201c7da76a3b"
+sha256 = "94b7f02e329ead977c892ca4909e2cf1ecb9912123e68c92e935d3311792379e"
+image = true
+
+# The stream protocol of podstage-play, built by crates/play/build.rs. Its
+# submodules are pins of their own at the commits it records.
+[[pin]]
+name = "moonlight-common-c"
+url = "https://github.com/moonlight-stream/moonlight-common-c.git"
+rev = "44e770af3c04c440bca21856785bde3e936bf163"
+commit = "44e770af3c04c440bca21856785bde3e936bf163"
+sha256 = "d6826bdeea5101f723903a9abbb2acdc3d7aba5043ae66f507e2292d0360e418"
+
+[[pin]]
+name = "enet"
+url = "https://github.com/cgutman/enet.git"
+rev = "dc2b340ad5014bdda041b331a118410569475e04"
+commit = "dc2b340ad5014bdda041b331a118410569475e04"
+sha256 = "868aeb8c3cb5d1bf927608381e31010110c350e24516dcb276b6cfa7e1b3e813"
+
+[[pin]]
+name = "nanors"
+url = "https://github.com/sleepybishop/nanors.git"
+rev = "5c1685d972b1b8c9d1d11891d13b446b38d37415"
+commit = "5c1685d972b1b8c9d1d11891d13b446b38d37415"
+sha256 = "a8f23f67286d21d0fbab2800051ba01ac7681fed976592acf47fb8659c867915"
+
+# What tools/build_play.sh links statically into the client binaries. The
+# workspace builds against the development image's packages instead.
+[[pin]]
+name = "ffmpeg"
+url = "https://github.com/FFmpeg/FFmpeg.git"
+rev = "n9.1"
+commit = "74e4393595cf2b5857f0da925c4e0dd74ea306e5"
+sha256 = "86c4de4a435510e4cf3869bb950444676933dfdf93a4c54f3708d0df2d99f5fd"
+
+[[pin]]
+name = "sdl3"
+url = "https://github.com/libsdl-org/SDL.git"
+rev = "release-3.4.22"
+commit = "4efb4a0d95e8187a77f2574d197e6843e483c5bf"
+sha256 = "cec4545496eeb4ce1368ff4e09acb2492b101938ebdfdbeac8a947cf45bb1b05"
+
+[[pin]]
+name = "sdl3-ttf"
+url = "https://github.com/libsdl-org/SDL_ttf.git"
+rev = "release-3.2.2"
+commit = "a1ce3670aec736ecbf0936c43f2f0cc53aa61e5b"
+sha256 = "72e8492c9ff9314437288707ec84bfcca8fa89172cd14cc16e099353c80c7018"
+
+# Software AV1 of the client's FFmpeg (the distributions ship no static
+# library of it).
+[[pin]]
+name = "dav1d"
+url = "https://code.videolan.org/videolan/dav1d.git"
+rev = "1.6.0"
+commit = "fea5342874fecce9020b0580073962b1e4999b15"
+sha256 = "0e21e9b852a18897954183e175095be5e4509948622ddf69a2788aa09d31ca37"

@@ -1,0 +1,3 @@
+{
+  "error": "Streaming Steam not bootstrapped yet: /fix/sessions/stream-a/.local/share/Steam/steamapps missing. Launch the isolated Steam once (and log in) before provisioning."
+}

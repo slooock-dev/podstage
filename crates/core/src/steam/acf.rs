@@ -1,0 +1,47 @@
+//! App manifests, `steamapps/appmanifest_<appid>.acf`: the fields podstage
+//! reads to share an installed app into a sandbox.
+
+use crate::error::Result;
+use crate::steam::vdf::Doc;
+
+/// The fields of an app manifest under `AppState`. None is required: a
+/// missing one takes its default, and callers decide from `installdir`
+/// and `state_flags` whether the app is usable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Manifest {
+    /// `appid`; None when missing or no number. Callers name an app by its
+    /// file name `appmanifest_<appid>.acf`, not by this field.
+    pub appid: Option<u32>,
+    /// `name`; the install folder when missing or empty.
+    pub name: String,
+    /// `installdir`; empty when missing. An app without one is skipped by
+    /// every caller.
+    pub installdir: String,
+    /// `buildid`; 0 when missing or no number.
+    pub buildid: u64,
+    /// `StateFlags`; 0 when missing or no number, which reads as "not
+    /// fully installed": staging of such an app counts as a live download.
+    pub state_flags: u32,
+}
+
+impl Manifest {
+    /// Parses a manifest through [`Doc::parse`]: input that does not parse
+    /// completely is `Code::Invalid` with its offset.
+    pub fn parse(bytes: &[u8]) -> Result<Manifest> {
+        let doc = Doc::parse(bytes)?;
+        let field = |key: &str| doc.get(&["AppState", key]).filter(|v| !v.is_empty());
+        let installdir = field("installdir").unwrap_or_default().to_owned();
+        Ok(Manifest {
+            appid: field("appid").and_then(number),
+            name: field("name").map_or_else(|| installdir.clone(), str::to_owned),
+            buildid: field("buildid").and_then(number).unwrap_or(0),
+            state_flags: field("StateFlags").and_then(number).unwrap_or(0),
+            installdir,
+        })
+    }
+}
+
+/// A decimal number; blanks around it are read past.
+fn number<T: std::str::FromStr>(text: &str) -> Option<T> {
+    text.trim().parse().ok()
+}

@@ -1,0 +1,14 @@
+[
+  {
+    "mode": "0755",
+    "path": "/fix/data/runtime",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/data/runtime/seccomp-kcmp.json",
+    "sha256": "b9fce6a53fa4981eeeef3721958f18f031a8fdd41dd8a2ca558efe6e7704bfdd",
+    "size": 567,
+    "type": "file"
+  }
+]

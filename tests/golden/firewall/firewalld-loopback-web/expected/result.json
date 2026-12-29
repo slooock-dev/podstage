@@ -1,0 +1,20 @@
+{
+  "check_mdns": {
+    "detail": "mDNS allowed (auto-discovery works)",
+    "fix": "",
+    "name": "mdns firewall",
+    "status": "OK"
+  },
+  "check_stream_firewall": {
+    "detail": "closed: 47984/tcp, 47989/tcp, 48010/tcp, 47998/udp, 47999/udp, 48000/udp, 48100/udp, 48200/udp. Moonlight may fail to pair/stream",
+    "fix": "sudo firewall-cmd --permanent --add-port=47984/tcp --add-port=47989/tcp --add-port=48010/tcp --add-port=47998/udp --add-port=47999/udp --add-port=48000/udp --add-port=48100/udp --add-port=48200/udp && sudo firewall-cmd --reload",
+    "name": "stream firewall",
+    "status": "WARN"
+  },
+  "check_web_firewall": {
+    "detail": "loopback only, no rule needed",
+    "fix": "",
+    "name": "web firewall",
+    "status": "OK"
+  }
+}

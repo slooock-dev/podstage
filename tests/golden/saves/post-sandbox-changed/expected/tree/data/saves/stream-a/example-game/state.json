@@ -1,0 +1,25 @@
+{
+ "last_sync": 981173106.0,
+ "pairs": {
+  "0": {
+   "identity": [
+    "/fix/real/saves-0",
+    "/fix/sandbox/saves-0"
+   ],
+   "manifest": {
+    "save.dat": [
+     2,
+     981086716000000000,
+     "ad328846aa18b32a335816374511cac1063c704b8c57999e51da9f908290a7a4"
+    ],
+    "slot2.dat": [
+     1,
+     981086716000000000,
+     "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+    ]
+   },
+   "status": "synced",
+   "synced_at": 981173106.0
+  }
+ }
+}

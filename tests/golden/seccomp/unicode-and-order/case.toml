@@ -1,0 +1,5 @@
+area = "seccomp"
+case = "unicode-and-order"
+function = "podstage.core.runtime.ensure_seccomp_profile"
+inputs = "podman's default profile given as input/tree (the function reads it); writes the derived profile to /fix/data/runtime/seccomp-kcmp.json"
+ids = ["R-RUN-17", "T-RUN-16"]

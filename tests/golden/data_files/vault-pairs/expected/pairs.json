@@ -1,0 +1,8 @@
+[
+ {
+  "host": "/run/podstage-saves/example-game/0",
+  "sandbox": "/fix/data/games/example-game/prefix/pfx/drive_c/users/steamuser/Saved Games/Example",
+  "host_real": "/fix/home/player1/Saved/Example",
+  "lock": "/fix/data/locks/292634db5db1cd75.lock"
+ }
+]

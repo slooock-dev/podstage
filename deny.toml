@@ -1,0 +1,66 @@
+# Licence policy. The workspace crates are `publish = false` and therefore
+# private: `private.ignore` skips them, so GPL-3.0-or-later is accepted for
+# our own crates and refused for every dependency.
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "MPL-2.0",
+    # ksni, the tray's StatusNotifierItem.
+    "Unlicense",
+    # ar_archive_writer, a build dependency of psm (through pest): permissive
+    # and GPL-compatible.
+    "Apache-2.0 WITH LLVM-exception",
+    # LGPL code may be linked statically: podstage is GPL-3.0-or-later with its
+    # full source, which the LGPL permits to be combined with and relinked.
+    # The same holds for FFmpeg in podstage-play (not a crate, so not seen
+    # here): tools/build_play.sh configures it without --enable-gpl,
+    # --enable-version3 and --enable-nonfree, which keeps it
+    # LGPL-2.1-or-later. --enable-nonfree would make the programs
+    # undistributable.
+    "LGPL-2.1-only",
+    "LGPL-2.1-or-later",
+    "LGPL-3.0-only",
+    "LGPL-3.0-or-later",
+]
+unused-allowed-license = "allow"
+confidence-threshold = 0.9
+# NCSA only for the fuzzer runtime the image codec graph of the stream host
+# declares; permissive and GPL-compatible.
+exceptions = [{ allow = ["NCSA"], crate = "libfuzzer-sys" }]
+
+[licenses.private]
+ignore = true
+
+# moonshine's manifest names no licence; its repository states BSD-2-Clause in
+# LICENSE (vendor/src/moonshine/LICENSE after the fetch). A changed file fails
+# the hash.
+[[licenses.clarify]]
+crate = "moonshine"
+expression = "BSD-2-Clause"
+license-files = [{ path = "LICENSE", hash = 0xeee2d5b8 }]
+
+# RustSec advisories of the locked crates (`cargo deny check advisories`).
+# A finding is fixed by an update or ignored here by id, with why it does not
+# reach podstage and what lifts it. An ignore that matches nothing fails, and
+# so does one with `allow` once another crate depends on the ignored one.
+[advisories]
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+unused-ignored-advisory = "deny"
+ignore = [
+    { id = "RUSTSEC-2023-0071", allow = ["moonshine"], reason = "rsa: moonshine uses it only for random bytes and its own binary's key generation, private keys sign in aws-lc-rs. Lifted by rsa 0.10 in moonshine, or by a vendor patch that moves both uses to aws-lc-rs" },
+    { id = "RUSTSEC-2026-0459", reason = "libsqlite3-sys: podstage reads only the user's Lutris database, immutable, so no -wal is opened. Holds while moonshine's scanners stay unconfigured in podstage-host and its ui feature off, its own Lutris scanner is not immutable. Lifted by rusqlite 0.41 in core and moonshine" },
+    { id = "RUSTSEC-2024-0436", reason = "paste: unmaintained macro that runs at build time, via rav1e, the AVIF encoder moonshine's default image features enable. Lifted by a vendor patch that drops them, or by rav1e" },
+    { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile: unmaintained wrapper of rustls-pki-types' PEM parser, moonshine depends on it. Lifted by a vendor patch of its call sites to that parser, or by moonshine" },
+    { id = "RUSTSEC-2026-0150", reason = "audiopus_sys: unmaintained, its CMake 4 build break does not reach the system libopus build; held by moonshine's opus 0.3" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant: merged into zbus 6, moonshine depends on zbus 5" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names: merged into zbus 6, moonshine depends on zbus 5" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: merged into zbus 6, moonshine depends on zbus 5" },
+]

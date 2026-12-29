@@ -1,0 +1,18 @@
+[
+  {
+    "args": {
+      "snapshot": "20000101T000000Z-host-sync"
+    },
+    "call": "restore",
+    "error": "FileNotFoundError",
+    "message": "no such snapshot: 20000101T000000Z-host-sync"
+  },
+  {
+    "args": {
+      "snapshot": "copy-by-hand"
+    },
+    "call": "restore",
+    "error": "ValueError",
+    "message": "unrecognised snapshot name: copy-by-hand"
+  }
+]

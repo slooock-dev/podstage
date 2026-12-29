@@ -1,0 +1,10 @@
+[
+  {
+    "args": {
+      "keep": "sandbox"
+    },
+    "call": "resolve",
+    "error": "FileNotFoundError",
+    "message": "cannot keep sandbox: /fix/sandbox/saves-0 does not exist"
+  }
+]

@@ -1,0 +1,85 @@
+[
+  {
+    "args": {
+      "keep": "host"
+    },
+    "call": "resolve",
+    "error": "GameRunning",
+    "message": "the game's prefix is in use; quit the game first"
+  },
+  {
+    "args": {
+      "snapshot": "20000101T000000Z-host-sync"
+    },
+    "call": "restore",
+    "error": "GameRunning",
+    "message": "the game's prefix is in use; quit the game first"
+  },
+  {
+    "args": {
+      "keep": "host"
+    },
+    "call": "request",
+    "returned": null
+  },
+  {
+    "args": {},
+    "call": "status",
+    "returned": {
+      "conflicts": {
+        "0": {
+          "host_mtime": 981086716.0,
+          "host_snapshot": "20010203T040506Z-host-conflict",
+          "sandbox_mtime": 981086717.0,
+          "sandbox_snapshot": "20010203T040507Z-sandbox-conflict"
+        }
+      },
+      "last_sync": 981173106.0,
+      "pairs": {
+        "0": {
+          "conflict": {
+            "host_mtime": 981086716.0,
+            "host_snapshot": "20010203T040506Z-host-conflict",
+            "sandbox_mtime": 981086717.0,
+            "sandbox_snapshot": "20010203T040507Z-sandbox-conflict"
+          },
+          "identity": [
+            "/fix/real/saves-0",
+            "/fix/sandbox/saves-0"
+          ],
+          "manifest": {
+            "save.dat": [
+              2,
+              981086706000000000,
+              "3bfc269594ef649228e9a74bab00f042efc91d5acc6fbee31a382e80d42388fe"
+            ]
+          },
+          "status": "conflict",
+          "synced_at": 981173106.0
+        }
+      },
+      "pending_resolution": "host",
+      "running": null,
+      "snapshots": [
+        "20000101T000000Z-host-sync",
+        "20010203T040506Z-host-conflict",
+        "20010203T040507Z-sandbox-conflict"
+      ],
+      "status": "conflict"
+    }
+  },
+  {
+    "args": {},
+    "call": "pre",
+    "returned": [
+      "2001-02-03T04:05:06Z pre pair 0: conflict open, nothing changed"
+    ]
+  },
+  {
+    "args": {},
+    "call": "post",
+    "returned": [
+      "2001-02-03T04:05:06Z post pair 0: conflict open, nothing changed"
+    ]
+  }
+]

@@ -1,0 +1,1457 @@
+Why: podstage's head serves Moonlight's GameStream core and relays launch, resume and cancel to the session in another process, which streams with the same SessionBackend on its SessionManager (SessionKeyData::new and SessionManager::gated public for it). Webserver::with_backend serves only serverinfo, applist, appasset, pair, unpair, launch, resume and cancel: routes::find_core answers every other route (PIN page, PAKE, the native API, files, clipboard, power, wake, bitrate, hardware metrics, probes) as an unknown path before its access check, and a route a new version adds does not compile until it is placed. serverinfo carries the GameStream fields alone, the backend lists the apps per client certificate (an app off the list never reaches it, a refusal names the requested ID), the request carries the client's address and the rate in whole hertz, a resume or a launch that asks to join goes to the backend and never joins a second device beside the one that streams, and the head reads no hub file. A backend's session is plain GameStream (no launch extension, no gamepad wait) with input-only permissions, and its launch and resume refuse a manager that no gated RtspServer holds, whose streams would go to any address. The head's own session manager stays idle and is released when the listeners end at the shutdown.
+diff --git a/src/clients.rs b/src/clients.rs
+index 2c56275..59b0e9f 100644
+--- a/src/clients.rs
++++ b/src/clients.rs
+@@ -262,7 +262,11 @@ impl ClientManager {
+ 		Self::with_state(server_cert_pem, server_private_key_pem, PersistentState::new()?)
+ 	}
+ 
+-	fn with_state(server_cert_pem: String, server_private_key_pem: String, state: PersistentState) -> Result<Self, ()> {
++	pub(crate) fn with_state(
++		server_cert_pem: String,
++		server_private_key_pem: String,
++		state: PersistentState,
++	) -> Result<Self, ()> {
+ 		let host_fingerprint = pake::leaf_fingerprint(&server_cert_pem)
+ 			.ok_or_else(|| tracing::error!("The server certificate has no certificate to pair with."))?;
+ 		Ok(Self {
+diff --git a/src/session/manager.rs b/src/session/manager.rs
+index b769cda..d866ea1 100644
+--- a/src/session/manager.rs
++++ b/src/session/manager.rs
+@@ -382,8 +382,9 @@ impl SessionManager {
+ 		self.gated.store(true, Ordering::Relaxed);
+ 	}
+ 
+-	/// Whether the clients' streams wait for their SETUP's address ([`Self::gate_streams`]).
+-	pub(crate) fn gated(&self) -> bool {
++	/// Whether the clients' streams wait for their SETUP's address ([`Self::gate_streams`]). A
++	/// manager that no gated `RtspServer` holds admits every address.
++	pub fn gated(&self) -> bool {
+ 		self.gated.load(Ordering::Relaxed)
+ 	}
+ 
+@@ -1587,6 +1588,51 @@ mod tests {
+ 		});
+ 	}
+ 
++	/// A backend's launch and resume refuse a manager that no gated RTSP server holds, whose streams
++	/// would go to any address that pings. The held session ends a launch or resume that passes the
++	/// check before anything starts.
++	#[test]
++	fn an_ungated_manager_refuses_a_backend_s_launch_and_resume() {
++		use crate::webserver::{LaunchRequest, ResumeRequest, SessionBackend};
++		let launch = || LaunchRequest {
++			application: crate::session::application::ApplicationConfig::default(),
++			application_id: 1,
++			width: 1280,
++			height: 800,
++			refresh_rate: 60,
++			keys: SessionKeyData::new(vec![1; 16], 1),
++			audio_channels: crate::session::stream::audio::AudioChannels::Stereo,
++			audio_channel_mask: 3,
++			hdr: false,
++			client: Some("device".to_string()),
++			peer: None,
++		};
++		let resume = || ResumeRequest {
++			keys: SessionKeyData::new(vec![1; 16], 2),
++			audio_channels: None,
++			hdr: None,
++			client: Some("device".to_string()),
++			peer: None,
++		};
++		for (gated, status) in [(false, 500), (true, 400)] {
++			with_manager(gated, async |manager| {
++				hold_session(manager).await;
++				let launched = SessionBackend::launch(manager, launch()).await;
++				assert_eq!(
++					launched.err().map(|refusal| refusal.0),
++					Some(status),
++					"launch, gated={gated}"
++				);
++				let resumed = SessionBackend::resume(manager, resume()).await;
++				assert_eq!(
++					resumed.err().map(|refusal| refusal.0),
++					Some(status),
++					"resume, gated={gated}"
++				);
++			});
++		}
++	}
++
+ 	/// The limit reaches the running session's client at once, the next client of the session and
+ 	/// the next session's first client: none of them keeps mouse, keyboard or the clipboard. A new
+ 	/// session's input handlers get the limit the manager holds, not a copy, so that its guests and
+diff --git a/src/session/mod.rs b/src/session/mod.rs
+index ec3c0bb..242acfa 100644
+--- a/src/session/mod.rs
++++ b/src/session/mod.rs
+@@ -74,8 +74,9 @@ pub struct SessionKeyData {
+ }
+ 
+ impl SessionKeyData {
+-	/// The keys of a client's `/launch` or `/resume`, with new stream IDs.
+-	pub(crate) fn new(remote_input_key: Vec<u8>, remote_input_key_id: i64) -> Self {
++	/// The keys of a client's `/launch` or `/resume`, with new stream IDs. A session that a head
++	/// relays builds them on the streaming side from the relayed key and key ID.
++	pub fn new(remote_input_key: Vec<u8>, remote_input_key_id: i64) -> Self {
+ 		Self {
+ 			remote_input_key,
+ 			remote_input_key_id,
+diff --git a/src/webserver/backend.rs b/src/webserver/backend.rs
+new file mode 100644
+index 0000000..bce64e2
+--- /dev/null
++++ b/src/webserver/backend.rs
+@@ -0,0 +1,963 @@
++//! The head mode of the web server: a [`SessionBackend`] takes the session side, and the server
++//! serves the GameStream core alone (`routes::find_core`).
++//!
++//! A head relays launch, resume and cancel to a session in another process, which streams with
++//! the same trait on its [`SessionManager`]. Every other route, the native API and the join of a
++//! second device beside the one that streams are closed: the server finds no route for the first
++//! two, and the core routes here never reach the guest join. A head's own session manager stays
++//! idle.
++
++use std::collections::HashMap;
++use std::net::{IpAddr, SocketAddr};
++use std::sync::Arc;
++
++use async_shutdown::ShutdownManager;
++use http_body_util::Full;
++use hyper::Response;
++use hyper::body::Bytes;
++use hyper::header::{self, HeaderValue};
++
++use super::launch_request::{LaunchRequest as LaunchQuery, ResumeRequest as ResumeQuery};
++use super::routes::Route;
++use super::{
++	SERVERINFO_APP_VERSION, SERVERINFO_GFE_VERSION, Webserver, WebserverConfig, bad_request, cancelled, escape_xml,
++	not_found, resume_response, xml_error, xml_response,
++};
++use crate::ShutdownReason;
++use crate::app_scanner::ApplicationManager;
++use crate::clients::{ClientManager, Permissions};
++use crate::config::Config;
++use crate::extensions::LaunchExtensions;
++use crate::gpu::GpuContext;
++use crate::session::application::ApplicationConfig;
++use crate::session::manager::{SessionManager, SessionSettings};
++use crate::session::stream::audio::AudioChannels;
++use crate::session::{APP_LAUNCH_HTTP_TIMEOUT_SECS, SessionContext, SessionKeyData, SessionKeys};
++
++/// A boxed future, so that [`SessionBackend`] stays object safe.
++pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
++
++/// What a paired client's `/launch` asks of the session side.
++#[derive(Clone, Debug)]
++pub struct LaunchRequest {
++	pub application: ApplicationConfig,
++	pub application_id: i32,
++	pub width: u32,
++	pub height: u32,
++	/// In hertz, rounded.
++	pub refresh_rate: u32,
++	pub keys: SessionKeyData,
++	pub audio_channels: AudioChannels,
++	pub audio_channel_mask: u32,
++	pub hdr: bool,
++	/// Certificate fingerprint of the client.
++	pub client: Option<String>,
++	/// The client's address, as the TCP connection of its request shows it.
++	pub peer: Option<IpAddr>,
++}
++
++/// What a paired client's `/resume` asks of the session side.
++#[derive(Clone, Debug)]
++pub struct ResumeRequest {
++	pub keys: SessionKeyData,
++	pub audio_channels: Option<AudioChannels>,
++	pub hdr: Option<bool>,
++	pub client: Option<String>,
++	/// The client's address, as the TCP connection of its request shows it.
++	pub peer: Option<IpAddr>,
++}
++
++/// An application as one client sees it, from a [`SessionBackend`] that keeps the list itself.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct ClientApplication {
++	pub id: i32,
++	pub title: String,
++}
++
++/// The session side of a head: a relay to a session in another process, or the
++/// [`SessionManager`] that streams it. A launch or resume answers the session's RTSP port (`None`:
++/// the server's own), or an HTTP status code and the message the client shows.
++pub trait SessionBackend: Send + Sync + 'static {
++	/// The application the session streams, if any, as seen by `client`.
++	fn current_application<'a>(&'a self, client: Option<&'a str>) -> BoxFuture<'a, Result<Option<i32>, ()>>;
++	fn launch(&self, request: LaunchRequest) -> BoxFuture<'_, Result<Option<u16>, (u16, String)>>;
++	fn resume(&self, request: ResumeRequest) -> BoxFuture<'_, Result<Option<u16>, (u16, String)>>;
++	/// End the session `client` streams.
++	fn cancel<'a>(&'a self, client: Option<&'a str>) -> BoxFuture<'a, Result<(), String>>;
++
++	/// The applications `client` may list and launch, or `None` for the server's own list
++	/// ([`ApplicationManager`]), the same for every paired client. An application missing from a
++	/// client's list does not exist for it: `/applist` leaves it out, `/appasset` and `/launch`
++	/// refuse it before the backend sees a launch.
++	fn applications<'a>(&'a self, _client: Option<&'a str>) -> BoxFuture<'a, Option<Vec<ClientApplication>>> {
++		Box::pin(async { None })
++	}
++
++	/// The box art (PNG) of an application from [`SessionBackend::applications`], if it has one.
++	fn application_asset(&self, _application_id: i32) -> BoxFuture<'_, Option<Vec<u8>>> {
++		Box::pin(async { None })
++	}
++}
++
++/// What the client of a session that a backend starts or resumes may send: input. No clipboard
++/// and no server commands; the manager's input limit narrows the input further. A wider set gives
++/// the client the host's clipboard over the control stream, without a sign.
++const CLIENT_PERMISSIONS: Permissions = Permissions(Permissions::INPUT);
++
++/// The session a backend's launch starts: plain GameStream. No launch extension, the default
++/// audio layout of its channels, and no gamepads for the app to wait for.
++fn session_context(request: LaunchRequest) -> SessionContext {
++	SessionContext {
++		application: request.application,
++		application_id: request.application_id,
++		resolution: (request.width, request.height),
++		refresh_rate: request.refresh_rate,
++		refresh_rate_millihz: request.refresh_rate.saturating_mul(1000),
++		keys: SessionKeys::Keys(request.keys),
++		audio_channels: request.audio_channels,
++		audio_channel_mask: request.audio_channel_mask,
++		surround_params: None,
++		hdr: request.hdr,
++		gamepads: 0,
++		extensions: LaunchExtensions::default(),
++	}
++}
++
++/// The refusal of a launch or resume on a manager that no gated `RtspServer` holds.
++fn ungated() -> (u16, String) {
++	let message = "The session manager has no RTSP gate, so its streams would go to any address.".to_string();
++	tracing::error!("{message}");
++	(500, message)
++}
++
++/// The streaming side. Its RTSP gate judges the client's address, so `peer` is not read. Launch
++/// and resume refuse a manager that no gated `RtspServer` holds (`RtspServer::with_gate`): its
++/// streams would go to any address that pings, without a sign.
++impl SessionBackend for SessionManager {
++	fn current_application<'a>(&'a self, _client: Option<&'a str>) -> BoxFuture<'a, Result<Option<i32>, ()>> {
++		Box::pin(async move { Ok(self.get_session_context().await?.map(|s| s.application_id)) })
++	}
++
++	fn launch(&self, request: LaunchRequest) -> BoxFuture<'_, Result<Option<u16>, (u16, String)>> {
++		Box::pin(async move {
++			if !self.gated() {
++				return Err(ungated());
++			}
++			let failed = || {
++				(
++					503,
++					"Application failed to start (check Moonshine logs for more information).".to_string(),
++				)
++			};
++			let client = request.client.clone();
++			self.initialize_session(session_context(request))
++				.await
++				.map_err(|()| (400, "Failed to start session".to_string()))?;
++			self.set_session_client(client, CLIENT_PERMISSIONS).await;
++
++			match tokio::time::timeout(
++				std::time::Duration::from_secs(APP_LAUNCH_HTTP_TIMEOUT_SECS),
++				self.launch_session(),
++			)
++			.await
++			{
++				Ok(Ok(())) => Ok(None),
++				Ok(Err(())) => {
++					let _ = self.stop_session().await;
++					Err(failed())
++				},
++				Err(_) => {
++					tracing::error!("Timed out waiting for application launch result.");
++					// Clean up the partially-initialized session to allow retries.
++					let _ = self.stop_session().await;
++					Err(failed())
++				},
++			}
++		})
++	}
++
++	/// The resuming client takes the session over: its keys wait for its RTSP PLAY
++	/// ([`SessionManager::stage_resume_keys`]). It never joins beside the device that streams.
++	fn resume(&self, request: ResumeRequest) -> BoxFuture<'_, Result<Option<u16>, (u16, String)>> {
++		Box::pin(async move {
++			if !self.gated() {
++				return Err(ungated());
++			}
++			let layout = |channels: AudioChannels| match channels {
++				AudioChannels::Stereo => "stereo",
++				AudioChannels::Surround51 => "5.1",
++				AudioChannels::Surround71 => "7.1",
++				AudioChannels::Surround714 => "7.1.4",
++			};
++			// The running encoders stay as they are, so a client that wants another audio layout or
++			// dynamic range could not decode the stream. (A browser can start a session that differs
++			// from what this client asks for.)
++			if let Some(status) = self.status().await {
++				if let Some(channels) = request
++					.audio_channels
++					.filter(|channels| *channels != status.context.audio_channels)
++				{
++					let message = format!(
++						"The running session has {} audio, and this client asks for {}. Stop the session first, or change the client's audio setting.",
++						layout(status.context.audio_channels),
++						layout(channels),
++					);
++					tracing::warn!("{message}");
++					return Err((400, message));
++				}
++				if let Some(hdr) = request.hdr.filter(|hdr| *hdr != status.context.hdr) {
++					let message = format!(
++						"The running session streams {}, and this client asks for {}. Stop the session first, or change the client's HDR setting.",
++						if status.context.hdr { "HDR" } else { "SDR" },
++						if hdr { "HDR" } else { "SDR" },
++					);
++					tracing::warn!("{message}");
++					return Err((400, message));
++				}
++			}
++
++			self.stage_resume_keys(request.keys).await.map_err(|()| {
++				let message = "Failed to stage resume session keys".to_string();
++				tracing::warn!("{message}");
++				(400, message)
++			})?;
++			self.set_session_client(request.client, CLIENT_PERMISSIONS).await;
++			Ok(None)
++		})
++	}
++
++	fn cancel<'a>(&'a self, _client: Option<&'a str>) -> BoxFuture<'a, Result<(), String>> {
++		Box::pin(async move {
++			self.stop_session()
++				.await
++				.map_err(|()| "Failed to stop session".to_string())
++		})
++	}
++}
++
++impl Webserver {
++	/// [`Webserver::new`] for a head: the server serves the GameStream core alone, and launch,
++	/// resume, cancel, the running application and, when it keeps them, the applications go to
++	/// `backend`, such as a relay to a session in another process. A paired device resumes or
++	/// takes over through `backend` only; it never joins beside another device.
++	///
++	/// The caller drops the returned server: every clone holds the idle session manager, which
++	/// delays the shutdown, so a kept clone makes `wait_shutdown_complete` wait forever. An HTTPS
++	/// handshake under way holds a clone until its 10 s timeout, which can delay the shutdown by
++	/// that long.
++	#[allow(clippy::result_unit_err)]
++	#[allow(clippy::too_many_arguments)]
++	pub fn with_backend(
++		name: String,
++		address: String,
++		rtsp_port: u16,
++		webserver_config: WebserverConfig,
++		application_manager: ApplicationManager,
++		supported_codecs: u32,
++		hdr_supported: bool,
++		unique_id: String,
++		server_certs: String,
++		client_manager: ClientManager,
++		backend: Arc<dyn SessionBackend>,
++		shutdown: ShutdownManager<ShutdownReason>,
++	) -> Result<Self, ()> {
++		// The server's state holds a session manager; a head's never holds a session. It binds no
++		// port and starts no process, and the shutdown it delays completes once the listeners,
++		// which hold the server, end.
++		let idle = SessionManager::new(
++			SessionSettings::from(&Config::default()),
++			address.clone(),
++			"head",
++			GpuContext::new(),
++			shutdown.clone(),
++		)?;
++		Self::assemble(
++			name,
++			rtsp_port,
++			webserver_config,
++			application_manager,
++			supported_codecs,
++			hdr_supported,
++			unique_id,
++			server_certs,
++			client_manager,
++			idle,
++			Some(backend),
++			false,
++			false,
++			Default::default(),
++			shutdown,
++		)
++		.listen(address)
++	}
++
++	/// A head's answer to a route of the GameStream core, after its access check. `None` for
++	/// pairing and unpairing, whose upstream handlers read no session.
++	#[allow(clippy::too_many_arguments)]
++	pub(super) async fn serve_backend(
++		&self,
++		backend: &dyn SessionBackend,
++		route: Route,
++		params: &HashMap<String, String>,
++		local_address: Option<SocketAddr>,
++		mac_address: &Option<String>,
++		https: bool,
++		device: &Option<String>,
++		peer: Option<IpAddr>,
++	) -> Option<Response<Full<Bytes>>> {
++		Some(match route {
++			Route::ServerInfo => {
++				self.core_server_info(backend, local_address, mac_address.clone(), https, device)
++					.await
++			},
++			Route::AppList => self.core_app_list(backend, device).await,
++			Route::AppAsset => self.core_app_asset(backend, params, device).await,
++			Route::Launch => {
++				self.core_launch(backend, params.clone(), local_address, device.clone(), peer)
++					.await
++			},
++			Route::Resume => {
++				self.core_resume(backend, params.clone(), local_address, device.clone(), peer)
++					.await
++			},
++			Route::Cancel => self.core_cancel(backend, device).await,
++			Route::Pair | Route::Unpair => return None,
++			// `find_core` gives a head no other route; one that came here would stay closed.
++			_ => not_found(),
++		})
++	}
++
++	/// `/serverinfo` of a head: the GameStream fields alone. Upstream's others name routes and
++	/// protocol extensions a head does not serve (permissions, server commands, power, the native
++	/// API, second screens, quick suspend, bitrate), and a client that read them would call
++	/// routes that answer 404.
++	async fn core_server_info(
++		&self,
++		backend: &dyn SessionBackend,
++		local_address: Option<SocketAddr>,
++		mac_address: Option<String>,
++		https: bool,
++		device: &Option<String>,
++	) -> Response<Full<Bytes>> {
++		let current = match backend.current_application(device.as_deref()).await {
++			Ok(current) => current,
++			Err(()) => {
++				let message = "Failed to get session context".to_string();
++				tracing::warn!("{message}");
++				return bad_request(message);
++			},
++		};
++		// Only HTTPS carries the client certificate, which is what pairing registers.
++		let paired = match device {
++			Some(fingerprint) if https && self.client_manager.is_cert_paired(fingerprint).unwrap_or(false) => "1",
++			_ => "0",
++		};
++		let local_ip = local_address.map(|addr| addr.ip().to_string()).unwrap_or_default();
++
++		let mut response = "<root status_code=\"200\">".to_string();
++		response += &format!("<hostname>{}</hostname>", escape_xml(&self.name));
++		response += &format!("<appversion>{SERVERINFO_APP_VERSION}</appversion>");
++		response += &format!("<GfeVersion>{SERVERINFO_GFE_VERSION}</GfeVersion>");
++		response += &format!("<uniqueid>{}</uniqueid>", self.unique_id);
++		response += &format!("<HttpsPort>{}</HttpsPort>", self.webserver_config.port_https);
++		response += &format!("<ExternalPort>{}</ExternalPort>", self.webserver_config.port);
++		response += &format!("<mac>{}</mac>", mac_address.unwrap_or_default());
++		response += "<MaxLumaPixelsHEVC>1869449984</MaxLumaPixelsHEVC>";
++		response += &format!("<LocalIP>{}</LocalIP>", escape_xml(local_ip));
++		response += &format!(
++			"<ServerCodecModeSupport>{}</ServerCodecModeSupport>",
++			self.supported_codecs
++		);
++		response += "<SupportedDisplayMode></SupportedDisplayMode>";
++		response += &format!("<PairStatus>{paired}</PairStatus>");
++		response += &format!("<currentgame>{}</currentgame>", current.unwrap_or(0));
++		response += &format!(
++			"<state>{}</state>",
++			current.map_or("MOONSHINE_SERVER_FREE", |_| "MOONSHINE_SERVER_BUSY")
++		);
++		response += "</root>";
++		xml_response(response)
++	}
++
++	async fn core_app_list(&self, backend: &dyn SessionBackend, device: &Option<String>) -> Response<Full<Bytes>> {
++		let Some(applications) = backend.applications(device.as_deref()).await else {
++			return self.app_list().await;
++		};
++		let mut response = "<root status_code=\"200\">".to_string();
++		for application in &applications {
++			response += "<App>";
++			response += &format!("<IsHdrSupported>{}</IsHdrSupported>", u8::from(self.hdr_supported));
++			response += &format!("<AppTitle>{}</AppTitle>", escape_xml(&application.title));
++			response += &format!("<ID>{}</ID>", application.id);
++			response += "</App>";
++		}
++		response += "</root>";
++		xml_response(response)
++	}
++
++	async fn core_app_asset(
++		&self,
++		backend: &dyn SessionBackend,
++		params: &HashMap<String, String>,
++		device: &Option<String>,
++	) -> Response<Full<Bytes>> {
++		let Some(applications) = backend.applications(device.as_deref()).await else {
++			return self.app_asset(params.clone());
++		};
++		let Some(application_id) = params.get("appid").and_then(|id| id.parse::<i32>().ok()) else {
++			let message = format!(
++				"Expected a numeric 'appid' in the asset request, got {:?}.",
++				params.keys()
++			);
++			tracing::warn!("{message}");
++			return bad_request(message);
++		};
++		if !applications.iter().any(|application| application.id == application_id) {
++			let message = format!("Couldn't find application with ID {application_id}.");
++			tracing::warn!("{message}");
++			return bad_request(message);
++		}
++		let Some(png) = backend.application_asset(application_id).await else {
++			return bad_request(format!("No boxart for application {application_id}."));
++		};
++		let mut response = Response::new(Full::new(Bytes::from(png)));
++		response
++			.headers_mut()
++			.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
++		response
++	}
++
++	/// A head's launch is plain GameStream: the launch extensions, the app's UUID, the question
++	/// to close the running app and the flags to join it are not read, and the backend decides
++	/// about a session that runs.
++	async fn core_launch(
++		&self,
++		backend: &dyn SessionBackend,
++		params: HashMap<String, String>,
++		local_address: Option<SocketAddr>,
++		device: Option<String>,
++		peer: Option<IpAddr>,
++	) -> Response<Full<Bytes>> {
++		let request = match LaunchQuery::parse(params) {
++			Ok(request) => request,
++			Err(message) => {
++				tracing::warn!("{message}");
++				return xml_error(400, &message);
++			},
++		};
++		let application_id = request.application_id;
++		let application = match backend.applications(device.as_deref()).await {
++			Some(applications) => applications
++				.into_iter()
++				.find(|application| application.id == application_id)
++				.map(|application| ApplicationConfig {
++					title: application.title,
++					..Default::default()
++				}),
++			None => self.application_manager.find(application_id),
++		};
++		let Some(application) = application else {
++			let message = format!("Couldn't find application with ID {application_id}.");
++			tracing::warn!("{message}");
++			return xml_error(400, &message);
++		};
++		let launch = LaunchRequest {
++			application,
++			application_id,
++			width: request.resolution.0,
++			height: request.resolution.1,
++			refresh_rate: (request.refresh_rate_millihz + 500) / 1000,
++			// The streaming side makes its own stream IDs from the key and key ID.
++			keys: SessionKeyData::new(request.key, request.key_id),
++			audio_channels: request.audio_channels,
++			audio_channel_mask: request.audio_channel_mask,
++			hdr: request.hdr,
++			client: device,
++			peer,
++		};
++		match backend.launch(launch).await {
++			Ok(port) => resume_response(local_address, port.unwrap_or(self.rtsp_port), true, None),
++			Err((code, message)) => xml_error(code, &message),
++		}
++	}
++
++	/// A head's resume goes to the backend alone; the guest choices are not read.
++	async fn core_resume(
++		&self,
++		backend: &dyn SessionBackend,
++		params: HashMap<String, String>,
++		local_address: Option<SocketAddr>,
++		device: Option<String>,
++		peer: Option<IpAddr>,
++	) -> Response<Full<Bytes>> {
++		let request = match ResumeQuery::parse(params) {
++			Ok(request) => request,
++			Err(message) => {
++				tracing::warn!("{message}");
++				return xml_error(400, &message);
++			},
++		};
++		let resume = ResumeRequest {
++			keys: request.keys,
++			audio_channels: request.audio_channels,
++			hdr: request.hdr,
++			client: device,
++			peer,
++		};
++		match backend.resume(resume).await {
++			Ok(port) => resume_response(local_address, port.unwrap_or(self.rtsp_port), false, None),
++			Err((code, message)) => xml_error(code, &message),
++		}
++	}
++
++	async fn core_cancel(&self, backend: &dyn SessionBackend, device: &Option<String>) -> Response<Full<Bytes>> {
++		if let Err(message) = backend.cancel(device.as_deref()).await {
++			tracing::warn!("{message}");
++			return bad_request(message);
++		}
++		cancelled()
++	}
++}
++
++#[cfg(test)]
++mod tests {
++	use std::sync::Mutex;
++	use std::time::Duration;
++
++	use http_body_util::BodyExt;
++	use tokio::io::{AsyncReadExt, AsyncWriteExt};
++
++	use super::*;
++	use crate::state::PersistentState;
++
++	/// The device that streams [`LISTED`].
++	const OWNER: &str = "owner";
++	/// Another paired device.
++	const SECOND: &str = "second";
++	/// The application the backend lists for every client.
++	const LISTED: i32 = 1001;
++	/// The backend's RTSP port.
++	const RTSP_PORT: u16 = 52021;
++	const REFUSAL: &str = "Another device streams.";
++	const KEY: &str = "000102030405060708090a0b0c0d0e0f";
++	/// `surroundAudioInfo` of 5.1: the mask 0x3F above the channel count 6.
++	const SURROUND_51: u32 = (0x3F << 16) | 6;
++
++	#[derive(Clone, Debug, PartialEq)]
++	enum Call {
++		Launch {
++			id: i32,
++			title: String,
++			/// Width, height and rate in hertz.
++			mode: (u32, u32, u32),
++			/// The channels and their mask.
++			audio: (AudioChannels, u32),
++			hdr: bool,
++			client: Option<String>,
++			peer: Option<IpAddr>,
++			key: Vec<u8>,
++			key_id: i64,
++		},
++		Resume {
++			audio: Option<AudioChannels>,
++			hdr: Option<bool>,
++			client: Option<String>,
++			peer: Option<IpAddr>,
++			key: Vec<u8>,
++			key_id: i64,
++		},
++	}
++
++	/// Lists [`LISTED`] for every client, records each launch and resume, starts each launch on
++	/// [`RTSP_PORT`] and refuses each resume.
++	#[derive(Default)]
++	struct Recorder {
++		calls: Mutex<Vec<Call>>,
++	}
++
++	impl Recorder {
++		fn calls(&self) -> Vec<Call> {
++			std::mem::take(&mut self.calls.lock().unwrap())
++		}
++	}
++
++	impl SessionBackend for Recorder {
++		fn current_application<'a>(&'a self, client: Option<&'a str>) -> BoxFuture<'a, Result<Option<i32>, ()>> {
++			Box::pin(async move { Ok(client.filter(|client| *client == OWNER).map(|_| LISTED)) })
++		}
++
++		fn launch(&self, request: LaunchRequest) -> BoxFuture<'_, Result<Option<u16>, (u16, String)>> {
++			self.calls.lock().unwrap().push(Call::Launch {
++				id: request.application_id,
++				title: request.application.title,
++				mode: (request.width, request.height, request.refresh_rate),
++				audio: (request.audio_channels, request.audio_channel_mask),
++				hdr: request.hdr,
++				client: request.client,
++				peer: request.peer,
++				key: request.keys.remote_input_key,
++				key_id: request.keys.remote_input_key_id,
++			});
++			Box::pin(async { Ok(Some(RTSP_PORT)) })
++		}
++
++		fn resume(&self, request: ResumeRequest) -> BoxFuture<'_, Result<Option<u16>, (u16, String)>> {
++			self.calls.lock().unwrap().push(Call::Resume {
++				audio: request.audio_channels,
++				hdr: request.hdr,
++				client: request.client,
++				peer: request.peer,
++				key: request.keys.remote_input_key,
++				key_id: request.keys.remote_input_key_id,
++			});
++			Box::pin(async { Err((409, REFUSAL.to_string())) })
++		}
++
++		fn cancel<'a>(&'a self, _client: Option<&'a str>) -> BoxFuture<'a, Result<(), String>> {
++			Box::pin(async { Ok(()) })
++		}
++
++		fn applications<'a>(&'a self, _client: Option<&'a str>) -> BoxFuture<'a, Option<Vec<ClientApplication>>> {
++			Box::pin(async {
++				Some(vec![ClientApplication {
++					id: LISTED,
++					title: "stream-a".to_string(),
++				}])
++			})
++		}
++	}
++
++	/// A client register in `dir` that lists [`OWNER`] and [`SECOND`], and the host's certificate
++	/// and key.
++	fn clients(dir: &tempfile::TempDir) -> (ClientManager, String, String) {
++		let host = rcgen::generate_simple_self_signed(vec!["host".to_string()]).unwrap();
++		let (cert, key) = (host.cert.pem(), host.signing_key.serialize_pem());
++		let state = PersistentState::load(dir.path().join("state.toml")).unwrap();
++		for device in [OWNER, SECOND] {
++			state.add_paired_cert(device.to_string()).unwrap();
++		}
++		let clients = ClientManager::with_state(cert.clone(), key.clone(), state).unwrap();
++		(clients, cert, key)
++	}
++
++	/// A head's server state around `backend`, without listeners.
++	fn head(backend: Arc<Recorder>, dir: &tempfile::TempDir) -> Webserver {
++		let (clients, cert, _) = clients(dir);
++		let shutdown = ShutdownManager::new();
++		let idle = SessionManager::new(
++			SessionSettings::from(&Config::default()),
++			"127.0.0.1".to_string(),
++			"test",
++			GpuContext::new(),
++			shutdown.clone(),
++		)
++		.unwrap();
++		Webserver::assemble(
++			"host".to_string(),
++			48010,
++			WebserverConfig::default(),
++			ApplicationManager::new(Vec::new(), Vec::new()),
++			1,
++			false,
++			"0123456789ABCDEF".to_string(),
++			cert,
++			clients,
++			idle,
++			Some(backend),
++			false,
++			false,
++			Default::default(),
++			shutdown,
++		)
++	}
++
++	fn params(query: &str) -> HashMap<String, String> {
++		url::form_urlencoded::parse(query.as_bytes()).into_owned().collect()
++	}
++
++	fn local() -> Option<SocketAddr> {
++		Some(SocketAddr::from(([127, 0, 0, 1], 47984)))
++	}
++
++	fn client_ip() -> Option<IpAddr> {
++		Some(IpAddr::from([192, 0, 2, 7]))
++	}
++
++	/// The answer of `route` from device `device` over HTTPS.
++	async fn answer(server: &Webserver, route: Route, query: &str, device: &str) -> String {
++		let backend = server.backend.clone().unwrap();
++		let response = server
++			.serve_backend(
++				backend.as_ref(),
++				route,
++				&params(query),
++				local(),
++				&None,
++				true,
++				&Some(device.to_string()),
++				client_ip(),
++			)
++			.await
++			.expect("a core route of the backend");
++		let body = response.into_body().collect().await.unwrap().to_bytes();
++		String::from_utf8(body.to_vec()).unwrap()
++	}
++
++	/// The names of the elements in `body`, in order, without the root.
++	fn tags(body: &str) -> Vec<&str> {
++		body.split('<')
++			.skip(1)
++			.filter(|part| !part.starts_with('/') && !part.starts_with("root"))
++			.map(|part| part.split('>').next().unwrap())
++			.collect()
++	}
++
++	fn tag<'a>(body: &'a str, name: &str) -> Option<&'a str> {
++		let start = body.find(&format!("<{name}>"))? + name.len() + 2;
++		Some(&body[start..start + body[start..].find('<')?])
++	}
++
++	/// The fields of a GameStream `/serverinfo`, in order.
++	const SERVERINFO_FIELDS: [&str; 14] = [
++		"hostname",
++		"appversion",
++		"GfeVersion",
++		"uniqueid",
++		"HttpsPort",
++		"ExternalPort",
++		"mac",
++		"MaxLumaPixelsHEVC",
++		"LocalIP",
++		"ServerCodecModeSupport",
++		"SupportedDisplayMode",
++		"PairStatus",
++		"currentgame",
++		"state",
++	];
++
++	/// A backend's session is plain GameStream: no launch extension, no surround parameters, no
++	/// gamepads to wait for, the exact rate of the rounded one; its client sends input and nothing
++	/// else.
++	#[test]
++	fn a_backend_session_is_plain_gamestream_with_input_only() {
++		let request = LaunchRequest {
++			application: ApplicationConfig {
++				title: "stream-a".to_string(),
++				..Default::default()
++			},
++			application_id: LISTED,
++			width: 1280,
++			height: 800,
++			refresh_rate: 60,
++			keys: SessionKeyData::new(vec![7; 16], 5),
++			audio_channels: AudioChannels::Surround51,
++			audio_channel_mask: 0x3F,
++			hdr: true,
++			client: Some(OWNER.to_string()),
++			peer: None,
++		};
++		let context = session_context(request);
++		assert_eq!(context.extensions, LaunchExtensions::default());
++		assert_eq!(context.gamepads, 0);
++		assert!(context.surround_params.is_none());
++		assert_eq!((context.refresh_rate, context.refresh_rate_millihz), (60, 60_000));
++		assert_eq!((context.resolution, context.application_id), ((1280, 800), LISTED));
++		assert_eq!(context.application.title, "stream-a");
++		assert_eq!(
++			(context.audio_channels, context.audio_channel_mask, context.hdr),
++			(AudioChannels::Surround51, 0x3F, true)
++		);
++		let SessionKeys::Keys(keys) = context.keys else {
++			panic!("the launch's keys, not a receiver");
++		};
++		assert_eq!((keys.remote_input_key, keys.remote_input_key_id), (vec![7; 16], 5));
++		assert_eq!(CLIENT_PERMISSIONS, Permissions(Permissions::INPUT));
++	}
++
++	/// A head's `/serverinfo` has the GameStream fields and none of upstream's others, also for a
++	/// paired device; the running app is the one the backend names for the device.
++	#[tokio::test]
++	async fn serverinfo_carries_only_the_gamestream_fields() {
++		let dir = tempfile::tempdir().unwrap();
++		let server = head(Arc::default(), &dir);
++		let owner = answer(&server, Route::ServerInfo, "", OWNER).await;
++		assert_eq!(tags(&owner), SERVERINFO_FIELDS, "{owner}");
++		assert_eq!(tag(&owner, "PairStatus"), Some("1"));
++		assert_eq!(tag(&owner, "currentgame"), Some("1001"));
++		assert_eq!(tag(&owner, "state"), Some("MOONSHINE_SERVER_BUSY"));
++		let second = answer(&server, Route::ServerInfo, "", SECOND).await;
++		assert_eq!(tags(&second), SERVERINFO_FIELDS, "{second}");
++		assert_eq!(tag(&second, "currentgame"), Some("0"));
++		assert_eq!(tag(&second, "state"), Some("MOONSHINE_SERVER_FREE"));
++	}
++
++	/// A head reads no synced profiles from the user's data folder: their routes are closed.
++	#[tokio::test]
++	async fn a_head_reads_no_hub_file() {
++		let dir = tempfile::tempdir().unwrap();
++		let server = head(Arc::default(), &dir);
++		assert_eq!(server.hub.path(), None);
++	}
++
++	/// A second device's `/resume` reaches the backend with that device, its address, its key and
++	/// the audio layout and HDR it asks for, and the backend's answer goes back: the guest join is
++	/// not asked, also not by a resume that asks to join with input only.
++	#[tokio::test]
++	async fn a_second_device_s_resume_goes_to_the_backend_alone() {
++		let dir = tempfile::tempdir().unwrap();
++		let backend = Arc::new(Recorder::default());
++		let server = head(backend.clone(), &dir);
++		let resumed = |audio, hdr| Call::Resume {
++			audio,
++			hdr,
++			client: Some(SECOND.to_string()),
++			peer: client_ip(),
++			key: (0..16).collect(),
++			key_id: 9,
++		};
++		for (query, call) in [
++			(format!("rikey={KEY}&rikeyid=9"), resumed(None, None)),
++			(
++				format!("rikey={KEY}&rikeyid=9&input_only=1&surroundAudioInfo={SURROUND_51}&hdrMode=1"),
++				resumed(Some(AudioChannels::Surround51), Some(true)),
++			),
++		] {
++			let answer = answer(&server, Route::Resume, &query, SECOND).await;
++			assert!(answer.contains("status_code=\"409\""), "{answer}");
++			assert!(answer.contains(REFUSAL), "{answer}");
++			assert_eq!(backend.calls(), [call], "{query}");
++		}
++	}
++
++	/// A head launches only an app its backend lists for the device, on the backend's port, with
++	/// the client's mode (the rate rounded to whole hertz), audio layout and HDR; one off the list
++	/// is refused by its own ID and never reaches the backend. A launch that asks to join the
++	/// running app is a plain launch.
++	#[tokio::test]
++	async fn a_head_launches_only_the_apps_its_backend_lists() {
++		let dir = tempfile::tempdir().unwrap();
++		let backend = Arc::new(Recorder::default());
++		let server = head(backend.clone(), &dir);
++		let launched = |mode, audio, hdr| Call::Launch {
++			id: LISTED,
++			title: "stream-a".to_string(),
++			mode,
++			audio,
++			hdr,
++			client: Some(OWNER.to_string()),
++			peer: client_ip(),
++			key: (0..16).collect(),
++			key_id: 9,
++		};
++		let surround = format!("&surroundAudioInfo={SURROUND_51}&hdrMode=1");
++		// The rate is whole hertz, rounded: 59.94 is 60, 59.4 is 59.
++		for (query, call) in [
++			(
++				format!("mode=1280x800x59.94{surround}"),
++				launched((1280, 800, 60), (AudioChannels::Surround51, 0x3F), true),
++			),
++			(
++				format!("mode=1280x800x59.94{surround}&input_only=1&rlSecondScreen=1"),
++				launched((1280, 800, 60), (AudioChannels::Surround51, 0x3F), true),
++			),
++			(
++				"mode=1920x1080x59.4".to_string(),
++				launched((1920, 1080, 59), (AudioChannels::Stereo, 0x3), false),
++			),
++		] {
++			let query = format!("appid={LISTED}&rikey={KEY}&rikeyid=9&{query}");
++			let answer = answer(&server, Route::Launch, &query, OWNER).await;
++			assert_eq!(tag(&answer, "gamesession"), Some("1"), "{answer}");
++			assert_eq!(tag(&answer, "sessionUrl0"), Some("rtsp://127.0.0.1:52021"));
++			assert_eq!(backend.calls(), [call], "{query}");
++		}
++		let query = format!("appid=1002&mode=1280x800x60&rikey={KEY}&rikeyid=9");
++		let refused = answer(&server, Route::Launch, &query, OWNER).await;
++		assert!(refused.contains("status_code=\"400\""), "{refused}");
++		assert!(refused.contains("with ID 1002."), "{refused}");
++		let asset = answer(&server, Route::AppAsset, "appid=1002&AssetType=2", OWNER).await;
++		assert!(asset.contains("with ID 1002."), "{asset}");
++		assert!(backend.calls().is_empty());
++	}
++
++	/// A port nothing listens on now.
++	fn free_port() -> u16 {
++		std::net::TcpListener::bind("127.0.0.1:0")
++			.unwrap()
++			.local_addr()
++			.unwrap()
++			.port()
++	}
++
++	/// The raw HTTP answer to `method path` on `port`, once something listens there.
++	async fn http(port: u16, method: &str, path: &str) -> String {
++		let mut stream = None;
++		for _ in 0..100 {
++			match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
++				Ok(connected) => {
++					stream = Some(connected);
++					break;
++				},
++				Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
++			}
++		}
++		let mut stream = stream.expect("the head listens");
++		let request =
++			format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
++		stream.write_all(request.as_bytes()).await.unwrap();
++		let mut answer = String::new();
++		stream.read_to_string(&mut answer).await.unwrap();
++		answer
++	}
++
++	/// A started head answers the GameStream core, answers every other route as a path it does
++	/// not have, before the route's access check (with pairing off, that of `/pin` and
++	/// `/submit-pin` answers 400), and its shutdown completes: the listeners end and release the
++	/// idle session manager.
++	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++	async fn a_started_head_serves_the_core_and_ends_with_its_shutdown() {
++		let dir = tempfile::tempdir().unwrap();
++		let (clients, cert, key) = clients(&dir);
++		let (certificate, private_key) = (dir.path().join("cert.pem"), dir.path().join("key.pem"));
++		std::fs::write(&certificate, &cert).unwrap();
++		std::fs::write(&private_key, &key).unwrap();
++		let (port, port_https) = (free_port(), free_port());
++		let shutdown = ShutdownManager::new();
++		let _ = Webserver::with_backend(
++			"host".to_string(),
++			"127.0.0.1".to_string(),
++			48010,
++			WebserverConfig {
++				port,
++				port_https,
++				enable_pairing: false,
++				certificate,
++				private_key,
++			},
++			ApplicationManager::new(Vec::new(), Vec::new()),
++			1,
++			false,
++			"0123456789ABCDEF".to_string(),
++			cert,
++			clients,
++			Arc::new(Recorder::default()),
++			shutdown.clone(),
++		)
++		.expect("the head starts");
++
++		let info = http(port, "GET", "/serverinfo").await;
++		assert!(info.starts_with("HTTP/1.1 200"), "{info}");
++		let body = &info[info.find("<root").expect("a body")..];
++		assert_eq!(tags(body), SERVERINFO_FIELDS, "{body}");
++		for (method, path) in [("GET", "/pin"), ("POST", "/submit-pin"), ("GET", "/launch")] {
++			let closed = http(port, method, path).await;
++			assert!(closed.starts_with("HTTP/1.1 404"), "{method} {path}: {closed}");
++		}
++
++		assert!(!shutdown.is_shutdown_triggered(), "both listeners run");
++		shutdown.trigger_shutdown(ShutdownReason::AppQuit).unwrap();
++		tokio::time::timeout(Duration::from_secs(15), shutdown.wait_shutdown_complete())
++			.await
++			.expect("the head's shutdown completes");
++	}
++}
+diff --git a/src/webserver/hub.rs b/src/webserver/hub.rs
+index 723a9a2..affaa59 100644
+--- a/src/webserver/hub.rs
++++ b/src/webserver/hub.rs
+@@ -117,6 +117,12 @@ impl Hub {
+ 		Self::at(dirs::data_dir().map(|dir| dir.join("moonshine").join("hub.json")))
+ 	}
+ 
++	/// The file the profiles are read from and saved to.
++	#[cfg(test)]
++	pub(super) fn path(&self) -> Option<&Path> {
++		self.path.as_deref()
++	}
++
+ 	/// The profiles in the file at `path`.
+ 	pub fn at(path: Option<PathBuf>) -> Self {
+ 		let store = path
+diff --git a/src/webserver/mod.rs b/src/webserver/mod.rs
+index c5bb5b3..fce00b6 100644
+--- a/src/webserver/mod.rs
++++ b/src/webserver/mod.rs
+@@ -39,7 +39,7 @@ use crate::{
+ 	tls::TlsAcceptor,
+ };
+ 
+-use self::launch_request::{LaunchRequest, ResumeRequest};
++use self::launch_request::{LaunchRequest as LaunchQuery, ResumeRequest as ResumeQuery};
+ use self::pairing::handle_pair_request;
+ use self::routes::{Access, Route};
+ 
+@@ -62,6 +62,7 @@ type ServedBody = http_body_util::Either<
+ 	Full<Bytes>,
+ 	http_body_util::Either<http_body_util::Either<bandwidth_probe::Probe, pace_probe::Answer>, files::FileBody>,
+ >;
++mod backend;
+ mod clipboard;
+ mod doctor;
+ pub mod files;
+@@ -75,6 +76,8 @@ mod pake;
+ mod routes;
+ mod wake;
+ 
++pub use self::backend::{BoxFuture, ClientApplication, LaunchRequest, ResumeRequest, SessionBackend};
++
+ /// Configuration for the embedded webserver.
+ #[derive(Clone, Debug, Serialize, Deserialize)]
+ pub struct WebserverConfig {
+@@ -150,6 +153,9 @@ pub struct Webserver {
+ 	doctor: Arc<doctor::Doctor>,
+ 	/// The network test with UDP packets.
+ 	pace_probes: pace_probe::PaceProbes,
++	/// The session side of a head ([`Webserver::with_backend`]): with it the server serves the
++	/// GameStream core alone, and launch, resume, cancel and the running app go to it.
++	backend: Option<Arc<dyn SessionBackend>>,
+ 	shutdown: ShutdownManager<ShutdownReason>,
+ }
+ 
+@@ -185,8 +191,47 @@ impl Webserver {
+ 		files: files::FilesConfig,
+ 		shutdown: ShutdownManager<ShutdownReason>,
+ 	) -> Result<Self, ()> {
++		Self::assemble(
++			name,
++			rtsp_port,
++			webserver_config,
++			application_manager,
++			supported_codecs,
++			hdr_supported,
++			unique_id,
++			server_certs,
++			client_manager,
++			session_manager,
++			None,
++			allow_sleep,
++			allow_restart_shutdown,
++			files,
++			shutdown,
++		)
++		.listen(address)
++	}
++
++	/// The server's state, without its listeners.
++	#[allow(clippy::too_many_arguments)]
++	fn assemble(
++		name: String,
++		rtsp_port: u16,
++		webserver_config: WebserverConfig,
++		application_manager: ApplicationManager,
++		supported_codecs: u32,
++		hdr_supported: bool,
++		unique_id: String,
++		server_certs: String,
++		client_manager: ClientManager,
++		session_manager: SessionManager,
++		backend: Option<Arc<dyn SessionBackend>>,
++		allow_sleep: bool,
++		allow_restart_shutdown: bool,
++		files: files::FilesConfig,
++		shutdown: ShutdownManager<ShutdownReason>,
++	) -> Self {
+ 		let doctor = doctor::Doctor::spawn(&session_manager);
+-		let server = Self {
++		Self {
+ 			name,
+ 			rtsp_port,
+ 			pairing_enabled: Arc::new(AtomicBool::new(webserver_config.enable_pairing)),
+@@ -202,12 +247,23 @@ impl Webserver {
+ 			hardware_metrics: Arc::default(),
+ 			files: Arc::new(files::FileTransfer::new(files)),
+ 			audio_revision: Default::default(),
+-			hub: Arc::new(hub::Hub::new()),
++			// A head serves no hub route, so it reads no synced profiles.
++			hub: Arc::new(match backend {
++				Some(_) => hub::Hub::at(None),
++				None => hub::Hub::new(),
++			}),
+ 			headphones_next: Default::default(),
+ 			doctor,
+ 			pace_probes: Default::default(),
+-			shutdown: shutdown.clone(),
+-		};
++			backend,
++			shutdown,
++		}
++	}
++
++	/// Serve HTTP and HTTPS on `address`, each in a task that ends with the shutdown.
++	fn listen(self, address: String) -> Result<Self, ()> {
++		let server = self;
++		let shutdown = server.shutdown.clone();
+ 
+ 		// Run HTTP webserver.
+ 		let http_address = (address.as_str(), server.webserver_config.port)
+@@ -487,7 +543,13 @@ impl Webserver {
+ 	) -> Result<Response<ServedBody>, Infallible> {
+ 		let whole = |response: Response<Full<Bytes>>| response.map(http_body_util::Either::Left);
+ 		tracing::debug!("Received {} request for {}.", request.method(), request.uri().path());
+-		let Some((route, access)) = routes::find(https, request.method(), request.uri().path()) else {
++		// A head serves the GameStream core alone: every other route answers as a path the server
++		// does not have, before its access check and its handler.
++		let found = match self.backend {
++			Some(_) => routes::find_core(https, request.method(), request.uri().path()),
++			None => routes::find(https, request.method(), request.uri().path()),
++		};
++		let Some((route, access)) = found else {
+ 			tracing::warn!(
+ 				"Unhandled {} request with URI '{}'",
+ 				request.method(),
+@@ -507,6 +569,23 @@ impl Webserver {
+ 			.map(|query| url::form_urlencoded::parse(query.as_bytes()).into_owned().collect())
+ 			.unwrap_or_default();
+ 
++		// A head answers its core routes from its backend; pairing and unpairing stay upstream's.
++		if let Some(backend) = &self.backend
++			&& let Some(response) = self
++				.serve_backend(
++					backend.as_ref(),
++					route,
++					&params,
++					local_address,
++					&mac_address,
++					https,
++					device,
++					peer,
++				)
++				.await
++		{
++			return Ok(whole(response));
++		}
+ 		let response = match route {
+ 			Route::BandwidthProbe => return Ok(self.bandwidth_probe(&params)),
+ 			Route::PyroWaveProbe => return Ok(probe_response(bandwidth_probe::Probe::pyrowave())),
+@@ -1144,14 +1223,14 @@ impl Webserver {
+ 		local_address: Option<SocketAddr>,
+ 		peer_cert_fingerprint: Option<String>,
+ 	) -> Response<Full<Bytes>> {
+-		if ResumeRequest::joins(&params) {
++		if ResumeQuery::joins(&params) {
+ 			return self
+ 				.join_or_resume(params, local_address, peer_cert_fingerprint, true)
+ 				.await;
+ 		}
+ 		// The game needs the network, and the video's port.
+ 		let _no_probe = self.pace_probes.stop().await;
+-		let mut request = match LaunchRequest::parse(params) {
++		let mut request = match LaunchQuery::parse(params) {
+ 			Ok(request) => request,
+ 			Err(message) => {
+ 				tracing::warn!("{message}");
+@@ -1316,7 +1395,7 @@ impl Webserver {
+ 		peer_cert_fingerprint: Option<String>,
+ 		launched: bool,
+ 	) -> Response<Full<Bytes>> {
+-		let request = match ResumeRequest::parse(params) {
++		let request = match ResumeQuery::parse(params) {
+ 			Ok(request) => request,
+ 			Err(message) => {
+ 				tracing::warn!("{message}");
+diff --git a/src/webserver/routes.rs b/src/webserver/routes.rs
+index 9bdfeec..0a73db5 100644
+--- a/src/webserver/routes.rs
++++ b/src/webserver/routes.rs
+@@ -115,10 +115,183 @@ pub(super) fn find(https: bool, method: &Method, path: &str) -> Option<(Route, A
+ 	})
+ }
+ 
++/// The route of a request to a head (a server with a session backend): [`find`]'s, when it is in
++/// the GameStream core. The rest, `/pin`, PAKE, the native API, files, clipboard, power, wake,
++/// bitrate, hardware metrics and the probes, is `None`, so the server answers it as a path it
++/// does not have, before its access check and its handler.
++pub(super) fn find_core(https: bool, method: &Method, path: &str) -> Option<(Route, Access)> {
++	find(https, method, path).filter(|(route, _)| gamestream_core(*route))
++}
++
++/// Whether a head serves `route`. Each route is named, so a route that a new version adds does
++/// not compile until it is placed: one placed in the core by mistake would bypass the head's
++/// pairing and rights without a sign.
++fn gamestream_core(route: Route) -> bool {
++	match route {
++		Route::ServerInfo
++		| Route::AppList
++		| Route::AppAsset
++		| Route::Pair
++		| Route::Unpair
++		| Route::Launch
++		| Route::Resume
++		| Route::Cancel => true,
++		Route::PakeStart
++		| Route::PakeFinish
++		| Route::Pin
++		| Route::SubmitPin
++		| Route::HardwareMetrics
++		| Route::Bitrate
++		| Route::Clipboard
++		| Route::NetworkPath
++		| Route::Wake
++		| Route::SleepOffer
++		| Route::Sleep
++		| Route::SleepMethod
++		| Route::BandwidthProbe
++		| Route::PyroWaveProbe
++		| Route::PaceProbe
++		| Route::Files
++		| Route::Native => false,
++	}
++}
++
+ #[cfg(test)]
+ mod tests {
+ 	use super::*;
+ 
++	/// A head finds the GameStream core and nothing else, over HTTPS and plain HTTP, with every
++	/// method and for no variant of a core path, and with the access check upstream gives each
++	/// core route.
++	#[test]
++	fn a_backend_serves_only_the_gamestream_core() {
++		let native = |route: &str| format!("{}{route}", native::PREFIX);
++		let mut paths: Vec<String> = [
++			"/serverinfo",
++			"/applist",
++			"/appasset",
++			"/pair",
++			"/pin",
++			"/submit-pin",
++			"/unpair",
++			"/launch",
++			"/resume",
++			"/cancel",
++			"/api/hardware-metrics",
++			"/bitrate",
++			"/actions/clipboard",
++			crate::pake::START_PATH,
++			crate::pake::FINISH_PATH,
++			network_path::PATH,
++			crate::power::CAPABILITIES_PATH,
++			crate::power::SLEEP_PATH,
++			bandwidth_probe::PATH,
++			bandwidth_probe::PYROWAVE_PATH,
++			pace_probe::PATH,
++			"/no-such-path",
++			// Variants of core paths, which match no route.
++			"/serverinfo/",
++			"/ServerInfo",
++			"//serverinfo",
++			"/server%69nfo",
++			"/serverinfo;x",
++			"/launch/",
++			"*",
++		]
++		.into_iter()
++		.map(String::from)
++		.collect();
++		for route in [
++			"wake",
++			files::LIST_PATH,
++			files::CONTENT_PATH,
++			folders::PATH,
++			"folders/x",
++			"dvr/clips/1/content",
++			"capabilities",
++			"session",
++			"no-such-route",
++		] {
++			paths.push(native(route));
++		}
++		let core_https = [
++			"/serverinfo",
++			"/applist",
++			"/appasset",
++			"/pair",
++			"/unpair",
++			"/launch",
++			"/resume",
++			"/cancel",
++		];
++		let core_http = ["/serverinfo", "/pair", "/unpair"];
++		let methods = [
++			Method::GET,
++			Method::POST,
++			Method::PUT,
++			Method::DELETE,
++			Method::HEAD,
++			Method::OPTIONS,
++			Method::from_bytes(b"get").unwrap(),
++		];
++		let mut routes = Vec::new();
++		for https in [true, false] {
++			let core: &[&str] = if https { &core_https } else { &core_http };
++			for method in &methods {
++				for path in &paths {
++					let upstream = find(https, method, path);
++					if let Some((route, _)) = upstream
++						&& !routes.contains(&route)
++					{
++						routes.push(route);
++					}
++					let expected = upstream.filter(|_| *method == Method::GET && core.contains(&path.as_str()));
++					assert_eq!(
++						find_core(https, method, path),
++						expected,
++						"{method} {path} https={https}"
++					);
++				}
++			}
++		}
++		// The paths reach every route upstream has, so each closed one was asked for.
++		assert_eq!(routes.len(), 25, "{routes:?}");
++		for path in core_https {
++			assert!(find_core(true, &Method::GET, path).is_some(), "{path}");
++		}
++	}
++
++	/// Each core route keeps its access check: only serverinfo, pairing and unpairing are open
++	/// without a paired device, and only the listed permission passes the rest.
++	#[test]
++	fn the_core_routes_keep_their_access_checks() {
++		let https = [
++			("/serverinfo", Route::ServerInfo, Access::Anyone),
++			("/applist", Route::AppList, Access::Permitted(Permissions::LIST)),
++			("/appasset", Route::AppAsset, Access::Permitted(Permissions::LIST)),
++			("/pair", Route::Pair, Access::Pairing),
++			("/unpair", Route::Unpair, Access::Anyone),
++			("/launch", Route::Launch, Access::Permitted(Permissions::LAUNCH)),
++			(
++				"/resume",
++				Route::Resume,
++				Access::Permitted(Permissions::VIEW | Permissions::LAUNCH),
++			),
++			("/cancel", Route::Cancel, Access::Permitted(Permissions::LAUNCH)),
++		];
++		for (path, route, access) in https {
++			assert_eq!(find_core(true, &Method::GET, path), Some((route, access)), "{path}");
++		}
++		let http = [
++			("/serverinfo", Route::ServerInfo, Access::Anyone),
++			("/pair", Route::Pair, Access::Pairing),
++			("/unpair", Route::Unpair, Access::Anyone),
++		];
++		for (path, route, access) in http {
++			assert_eq!(find_core(false, &Method::GET, path), Some((route, access)), "{path}");
++		}
++	}
++
+ 	#[test]
+ 	fn only_these_routes_are_open_without_a_paired_device() {
+ 		let paths = [

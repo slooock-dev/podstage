@@ -1,0 +1,20 @@
+{
+  "check_mdns": {
+    "detail": "mDNS blocked by ufw, Moonlight won't auto-discover (add-by-IP still works)",
+    "fix": "sudo ufw allow 5353/udp",
+    "name": "mdns firewall",
+    "status": "WARN"
+  },
+  "check_stream_firewall": {
+    "detail": "closed in ufw: 47998/udp, 47999/udp, 48000/udp, 48100/udp, 48200/udp. Moonlight may fail to pair/stream",
+    "fix": "sudo ufw allow 47998/udp && sudo ufw allow 47999/udp && sudo ufw allow 48000/udp && sudo ufw allow 48100/udp && sudo ufw allow 48200/udp",
+    "name": "stream firewall",
+    "status": "WARN"
+  },
+  "check_web_firewall": {
+    "detail": "47800/tcp open",
+    "fix": "",
+    "name": "web firewall",
+    "status": "OK"
+  }
+}

@@ -4,6 +4,65 @@ All notable changes to podstage are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] - 2026-12-29
+
+### Added
+
+- **Several sessions.** One session per sandbox runs at once, up to `host.max_sessions` (3 by default), each on its own network. A second session on the same Steam account needs `same_account`, and a `library_rw` sandbox runs alone.
+- **One host.** The host is one Moonlight entry whose apps are the sandboxes, paired once for all of them. Devices live in one register, web and Moonlight alike, with sandbox rights per device.
+- **Stream player.** The podstage client streams with its own `podstage-play` (moonlight-common-c, FFmpeg, SDL3) and needs no Moonlight. An overlay on Select+Start+L1+R1 disconnects, shows statistics or ends the session.
+- **Play here on Android.** The Android app plays the session in place over a browser stream (WebTransport and WebCodecs). *Open in Moonlight* starts the app named like the sandbox.
+- **Stream settings.** The client's menu offers *Stream*: resolution, frame rate, bitrate, codec, audio channels and V-Sync per host, *Automatic* by default. The mode goes to the host's stream request, the rest to `podstage-play` as options (`--bitrate`, `--codec`, `--audio`, `--vsync`).
+- **Stream quality.** The Sessions page and the client show frame rate, bitrate, round trip and loss of the running stream. A hint names the part that cannot keep up.
+- **Rust host.** The CLI, service and tray are one static program, and the desktop surfaces are the tray and the web UI. `podstage open` shows the web UI as a local session, which can run the root steps behind pkexec and quit podstage.
+- **Global games.** One game list serves every sandbox; a game appears in all of them unless hidden. A game running in one sandbox shows as running elsewhere in the others and refuses a second start.
+- **Shared prefix.** A game in prefix mode Shared runs one Proton prefix in every sandbox and syncs its saves per scope, Parallel keeps one prefix per sandbox. Switching between them keeps the earlier prefixes as backups until they are deleted.
+- **Proton pin.** A Shared game pins its Proton, and a missing tool stops that game with a message instead of falling back to another. A different build than the one that last ran the prefix is marked at session start.
+- **Add games.** *Add games ...* adds games from Desktop Steam, Heroic, Lutris and a folder scan, as a copy or in place on the desktop prefix. *Detach from the desktop* copies that prefix and *Update from source* re-reads the record; neither writes into the source.
+- **Heroic and Lutris.** Heroic offers GOG and sideloaded games, Epic and Amazon rows are greyed out; Lutris games come from its database. A game run by a Wine build is offered as a copy, with save folders picked from that prefix.
+- **Without Steam.** The podstage surface replaces Big Picture with a launcher of its own, chosen on the Sessions page, in the editors, in the client or with `--surface`. The launcher lists, starts and ends games and ends the session.
+- **Proton games without Steam.** Native, umu and Proton games run through umu from the launcher, with their prefix, saves and lock as in Big Picture. Steam Input does not apply there.
+- **Sandboxes without Steam.** A sandbox created without Steam needs no login or provisioning and has only the podstage surface.
+- **Tray.** The panel recolours a monochrome mark with a dot or ring for the state, and the menu lists each session with device, game, fps and Mbit/s and the host's load. Notifications, which can be switched off, tell about access requests, pairing, stream start and drop, failed checks and a finished image.
+- **AppImage updates.** The AppImage embeds update information and the release carries its `.zsync`, so AppImageUpdate and Gear Lever can update it from 0.11.0 on.
+
+### Changed
+
+- **License.** Versions up to and including 0.9.5 were released under MIT, later versions are GPL-3.0-or-later, so they stay open and can build on GPL streaming hosts. Code contributed under MIT keeps its notice (`LICENSES/MIT.txt`).
+- **Image rebuild.** Run `podstage runtime build` once; the image compiles the streaming host from source, so the build takes longer. The host is built on moonshine for both Steam and the launcher.
+- **Moonlight app names.** Moonlight shows one host, and each app tile carries the sandbox's name instead of "Steam Big Picture". Renaming a sandbox gives its app a new id.
+- **Set up again.** Every Moonlight device pairs once and web devices sign in again, and settings, sandboxes and games are set up again by hand or with the migration script (`docs/migrating-with-an-agent.md`). Existing sandbox folders and game data are taken over when created again under their names.
+- **Steam starts on connect.** A former sunshine sandbox starts Steam with the first connection, not with the session. Its preview stays empty until then.
+- **Own network per session.** A session has no LAN broadcast and accepts no inbound LAN connections, and sessions on one host do not find each other in Steam's LAN list. Play together through Steam online or published ports.
+- **GPU requirement.** Streaming needs Vulkan Video encode, so GTX cards, AMD before RDNA2 and Intel integrated graphics no longer stream; 0.9.5 keeps working there. AMD and Intel encoding is untested.
+- **Client update.** An installed client updates itself once to API level 2. It then streams without Moonlight.
+- **Disconnected sessions.** Moonlight no longer marks a disconnected session as running and offers no *Quit* for it. Opening its tile resumes it.
+- **Mouse and keyboard.** `host.mouse_keyboard` is on by default and applies to every client: off, a session started after the change drops their mouse and keyboard and `podstage-play` leaves the pointer free, while gamepads, touch and pen pass. The client and the Sessions page say when it is off.
+- **Delivery.** podstage ships as one AppImage; the pipx and source installs are gone. Settings live in `podstage.toml`, which does not read `config.toml`.
+- **Game commands.** `game copy`, `game takeover` and `game scan` are replaced by `game add --from` and the `game hide` / `game show` pair.
+- **Host contract.** The host contract is version 2: a pairing PIN names its request.
+- **Dependencies.** Built with Rust 1.101.0 and current crates, base images and vendor pins, among them ksni 0.4, zbus 6, dav1d 1.6.0 and the newest moonlight-common-c. The streaming host builds on moonshine v0.24.0, with tokio-enet 0.3.1 from crates.io instead of a pinned copy.
+
+### Removed
+
+- **sunshine.** Its web UI, live quality, DualSense emulation switch and gamepad reconnect are gone with it.
+- **Desktop app.** The PyQt6 window is gone; the tray and the web UI take over.
+- **Runtime start modes.** `podstage runtime start --mode desktop|steam|probe` are gone.
+
+### Fixed
+
+- **CPU for the stream.** Each session's network forwarder runs in the slice `podstageforwarder.slice`, which gets CPU before other desktop load. The session and head containers run in `podstage.slice` at the default weight.
+- **Autostart game.** The autostart game starts once Big Picture is up, as Steam ignores a non-Steam game on its startup command line. A launch Steam holds at a confirmation the stream does not show is named in the session status.
+- **Audio stalls.** The stream player holds about 60 ms of sound with the 512-frame device chunk it asks for, more with larger device chunks, and grows up to 225 ms after a stall, so repeats up to about 200 ms are not heard. A clean network shrinks the buffer again by one phase-matched splice of a few ms at a time.
+- **AV1 on the GPU.** The stream player decodes AV1 with VA-API or Vulkan where the GPU takes it. A GPU that refuses the first key frame hands the stream to the next decoder, in the end libdav1d.
+- **Ports of a new sandbox.** A sandbox added without a port base no longer gets a block with a port in use on the host, such as the one of another instance's running head. Another instance that is stopped holds no port and is not seen.
+- **Connecting while Steam starts.** A first Steam start no longer ends the stream with "No video received from host": the compositor sends a black picture until Steam's first window, and one frame a second while nothing changes.
+
+### Security
+
+- **Bound pairing and streams.** A Moonlight PIN pairs only the waiting request it was typed for, named by a random id and shown with the device's address. A session's video, audio and control traffic go only between it and the address that launched or resumed the stream.
+- **Host devices out of games.** Of the host's devices games get only the GPU's nodes, `/dev/fuse`, `/dev/ntsync`, `/dev/dxg` and the session's own pads, from an allowlist by device class and kernel name; every other device stays out, also of a kind the list does not know. A node bound for a device that is unplugged during a session can reach the next device the kernel gives its number.
+
 ## [0.9.5] - 2026-12-16
 
 ### Fixed
@@ -37,7 +96,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   load, start and stop per sandbox, the pairing PIN, access requests, the
   web UI and *Add device*; closing the window hides it there. *At login* on
   the Setup page, the tray menu and `podstage desktop autostart tray` start
-  it hidden at login ([install](docs/install.md#start-at-login)).
+  it hidden at login ([maintain](docs/maintain.md#start-podstage-at-login)).
 - **Single instance.** A second start of the desktop app brings up the
   running window instead of opening another one.
 - **Desktop entry check.** `podstage doctor` warns when the autostart or menu
@@ -161,8 +220,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - **Client framing.** The podstage client is documented and labelled as a
-  Linux app with Steam integration made for the Steam Deck; `docs/client.md`
-  replaces `docs/deck-client.md` and says what applies on other Linux PCs.
+  Linux app with Steam integration made for the Steam Deck;
+  [devices](docs/devices.md#use-the-client-on-another-linux-pc) says what
+  applies on other Linux PCs.
 - **Client download in the web UI.** Manage → Devices offers the client
   AppImage with a link invite for the signed-in browser, whose redeem adds a
   token to that device instead of creating one; a revoke ends all of a
@@ -720,8 +780,7 @@ Three things to know:
   nested. Narrower than sunshine: Vulkan Video encode only (no pre-Arc Intel,
   no pre-RDNA2 AMD), an unauthenticated pairing endpoint, and no config API,
   so quality settings apply at the next session start. Own image, built on
-  the runtime one from source. Pinned to moonshine v0.15.0. See
-  [`containers/moonshine/README.md`](containers/moonshine/README.md).
+  the runtime one from source. Pinned to moonshine v0.15.0.
 - **A seccomp profile for the moonshine container**, podman's own default with
   `kcmp(2)` ungated, regenerated when that default changes. moonshine validates
   every cached Vulkan DMA-BUF import with the syscall. `CAP_SYS_PTRACE` would

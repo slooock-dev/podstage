@@ -1,0 +1,5 @@
+area = "shortcuts"
+case = "no-login"
+function = "podstage.core.steamsync.sync"
+inputs = "no loginusers.vdf: nothing written"
+ids = ["F-GAM-08", "R-GAM-20", "T-GAM-08", "T-GAM-10"]

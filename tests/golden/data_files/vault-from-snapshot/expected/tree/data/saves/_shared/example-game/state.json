@@ -1,0 +1,20 @@
+{
+ "last_sync": 981173106.0,
+ "pairs": {
+  "0": {
+   "identity": [
+    "/fix/home/player1/Saved/Example",
+    "/fix/data/games/example-game/prefix/pfx/drive_c/users/steamuser/Saved Games/Example"
+   ],
+   "manifest": {
+    "save.dat": [
+     10,
+     981086706000000000,
+     "33dc2a693db330fabfce96f306803ac28788d55eb117a3674aed91f2171065f8"
+    ]
+   },
+   "status": "synced",
+   "synced_at": 981173106.0
+  }
+ }
+}

@@ -1,0 +1,2029 @@
+# What every front end of podstage offers: pages, actions and the fields they
+# show, each with the API route behind it. The web UI is the only full
+# surface; the CLI and the tray offer the actions listed for them.
+# `cargo xtask surface` (a gate step) checks this file against
+# `contracts/client-v2.json` and against the surfaces in the tree.
+#
+# [[page]]   id, title (the English source of i18n/de.toml).
+# [[action]] id, page, route, surfaces, and as needed cli, local, no_route,
+#            pending.
+#   id         lowercase words joined by dots, led by the page: sandboxes.add.
+#   route      a route id of the contract. "" only for an action that calls
+#              no route, and then `no_route` says why (a view switch, the
+#              clipboard, a CLI command that calls the core only); every other
+#              action names the one route it calls.
+#   surfaces   any of web, cli, tray.
+#   cli        the command path when cli is a surface: one string, or a list
+#              when two commands carry the action (web enable, web disable).
+#              A path runs down to the subcommand that does the thing
+#              (`config max-sessions`); values, flags and words after a game
+#              (`game add --from`, `game own GAME reset N`) are arguments.
+#              Where several actions share one path, a comment on the first
+#              says so.
+#   local      true: shown only in a local session; its route, if any,
+#              refuses a device caller. The route is one whose caller is
+#              `local` or `socket` in the contract, or one whose request
+#              object (or an object below it) lists the fields the action
+#              sends in `local_only`; an action with no route is allowed. A
+#              route whose caller is `local` or `socket` is reached only by
+#              an action with `local = true`, since a device never sees it.
+#   no_route   why an action has no route (see route).
+#   pending    surfaces that list the action but do not offer it yet. The
+#              check counts them and fails once a pending surface offers the
+#              action, so the list only shrinks.
+# [[field]]  id, page, source: `<route>` for the whole answer, or
+#            `<route>:<path>` into the answer object (a job route's result):
+#            names joined by dots, [] after an array, {} after a map.
+#
+# Picking a host path is its own action on games.fs, every picker included:
+# the web lists host folders over that route (design 6.6). The routes of a
+# device's sign-in page (open.*, auth.pair, auth.request,
+# auth.request_poll, auth.request_cancel, auth.logout) are not management
+# actions.
+#
+# "Mark as applied" (setup.mark_applied) follows DoctorCheck.fix_by_hand: the
+# page offers it for a check whose fix is by hand.
+#
+# How each surface is read, and the path that turns its check on (a surface
+# without its path is skipped with one notice line, then required):
+#   web   always: data-action="<id>" in web/**/*.html, or the literal
+#         "data-action" followed by `:` or `,` and the literal id in
+#         web/**/*.mjs (el("button", {"data-action": "<id>"})).
+#   tray  crates/service/src/tray.rs, the tray's entry table: every string
+#         literal in it is an id the tray offers.
+#   cli   the folder crates/cli/src/cmd: `podstage __commands` (hidden from
+#         help) prints one line per node of the command tree, groups and
+#         leaves, words joined by one blank. A group (a path another path
+#         extends) needs no action, every leaf does.
+#
+# Every id and path a surface offers is an action here that names the
+# surface. `cargo xtask surface --final` fails on every pending entry and
+# every skipped surface.
+#
+# Several sessions (0.11 design 6.17) are built in: session tabs and "+",
+# Stop per session, Sessions at once, Same Steam account in several
+# sessions, host name, the Logs session choice, the tray's Start and Stop
+# entries. Pairing, the quality line and device rights come with 0.11.
+
+[[page]]
+id = "session"
+title = "Session"
+
+[[page]]
+id = "sandboxes"
+title = "Sandboxes"
+
+[[page]]
+id = "games"
+title = "Games"
+
+[[page]]
+id = "setup"
+title = "Setup"
+
+[[page]]
+id = "logs"
+title = "Logs"
+
+[[page]]
+id = "devices"
+title = "Devices"
+
+# ---- Session ---------------------------------------------------------------
+
+[[action]]
+id = "session.pick"
+page = "session"
+route = ""
+no_route = "the sandbox the page shows; one sandbox looks as before"
+surfaces = ["web"]
+
+[[action]]
+id = "session.tab"
+page = "session"
+route = ""
+no_route = "a tab for the standard sandbox and one per other running session; a session line of the tray opens its tab"
+surfaces = ["web", "tray"]
+
+[[action]]
+id = "session.new"
+page = "session"
+route = ""
+no_route = "the tab \"+\": shows another sandbox without a session, started by session.start"
+surfaces = ["web"]
+
+# Asks play.check first; the tray's Start lists the sandboxes that do not
+# run and opens the web UI on this page when a gate needs an answer.
+[[action]]
+id = "session.start"
+page = "session"
+route = "play.start"
+surfaces = ["web", "cli", "tray"]
+cli = "session start"
+
+[[action]]
+id = "session.check_again"
+page = "session"
+route = "play.check"
+surfaces = ["web"]
+
+# Answers to the start gates, sent with the start (StartAnswer).
+[[action]]
+id = "session.answer_resolution"
+page = "session"
+route = "play.start"
+surfaces = ["web"]
+
+[[action]]
+id = "session.answer_close_sandbox_steam"
+page = "session"
+route = "play.start"
+surfaces = ["web"]
+
+[[action]]
+id = "session.answer_close_desktop_steam"
+page = "session"
+route = "play.start"
+surfaces = ["web"]
+
+# Closes desktop Steam now and sets close_desktop_steam_remote.
+[[action]]
+id = "session.answer_always_close_desktop_steam"
+page = "session"
+route = "play.start"
+surfaces = ["web"]
+
+[[action]]
+id = "session.answer_leave_out"
+page = "session"
+route = "play.start"
+surfaces = ["web"]
+
+[[action]]
+id = "session.answer_force"
+page = "session"
+route = "play.start"
+surfaces = ["web"]
+
+# One Stop per running session; the tray has one entry per session.
+[[action]]
+id = "session.stop"
+page = "session"
+route = "play.stop"
+surfaces = ["web", "cli", "tray"]
+cli = ["session stop", "runtime stop"]
+
+# Steam's sign-in over the stream (F-SES-02).
+[[action]]
+id = "session.login"
+page = "session"
+route = "play.login"
+surfaces = ["web", "cli"]
+cli = "sandbox login"
+
+[[action]]
+id = "session.finish_login"
+page = "session"
+route = "play.finish_login"
+surfaces = ["web"]
+
+# The Android app plays the browser stream in its own page. Starts a session
+# that does not run first (play.start).
+[[action]]
+id = "session.play_here"
+page = "session"
+route = "play.stream"
+surfaces = ["web"]
+
+# The bridge of the Android app opens what session/connect names.
+[[action]]
+id = "session.open_moonlight"
+page = "session"
+route = ""
+no_route = "hands the connect info to the Android app's bridge"
+surfaces = ["web"]
+
+# `sandbox edit` is one command with flags: session.surface (--surface)
+# and sandboxes.edit share it.
+[[action]]
+id = "session.surface"
+page = "session"
+route = "sandboxes.patch"
+surfaces = ["web", "cli"]
+cli = "sandbox edit"
+
+[[action]]
+id = "session.preview_interval"
+page = "session"
+route = "sandboxes.patch"
+surfaces = ["web"]
+
+[[action]]
+id = "session.fec_percent"
+page = "session"
+route = "sandboxes.patch"
+surfaces = ["web"]
+
+[[action]]
+id = "session.disconnect_grace"
+page = "session"
+route = "sandboxes.patch"
+surfaces = ["web"]
+
+[[action]]
+id = "session.list"
+page = "session"
+route = "play.state"
+surfaces = ["cli"]
+cli = "session list"
+
+[[action]]
+id = "session.status"
+page = "session"
+route = "play.state"
+surfaces = ["cli"]
+cli = "session status"
+
+[[action]]
+id = "session.runtime_status"
+page = "session"
+route = "play.state"
+surfaces = ["cli"]
+cli = "runtime status"
+
+[[action]]
+id = "session.runtime_start"
+page = "session"
+route = ""
+no_route = "a container for a HOME outside the sandboxes, modes healthcheck and shell (design 6.11); the CLI calls the core"
+surfaces = ["cli"]
+cli = "runtime start"
+
+# Opens the web UI in the browser as a local session: a ticket over the
+# unix socket (the tray asks in process), then systemd-run xdg-open.
+[[action]]
+id = "session.open_web"
+page = "session"
+route = "auth.local_ticket"
+local = true
+surfaces = ["tray", "cli"]
+cli = "open"
+
+# Quits the service of this host.
+[[action]]
+id = "session.quit"
+page = "session"
+route = "settings.quit"
+local = true
+surfaces = ["web", "tray"]
+
+# ---- Sandboxes -------------------------------------------------------------
+
+# `sandbox add` is one command with flags: sandboxes.add and
+# sandboxes.adopt (--home DIR) share it.
+[[action]]
+id = "sandboxes.add"
+page = "sandboxes"
+route = "sandboxes.add"
+surfaces = ["web", "cli"]
+cli = "sandbox add"
+
+# "Use an existing folder": a device caller picks from this list, a local
+# caller may name any folder; the CLI adopts with `sandbox add NAME --home DIR`.
+[[action]]
+id = "sandboxes.adopt"
+page = "sandboxes"
+route = "sandboxes.adoptable"
+surfaces = ["web", "cli"]
+cli = "sandbox add"
+
+[[action]]
+id = "sandboxes.adopt_check"
+page = "sandboxes"
+route = "sandboxes.adopt_check"
+surfaces = ["web"]
+
+[[action]]
+id = "sandboxes.edit"
+page = "sandboxes"
+route = "sandboxes.patch"
+surfaces = ["web", "cli"]
+cli = "sandbox edit"
+
+[[action]]
+id = "sandboxes.rename"
+page = "sandboxes"
+route = "sandboxes.rename"
+surfaces = ["web"]
+
+[[action]]
+id = "sandboxes.delete"
+page = "sandboxes"
+route = "sandboxes.delete"
+surfaces = ["web", "cli"]
+cli = "sandbox remove"
+
+[[action]]
+id = "sandboxes.clear_overlay"
+page = "sandboxes"
+route = "sandboxes.clear_overlay"
+surfaces = ["web", "cli"]
+cli = "sandbox clear-overlay"
+
+[[action]]
+id = "sandboxes.measure"
+page = "sandboxes"
+route = "sandboxes.sizes_run"
+surfaces = ["web"]
+
+[[action]]
+id = "sandboxes.mount_browse"
+page = "sandboxes"
+route = "games.fs"
+surfaces = ["web"]
+
+# The service runs the host login as one job for a local caller: prepare, the
+# sandbox's Steam as a unit of the user manager, its end, the finish. The CLI
+# runs prepare, Steam and finish itself. The routes take a local caller only
+# (design 6.6); the web shows the login state (field sandboxes.login).
+[[action]]
+id = "sandboxes.host_login"
+page = "sandboxes"
+route = "sandboxes.host_login_run"
+local = true
+surfaces = ["web", "cli"]
+cli = "sandbox setup"
+
+[[action]]
+id = "sandboxes.list"
+page = "sandboxes"
+route = "sandboxes.list"
+surfaces = ["cli"]
+cli = "sandbox list"
+
+[[action]]
+id = "sandboxes.provision"
+page = "sandboxes"
+route = ""
+no_route = "makes one Steam app available in a sandbox (F-CLI-15); the CLI calls the core"
+surfaces = ["cli"]
+cli = "provision"
+
+[[action]]
+id = "devices.fetch_client"
+page = "devices"
+route = ""
+no_route = "downloads the release AppImage the host serves to clients; the CLI calls the core"
+surfaces = ["cli"]
+cli = "web fetch-client"
+
+# ---- Games -----------------------------------------------------------------
+
+[[action]]
+id = "games.filter"
+page = "games"
+route = ""
+no_route = "filters the tiles on the page"
+surfaces = ["web"]
+
+[[action]]
+id = "games.open"
+page = "games"
+route = ""
+no_route = "opens a tile's editor; asks before unsaved changes are dropped"
+surfaces = ["web"]
+
+# Add games: Desktop Steam, Heroic, Lutris, Scan folder. `game add` is one
+# command with flags: games.source_list (--from), games.add_batch (--from
+# --pick), games.add_manual and games.attach_leftover (--adopt-data) share
+# it.
+[[action]]
+id = "games.source_list"
+page = "games"
+route = "games.sources"
+surfaces = ["web", "cli"]
+cli = "game add"
+
+[[action]]
+id = "games.add_batch"
+page = "games"
+route = "games.batch"
+surfaces = ["web", "cli"]
+cli = "game add"
+
+# By hand: the empty editor, saved through games.add.
+[[action]]
+id = "games.add_manual"
+page = "games"
+route = "games.add"
+surfaces = ["web", "cli"]
+cli = "game add"
+
+# An id with leftover data (games.leftover) is attached only by this choice
+# (adopt_data, design 6.12).
+[[action]]
+id = "games.attach_leftover"
+page = "games"
+route = "games.add"
+surfaces = ["web", "cli"]
+cli = "game add"
+
+[[action]]
+id = "games.scan_dir_add"
+page = "games"
+local = true
+route = "settings.patch"
+surfaces = ["web", "cli"]
+cli = "game dirs add"
+
+[[action]]
+id = "games.scan_dir_browse"
+page = "games"
+route = "games.fs"
+surfaces = ["web"]
+
+[[action]]
+id = "games.scan_dir_remove"
+page = "games"
+local = true
+route = "settings.patch"
+surfaces = ["web", "cli"]
+cli = "game dirs remove"
+
+[[action]]
+id = "games.scan_dirs"
+page = "games"
+route = "settings.get"
+surfaces = ["cli"]
+cli = "game dirs list"
+
+[[action]]
+id = "games.list"
+page = "games"
+route = "games.list"
+surfaces = ["cli"]
+cli = "game list"
+
+[[action]]
+id = "games.leftover_list"
+page = "games"
+route = "games.leftover"
+surfaces = ["cli"]
+cli = "game leftover"
+
+# `game edit` is one command with flags: games.save, games.appears_in
+# (--appears-in), games.autostart (--autostart), games.prefix_switch
+# (--shared-prefix), games.proton_change_dismiss (--clear-proton-change)
+# and games.own_add (--own) share it.
+[[action]]
+id = "games.save"
+page = "games"
+route = "games.save"
+surfaces = ["web", "cli"]
+cli = "game edit"
+
+[[action]]
+id = "games.remove"
+page = "games"
+route = "games.delete"
+surfaces = ["web", "cli"]
+cli = "game remove"
+
+[[action]]
+id = "games.hide"
+page = "games"
+route = "games.membership"
+surfaces = ["web", "cli"]
+cli = "game hide"
+
+# The pages show a hidden game again through games.appears_in.
+[[action]]
+id = "games.show"
+page = "games"
+route = "games.membership"
+surfaces = ["cli"]
+cli = "game show"
+
+[[action]]
+id = "games.appears_in"
+page = "games"
+route = "games.save"
+surfaces = ["web", "cli"]
+cli = "game edit"
+
+[[action]]
+id = "games.autostart"
+page = "games"
+route = "games.membership"
+surfaces = ["web", "cli"]
+cli = "game edit"
+
+# Shared and Parallel move the prefix through games.prefix; from the
+# desktop back to the mode before it is a games.save (GamePatch.prefix_mode).
+[[action]]
+id = "games.prefix_switch"
+page = "games"
+route = "games.prefix"
+surfaces = ["web", "cli"]
+cli = "game edit"
+
+[[action]]
+id = "games.detach"
+page = "games"
+route = "games.detach"
+surfaces = ["web", "cli"]
+cli = "game detach"
+
+# `game update-from-source GAME [--apply]`: games.source_check and
+# games.source_apply share the path.
+[[action]]
+id = "games.source_check"
+page = "games"
+route = "games.source_check"
+surfaces = ["web", "cli"]
+cli = "game update-from-source"
+
+[[action]]
+id = "games.source_apply"
+page = "games"
+route = "games.source_apply"
+surfaces = ["web", "cli"]
+cli = "game update-from-source"
+
+[[action]]
+id = "games.proton_change_dismiss"
+page = "games"
+route = "games.proton_change_clear"
+surfaces = ["web", "cli"]
+cli = "game edit"
+
+[[action]]
+id = "games.target_browse"
+page = "games"
+route = "games.fs"
+surfaces = ["web"]
+
+[[action]]
+id = "games.workdir_browse"
+page = "games"
+route = "games.fs"
+surfaces = ["web"]
+
+[[action]]
+id = "games.prefix_browse"
+page = "games"
+route = "games.fs"
+surfaces = ["web"]
+
+[[action]]
+id = "games.folder_add"
+page = "games"
+route = "games.fs"
+surfaces = ["web"]
+
+[[action]]
+id = "games.art_upload"
+page = "games"
+route = "games.art_store"
+surfaces = ["web"]
+
+[[action]]
+id = "games.art_pick"
+page = "games"
+route = "games.fs"
+surfaces = ["web"]
+
+[[action]]
+id = "games.art_clear"
+page = "games"
+route = "games.save"
+surfaces = ["web"]
+
+# Drops staged art when the editor closes without saving.
+[[action]]
+id = "games.art_discard"
+page = "games"
+route = "games.art_discard"
+surfaces = ["web"]
+
+# `game backups GAME [delete N]`: games.backups_measure and
+# games.backup_delete share the path.
+[[action]]
+id = "games.backups_measure"
+page = "games"
+route = "games.backups"
+surfaces = ["web", "cli"]
+cli = "game backups"
+
+[[action]]
+id = "games.backup_delete"
+page = "games"
+route = "games.backup_delete"
+surfaces = ["web", "cli"]
+cli = "game backups"
+
+[[action]]
+id = "games.own_sandbox"
+page = "games"
+route = ""
+no_route = "the sandbox whose own copies the card shows"
+surfaces = ["web"]
+
+[[action]]
+id = "games.own_browse"
+page = "games"
+route = "games.fs"
+surfaces = ["web"]
+
+[[action]]
+id = "games.own_add"
+page = "games"
+route = "games.own_add"
+surfaces = ["web", "cli"]
+cli = "game edit"
+
+# The text editor over games.own_read and games.own_write.
+[[action]]
+id = "games.own_edit"
+page = "games"
+route = "games.own_write"
+surfaces = ["web"]
+
+# `game own [S] GAME list|path N|reset N`: games.own_list,
+# games.own_path and games.own_reset share the path.
+[[action]]
+id = "games.own_list"
+page = "games"
+route = "games.list"
+surfaces = ["cli"]
+cli = "game own"
+
+# Prints the copy's path and makes the copy when it is missing.
+[[action]]
+id = "games.own_path"
+page = "games"
+route = "games.own_write"
+surfaces = ["cli"]
+cli = "game own"
+
+[[action]]
+id = "games.own_reset"
+page = "games"
+route = "games.own_reset"
+surfaces = ["web", "cli"]
+cli = "game own"
+
+[[action]]
+id = "games.saves_sandbox"
+page = "games"
+route = ""
+no_route = "the sandbox whose save sync the card shows"
+surfaces = ["web"]
+
+[[action]]
+id = "games.saves_browse"
+page = "games"
+route = "games.fs"
+surfaces = ["web"]
+
+# `game saves [S] GAME status|scan|resolve --keep|sync|restore`:
+# games.saves_status, games.saves_find and the four save commands share
+# the path.
+[[action]]
+id = "games.saves_status"
+page = "games"
+route = "saves.status"
+surfaces = ["cli"]
+cli = "game saves"
+
+[[action]]
+id = "games.saves_find"
+page = "games"
+route = "saves.candidates"
+surfaces = ["web", "cli"]
+cli = "game saves"
+
+[[action]]
+id = "games.saves_other_prefix"
+page = "games"
+route = "games.fs"
+surfaces = ["web"]
+
+[[action]]
+id = "games.saves_keep_host"
+page = "games"
+route = "saves.command"
+surfaces = ["web", "cli"]
+cli = "game saves"
+
+[[action]]
+id = "games.saves_keep_sandbox"
+page = "games"
+route = "saves.command"
+surfaces = ["web", "cli"]
+cli = "game saves"
+
+[[action]]
+id = "games.saves_sync"
+page = "games"
+route = "saves.command"
+surfaces = ["web", "cli"]
+cli = "game saves"
+
+[[action]]
+id = "games.saves_restore"
+page = "games"
+route = "saves.command"
+surfaces = ["web", "cli"]
+cli = "game saves"
+
+# ---- Setup -----------------------------------------------------------------
+
+[[action]]
+id = "setup.recheck"
+page = "setup"
+route = "setup.doctor_run"
+surfaces = ["web", "cli"]
+cli = "doctor"
+
+[[action]]
+id = "setup.fix"
+page = "setup"
+route = "setup.fix"
+surfaces = ["web"]
+
+# `setup` is one command with flags: setup.fix_all (--fix-all),
+# setup.mark_applied (--applied) and setup.plan share it.
+[[action]]
+id = "setup.fix_all"
+page = "setup"
+route = "setup.fix_all"
+surfaces = ["web", "cli"]
+cli = "setup"
+
+[[action]]
+id = "setup.fix_show"
+page = "setup"
+route = "setup.fix_plan"
+surfaces = ["web"]
+
+# The service runs a fix's root line through pkexec for a local caller and reads
+# its output as setup.applied does; a device copies the line and offers
+# setup.mark_applied.
+[[action]]
+id = "setup.root_run"
+page = "setup"
+route = "setup.fix_run"
+local = true
+surfaces = ["web"]
+
+[[action]]
+id = "setup.mark_applied"
+page = "setup"
+route = "setup.applied"
+surfaces = ["web", "cli"]
+cli = "setup"
+
+[[action]]
+id = "setup.copy_root_line"
+page = "setup"
+route = ""
+no_route = "copies the root shell line to the clipboard"
+surfaces = ["web"]
+
+[[action]]
+id = "setup.plan"
+page = "setup"
+route = "setup.plan_run"
+surfaces = ["web", "cli"]
+cli = "setup"
+
+[[action]]
+id = "setup.image_build"
+page = "setup"
+route = "setup.image_build"
+surfaces = ["web", "cli"]
+cli = "runtime build"
+
+[[action]]
+id = "setup.image_prune"
+page = "setup"
+route = "setup.image_prune"
+surfaces = ["web", "cli"]
+cli = "runtime prune-images"
+
+# The sandbox root is a host path: a local caller moves it (F-DEV-07).
+[[action]]
+id = "setup.move_root"
+page = "setup"
+route = "sandboxes.move_root"
+local = true
+surfaces = ["web"]
+
+[[action]]
+id = "setup.root_browse"
+page = "setup"
+route = "games.fs"
+surfaces = ["web"]
+
+# web.lan answers local_only to a device caller (F-API-07); the page shows
+# the state to a device and the switch to a local session.
+[[action]]
+id = "setup.lan"
+page = "setup"
+route = "settings.patch"
+local = true
+surfaces = ["web", "cli"]
+cli = ["web enable", "web disable"]
+
+# The one-time question while web.lan is undecided; web.lan is local only.
+[[action]]
+id = "setup.ask_lan"
+page = "setup"
+route = "settings.patch"
+local = true
+surfaces = ["web"]
+
+[[action]]
+id = "setup.web_port"
+page = "setup"
+route = "settings.patch"
+surfaces = ["web"]
+
+[[action]]
+id = "setup.access_requests"
+page = "setup"
+route = "settings.patch"
+surfaces = ["web"]
+
+[[action]]
+id = "setup.service_status"
+page = "setup"
+route = "settings.service"
+surfaces = ["cli"]
+cli = "web status"
+
+[[action]]
+id = "setup.serve"
+page = "setup"
+route = ""
+no_route = "runs the service in the foreground (F-SVC-05)"
+surfaces = ["cli"]
+cli = "serve"
+
+# app.login_start answers local_only to a device caller (F-API-07).
+[[action]]
+id = "setup.login_start"
+page = "setup"
+route = "settings.patch"
+local = true
+surfaces = ["web", "tray", "cli"]
+cli = "desktop autostart"
+
+# The one-time question; app.login_start is local only.
+[[action]]
+id = "setup.ask_login_start"
+page = "setup"
+route = "settings.patch"
+local = true
+surfaces = ["web"]
+
+# app.menu_entry answers local_only to a device caller (F-API-07).
+[[action]]
+id = "setup.menu_entry"
+page = "setup"
+route = "settings.patch"
+local = true
+surfaces = ["web", "cli"]
+cli = "desktop menu"
+
+# A device never rewrites the service's own unit or the host's menu and
+# autostart entries; the restart belongs to a local session (F-API-07,
+# T-API-21).
+[[action]]
+id = "setup.appimage_place"
+page = "setup"
+route = "settings.appimage_place"
+local = true
+surfaces = ["web"]
+
+[[action]]
+id = "setup.desktop_entries"
+page = "setup"
+route = ""
+no_route = "the entry paths and a standalone repoint at this install; no route serves them"
+surfaces = ["cli"]
+cli = ["desktop status", "desktop refresh"]
+
+[[action]]
+id = "setup.tray_load"
+page = "setup"
+route = "settings.patch"
+surfaces = ["web"]
+
+[[action]]
+id = "setup.notifications"
+page = "setup"
+route = "settings.patch"
+surfaces = ["web"]
+
+[[action]]
+id = "setup.host_name"
+page = "setup"
+route = "settings.patch"
+surfaces = ["web", "cli"]
+cli = "config host-name"
+
+[[action]]
+id = "setup.port_base"
+page = "setup"
+route = "settings.patch"
+surfaces = ["web"]
+
+[[action]]
+id = "setup.max_sessions"
+page = "setup"
+route = "settings.patch"
+surfaces = ["web", "cli"]
+cli = "config max-sessions"
+
+[[action]]
+id = "setup.same_account"
+page = "setup"
+route = "settings.patch"
+surfaces = ["web", "cli"]
+cli = "config same-account"
+
+[[action]]
+id = "setup.close_desktop_steam"
+page = "setup"
+route = "settings.patch"
+surfaces = ["web"]
+
+[[action]]
+id = "setup.close_desktop_steam_remote"
+page = "setup"
+route = "settings.patch"
+surfaces = ["web"]
+
+[[action]]
+id = "setup.preview_keep_last"
+page = "setup"
+route = "settings.patch"
+surfaces = ["web"]
+
+[[action]]
+id = "setup.mouse_keyboard"
+page = "setup"
+route = "settings.patch"
+surfaces = ["web", "cli"]
+cli = "config mouse-keyboard"
+
+[[action]]
+id = "setup.perf_metrics"
+page = "setup"
+route = "settings.patch"
+surfaces = ["web", "cli"]
+cli = "config perf-metrics"
+
+[[action]]
+id = "setup.guide_hold"
+page = "setup"
+route = "settings.patch"
+surfaces = ["web"]
+
+[[action]]
+id = "setup.experimental"
+page = "setup"
+route = "settings.patch"
+surfaces = ["web", "cli"]
+cli = ["experimental enable", "experimental disable"]
+
+[[action]]
+id = "setup.experimental_list"
+page = "setup"
+route = "settings.get"
+surfaces = ["cli"]
+cli = "experimental list"
+
+[[action]]
+id = "setup.language"
+page = "setup"
+route = "settings.patch"
+surfaces = ["web"]
+
+[[action]]
+id = "setup.update"
+page = "setup"
+route = "setup.update"
+surfaces = ["web"]
+
+[[action]]
+id = "setup.open_release"
+page = "setup"
+route = ""
+no_route = "opens UpdateInfo.url in the browser"
+surfaces = ["web"]
+
+[[action]]
+id = "setup.uninstall"
+page = "setup"
+route = "setup.uninstall"
+surfaces = ["web", "cli"]
+cli = "uninstall"
+
+# The two options of the uninstall request (UninstallRequest.sandboxes and
+# .shared): what the removal takes besides the install. A change asks
+# setup.uninstall_inventory again with the options as set: its answer is
+# what the confirmation lists.
+[[action]]
+id = "setup.uninstall_sandboxes"
+page = "setup"
+route = "setup.uninstall"
+surfaces = ["web", "cli"]
+cli = "uninstall"
+
+[[action]]
+id = "setup.uninstall_shared"
+page = "setup"
+route = "setup.uninstall"
+surfaces = ["web", "cli"]
+cli = "uninstall"
+
+# The service runs the uninstall's root part through pkexec for a local caller,
+# before the hand-off; a device copies the hand-off's root_shell.
+[[action]]
+id = "setup.uninstall_root_run"
+page = "setup"
+route = "setup.uninstall_run"
+local = true
+surfaces = ["web"]
+
+[[action]]
+id = "setup.hint_dismiss"
+page = "setup"
+route = "settings.hint_dismiss"
+surfaces = ["web"]
+
+# "Setup: N problem(s)": opens the web UI on Setup.
+[[action]]
+id = "setup.show_problems"
+page = "setup"
+route = "setup.doctor"
+surfaces = ["tray"]
+
+# ---- Logs ------------------------------------------------------------------
+
+# "All sessions" or one sandbox.
+[[action]]
+id = "logs.session"
+page = "logs"
+route = "play.logs"
+surfaces = ["web"]
+
+[[action]]
+id = "logs.pause"
+page = "logs"
+route = ""
+no_route = "stops and resumes reading play.logs"
+surfaces = ["web"]
+
+[[action]]
+id = "logs.clear"
+page = "logs"
+route = ""
+no_route = "empties the view"
+surfaces = ["web"]
+
+# ---- Devices ---------------------------------------------------------------
+
+# The tray's entry shows while a pairing waits and opens the Devices page.
+# `session pair NAME PIN` is 0.10's name of `device pair PIN`.
+[[action]]
+id = "devices.pair"
+page = "devices"
+route = "devices.pair"
+surfaces = ["web", "cli", "tray"]
+cli = ["device pair", "session pair"]
+
+[[action]]
+id = "devices.sandboxes"
+page = "devices"
+route = "devices.rename"
+surfaces = ["web", "cli"]
+cli = "device allow"
+
+[[action]]
+id = "devices.invite"
+page = "devices"
+route = "auth.invite"
+surfaces = ["web", "cli", "tray"]
+cli = "web invite"
+
+[[action]]
+id = "devices.allow"
+page = "devices"
+route = "devices.allow"
+surfaces = ["web", "cli", "tray"]
+cli = "web allow"
+
+[[action]]
+id = "devices.deny"
+page = "devices"
+route = "devices.deny"
+surfaces = ["web", "cli"]
+cli = "web deny"
+
+[[action]]
+id = "devices.revoke"
+page = "devices"
+route = "devices.revoke"
+surfaces = ["web", "cli"]
+cli = ["web revoke", "device remove"]
+
+[[action]]
+id = "devices.rename"
+page = "devices"
+route = "devices.rename"
+surfaces = ["web"]
+
+[[action]]
+id = "devices.list"
+page = "devices"
+route = "devices.list"
+surfaces = ["cli"]
+cli = ["web devices", "device list"]
+
+[[action]]
+id = "devices.requests"
+page = "devices"
+route = "devices.requests"
+surfaces = ["cli"]
+cli = "web requests"
+
+# LAN access is switched in a local session only; a device reaches the page
+# only while it is on.
+[[action]]
+id = "devices.open_setup"
+page = "devices"
+route = ""
+local = true
+no_route = "jumps to Setup while LAN access is off"
+surfaces = ["web"]
+
+# ---- Fields ----------------------------------------------------------------
+
+[[field]]
+id = "session.sandboxes"
+page = "session"
+source = "play.state:sandboxes[].name"
+
+[[field]]
+id = "session.sandbox_status"
+page = "session"
+source = "play.state:sandboxes[].status"
+
+[[field]]
+id = "session.blockers"
+page = "session"
+source = "play.state:sandboxes[].blockers[].detail"
+
+[[field]]
+id = "session.dynamic_resolution"
+page = "session"
+source = "play.state:sandboxes[].dynamic_resolution"
+
+# The tabs, the window's state line and the tray's status lines.
+[[field]]
+id = "session.running"
+page = "session"
+source = "play.state:sessions[].sandbox"
+
+[[field]]
+id = "session.state"
+page = "session"
+source = "play.state:sessions[].status"
+
+[[field]]
+id = "session.since"
+page = "session"
+source = "play.state:sessions[].since"
+
+[[field]]
+id = "session.foreign"
+page = "session"
+source = "play.state:sessions[].foreign"
+
+[[field]]
+id = "session.game"
+page = "session"
+source = "play.state:sessions[].game.name"
+
+[[field]]
+id = "session.resolution"
+page = "session"
+source = "play.state:sessions[].resolution"
+
+[[field]]
+id = "session.surface_running"
+page = "session"
+source = "play.state:sessions[].surface"
+
+[[field]]
+id = "session.fps"
+page = "session"
+source = "play.state:sessions[].perf.fps"
+
+[[field]]
+id = "session.preview_state"
+page = "session"
+source = "play.state:sessions[].preview"
+
+[[field]]
+id = "session.preview"
+page = "session"
+source = "play.preview"
+
+[[field]]
+id = "session.desktop_steam"
+page = "session"
+source = "play.state:sessions[].desktop_steam"
+
+[[field]]
+id = "session.desktop_games"
+page = "session"
+source = "play.state:sessions[].desktop_games"
+
+[[field]]
+id = "session.refused"
+page = "session"
+source = "play.state:sessions[].refused[].name"
+
+[[field]]
+id = "session.refused_holder"
+page = "session"
+source = "play.state:sessions[].refused[].holder"
+
+[[field]]
+id = "session.saves_elsewhere"
+page = "session"
+source = "play.state:sessions[].saves_elsewhere[].name"
+
+[[field]]
+id = "session.saves_elsewhere_holder"
+page = "session"
+source = "play.state:sessions[].saves_elsewhere[].holder"
+
+[[field]]
+id = "session.limit_running"
+page = "session"
+source = "play.state:limits.running"
+
+[[field]]
+id = "session.limit_max"
+page = "session"
+source = "play.state:limits.max_sessions"
+
+[[field]]
+id = "session.job_step"
+page = "session"
+source = "play.state:jobs[].progress.text"
+
+[[field]]
+id = "session.job_error"
+page = "session"
+source = "jobs.get:error"
+
+[[field]]
+id = "session.job_blockers"
+page = "session"
+source = "jobs.get:blockers[].detail"
+
+[[field]]
+id = "session.cpu"
+page = "session"
+source = "play.state:host.load.cpu_percent"
+
+[[field]]
+id = "session.ram_used"
+page = "session"
+source = "play.state:host.load.ram_used_mb"
+
+[[field]]
+id = "session.ram_total"
+page = "session"
+source = "play.state:host.load.ram_total_mb"
+
+[[field]]
+id = "session.gpu"
+page = "session"
+source = "play.state:host.load.gpu.percent"
+
+[[field]]
+id = "session.vram_used"
+page = "session"
+source = "play.state:host.load.gpu.vram_used_mb"
+
+[[field]]
+id = "session.vram_total"
+page = "session"
+source = "play.state:host.load.gpu.vram_total_mb"
+
+[[field]]
+id = "session.encoder_sessions"
+page = "session"
+source = "play.state:host.load.gpu.encoder_sessions"
+
+[[field]]
+id = "sandboxes.name"
+page = "sandboxes"
+source = "sandboxes.list:sandboxes[].name"
+
+[[field]]
+id = "sandboxes.resolution"
+page = "sandboxes"
+source = "sandboxes.list:sandboxes[].resolution"
+
+[[field]]
+id = "sandboxes.dynamic_resolution"
+page = "sandboxes"
+source = "sandboxes.list:sandboxes[].dynamic_resolution"
+
+[[field]]
+id = "sandboxes.port"
+page = "sandboxes"
+source = "sandboxes.list:sandboxes[].port_base"
+
+[[field]]
+id = "sandboxes.login"
+page = "sandboxes"
+source = "sandboxes.list:sandboxes[].login"
+
+[[field]]
+id = "sandboxes.running"
+page = "sandboxes"
+source = "sandboxes.list:sandboxes[].running"
+
+[[field]]
+id = "sandboxes.home_dir"
+page = "sandboxes"
+source = "sandboxes.list:sandboxes[].home_dir"
+
+[[field]]
+id = "sandboxes.steam"
+page = "sandboxes"
+source = "sandboxes.list:sandboxes[].steam"
+
+[[field]]
+id = "sandboxes.apps"
+page = "sandboxes"
+source = "sandboxes.list:sandboxes[].apps"
+
+[[field]]
+id = "sandboxes.extra_mounts"
+page = "sandboxes"
+source = "sandboxes.list:sandboxes[].extra_mounts"
+
+[[field]]
+id = "sandboxes.library_rw"
+page = "sandboxes"
+source = "sandboxes.list:sandboxes[].library_rw"
+
+[[field]]
+id = "sandboxes.keyboard_layout"
+page = "sandboxes"
+source = "sandboxes.list:sandboxes[].keyboard_layout"
+
+[[field]]
+id = "sandboxes.keyboard_variant"
+page = "sandboxes"
+source = "sandboxes.list:sandboxes[].keyboard_variant"
+
+[[field]]
+id = "sandboxes.size_home"
+page = "sandboxes"
+source = "sandboxes.sizes:home"
+
+[[field]]
+id = "sandboxes.size_overlay"
+page = "sandboxes"
+source = "sandboxes.sizes:overlay"
+
+[[field]]
+id = "sandboxes.steam_library"
+page = "sandboxes"
+source = "sandboxes.steam_library:apps[].name"
+
+[[field]]
+id = "sandboxes.adoptable"
+page = "sandboxes"
+source = "sandboxes.adoptable:folders[].path"
+
+[[field]]
+id = "sandboxes.adopt_login"
+page = "sandboxes"
+source = "sandboxes.adopt_check:login"
+
+[[field]]
+id = "sandboxes.adopt_prefixes"
+page = "sandboxes"
+source = "sandboxes.adopt_check:prefixes"
+
+[[field]]
+id = "sandboxes.adopt_leftover"
+page = "sandboxes"
+source = "sandboxes.adopt_check:leftover_names"
+
+[[field]]
+id = "sandboxes.host_login_done"
+page = "sandboxes"
+source = "sandboxes.host_login_run:login"
+
+[[field]]
+id = "sandboxes.data_deleted"
+page = "sandboxes"
+source = "sandboxes.delete:data_deleted"
+
+[[field]]
+id = "games.name"
+page = "games"
+source = "games.list:games[].name"
+
+[[field]]
+id = "games.kind"
+page = "games"
+source = "games.list:games[].kind"
+
+[[field]]
+id = "games.target"
+page = "games"
+source = "games.list:games[].target"
+
+[[field]]
+id = "games.args"
+page = "games"
+source = "games.list:games[].args"
+
+[[field]]
+id = "games.workdir"
+page = "games"
+source = "games.list:games[].workdir"
+
+[[field]]
+id = "games.env"
+page = "games"
+source = "games.list:games[].env"
+
+[[field]]
+id = "games.compat_tool"
+page = "games"
+source = "games.list:games[].compat_tool"
+
+[[field]]
+id = "games.proton_drift_ok"
+page = "games"
+source = "games.list:games[].proton_drift_ok"
+
+[[field]]
+id = "games.prefix_mode"
+page = "games"
+source = "games.list:games[].prefix_mode"
+
+[[field]]
+id = "games.prefix_path"
+page = "games"
+source = "games.list:games[].prefix_path"
+
+[[field]]
+id = "games.prefix_shown"
+page = "games"
+source = "games.list:games[].prefix_shown"
+
+[[field]]
+id = "games.shared_blocked"
+page = "games"
+source = "games.list:games[].shared_blocked"
+
+[[field]]
+id = "games.mounts"
+page = "games"
+source = "games.list:games[].mounts"
+
+[[field]]
+id = "games.host_lock"
+page = "games"
+source = "games.list:games[].host_lock"
+
+[[field]]
+id = "games.art"
+page = "games"
+source = "games.art"
+
+[[field]]
+id = "games.art_slots"
+page = "games"
+source = "games.list:games[].art_slots"
+
+[[field]]
+id = "games.own_files"
+page = "games"
+source = "games.list:games[].own_files"
+
+[[field]]
+id = "games.save_pairs"
+page = "games"
+source = "games.list:games[].saves[].host"
+
+[[field]]
+id = "games.save_sync"
+page = "games"
+source = "games.list:games[].save_sync"
+
+[[field]]
+id = "games.appears"
+page = "games"
+source = "games.list:games[].appears_in[].sandbox"
+
+[[field]]
+id = "games.appear_status"
+page = "games"
+source = "games.list:games[].appears_in[].status"
+
+[[field]]
+id = "games.appear_autostart"
+page = "games"
+source = "games.list:games[].appears_in[].autostart"
+
+[[field]]
+id = "games.left_out"
+page = "games"
+source = "games.list:games[].appears_in[].left_out"
+
+[[field]]
+id = "games.problems"
+page = "games"
+source = "games.list:games[].problems"
+
+[[field]]
+id = "games.source"
+page = "games"
+source = "games.list:games[].source"
+
+[[field]]
+id = "games.has_source"
+page = "games"
+source = "games.list:games[].has_source"
+
+[[field]]
+id = "games.lock"
+page = "games"
+source = "games.status:lock.sandbox"
+
+[[field]]
+id = "games.proton_change"
+page = "games"
+source = "games.status:proton_change.to"
+
+[[field]]
+id = "games.backup_count"
+page = "games"
+source = "games.status:backups"
+
+[[field]]
+id = "games.vault_status"
+page = "games"
+source = "games.status:saves_status[].status"
+
+[[field]]
+id = "games.mo2_starts"
+page = "games"
+source = "games.mo2:mo2.titles"
+
+[[field]]
+id = "games.dirs"
+page = "games"
+source = "settings.get:app.game_dirs"
+
+[[field]]
+id = "games.source_rows"
+page = "games"
+source = "games.sources:rows[].name"
+
+[[field]]
+id = "games.source_runs_with"
+page = "games"
+source = "games.sources:rows[].runs_with"
+
+[[field]]
+id = "games.source_prefix_choices"
+page = "games"
+source = "games.sources:rows[].prefix_choices"
+
+[[field]]
+id = "games.source_note"
+page = "games"
+source = "games.sources:rows[].note"
+
+[[field]]
+id = "games.source_blocked"
+page = "games"
+source = "games.sources:rows[].blocked"
+
+[[field]]
+id = "games.source_duplicate"
+page = "games"
+source = "games.sources:rows[].duplicate"
+
+[[field]]
+id = "games.source_save_hint"
+page = "games"
+source = "games.sources:rows[].save_hint"
+
+[[field]]
+id = "games.batch_skipped"
+page = "games"
+source = "games.batch:skipped[].detail"
+
+[[field]]
+id = "games.leftover"
+page = "games"
+source = "games.leftover:games[].id"
+
+[[field]]
+id = "games.leftover_prefix"
+page = "games"
+source = "games.leftover:games[].prefix_bytes"
+
+[[field]]
+id = "games.leftover_snapshots"
+page = "games"
+source = "games.leftover:games[].snapshots"
+
+[[field]]
+id = "games.source_changes"
+page = "games"
+source = "games.source_check:changes[].field"
+
+[[field]]
+id = "games.prefix_summary"
+page = "games"
+source = "games.prefix:summary"
+
+[[field]]
+id = "games.backups"
+page = "games"
+source = "games.backups:backups[].shown"
+
+[[field]]
+id = "games.backup_size"
+page = "games"
+source = "games.backups:backups[].size"
+
+[[field]]
+id = "games.backup_why"
+page = "games"
+source = "games.backups:backups[].why"
+
+[[field]]
+id = "games.own_text"
+page = "games"
+source = "games.own_read:text"
+
+[[field]]
+id = "games.own_state"
+page = "games"
+source = "games.own_reset:desktop_missing"
+
+[[field]]
+id = "games.saves_state"
+page = "games"
+source = "saves.status:status"
+
+[[field]]
+id = "games.saves_last_sync"
+page = "games"
+source = "saves.status:last_sync"
+
+[[field]]
+id = "games.saves_running"
+page = "games"
+source = "saves.status:running.since"
+
+[[field]]
+id = "games.saves_conflicts"
+page = "games"
+source = "saves.status:conflicts[].pair"
+
+[[field]]
+id = "games.saves_snapshots"
+page = "games"
+source = "saves.status:snapshots[].name"
+
+[[field]]
+id = "games.saves_problems"
+page = "games"
+source = "saves.status:problems"
+
+[[field]]
+id = "games.saves_pairs"
+page = "games"
+source = "saves.status:pairs[].host"
+
+[[field]]
+id = "games.save_candidates"
+page = "games"
+source = "saves.candidates:candidates[].shown"
+
+[[field]]
+id = "setup.checks"
+page = "setup"
+source = "setup.doctor:checks[].name"
+
+[[field]]
+id = "setup.check_group"
+page = "setup"
+source = "setup.doctor:checks[].group"
+
+[[field]]
+id = "setup.check_status"
+page = "setup"
+source = "setup.doctor:checks[].status"
+
+[[field]]
+id = "setup.check_detail"
+page = "setup"
+source = "setup.doctor:checks[].detail"
+
+[[field]]
+id = "setup.check_fix"
+page = "setup"
+source = "setup.doctor:checks[].fix"
+
+[[field]]
+id = "setup.check_fix_root"
+page = "setup"
+source = "setup.doctor:checks[].fix_root"
+
+[[field]]
+id = "setup.root_line"
+page = "setup"
+source = "setup.fix_plan:root_shell"
+
+[[field]]
+id = "setup.fix_output"
+page = "setup"
+source = "setup.fix:output"
+
+[[field]]
+id = "setup.fix_all_failed"
+page = "setup"
+source = "setup.fix_all:failed"
+
+[[field]]
+id = "setup.build_step"
+page = "setup"
+source = "jobs.get:progress.text"
+
+[[field]]
+id = "setup.build_fraction"
+page = "setup"
+source = "jobs.get:progress.fraction"
+
+[[field]]
+id = "setup.image_message"
+page = "setup"
+source = "setup.image_build:message"
+
+[[field]]
+id = "setup.pruned"
+page = "setup"
+source = "setup.image_prune:freed"
+
+[[field]]
+id = "setup.plan_commands"
+page = "setup"
+source = "setup.plan:commands"
+
+[[field]]
+id = "setup.plan_root_line"
+page = "setup"
+source = "setup.plan:root_shell"
+
+[[field]]
+id = "setup.experimental_flags"
+page = "setup"
+source = "settings.get:experimental"
+
+[[field]]
+id = "setup.port_base_value"
+page = "setup"
+source = "settings.get:host.port_base"
+
+[[field]]
+id = "setup.sandbox_root"
+page = "setup"
+source = "settings.get:sandbox_root"
+
+[[field]]
+id = "setup.settings"
+page = "setup"
+source = "settings.get"
+
+[[field]]
+id = "setup.lan_state"
+page = "setup"
+source = "settings.get:web.lan"
+
+[[field]]
+id = "setup.service_active"
+page = "setup"
+source = "settings.service:unit_active"
+
+[[field]]
+id = "setup.addresses"
+page = "setup"
+source = "settings.service:addresses"
+
+[[field]]
+id = "setup.discovery"
+page = "setup"
+source = "settings.service:discovery"
+
+[[field]]
+id = "setup.version"
+page = "setup"
+source = "settings.service:version"
+
+[[field]]
+id = "setup.update_latest"
+page = "setup"
+source = "setup.update:latest"
+
+[[field]]
+id = "setup.update_newer"
+page = "setup"
+source = "setup.update:newer"
+
+[[field]]
+id = "setup.update_rebuild"
+page = "setup"
+source = "setup.update:image_rebuild"
+
+[[field]]
+id = "setup.uninstall_items"
+page = "setup"
+source = "setup.uninstall_inventory:items[].label"
+
+# The confirmation groups the parts of the inventory asked with the options
+# as set by state only: removed, kept (with the sentence of why) and not
+# looked at. A kept part never shows as removed; no group is decided by
+# key, and a key may occur more than once.
+[[field]]
+id = "setup.uninstall_detail"
+page = "setup"
+source = "setup.uninstall_inventory:items[].detail"
+
+[[field]]
+id = "setup.uninstall_state"
+page = "setup"
+source = "setup.uninstall_inventory:items[].state"
+
+[[field]]
+id = "setup.uninstall_why"
+page = "setup"
+source = "setup.uninstall_inventory:items[].why"
+
+[[field]]
+id = "setup.uninstall_root"
+page = "setup"
+source = "setup.uninstall:root_shell"
+
+[[field]]
+id = "setup.uninstall_delay"
+page = "setup"
+source = "setup.uninstall:delay_s"
+
+[[field]]
+id = "setup.hint"
+page = "setup"
+source = "play.state:hint"
+
+[[field]]
+id = "setup.old_config"
+page = "setup"
+source = "play.state:old_config_present"
+
+[[field]]
+id = "logs.lines"
+page = "logs"
+source = "play.logs:lines[].msg"
+
+[[field]]
+id = "logs.time"
+page = "logs"
+source = "play.logs:lines[].t"
+
+[[field]]
+id = "logs.sandbox"
+page = "logs"
+source = "play.logs:lines[].sandbox"
+
+[[field]]
+id = "logs.sessions"
+page = "logs"
+source = "play.state:sessions[].sandbox"
+
+[[field]]
+id = "devices.name"
+page = "devices"
+source = "devices.list:devices[].name"
+
+[[field]]
+id = "devices.created"
+page = "devices"
+source = "devices.list:devices[].created"
+
+[[field]]
+id = "devices.current"
+page = "devices"
+source = "devices.list:current"
+
+[[field]]
+id = "devices.requests_on"
+page = "devices"
+source = "devices.requests:enabled"
+
+[[field]]
+id = "devices.request_name"
+page = "devices"
+source = "devices.requests:requests[].name"
+
+[[field]]
+id = "devices.request_address"
+page = "devices"
+source = "devices.requests:requests[].address"
+
+[[field]]
+id = "devices.request_check"
+page = "devices"
+source = "devices.requests:requests[].check"
+
+[[field]]
+id = "devices.invite_code"
+page = "devices"
+source = "auth.invite:code"
+
+[[field]]
+id = "devices.invite_urls"
+page = "devices"
+source = "auth.invite:urls"
+
+[[field]]
+id = "devices.invite_expires"
+page = "devices"
+source = "auth.invite:expires"
+
+[[field]]
+id = "devices.lan"
+page = "devices"
+source = "settings.get:web.lan"
+
+[[field]]
+id = "devices.kind"
+page = "devices"
+source = "devices.list:devices[].kind"
+
+[[field]]
+id = "devices.last_seen"
+page = "devices"
+source = "devices.list:devices[].last_seen"
+
+[[field]]
+id = "devices.rights"
+page = "devices"
+source = "devices.list:devices[].sandboxes"
+
+[[field]]
+id = "devices.pending_names"
+page = "devices"
+source = "devices.pending:pending[].name"
+
+[[field]]
+id = "session.stream"
+page = "session"
+source = "play.state:sessions[].stream"
+
+[[field]]
+id = "session.quality"
+page = "session"
+source = "play.state:sessions[].quality"
+
+[[field]]
+id = "session.connect_addresses"
+page = "session"
+source = "play.connect:addresses"
+
+[[field]]
+id = "session.host_up"
+page = "session"
+source = "play.state:host.up"

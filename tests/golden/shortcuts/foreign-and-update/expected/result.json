@@ -1,0 +1,18 @@
+{
+  "added": [
+    "Demo Racer",
+    "Sample Quest",
+    "Demo Racer 2"
+  ],
+  "problems": [
+    "Demo Racer 2: Steam maps no absolute Proton path (/fix/tools/proton-custom); Big Picture runs it on Steam's default tool"
+  ],
+  "removed": [
+    "Removed Game",
+    "Demo Racer Old"
+  ],
+  "skipped": "",
+  "updated": [
+    "Example Game"
+  ]
+}

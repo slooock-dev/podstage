@@ -1,0 +1,67 @@
+[
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/_shared/example-game",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/_shared/example-game/snapshots",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/_shared/example-game/snapshots/20000101T000000Z-host-from-stream-a-sync",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/_shared/example-game/snapshots/20000101T000000Z-host-from-stream-a-sync/0",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/data/saves/_shared/example-game/snapshots/20000101T000000Z-host-from-stream-a-sync/0.json",
+    "sha256": "b92797172da4f67fefb5f8899405f9c70f4cd1794e732032394f778e26d0169e",
+    "size": 147,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/data/saves/_shared/example-game/snapshots/20000101T000000Z-host-from-stream-a-sync/0/save.dat",
+    "sha256": "b97c9419b25a92735174ec8d44d66efa6d2bf758d09934bf7129c6a8e77a2c4b",
+    "size": 8,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/_shared/example-game/snapshots/20000102T000000Z-host-from-stream-b-sync",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/data/saves/_shared/example-game/snapshots/20000102T000000Z-host-from-stream-b-sync/0",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/data/saves/_shared/example-game/snapshots/20000102T000000Z-host-from-stream-b-sync/0.json",
+    "sha256": "b92797172da4f67fefb5f8899405f9c70f4cd1794e732032394f778e26d0169e",
+    "size": 147,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/data/saves/_shared/example-game/snapshots/20000102T000000Z-host-from-stream-b-sync/0/save.dat",
+    "sha256": "23cf363499f1751ee84d2d504538e635e140a5f8a8b88dd796db0b4a40b329e7",
+    "size": 8,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "path": "/fix/data/saves/_shared/example-game/state.json",
+    "sha256": "f122e3536a398073320436919d9ac20fea78cc57c7a8f8735f0d6ffbe78c9c09",
+    "size": 415,
+    "type": "file"
+  }
+]

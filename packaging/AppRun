@@ -1,0 +1,22 @@
+#!/bin/sh
+# `client` runs the streaming client (`podstage-remote`). Without arguments
+# it runs when the file name contains "client" (the host serves it as
+# podstage-client.AppImage) or on SteamOS; otherwise `podstage open` (the
+# service on demand, a ticket, the browser). With other arguments: the CLI.
+# Nothing is exported: podman, pkexec and xdg-open are host programs and must
+# see the host's environment. The program takes APPIMAGE, set by the AppImage
+# runtime, as the path that the unit and the menu entry name; this mount is
+# gone after the exit.
+here=$(dirname -- "$(readlink -f -- "$0")")
+bin=$here/usr/bin
+if [ $# -eq 0 ]; then
+    name=${APPIMAGE:-${ARGV0:-}}
+    case ${name##*/} in *client*) exec "$bin/podstage-remote" ;; esac
+    grep -Eqx 'ID="?steamos"?' /etc/os-release 2>/dev/null && exec "$bin/podstage-remote"
+    set -- open
+fi
+if [ "$1" = client ]; then
+    shift
+    exec "$bin/podstage-remote" "$@"
+fi
+exec "$bin/podstage" "$@"

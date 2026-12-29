@@ -1,0 +1,59 @@
+# Module layers of podstage-core, lowest first. A module imports from its
+# own layer and the layers below, never from a higher one. `cargo xtask
+# layers` checks every `crate::` path against this table and fails for a
+# module that is in no layer. A path like `steam::vdf` names one module of a
+# folder; a folder module whose children are listed (`steam`) counts as its
+# highest child.
+
+[[layer]]
+modules = ["error", "paths", "run", "fsx", "sys", "locks", "i18n", "served"]
+
+[[layer]]
+modules = ["steam::vdf", "steam::binvdf", "steam::acf", "config"]
+
+[[layer]]
+modules = [
+    "steam::libraries",
+    "steam::login",
+    "steam::procs",
+    "podman::calls",
+    "podman::cgroup",
+    "podman::gpu",
+    "podman::image",
+    "podman::prune",
+    "podman::seccomp",
+    "podman::cdi",
+    "podman::ports",
+    "auth",
+    "quality",
+]
+
+[[layer]]
+modules = [
+    "sandbox",
+    "lease",
+    "games::model",
+    "games::mounts",
+    "games::own",
+    "games::places",
+    "games::art",
+    "games::mo2",
+    "prefix",
+    "saves",
+    "sources",
+]
+
+[[layer]]
+modules = [
+    "games::shortcuts",
+    "games::carry",
+    "games::manifest",
+    "runner",
+    "podman::argv",
+    "session",
+    "monitor",
+    "logs",
+]
+
+[[layer]]
+modules = ["doctor", "setup", "ops"]

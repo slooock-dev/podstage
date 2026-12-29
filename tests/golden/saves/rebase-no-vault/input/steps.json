@@ -1,0 +1,27 @@
+{
+  "calls": [
+    {
+      "args": {
+        "new": "/fix/moved",
+        "old": "/fix/sandbox"
+      },
+      "call": "rebase_identities"
+    },
+    {
+      "args": {
+        "root": "/fix/sandbox/saves-0"
+      },
+      "call": "names_root"
+    },
+    {
+      "args": {},
+      "call": "status"
+    }
+  ],
+  "game": "example-game",
+  "held": [],
+  "pid": 4242,
+  "proc": "/fix/proc",
+  "setup": [],
+  "vault": "/fix/data/saves/stream-a/example-game"
+}

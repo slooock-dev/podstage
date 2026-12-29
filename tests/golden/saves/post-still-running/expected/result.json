@@ -1,0 +1,9 @@
+[
+  {
+    "args": {},
+    "call": "post",
+    "returned": [
+      "2001-02-03T04:05:06Z post game 'example-game' still running (the launcher returned), synced when it ends"
+    ]
+  }
+]

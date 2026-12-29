@@ -1,0 +1,13 @@
+<svg width="256" height="256" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+  <!-- Tray mark: one colour, no tile. The panel recolours it (GTK by the
+       file's -symbolic name, KDE by the color scheme style below), so only
+       the alpha shape counts. Lamp, light cone with the play cut out, stage
+       floor; gaps of 12 units or more survive the scale to 16 px. -->
+  <style id="current-color-scheme" type="text/css">.ColorScheme-Text { color: #232629; }</style>
+  <g class="ColorScheme-Text" fill="currentColor">
+  <circle cx="128" cy="38" r="20"/>
+  <path fill-rule="evenodd"
+        d="M128 70 L196 176 L60 176 Z M116 112 L116 156 L152 134 Z"/>
+  <ellipse cx="128" cy="214" rx="104" ry="22"/>
+  </g>
+</svg>

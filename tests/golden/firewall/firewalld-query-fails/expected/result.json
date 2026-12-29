@@ -1,0 +1,20 @@
+{
+  "check_mdns": {
+    "detail": "mDNS blocked, Moonlight won't auto-discover (add-by-IP still works)",
+    "fix": "sudo firewall-cmd --permanent --add-service=mdns && sudo firewall-cmd --reload",
+    "name": "mdns firewall",
+    "status": "WARN"
+  },
+  "check_stream_firewall": {
+    "detail": "cannot query firewalld (FirewallD is not running)",
+    "fix": "sudo firewall-cmd --permanent --add-port=47984/tcp --add-port=47989/tcp --add-port=48010/tcp --add-port=47998/udp --add-port=47999/udp --add-port=48000/udp --add-port=48100/udp --add-port=48200/udp && sudo firewall-cmd --reload",
+    "name": "stream firewall",
+    "status": "WARN"
+  },
+  "check_web_firewall": {
+    "detail": "cannot query firewalld (FirewallD is not running)",
+    "fix": "sudo firewall-cmd --permanent --add-port=47800/tcp && sudo firewall-cmd --reload",
+    "name": "web firewall",
+    "status": "WARN"
+  }
+}

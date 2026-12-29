@@ -1,0 +1,100 @@
+Why: the app sandbox sees the session's share dir read-only but for its app folder: a game can neither replace host.sock nor rewrite the streamer's files; SandboxConfig names read-only folders of /run and writable folders below them.
+diff --git a/src/sandbox/launcher.rs b/src/sandbox/launcher.rs
+index 6c67036..1c45f5a 100644
+--- a/src/sandbox/launcher.rs
++++ b/src/sandbox/launcher.rs
+@@ -229,6 +229,8 @@ impl SandboxedApplication {
+ 			devices,
+ 			uinput: uinput_proxy.as_ref().map(|proxy| proxy.node().to_path_buf()),
+ 			run_entries: run_entries(),
++			read_only: spec.sandbox.read_only.clone(),
++			writable: spec.sandbox.writable.clone(),
+ 			home: home.clone(),
+ 			profile_home: spec.profile_home.clone(),
+ 			working_directory: spec.working_directory.clone(),
+@@ -494,6 +496,10 @@ pub(super) struct MountPlan {
+ 	pub uinput: Option<PathBuf>,
+ 	/// The entries of the host's `/run` (without `udev`), and the target of each symbolic link.
+ 	pub run_entries: Vec<(PathBuf, Option<PathBuf>)>,
++	/// Folders bound read-only over the `/run` entries ([`SandboxConfig::read_only`]).
++	pub read_only: Vec<PathBuf>,
++	/// Folders below those that stay writable ([`SandboxConfig::writable`]).
++	pub writable: Vec<PathBuf>,
+ 	pub home: PathBuf,
+ 	pub profile_home: Option<PathBuf>,
+ 	pub working_directory: Option<String>,
+@@ -578,6 +584,13 @@ pub(super) fn bwrap_args(plan: &MountPlan) -> Vec<OsString> {
+ 			None => push(&[&"--bind", entry, entry]),
+ 		}
+ 	}
++	// Over the writable entries, then the writable folders below them again.
++	for path in &plan.read_only {
++		push(&[&"--ro-bind", path, path]);
++	}
++	for path in &plan.writable {
++		push(&[&"--bind", path, path]);
++	}
+ 	if let Some(runtime) = &plan.private_runtime {
+ 		push(&[&"--perms", &"0700", &"--tmpfs", &runtime.dir]);
+ 		for (source, target) in &runtime.binds {
+@@ -1194,6 +1207,31 @@ mod tests {
+ 		assert!(pos("/run/user/1000") < pos("/run/user/1000/wayland-1"));
+ 	}
+ 
++	/// A read-only folder of `/run` is bound read-only over its writable entry, and a writable
++	/// folder below it after that: the application writes there and nowhere else in the folder.
++	#[test]
++	fn a_read_only_run_folder_keeps_its_writable_subfolder() {
++		let plan = MountPlan {
++			run_entries: vec![("/run/podstage".into(), None), ("/run/user".into(), None)],
++			read_only: vec!["/run/podstage".into()],
++			writable: vec!["/run/podstage/app".into()],
++			..Default::default()
++		};
++		let a = args(&plan);
++		assert!(has(&a, &["--bind", "/run/podstage", "/run/podstage"]));
++		assert!(has(&a, &["--ro-bind", "/run/podstage", "/run/podstage"]));
++		assert!(has(&a, &["--bind", "/run/podstage/app", "/run/podstage/app"]));
++		let at = |seq: &[&str]| a.windows(seq.len()).position(|w| w.iter().zip(seq).all(|(x, y)| x == y)).unwrap();
++		let writable = at(&["--bind", "/run/podstage", "/run/podstage"]);
++		let read_only = at(&["--ro-bind", "/run/podstage", "/run/podstage"]);
++		let app = at(&["--bind", "/run/podstage/app", "/run/podstage/app"]);
++		assert!(at(&["--bind", "/run/user", "/run/user"]) < read_only);
++		assert!(writable < read_only && read_only < app);
++		// None configured: no extra binds.
++		let plain = args(&MountPlan::default());
++		assert!(!plain.iter().any(|x| x == "--ro-bind"));
++	}
++
+ 	/// A launch spec with `envs`, for the session `moonshine`.
+ 	fn spec_with_envs(sandbox: &SandboxConfig, envs: Vec<String>) -> LaunchSpec<'_> {
+ 		LaunchSpec {
+diff --git a/src/sandbox/mod.rs b/src/sandbox/mod.rs
+index ca95c54..9b7a61b 100644
+--- a/src/sandbox/mod.rs
++++ b/src/sandbox/mod.rs
+@@ -75,6 +75,15 @@ pub struct SandboxConfig {
+ 	#[serde(skip_serializing_if = "Vec::is_empty")]
+ 	pub hide: Vec<PathBuf>,
+ 
++	/// Folders of the host's `/run` the sandbox sees read-only, bound over its own after the `/run`
++	/// entries. An application can then neither create, rename nor remove anything in them.
++	#[serde(skip_serializing_if = "Vec::is_empty")]
++	pub read_only: Vec<PathBuf>,
++
++	/// Folders below [`SandboxConfig::read_only`] that stay writable, bound after them.
++	#[serde(skip_serializing_if = "Vec::is_empty")]
++	pub writable: Vec<PathBuf>,
++
+ 	/// Seconds that the application gets to exit when the stream stops, before Moonshine kills
+ 	/// it. Moonshine sends SIGTERM to every process in the sandbox, and SIGKILL after this time.
+ 	/// Raise it for applications that save for longer when they exit.
+@@ -88,6 +97,8 @@ impl Default for SandboxConfig {
+ 			deprecated_enabled: None,
+ 			devices: Vec::new(),
+ 			hide: Vec::new(),
++			read_only: Vec::new(),
++			writable: Vec::new(),
+ 			stop_timeout_secs: DEFAULT_STOP_TIMEOUT_SECS,
+ 		}
+ 	}

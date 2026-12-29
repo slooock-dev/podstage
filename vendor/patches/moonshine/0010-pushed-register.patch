@@ -1,0 +1,1674 @@
+Why: the head keeps no client register on disk: podstage pushes the paired certificates (set_paired), a PIN reaches a Moonlight pairing only through pair_with_pin, which names the pairing by the random id the server gave that request (new for each request, also a retry) and keys no other, answers the certificate whose handshake it ended and adds none, one pairing runs at a time, each handshake step runs once and in order and a refused or failed step after the PIN ends the pairing, PAKE, the one-time PIN and the pairing notification are off for a pushed register, and pairchallenge answers paired only for a listed certificate.
+diff --git a/Cargo.toml b/Cargo.toml
+index 7ec2750..539c7b0 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -11,12 +11,15 @@ version.workspace = true
+ edition = "2024"
+ 
+ [features]
+-default = ["cli", "ui"]
++default = ["cli", "ui", "notify"]
+ # The `moonshine` binary: command line and logging. Library users (such as
+ # moonshine-tools) set `default-features = false` to skip its dependencies.
+ cli = ["dep:clap", "dep:tracing-subscriber"]
+ # The web control panel.
+ ui = ["dep:moonshine-ui", "dep:toml_edit"]
++# A desktop notification for each pairing request, whose action opens the PIN page. A pushed
++# client register (`ClientManager::pushed`) announces nothing either way.
++notify = ["dep:notify-rust", "dep:open"]
+ 
+ [[bin]]
+ name = "moonshine"
+@@ -54,9 +57,9 @@ mdns-sd = "0.20.0"
+ moonshine-ui = { path = "ui", optional = true }
+ mp4-atom = "0.18.0"
+ network-interface = "2.0.5"
+-notify-rust = "4.17.0"
++notify-rust = { version = "4.17.0", optional = true }
+ nvml-wrapper = "0.13.0"
+-open = "5.3.5"
++open = { version = "5.3.5", optional = true }
+ opus = "0.3.1"
+ pixelforge = { version = "0.18.1", features = ["dmabuf", "pyrowave"] }
+ rcgen = "0.14.8"
+diff --git a/src/clients.rs b/src/clients.rs
+index 59b0e9f..d0d948c 100644
+--- a/src/clients.rs
++++ b/src/clients.rs
+@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
+ use std::sync::Arc;
+ use std::sync::Mutex;
+ use std::sync::RwLock;
+-use std::time::{Duration, SystemTime, UNIX_EPOCH};
++use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+ 
+ use aes::Aes128;
+ use aes::cipher::Array;
+@@ -17,7 +17,7 @@ use aws_lc_rs::signature::RSA_PKCS1_SHA256;
+ use aws_lc_rs::signature::RsaKeyPair;
+ use sha2::Digest;
+ use sha2::Sha256;
+-use tokio::sync::Notify;
++use tokio::sync::{Notify, oneshot};
+ use x509_parser::prelude::*;
+ use zeroize::Zeroizing;
+ 
+@@ -42,6 +42,10 @@ pub(crate) struct PendingClient {
+ 	/// Unique id of the client.
+ 	pub(crate) id: String,
+ 
++	/// The server's id of this request ([`PairingRequest::request`]), set when it is stored:
++	/// whatever the caller puts here is replaced.
++	pub(crate) request: String,
++
+ 	/// Client certificate used for secure communication (PEM format).
+ 	pub(crate) pem: String,
+ 
+@@ -74,6 +78,9 @@ pub(crate) struct PendingClient {
+ 
+ 	/// Where the request came from.
+ 	pub(crate) address: Option<std::net::IpAddr>,
++
++	/// The [`ClientManager::pair_with_pin`] that waits for the end of this handshake.
++	pub(crate) outcome: Option<oneshot::Sender<Result<PairedClient, String>>>,
+ }
+ 
+ impl PendingClient {
+@@ -94,6 +101,22 @@ impl PendingClient {
+ 		// after it is stored, so a PIN that arrives in between would otherwise be lost.
+ 		self.pin_notify.notify_one();
+ 	}
++
++	/// Hand the end of the handshake to the [`ClientManager::pair_with_pin`] that waits for it.
++	fn finish(mut self, result: Result<PairedClient, String>) {
++		if let Some(outcome) = self.outcome.take() {
++			let _ = outcome.send(result);
++		}
++	}
++}
++
++/// A new [`PairingRequest::request`]: 16 random bytes as lowercase hex, never empty.
++fn new_request_id() -> Result<String, ()> {
++	let mut id = [0u8; 16];
++	SystemRandom::new()
++		.fill(&mut id)
++		.map_err(|_| tracing::error!("Failed to generate a pairing request id"))?;
++	Ok(hex::encode(id))
+ }
+ 
+ /// Whether `pin` has the form of a Moonlight PIN: 4 digits.
+@@ -108,6 +131,12 @@ pub struct PairingRequest {
+ 	/// apart while they wait.
+ 	pub id: String,
+ 
++	/// The server's id of this request, which [`ClientManager::pair_with_pin`] takes: 16 random
++	/// bytes as lowercase hex, new for each request, a retry from the same certificate too, and
++	/// never the client's unique id. Random, not a counter: a counter starts anew with the
++	/// server, and a PIN typed for a request listed before would name a new one.
++	pub request: String,
++
+ 	/// When the client asked to pair.
+ 	pub since: SystemTime,
+ 
+@@ -118,6 +147,42 @@ pub struct PairingRequest {
+ 	pub address: Option<std::net::IpAddr>,
+ }
+ 
++/// A client whose pairing handshake ended: what [`ClientManager::pair_with_pin`] answers.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct PairedClient {
++	/// The client's certificate (PEM) as it sent it.
++	pub pem: String,
++
++	/// SHA-256 of the certificate's DER, as lowercase hex: the fingerprint the TLS server sees.
++	pub fingerprint: String,
++
++	/// The name the client gave, empty when it sent none.
++	pub name: String,
++}
++
++/// Why [`ClientManager::pair_with_pin`] paired nothing.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum PinError {
++	/// No pairing request with that id waits for a PIN: it never came, or it was replaced, denied,
++	/// expired or took a PIN already. Nothing changed.
++	NoPending,
++
++	/// The handshake failed: a wrong PIN (the client gives up and unpairs), a client that stopped
++	/// or a signature that does not check.
++	Failed(String),
++}
++
++/// Where the paired certificates come from.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Register {
++	/// The state file: a pairing that ends adds its certificate.
++	Stored,
++
++	/// From outside ([`ClientManager::set_paired`]), in memory: a pairing that ends adds nothing
++	/// and hands its certificate to [`ClientManager::pair_with_pin`].
++	Pushed,
++}
++
+ /// What a paired device may do, as a bit mask. The bits are Apollo's (`crypto::PERM`), which
+ /// Nightjar and other clients read from the `Permission` field of `/serverinfo`.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+@@ -222,6 +287,16 @@ pub struct PairedDevice {
+ /// How long a pairing request waits for its PIN before it is no longer listed.
+ pub(crate) const PAIRING_REQUEST_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+ 
++/// How long `pairchallenge` waits for the certificate of a pushed handshake that just ended:
++/// below the 5 s Moonlight waits for the answer.
++const PUSHED_PAIRED_WAIT: Duration = Duration::from_secs(3);
++
++/// How often that wait looks at the register.
++const PUSHED_PAIRED_POLL: Duration = Duration::from_millis(50);
++
++/// How long after its handshake a certificate's `pairchallenge` still waits.
++const ENDED_RECENTLY: Duration = Duration::from_secs(30);
++
+ /// How often a device's last-seen time is saved to disk while it makes requests.
+ const LAST_SEEN_SAVE_INTERVAL_SECS: u64 = 10 * 60;
+ 
+@@ -244,6 +319,9 @@ pub struct ClientManager {
+ 	/// The one-time PIN the control panel made, while it waits.
+ 	one_time: Arc<Mutex<crate::one_time_pin::OneTimePin>>,
+ 	state: PersistentState,
++	register: Register,
++	/// The certificate whose pushed pairing handshake ended last, and when.
++	ended: Arc<RwLock<Option<(String, Instant)>>>,
+ 	server_cert_pem: String,
+ 	server_private_key_pem: String,
+ }
+@@ -253,6 +331,8 @@ pub struct ClientManager {
+ pub(crate) enum PakeRequestError {
+ 	/// A request with the same unique id waits for its PIN.
+ 	InProgress,
++	/// The register takes no PAKE pairing ([`ClientManager::pushed`]).
++	Off,
+ 	/// The lock of the pending requests is poisoned.
+ 	Internal,
+ }
+@@ -274,13 +354,58 @@ impl ClientManager {
+ 			pake: Arc::new(Mutex::new(PakeHost::new(host_fingerprint))),
+ 			one_time: Default::default(),
+ 			state,
++			register: Register::Stored,
++			ended: Arc::default(),
+ 			server_cert_pem,
+ 			server_private_key_pem,
+ 		})
+ 	}
+ 
+-	/// Make a one-time PIN, which replaces the one that waits.
++	/// A manager whose paired certificates come from outside: [`ClientManager::set_paired`]
++	/// replaces them, and no file is read or written. Only Moonlight's pairing
++	/// (`PairingKind::Legacy`) runs: PAKE and the one-time PIN are refused. A PIN reaches it only
++	/// through [`ClientManager::pair_with_pin`], which answers the certificate of a pairing that
++	/// ended; the manager keeps none, and a pairing request shows no notification.
++	///
++	/// A PIN names its request ([`PairingRequest::request`]) and keys that request or none. One
++	/// pairing runs at a time: a request from another certificate while one waits for its PIN
++	/// fails both, and the same certificate asking again replaces its own request under a new id
++	/// (a client that retries). While a handshake runs, every new request is refused. Each step of
++	/// a handshake runs once and in order, and a refused or failed step after the PIN ends it: a
++	/// client that got a PIN it does not know has one guess in 10000. Only a user who picks the
++	/// wrong request (by its address) hands out that guess.
++	pub fn pushed(server_cert_pem: String, server_private_key_pem: String) -> Self {
++		// PAKE is refused, so the exchange's host fingerprint is never used.
++		let host_fingerprint = pake::leaf_fingerprint(&server_cert_pem).unwrap_or_default();
++		Self {
++			pending_clients: Arc::new(RwLock::new(BTreeMap::new())),
++			pake: Arc::new(Mutex::new(PakeHost::new(host_fingerprint))),
++			one_time: Default::default(),
++			state: PersistentState::in_memory(),
++			register: Register::Pushed,
++			ended: Arc::default(),
++			server_cert_pem,
++			server_private_key_pem,
++		}
++	}
++
++	/// Whether the paired certificates come from outside ([`ClientManager::pushed`]).
++	pub fn is_pushed(&self) -> bool {
++		self.register == Register::Pushed
++	}
++
++	/// Replace the paired certificates (SHA-256 fingerprints, lowercase hex). A certificate left
++	/// out is unpaired at once.
++	pub fn set_paired(&self, fingerprints: impl IntoIterator<Item = String>) -> Result<(), ()> {
++		self.state.set_paired_certs(fingerprints.into_iter().collect())
++	}
++
++	/// Make a one-time PIN, which replaces the one that waits. A pushed register makes none.
+ 	pub fn create_one_time_pin(&self) -> Result<crate::one_time_pin::Shown, ()> {
++		if self.is_pushed() {
++			tracing::warn!("A pushed client register takes no one-time PIN.");
++			return Err(());
++		}
+ 		self.one_time
+ 			.lock()
+ 			.unwrap_or_else(std::sync::PoisonError::into_inner)
+@@ -303,12 +428,16 @@ impl ClientManager {
+ 			.cancel();
+ 	}
+ 
+-	/// A client's one-time PIN answer for its `salt`: the PIN, used up, when it matches.
++	/// A client's one-time PIN answer for its `salt`: the PIN, used up, when it matches. A pushed
++	/// register redeems none, whatever waits: its PIN comes from [`ClientManager::pair_with_pin`].
+ 	pub(crate) fn redeem_one_time_pin(
+ 		&self,
+ 		salt: &[u8],
+ 		auth: &str,
+ 	) -> Result<Zeroizing<String>, crate::one_time_pin::Refusal> {
++		if self.is_pushed() {
++			return Err(crate::one_time_pin::Refusal::NoPin);
++		}
+ 		self.one_time
+ 			.lock()
+ 			.unwrap_or_else(std::sync::PoisonError::into_inner)
+@@ -323,10 +452,74 @@ impl ClientManager {
+ 		self.state.has_paired_cert(fingerprint.to_string())
+ 	}
+ 
+-	pub(crate) fn start_pairing(&self, pending_client: PendingClient) -> Result<(), ()> {
++	/// Whether `fingerprint` is paired, as `pairchallenge` answers. A pushed register lists the
++	/// certificate of a handshake that just ended only once its owner pushes it, while Moonlight
++	/// asks right after its pairing secret: for that one certificate the answer waits up to
++	/// [`PUSHED_PAIRED_WAIT`]. Any other is answered at once; no certificate is not paired.
++	pub(crate) async fn is_paired_for_challenge(&self, fingerprint: Option<&str>) -> bool {
++		let Some(fingerprint) = fingerprint else {
++			return false;
++		};
++		let paired = || self.is_cert_paired(fingerprint).unwrap_or(false);
++		if paired() || !self.just_ended(fingerprint) {
++			return paired();
++		}
++		let deadline = Instant::now() + PUSHED_PAIRED_WAIT;
++		while Instant::now() < deadline {
++			tokio::time::sleep(PUSHED_PAIRED_POLL).await;
++			if paired() {
++				return true;
++			}
++		}
++		false
++	}
++
++	/// Whether the pushed handshake of `fingerprint` ended within [`ENDED_RECENTLY`].
++	fn just_ended(&self, fingerprint: &str) -> bool {
++		self.ended
++			.read()
++			.ok()
++			.and_then(|ended| ended.clone())
++			.is_some_and(|(ended, at)| ended == fingerprint && at.elapsed() < ENDED_RECENTLY)
++	}
++
++	/// Store a new pairing request under a new request id. `Err` is the message the client gets.
++	pub(crate) fn start_pairing(&self, mut pending_client: PendingClient) -> Result<(), String> {
++		pending_client.request = new_request_id().map_err(|()| "Failed to start pairing client".to_string())?;
+ 		let mut inner = self.pending_clients.write().map_err(|poison| {
+ 			tracing::error!("RwLock poisoned: {poison}");
++			"Failed to start pairing client".to_string()
+ 		})?;
++		if self.register == Register::Pushed {
++			// A request that neither waits nor got its PIN is over, and so is one whose
++			// `pair_with_pin` is gone: it ends, and its waiter wakes.
++			inner.retain(|_, client| {
++				let abandoned = client.outcome.as_ref().is_some_and(|outcome| outcome.is_closed());
++				let live = (client.waits_for_pin() || client.key.is_some()) && !abandoned;
++				if !live {
++					client.pin_notify.notify_one();
++				}
++				live
++			});
++			let busy = "Another pairing is in progress. Start the pairing again.".to_string();
++			if inner.values().any(|client| client.key.is_some()) {
++				tracing::warn!("Refused a pairing request: a pairing handshake runs.");
++				return Err(busy);
++			}
++			let waiting: Vec<(String, bool)> = inner
++				.values()
++				.map(|client| (client.id.clone(), client.pem == pending_client.pem))
++				.collect();
++			for (id, same_client) in &waiting {
++				if let Some(earlier) = inner.remove(id) {
++					earlier.pin_notify.notify_one();
++				}
++				if !same_client {
++					tracing::warn!("Two devices asked to pair at once; both requests fail.");
++					return Err(busy);
++				}
++			}
++		}
+ 		inner.insert(pending_client.id.clone(), pending_client);
+ 		Ok(())
+ 	}
+@@ -341,6 +534,7 @@ impl ClientManager {
+ 			.filter(|client| client.waits_for_pin())
+ 			.map(|client| PairingRequest {
+ 				id: client.id.clone(),
++				request: client.request.clone(),
+ 				since: client.since,
+ 				name: client.name.clone(),
+ 				address: client.address,
+@@ -452,14 +646,79 @@ impl ClientManager {
+ 		true
+ 	}
+ 
+-	/// Whether the classic pairing request `id` has its key, so it may go on.
+-	pub(crate) fn has_key(&self, id: &str) -> bool {
+-		self.pending_clients
+-			.read()
+-			.is_ok_and(|inner| inner.get(id).is_some_and(|client| client.key.is_some()))
++	/// Whether the classic pairing request `id` that `notify` belongs to has its key, so it may go
++	/// on; false when it was denied, replaced or failed while it waited.
++	pub(crate) fn has_key(&self, id: &str, notify: &Arc<Notify>) -> bool {
++		self.pending_clients.read().is_ok_and(|inner| {
++			inner
++				.get(id)
++				.is_some_and(|client| Arc::ptr_eq(&client.pin_notify, notify) && client.key.is_some())
++		})
++	}
++
++	/// Give `pin` to the pairing request `request` ([`PairingRequest::request`]) if it still waits
++	/// for its PIN and is Moonlight's, then wait up to `wait` for its handshake to end. Any other
++	/// request is left as it is, also when it is the only one that waits: it may be a device that
++	/// raced the user's. The request takes one PIN only: a wrong one fails it, and the client has
++	/// to ask again. A handshake that does not end in time is forgotten.
++	pub async fn pair_with_pin(&self, request: &str, pin: &str, wait: Duration) -> Result<PairedClient, PinError> {
++		let outcome = {
++			let mut inner = self.pending_clients.write().map_err(|poison| {
++				tracing::error!("RwLock poisoned: {poison}");
++				PinError::Failed("the pairing state is not readable".to_string())
++			})?;
++			let client = inner
++				.values_mut()
++				.find(|client| client.request == request)
++				.filter(|client| client.waits_for_pin() && matches!(client.kind, PairingKind::Legacy))
++				.ok_or(PinError::NoPending)?;
++			let key = create_key(&client.salt, pin).map_err(PinError::Failed)?;
++			let (sender, outcome) = oneshot::channel();
++			client.outcome = Some(sender);
++			client.accept_key(key);
++			outcome
++		};
++		match tokio::time::timeout(wait, outcome).await {
++			Ok(Ok(result)) => result.map_err(PinError::Failed),
++			Ok(Err(_)) => Err(PinError::Failed("the pairing request ended".to_string())),
++			Err(_) => {
++				// The receiver is gone, so the request it waited for is the one with a closed
++				// sender.
++				if let Ok(mut inner) = self.pending_clients.write() {
++					inner.retain(|_, client| !client.outcome.as_ref().is_some_and(|sender| sender.is_closed()));
++				}
++				Err(PinError::Failed(
++					"the client did not end the handshake in time".to_string(),
++				))
++			},
++		}
++	}
++
++	/// The client `id` gave up its handshake (Moonlight unpairs once it found the PIN wrong): a
++	/// request that got its PIN fails at once instead of at the end of
++	/// [`ClientManager::pair_with_pin`]'s wait. Pushed register only; the request is
++	/// unauthenticated, so it can end a pairing but never add one.
++	pub(crate) fn abandon_pairing(&self, id: &str) {
++		if self.register != Register::Pushed {
++			return;
++		}
++		let Ok(mut inner) = self.pending_clients.write() else {
++			return;
++		};
++		if inner.get(id).is_some_and(|client| client.key.is_some())
++			&& let Some(client) = inner.remove(id)
++		{
++			tracing::info!("A device gave up its pairing handshake.");
++			client.finish(Err("the client gave up the handshake (a wrong PIN)".to_string()));
++		}
+ 	}
+ 
+ 	pub(crate) fn register_pin(&self, id: &str, pin: &str) -> Result<(), ()> {
++		// The PIN page, the native approval, the control panel and a one-time PIN all end here.
++		if self.is_pushed() {
++			tracing::warn!("A pushed client register takes its PIN through pair_with_pin only.");
++			return Err(());
++		}
+ 		let mut inner = self.pending_clients.write().map_err(|poison| {
+ 			tracing::error!("RwLock poisoned: {poison}");
+ 		})?;
+@@ -486,6 +745,17 @@ impl ClientManager {
+ 		let mut inner = self.pending_clients.write().map_err(|poison| {
+ 			tracing::error!("RwLock poisoned: {poison}");
+ 		})?;
++		let answer = self.answer_client_challenge(&mut inner, id, challenge);
++		self.end_failed_step(&mut inner, id, answer.is_err(), "the client challenge was refused");
++		answer
++	}
++
++	fn answer_client_challenge(
++		&self,
++		inner: &mut BTreeMap<String, PendingClient>,
++		id: &str,
++		challenge: Vec<u8>,
++	) -> Result<Vec<u8>, ()> {
+ 		let client = inner.get_mut(id).ok_or_else(|| {
+ 			tracing::warn!("No known client with id {id}");
+ 		})?;
+@@ -497,6 +767,11 @@ impl ClientManager {
+ 				return Err(());
+ 			},
+ 		};
++		// A pushed handshake takes each step once (see `end_failed_step`).
++		if self.is_pushed() && client.server_secret.is_some() {
++			tracing::warn!("A second client challenge in one pairing handshake.");
++			return Err(());
++		}
+ 
+ 		let mut server_secret = [0u8; 16];
+ 		SystemRandom::new()
+@@ -533,6 +808,22 @@ impl ClientManager {
+ 		let mut inner = self.pending_clients.write().map_err(|poison| {
+ 			tracing::error!("RwLock poisoned: {poison}");
+ 		})?;
++		let answer = self.answer_server_challenge_response(&mut inner, id, challenge_response);
++		self.end_failed_step(
++			&mut inner,
++			id,
++			answer.is_err(),
++			"the server challenge response was refused",
++		);
++		answer
++	}
++
++	fn answer_server_challenge_response(
++		&self,
++		inner: &mut BTreeMap<String, PendingClient>,
++		id: &str,
++		challenge_response: Vec<u8>,
++	) -> Result<Vec<u8>, ()> {
+ 		let client = inner.get_mut(id).ok_or_else(|| {
+ 			tracing::warn!("No known client with id {id}");
+ 		})?;
+@@ -544,6 +835,12 @@ impl ClientManager {
+ 				return Err(());
+ 			},
+ 		};
++		// A pushed handshake takes each step once (see `end_failed_step`): the hash is fixed
++		// before the server secret goes out. One before the client challenge fails below.
++		if self.is_pushed() && client.client_hash.is_some() {
++			tracing::warn!("A second server challenge response in one pairing handshake.");
++			return Err(());
++		}
+ 
+ 		let decrypted = aes_decrypt_ecb(&challenge_response, key)
+ 			.map_err(|e| tracing::warn!("Failed to decrypt server challenge response: {e}"))?;
+@@ -561,6 +858,23 @@ impl ClientManager {
+ 		Ok(pairing_secret)
+ 	}
+ 
++	/// End the pushed request `id` when a step of its handshake was refused or `failed` after the
++	/// PIN: the PIN is used up, and the [`ClientManager::pair_with_pin`] that waits gets the
++	/// failure. Without this a client that got a PIN it does not know could repeat a step: a
++	/// second `serverchallengeresp` would replace the hash after the server secret is out, and
++	/// the client could answer right after searching the PIN's 10000 values offline.
++	fn end_failed_step(&self, inner: &mut BTreeMap<String, PendingClient>, id: &str, failed: bool, why: &str) {
++		if !failed || !self.is_pushed() {
++			return;
++		}
++		if inner.get(id).is_some_and(|client| client.key.is_some())
++			&& let Some(client) = inner.remove(id)
++		{
++			tracing::warn!("A pairing handshake ended: {why}.");
++			client.finish(Err(why.to_string()));
++		}
++	}
++
+ 	pub(crate) fn check_client_pairing_secret(&self, id: &str, client_secret: Vec<u8>) -> Result<(), ()> {
+ 		let mut inner = self.pending_clients.write().map_err(|poison| {
+ 			tracing::error!("RwLock poisoned: {poison}");
+@@ -568,10 +882,40 @@ impl ClientManager {
+ 		let client = inner.get_mut(id).ok_or_else(|| {
+ 			tracing::warn!("No known client with id {id}");
+ 		})?;
+-		verify_pairing_secret(client, client_secret)
+-			.map_err(|e| tracing::warn!("Failed to verify client pairing secret: {e}"))?;
+-
++		let verified = verify_pairing_secret(client, client_secret);
+ 		let fingerprint = cert_pem_fingerprint(&client.pem);
++		if self.register == Register::Pushed {
++			let Some(client) = inner.remove(id) else {
++				return Err(());
++			};
++			let result =
++				verified.and_then(|()| fingerprint.ok_or_else(|| "the client certificate does not read".to_string()));
++			return match result {
++				Ok(fingerprint) => {
++					tracing::info!(
++						"A device ended its pairing handshake ({}).",
++						&fingerprint[..fingerprint.len().min(8)]
++					);
++					if let Ok(mut ended) = self.ended.write() {
++						*ended = Some((fingerprint.clone(), Instant::now()));
++					}
++					let paired = PairedClient {
++						pem: client.pem.clone(),
++						fingerprint,
++						name: client.name.clone(),
++					};
++					client.finish(Ok(paired));
++					Ok(())
++				},
++				Err(e) => {
++					tracing::warn!("Failed to verify client pairing secret: {e}");
++					client.finish(Err(e));
++					Err(())
++				},
++			};
++		}
++		verified.map_err(|e| tracing::warn!("Failed to verify client pairing secret: {e}"))?;
++
+ 		if let Some(fp) = &fingerprint {
+ 			self.persist_paired_cert(fp)?;
+ 		}
+@@ -579,8 +923,16 @@ impl ClientManager {
+ 		self.persist_client_id(id)
+ 	}
+ 
+-	/// Store a paired certificate, so its device is recognized as any paired device is.
++	/// Store a paired certificate, so its device is recognized as any paired device is. A pushed
++	/// register pairs only what its owner sets: every pairing that would add a certificate fails.
+ 	fn persist_paired_cert(&self, fp: &str) -> Result<(), ()> {
++		if self.is_pushed() {
++			tracing::error!(
++				"A pushed client register adds no paired certificate ({}).",
++				&fp[..fp.len().min(8)]
++			);
++			return Err(());
++		}
+ 		self.state
+ 			.add_paired_cert(fp.to_string())
+ 			.map_err(|_| tracing::warn!("Failed to persist paired certificate: {fp}"))?;
+@@ -632,6 +984,11 @@ impl ClientManager {
+ 		name: String,
+ 		address: Option<std::net::IpAddr>,
+ 	) -> Result<Arc<Notify>, PakeRequestError> {
++		if self.is_pushed() {
++			tracing::warn!("A pushed client register takes no PAKE pairing.");
++			return Err(PakeRequestError::Off);
++		}
++		let request = new_request_id().map_err(|()| PakeRequestError::Internal)?;
+ 		let mut inner = self.pending_clients.write().map_err(|poison| {
+ 			tracing::error!("RwLock poisoned: {poison}");
+ 			PakeRequestError::Internal
+@@ -650,6 +1007,7 @@ impl ClientManager {
+ 			id.to_string(),
+ 			PendingClient {
+ 				id: id.to_string(),
++				request,
+ 				pem: String::new(),
+ 				salt: [0; 16],
+ 				pin_notify: notify.clone(),
+@@ -664,6 +1022,7 @@ impl ClientManager {
+ 				},
+ 				name,
+ 				address,
++				outcome: None,
+ 			},
+ 		);
+ 		Ok(notify)
+@@ -852,7 +1211,9 @@ fn aes_decrypt_ecb(data: &[u8], key: &[u8; 16]) -> Result<Vec<u8>, String> {
+ 	Ok(decrypted)
+ }
+ 
+-fn cert_pem_fingerprint(pem: &str) -> Option<String> {
++/// SHA-256 of a PEM certificate's DER, as lowercase hex: the fingerprint the TLS server sees for
++/// that certificate. `None` when `pem` holds no certificate.
++pub fn cert_pem_fingerprint(pem: &str) -> Option<String> {
+ 	let (_, pem_obj) = parse_x509_pem(pem.as_bytes()).ok()?;
+ 	Some(hex::encode(Sha256::digest(&pem_obj.contents)))
+ }
+@@ -865,7 +1226,8 @@ mod tests {
+ 
+ 	fn pending(since: SystemTime) -> PendingClient {
+ 		PendingClient {
+-			id: "0123456789ABCDEF".to_string(),
++			id: UNIQUE.to_string(),
++			request: String::new(),
+ 			pem: String::new(),
+ 			salt: [0; 16],
+ 			pin_notify: Arc::new(Notify::new()),
+@@ -877,6 +1239,29 @@ mod tests {
+ 			kind: PairingKind::Legacy,
+ 			name: String::new(),
+ 			address: None,
++			outcome: None,
++		}
++	}
++
++	/// The unique id the requests of a test send. Many clients send the same one.
++	const UNIQUE: &str = "0123456789ABCDEF";
++
++	fn pushed() -> ClientManager {
++		ClientManager::pushed(String::new(), String::new())
++	}
++
++	/// The id of the one request that waits for its PIN.
++	fn waiting(clients: &ClientManager) -> String {
++		let requests = clients.pairing_requests();
++		assert_eq!(requests.len(), 1, "{requests:?}");
++		requests[0].request.clone()
++	}
++
++	fn request(id: &str, pem: &str) -> PendingClient {
++		PendingClient {
++			id: id.to_string(),
++			pem: pem.to_string(),
++			..pending(SystemTime::now())
+ 		}
+ 	}
+ 
+@@ -1034,4 +1419,588 @@ mod tests {
+ 		assert!(Permissions(Permissions::VIEW).allows(Permissions::VIEW | Permissions::LAUNCH));
+ 		assert!(!Permissions(Permissions::LIST).allows(Permissions::LAUNCH));
+ 	}
++
++	#[tokio::test]
++	async fn a_pairchallenge_is_paired_only_for_a_listed_certificate() {
++		let clients = pushed();
++		assert!(!clients.is_paired_for_challenge(None).await);
++		let started = Instant::now();
++		assert!(!clients.is_paired_for_challenge(Some("aa")).await);
++		assert!(
++			started.elapsed() < Duration::from_secs(1),
++			"no wait for a certificate that did not pair"
++		);
++		clients.set_paired(["aa".to_string()]).unwrap();
++		assert!(clients.is_paired_for_challenge(Some("aa")).await);
++	}
++
++	#[tokio::test]
++	async fn a_pairchallenge_right_after_a_pushed_handshake_waits_for_the_list() {
++		let clients = pushed();
++		*clients.ended.write().unwrap() = Some(("aa".to_string(), Instant::now()));
++		let pusher = {
++			let clients = clients.clone();
++			tokio::spawn(async move {
++				tokio::time::sleep(Duration::from_millis(200)).await;
++				clients.set_paired(["aa".to_string()]).unwrap();
++			})
++		};
++		assert!(clients.is_paired_for_challenge(Some("aa")).await);
++		pusher.await.unwrap();
++		// Never listed: not paired once the wait ends, within Moonlight's 5 s.
++		*clients.ended.write().unwrap() = Some(("bb".to_string(), Instant::now()));
++		let started = Instant::now();
++		assert!(!clients.is_paired_for_challenge(Some("bb")).await);
++		assert!(started.elapsed() >= PUSHED_PAIRED_WAIT && started.elapsed() < Duration::from_secs(5));
++	}
++
++	#[test]
++	fn set_paired_replaces_the_paired_certificates() {
++		let clients = pushed();
++		clients.set_paired(["aa".to_string(), "bb".to_string()]).unwrap();
++		clients.set_paired(["bb".to_string()]).unwrap();
++		assert!(!clients.is_cert_paired("aa").unwrap());
++		assert!(clients.is_cert_paired("bb").unwrap());
++	}
++
++	#[test]
++	fn a_second_device_while_one_waits_fails_both() {
++		let clients = pushed();
++		let first = request("0123456789ABCDEF", "first");
++		let first_notify = first.pin_notify.clone();
++		clients.start_pairing(first).unwrap();
++		assert!(clients.start_pairing(request("FEDCBA9876543210", "second")).is_err());
++		assert!(clients.pairing_requests().is_empty());
++		assert!(!clients.has_key("0123456789ABCDEF", &first_notify));
++	}
++
++	#[test]
++	fn the_same_device_asking_again_replaces_its_request() {
++		let clients = pushed();
++		clients.start_pairing(request("0123456789ABCDEF", "same")).unwrap();
++		clients.start_pairing(request("0123456789ABCDEF", "same")).unwrap();
++		assert_eq!(clients.pairing_requests().len(), 1);
++	}
++
++	#[tokio::test]
++	async fn a_pin_without_a_waiting_request_is_no_pending() {
++		let clients = pushed();
++		let answer = clients
++			.pair_with_pin("00000000000000000000000000000000", "1234", Duration::from_millis(10))
++			.await;
++		assert_eq!(answer, Err(PinError::NoPending));
++	}
++
++	#[tokio::test]
++	async fn a_handshake_that_does_not_end_in_time_fails_and_is_forgotten() {
++		let clients = pushed();
++		clients.start_pairing(request("0123456789ABCDEF", "late")).unwrap();
++		let answer = clients
++			.pair_with_pin(&waiting(&clients), "1234", Duration::from_millis(20))
++			.await;
++		assert!(matches!(answer, Err(PinError::Failed(_))), "{answer:?}");
++		assert!(clients.pending_clients.read().unwrap().is_empty());
++		assert!(clients.start_pairing(request("FEDCBA9876543210", "next")).is_ok());
++	}
++
++	#[tokio::test]
++	async fn a_handshake_the_client_gives_up_fails_at_once() {
++		let clients = pushed();
++		clients.start_pairing(request("0123456789ABCDEF", "wrong")).unwrap();
++		let waiter = {
++			let (clients, request) = (clients.clone(), waiting(&clients));
++			tokio::spawn(async move { clients.pair_with_pin(&request, "1234", Duration::from_secs(60)).await })
++		};
++		while clients
++			.pending_clients
++			.read()
++			.unwrap()
++			.values()
++			.all(|client| client.key.is_none())
++		{
++			tokio::task::yield_now().await;
++		}
++		clients.abandon_pairing("0123456789ABCDEF");
++		let answer = tokio::time::timeout(Duration::from_secs(5), waiter)
++			.await
++			.unwrap()
++			.unwrap();
++		assert!(matches!(answer, Err(PinError::Failed(_))), "{answer:?}");
++	}
++
++	#[tokio::test]
++	async fn a_request_takes_one_pin_only() {
++		let clients = pushed();
++		clients.start_pairing(request("0123456789ABCDEF", "once")).unwrap();
++		let request = waiting(&clients);
++		let first = {
++			let (clients, request) = (clients.clone(), request.clone());
++			tokio::spawn(async move { clients.pair_with_pin(&request, "1234", Duration::from_secs(60)).await })
++		};
++		while clients
++			.pending_clients
++			.read()
++			.unwrap()
++			.values()
++			.all(|client| client.key.is_none())
++		{
++			tokio::task::yield_now().await;
++		}
++		let second = clients.pair_with_pin(&request, "5678", Duration::from_millis(10)).await;
++		assert_eq!(second, Err(PinError::NoPending));
++		first.abort();
++	}
++
++	/// A self-signed RSA certificate and its PKCS#8 key, both PEM, as Moonlight and the host
++	/// pair with.
++	fn rsa_identity() -> (String, String) {
++		use aws_lc_rs::encoding::AsDer;
++
++		let key = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048).unwrap();
++		let key = rcgen::KeyPair::try_from(key.as_der().unwrap().as_ref()).unwrap();
++		let cert = rcgen::CertificateParams::new(Vec::new())
++			.unwrap()
++			.self_signed(&key)
++			.unwrap();
++		(cert.pem(), key.serialize_pem())
++	}
++
++	/// A pushed handshake run as Moonlight runs it hands the certificate that proved itself to
++	/// the PIN, with the name its client gave, and adds nothing to the register: the certificate
++	/// is paired once the owner pushes it, and `pairchallenge` for it waits for that.
++	#[tokio::test]
++	async fn a_pushed_handshake_hands_its_certificate_to_the_pin() {
++		let ((host_cert, host_key), (client_cert, client_key)) = (rsa_identity(), rsa_identity());
++		let clients = ClientManager::pushed(host_cert, host_key);
++		let (id, salt) = ("0123456789ABCDEF", [3; 16]);
++		clients
++			.start_pairing(PendingClient {
++				salt,
++				name: "tablet".to_string(),
++				..request(id, &client_cert)
++			})
++			.unwrap();
++		let owner = {
++			let (clients, request) = (clients.clone(), waiting(&clients));
++			tokio::spawn(async move { clients.pair_with_pin(&request, "1234", Duration::from_secs(60)).await })
++		};
++		while clients.pending_clients.read().unwrap()[id].key.is_none() {
++			tokio::task::yield_now().await;
++		}
++
++		// The client's side, with the key its user's PIN makes.
++		let key = create_key(&salt, "1234").unwrap();
++		let response = clients
++			.client_challenge(id, aes_encrypt_ecb(&[5; 16], &key).unwrap())
++			.unwrap();
++		let server_challenge = aes_decrypt_ecb(&response, &key).unwrap()[32..48].to_vec();
++		let client_secret = [9; 16];
++		let signature = extract_certificate_signature(&client_cert).unwrap();
++		let client_hash = Sha256::digest([&server_challenge[..], &signature, &client_secret].concat());
++		clients
++			.server_challenge_response(id, aes_encrypt_ecb(&client_hash, &key).unwrap())
++			.unwrap();
++		let signed = sign(&client_secret, &client_key).unwrap();
++		clients
++			.check_client_pairing_secret(id, [&client_secret[..], &signed].concat())
++			.unwrap();
++
++		let paired = tokio::time::timeout(Duration::from_secs(5), owner)
++			.await
++			.unwrap()
++			.unwrap()
++			.unwrap();
++		let fingerprint = cert_pem_fingerprint(&client_cert).unwrap();
++		assert_eq!(
++			paired,
++			PairedClient {
++				pem: client_cert,
++				fingerprint: fingerprint.clone(),
++				name: "tablet".to_string(),
++			}
++		);
++		assert!(!clients.is_cert_paired(&fingerprint).unwrap());
++		assert!(clients.pending_clients.read().unwrap().is_empty());
++		let pusher = {
++			let (clients, fingerprint) = (clients.clone(), fingerprint.clone());
++			tokio::spawn(async move {
++				tokio::time::sleep(Duration::from_millis(200)).await;
++				clients.set_paired([fingerprint]).unwrap();
++			})
++		};
++		assert!(clients.is_paired_for_challenge(Some(&fingerprint)).await);
++		pusher.await.unwrap();
++	}
++
++	/// Starts a pushed pairing of `cert` with `salt` and gives it `pin` as its owner would; the
++	/// handle answers what `pair_with_pin` answers.
++	async fn handshake_with_pin(
++		clients: &ClientManager,
++		id: &str,
++		cert: &str,
++		salt: [u8; 16],
++		pin: &'static str,
++	) -> tokio::task::JoinHandle<Result<PairedClient, PinError>> {
++		clients
++			.start_pairing(PendingClient {
++				salt,
++				..request(id, cert)
++			})
++			.unwrap();
++		let owner = {
++			let (clients, request) = (clients.clone(), waiting(clients));
++			tokio::spawn(async move { clients.pair_with_pin(&request, pin, Duration::from_secs(60)).await })
++		};
++		while clients.pending_clients.read().unwrap()[id].key.is_none() {
++			tokio::task::yield_now().await;
++		}
++		owner
++	}
++
++	/// A client that got a PIN it does not know learns the server secret only after its hash is
++	/// fixed. It can still search the PIN offline then, but a second `serverchallengeresp` with
++	/// the right hash ends the pairing: no certificate is handed out.
++	#[tokio::test]
++	async fn a_pushed_handshake_takes_each_step_once_and_in_order() {
++		let ((host_cert, host_key), (client_cert, client_key)) = (rsa_identity(), rsa_identity());
++		let clients = ClientManager::pushed(host_cert.clone(), host_key);
++		let (id, salt) = ("0123456789ABCDEF", [3; 16]);
++		// The PIN the user typed for another device.
++		let owner = handshake_with_pin(&clients, id, &client_cert, salt, "4711").await;
++
++		// A challenge and a hash made without the key.
++		let challenge = [5; 16];
++		let response = clients.client_challenge(id, challenge.to_vec()).unwrap();
++		let pairing_secret = clients.server_challenge_response(id, vec![0; 32]).unwrap();
++		let server_secret = &pairing_secret[..16];
++		let host_signature = extract_certificate_signature(&host_cert).unwrap();
++		let pin = (0..10_000).map(|n| format!("{n:04}")).find(|pin| {
++			let key = create_key(&salt, pin).unwrap();
++			let plain = aes_decrypt_ecb(&challenge, &key).unwrap();
++			let answer = aes_decrypt_ecb(&response, &key).unwrap();
++			answer[..32] == Sha256::digest([&plain[..], &host_signature, server_secret].concat())[..]
++		});
++		assert_eq!(pin.as_deref(), Some("4711"), "the offline search finds the PIN");
++
++		// The right hash for the PIN found comes too late.
++		let key = create_key(&salt, "4711").unwrap();
++		let server_challenge = aes_decrypt_ecb(&response, &key).unwrap()[32..48].to_vec();
++		let client_secret = [9; 16];
++		let signature = extract_certificate_signature(&client_cert).unwrap();
++		let client_hash = Sha256::digest([&server_challenge[..], &signature, &client_secret].concat());
++		assert!(
++			clients
++				.server_challenge_response(id, aes_encrypt_ecb(&client_hash, &key).unwrap())
++				.is_err()
++		);
++		let signed = sign(&client_secret, &client_key).unwrap();
++		assert!(
++			clients
++				.check_client_pairing_secret(id, [&client_secret[..], &signed].concat())
++				.is_err()
++		);
++		let answer = tokio::time::timeout(Duration::from_secs(5), owner)
++			.await
++			.unwrap()
++			.unwrap();
++		assert!(matches!(answer, Err(PinError::Failed(_))), "{answer:?}");
++		assert!(clients.pending_clients.read().unwrap().is_empty());
++	}
++
++	/// After the PIN, a repeated step, a step out of order and a step that fails each end the
++	/// pushed pairing at once; the next pairing can start.
++	#[tokio::test]
++	async fn a_repeated_early_or_failed_step_ends_a_pushed_handshake() {
++		let (host_cert, host_key) = rsa_identity();
++		let clients = ClientManager::pushed(host_cert, host_key);
++		let id = "0123456789ABCDEF";
++		type Steps = fn(&ClientManager, &str) -> Result<(), ()>;
++		let cases: [(&str, Steps); 4] = [
++			("a second clientchallenge", |clients, id| {
++				clients.client_challenge(id, vec![5; 16])?;
++				clients.client_challenge(id, vec![5; 16]).map(drop)
++			}),
++			("serverchallengeresp before clientchallenge", |clients, id| {
++				clients.server_challenge_response(id, vec![0; 32]).map(drop)
++			}),
++			("a clientchallenge that does not decrypt", |clients, id| {
++				clients.client_challenge(id, vec![5; 15]).map(drop)
++			}),
++			("clientpairingsecret before serverchallengeresp", |clients, id| {
++				clients.client_challenge(id, vec![5; 16])?;
++				clients.check_client_pairing_secret(id, vec![9; 272])
++			}),
++		];
++		for (case, steps) in cases {
++			let owner = handshake_with_pin(&clients, id, "device", [3; 16], "1234").await;
++			assert!(steps(&clients, id).is_err(), "{case}");
++			let answer = tokio::time::timeout(Duration::from_secs(5), owner)
++				.await
++				.unwrap_or_else(|_| panic!("{case}: the pairing did not end"))
++				.unwrap();
++			assert!(matches!(answer, Err(PinError::Failed(_))), "{case}: {answer:?}");
++			assert!(clients.pending_clients.read().unwrap().is_empty(), "{case}");
++		}
++	}
++
++	/// A handshake whose `pair_with_pin` is dropped before it ends does not block the next
++	/// pairing.
++	#[tokio::test]
++	async fn a_dropped_pin_wait_leaves_the_next_pairing_free() {
++		let clients = pushed();
++		let owner = handshake_with_pin(&clients, "0123456789ABCDEF", "dropped", [3; 16], "1234").await;
++		owner.abort();
++		assert!(owner.await.unwrap_err().is_cancelled());
++		assert!(clients.start_pairing(request("FEDCBA9876543210", "next")).is_ok());
++		assert_eq!(clients.pairing_requests().len(), 1);
++	}
++
++	/// While a handshake runs, no request is taken, from the same certificate or another one, and
++	/// the running handshake keeps its key.
++	#[tokio::test]
++	async fn a_request_while_a_handshake_runs_is_refused() {
++		let clients = pushed();
++		let running = request("0123456789ABCDEF", "running");
++		let notify = running.pin_notify.clone();
++		clients.start_pairing(running).unwrap();
++		let owner = {
++			let (clients, request) = (clients.clone(), waiting(&clients));
++			tokio::spawn(async move { clients.pair_with_pin(&request, "1234", Duration::from_secs(60)).await })
++		};
++		while !clients.has_key("0123456789ABCDEF", &notify) {
++			tokio::task::yield_now().await;
++		}
++		assert!(clients.start_pairing(request("0123456789ABCDEF", "running")).is_err());
++		assert!(clients.start_pairing(request("FEDCBA9876543210", "other")).is_err());
++		assert!(clients.has_key("0123456789ABCDEF", &notify));
++		owner.abort();
++	}
++
++	/// A request that waited past its time without a PIN ends when the next one comes, and its
++	/// waiter wakes instead of holding its connection until the shutdown.
++	#[tokio::test]
++	async fn an_expired_request_ends_when_the_next_one_comes() {
++		let clients = pushed();
++		let expired = PendingClient {
++			pem: "expired".to_string(),
++			..pending(SystemTime::now() - PAIRING_REQUEST_TIMEOUT - Duration::from_secs(1))
++		};
++		let notify = expired.pin_notify.clone();
++		clients.start_pairing(expired).unwrap();
++		clients.start_pairing(request("FEDCBA9876543210", "next")).unwrap();
++		tokio::time::timeout(Duration::from_secs(1), notify.notified())
++			.await
++			.expect("the expired request's waiter wakes");
++		assert!(!clients.has_key("0123456789ABCDEF", &notify));
++		assert_eq!(clients.pairing_requests().len(), 1);
++	}
++
++	/// A request the same certificate replaced wakes without a key, also once its successor got
++	/// the PIN: its waiter answers no server certificate.
++	#[tokio::test]
++	async fn a_replaced_request_does_not_go_on_with_its_successor_s_pin() {
++		let clients = pushed();
++		let first = request("0123456789ABCDEF", "same");
++		let first_notify = first.pin_notify.clone();
++		clients.start_pairing(first).unwrap();
++		let second = request("0123456789ABCDEF", "same");
++		let second_notify = second.pin_notify.clone();
++		clients.start_pairing(second).unwrap();
++		let owner = {
++			let (clients, request) = (clients.clone(), waiting(&clients));
++			tokio::spawn(async move { clients.pair_with_pin(&request, "1234", Duration::from_secs(60)).await })
++		};
++		while !clients.has_key("0123456789ABCDEF", &second_notify) {
++			tokio::task::yield_now().await;
++		}
++		assert!(!clients.has_key("0123456789ABCDEF", &first_notify));
++		owner.abort();
++	}
++
++	/// A waiting request is listed with the server's id for it, which is not the client's unique
++	/// id (many clients share that one), and with the address it came from.
++	#[test]
++	fn pairing_requests_list_the_request_and_its_address() {
++		let clients = pushed();
++		let address = Some(std::net::IpAddr::from([192, 168, 1, 50]));
++		clients
++			.start_pairing(PendingClient {
++				address,
++				..request(UNIQUE, "device")
++			})
++			.unwrap();
++		let requests = clients.pairing_requests();
++		assert_eq!(requests.len(), 1);
++		assert_eq!((requests[0].id.as_str(), requests[0].address), (UNIQUE, address));
++		assert_ne!(requests[0].request, UNIQUE);
++		assert!(!requests[0].request.is_empty() && requests[0].request.len() <= 64);
++	}
++
++	/// A request id is random: a register made anew (the server restarted) gives the same
++	/// request another id, where a counter would repeat it. A PIN prompt left open names no new
++	/// request.
++	#[test]
++	fn request_ids_do_not_repeat_in_a_new_register() {
++		let ids: Vec<String> = (0..2)
++			.map(|_| {
++				let clients = pushed();
++				clients.start_pairing(request(UNIQUE, "device")).unwrap();
++				waiting(&clients)
++			})
++			.collect();
++		assert_ne!(ids[0], ids[1]);
++		for id in &ids {
++			assert!(id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()), "{id}");
++		}
++	}
++
++	/// The PIN keys the request whose id it names, and nothing for an id that differs, even when
++	/// that request is the only one waiting.
++	#[tokio::test]
++	async fn the_pin_keys_the_request_it_names_only() {
++		let clients = pushed();
++		let device = request(UNIQUE, "device");
++		let notify = device.pin_notify.clone();
++		clients.start_pairing(device).unwrap();
++		let listed = waiting(&clients);
++		let others = [
++			String::new(),
++			UNIQUE.to_string(),
++			format!("{listed}0"),
++			listed[1..].to_string(),
++		];
++		for other in others {
++			let answer = clients.pair_with_pin(&other, "1234", Duration::from_millis(10)).await;
++			assert_eq!(answer, Err(PinError::NoPending), "{other:?}");
++		}
++		assert!(!clients.has_key(UNIQUE, &notify));
++		assert_eq!(waiting(&clients), listed);
++		let owner = {
++			let clients = clients.clone();
++			tokio::spawn(async move { clients.pair_with_pin(&listed, "1234", Duration::from_secs(60)).await })
++		};
++		tokio::time::timeout(Duration::from_secs(5), notify.notified())
++			.await
++			.expect("the PIN reaches the request it names");
++		assert!(clients.has_key(UNIQUE, &notify));
++		owner.abort();
++	}
++
++	/// A LAN host that asks in a loop fails the user's request (fail both) and then waits in its
++	/// place, with the unique id the user's device sent: the PIN for the request the user picked
++	/// keys nothing and pairs nothing.
++	#[tokio::test]
++	async fn a_pin_for_a_request_another_device_replaced_pairs_nothing() {
++		let clients = pushed();
++		clients.start_pairing(request(UNIQUE, "device")).unwrap();
++		let picked = waiting(&clients);
++		assert!(clients.start_pairing(request(UNIQUE, "loop")).is_err());
++		let looped = request(UNIQUE, "loop");
++		let notify = looped.pin_notify.clone();
++		clients.start_pairing(looped).unwrap();
++		let answer = clients.pair_with_pin(&picked, "1234", Duration::from_millis(50)).await;
++		assert_eq!(answer, Err(PinError::NoPending));
++		assert!(!clients.has_key(UNIQUE, &notify));
++		assert_ne!(waiting(&clients), picked);
++	}
++
++	/// A device that asks again gets a new request id: a PIN typed for its replaced request keys
++	/// neither request, so it never carries over to the successor.
++	#[tokio::test]
++	async fn a_pin_for_a_replaced_request_does_not_reach_its_successor() {
++		let clients = pushed();
++		clients.start_pairing(request(UNIQUE, "same")).unwrap();
++		let replaced = waiting(&clients);
++		let successor = request(UNIQUE, "same");
++		let notify = successor.pin_notify.clone();
++		clients.start_pairing(successor).unwrap();
++		assert_ne!(waiting(&clients), replaced);
++		let answer = clients
++			.pair_with_pin(&replaced, "1234", Duration::from_millis(50))
++			.await;
++		assert_eq!(answer, Err(PinError::NoPending));
++		assert!(!clients.has_key(UNIQUE, &notify));
++		assert_eq!(clients.pairing_requests().len(), 1);
++	}
++
++	/// A PIN reaches a pushed register from its owner only: `submit_pin` (the PIN page, the native
++	/// approval, the control panel) leaves the request waiting without a key, and
++	/// `pair_with_pin` then gives it the PIN.
++	#[tokio::test]
++	async fn a_pushed_register_takes_its_pin_from_its_owner_only() {
++		let clients = pushed();
++		let device = request("0123456789ABCDEF", "device");
++		let notify = device.pin_notify.clone();
++		clients.start_pairing(device).unwrap();
++		assert!(clients.submit_pin("0123456789ABCDEF", "1234").is_err());
++		assert_eq!(clients.pairing_requests().len(), 1);
++		assert!(!clients.has_key("0123456789ABCDEF", &notify));
++		let owner = {
++			let (clients, request) = (clients.clone(), waiting(&clients));
++			tokio::spawn(async move { clients.pair_with_pin(&request, "1234", Duration::from_secs(60)).await })
++		};
++		tokio::time::timeout(Duration::from_secs(5), notify.notified())
++			.await
++			.expect("the owner's PIN reaches the request");
++		assert!(clients.has_key("0123456789ABCDEF", &notify));
++		owner.abort();
++	}
++
++	/// A pushed register takes no PAKE pairing: no request is listed, and an exchange made past
++	/// the request, with its PIN known, pairs nothing when it finishes.
++	#[test]
++	fn a_pushed_register_starts_no_pake_request() {
++		use spake2::{Ed25519Group, Identity, Password, Spake2};
++
++		let host = rcgen::generate_simple_self_signed(vec!["host".to_string()]).unwrap();
++		let clients = ClientManager::pushed(host.cert.pem(), host.signing_key.serialize_pem());
++		let host = pake::fingerprint(host.cert.der());
++		assert_eq!(
++			clients.start_pake_request("ABC", &[1; 32], String::new(), None).err(),
++			Some(PakeRequestError::Off)
++		);
++		assert!(clients.pairing_requests().is_empty());
++
++		let client = [0x42; 32];
++		let (state, message) =
++			Spake2::<Ed25519Group>::start_a(&Password::new(b"1234"), &Identity::new(&client), &Identity::new(&host));
++		let (answer, _) = clients.pake_answer("1234", &client, "ABC", &message).unwrap();
++		let key = state.finish(&answer.host_message).unwrap();
++		let tag = hmac::sign(
++			&hmac::Key::new(hmac::HMAC_SHA256, &key),
++			&[&b"rubylight-pair-client-v1"[..], &client, &host].concat(),
++		);
++		assert_eq!(clients.pake_finish(&answer.session_id, &client, tag.as_ref()), Err(()));
++		assert!(!clients.is_cert_paired(&hex::encode(client)).unwrap());
++	}
++
++	/// A pushed register makes no one-time PIN and redeems none: not even one put in place past
++	/// `create_one_time_pin`, whose answer the stored register takes.
++	#[test]
++	fn a_pushed_register_redeems_no_one_time_pin() {
++		let clients = pushed();
++		assert!(clients.create_one_time_pin().is_err());
++		assert!(clients.one_time_pin().is_none());
++		let dir = tempfile::tempdir().unwrap();
++		let (stored, _) = manager(&dir);
++		let salt = [7; 16];
++		for (register, redeems) in [(&clients, false), (&stored, true)] {
++			let shown = register.one_time.lock().unwrap().create(Instant::now()).unwrap();
++			let auth = crate::one_time_pin::answer(&shown.pin, &salt, &shown.passphrase);
++			assert_eq!(register.redeem_one_time_pin(&salt, &auth).is_ok(), redeems);
++		}
++	}
++
++	/// A pushed register's state has no file. A state from a file names it, so none was read at
++	/// the start; the state saves only to its file, so a new list, a paired device's request and
++	/// the record of either write nothing.
++	#[test]
++	fn a_pushed_register_writes_no_file() {
++		let clients = pushed();
++		clients.set_paired(["aa".to_string()]).unwrap();
++		clients.record_seen("aa");
++		assert!(clients.rename_device("aa", "tablet").unwrap());
++		assert_eq!(clients.paired_devices().unwrap()[0].name, "tablet");
++		assert!(clients.persistent_state().path().is_none());
++	}
+ }
+diff --git a/src/state.rs b/src/state.rs
+index 4df085b..545468d 100644
+--- a/src/state.rs
++++ b/src/state.rs
+@@ -59,7 +59,8 @@ impl StateData {
+ #[derive(Clone)]
+ pub struct PersistentState {
+ 	data: Arc<RwLock<StateData>>,
+-	path: PathBuf,
++	/// The state file; `None` for a state that lives in memory only.
++	path: Option<PathBuf>,
+ }
+ 
+ impl PersistentState {
+@@ -89,13 +90,27 @@ impl PersistentState {
+ 
+ 		let state = Self {
+ 			data: Arc::new(RwLock::new(data)),
+-			path,
++			path: Some(path),
+ 		};
+ 		state.save()?;
+ 
+ 		Ok(state)
+ 	}
+ 
++	/// A state that reads and writes no file: it starts empty and ends with the process.
++	pub(crate) fn in_memory() -> Self {
++		Self {
++			data: Arc::new(RwLock::new(StateData::new())),
++			path: None,
++		}
++	}
++
++	/// The state file, `None` in memory.
++	#[cfg(test)]
++	pub(crate) fn path(&self) -> Option<&std::path::Path> {
++		self.path.as_deref()
++	}
++
+ 	pub fn get_uuid(&self) -> Result<String, ()> {
+ 		let data = self
+ 			.data
+@@ -105,18 +120,20 @@ impl PersistentState {
+ 	}
+ 
+ 	pub(crate) fn save(&self) -> Result<(), ()> {
++		let Some(path) = &self.path else {
++			return Ok(());
++		};
+ 		let data = self
+ 			.data
+ 			.read()
+ 			.map_err(|poison| tracing::error!("RwLock poisoned: {poison}"))?;
+-		let parent_dir = self
+-			.path
++		let parent_dir = path
+ 			.parent()
+-			.ok_or_else(|| tracing::warn!("Failed to get state dir for file {:?}", self.path))?;
++			.ok_or_else(|| tracing::warn!("Failed to get state dir for file {:?}", path))?;
+ 		std::fs::create_dir_all(parent_dir).map_err(|e| tracing::warn!("Failed to create state dir: {e}"))?;
+ 
+ 		std::fs::write(
+-			&self.path,
++			path,
+ 			toml::to_string_pretty(&*data).map_err(|e| tracing::warn!("Failed to serialize state: {e}"))?,
+ 		)
+ 		.map_err(|e| tracing::warn!("Failed to save state file: {e}"))
+@@ -174,6 +191,19 @@ impl PersistentState {
+ 		Ok(inserted)
+ 	}
+ 
++	/// Replace the paired certificates. What is known about a certificate left out goes with it.
++	pub(crate) fn set_paired_certs(&self, fingerprints: HashSet<String>) -> Result<(), ()> {
++		{
++			let mut data = self
++				.data
++				.write()
++				.map_err(|poison| tracing::error!("RwLock poisoned: {poison}"))?;
++			data.devices.retain(|fingerprint, _| fingerprints.contains(fingerprint));
++			data.paired_certs = fingerprints;
++		}
++		self.save()
++	}
++
+ 	/// The paired certificates and what is known about each of them.
+ 	pub(crate) fn paired_devices(&self) -> Result<Vec<(String, DeviceRecord)>, ()> {
+ 		let data = self
+diff --git a/src/webserver/backend.rs b/src/webserver/backend.rs
+index bce64e2..dcb5b82 100644
+--- a/src/webserver/backend.rs
++++ b/src/webserver/backend.rs
+@@ -643,6 +643,12 @@ mod tests {
+ 	/// A head's server state around `backend`, without listeners.
+ 	fn head(backend: Arc<Recorder>, dir: &tempfile::TempDir) -> Webserver {
+ 		let (clients, cert, _) = clients(dir);
++		head_over(backend, clients, cert)
++	}
++
++	/// A head's server state around `backend` and the client register `clients` for the host
++	/// certificate `cert`, without listeners.
++	fn head_over(backend: Arc<Recorder>, clients: ClientManager, cert: String) -> Webserver {
+ 		let shutdown = ShutdownManager::new();
+ 		let idle = SessionManager::new(
+ 			SessionSettings::from(&Config::default()),
+@@ -791,6 +797,38 @@ mod tests {
+ 		assert_eq!(tag(&second, "state"), Some("MOONSHINE_SERVER_FREE"));
+ 	}
+ 
++	/// A certificate the register's owner pushes passes the access check of every core route
++	/// that needs a permission (its record is `Permissions::ALL`), with no file behind the
++	/// register; a certificate left out passes none.
++	#[tokio::test]
++	async fn a_pushed_certificate_may_list_view_and_launch() {
++		use crate::webserver::routes::{Access, find_core};
++
++		let host = rcgen::generate_simple_self_signed(vec!["host".to_string()]).unwrap();
++		let cert = host.cert.pem();
++		let clients = ClientManager::pushed(cert.clone(), host.signing_key.serialize_pem());
++		clients.set_paired([OWNER.to_string()]).unwrap();
++		let server = head_over(Arc::default(), clients.clone(), cert);
++		assert_eq!(clients.permissions(OWNER), Some(Permissions::ALL));
++		for path in ["/applist", "/appasset", "/launch", "/resume", "/cancel"] {
++			let (route, access) = find_core(true, &hyper::Method::GET, path).unwrap();
++			assert!(matches!(access, Access::Permitted(_)), "{path}");
++			assert!(
++				server.refusal(route, access, &Some(OWNER.to_string())).is_none(),
++				"{path}"
++			);
++			assert!(
++				server.refusal(route, access, &Some(SECOND.to_string())).is_some(),
++				"{path}"
++			);
++		}
++		clients.set_paired([SECOND.to_string()]).unwrap();
++		let (route, access) = find_core(true, &hyper::Method::GET, "/launch").unwrap();
++		assert!(server.refusal(route, access, &Some(OWNER.to_string())).is_some());
++		assert!(server.refusal(route, access, &Some(SECOND.to_string())).is_none());
++		assert!(clients.persistent_state().path().is_none());
++	}
++
+ 	/// A head reads no synced profiles from the user's data folder: their routes are closed.
+ 	#[tokio::test]
+ 	async fn a_head_reads_no_hub_file() {
+diff --git a/src/webserver/mod.rs b/src/webserver/mod.rs
+index fce00b6..f410803 100644
+--- a/src/webserver/mod.rs
++++ b/src/webserver/mod.rs
+@@ -603,6 +603,7 @@ impl Webserver {
+ 					&self.client_manager,
+ 					self.webserver_config.port,
+ 					&self.shutdown,
++					device.as_deref(),
+ 				)
+ 				.await
+ 			},
+@@ -1208,7 +1209,11 @@ impl Webserver {
+ 		}
+ 	}
+ 
+-	async fn unpair(&self, _params: HashMap<String, String>) -> Response<Full<Bytes>> {
++	async fn unpair(&self, params: HashMap<String, String>) -> Response<Full<Bytes>> {
++		// Moonlight unpairs once it found the PIN wrong: its pushed handshake ends here.
++		if let Some(unique_id) = params.get("uniqueid") {
++			self.client_manager.abandon_pairing(unique_id);
++		}
+ 		let xml = r#"<root status_code="200"/>"#;
+ 		let mut response = Response::new(Full::new(Bytes::from(xml)));
+ 		response
+diff --git a/src/webserver/native.rs b/src/webserver/native.rs
+index 73a3fa3..7a324fe 100644
+--- a/src/webserver/native.rs
++++ b/src/webserver/native.rs
+@@ -2235,6 +2235,7 @@ mod tests {
+ 		let since = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+ 		let requests = [crate::clients::PairingRequest {
+ 			id: "ABC".to_string(),
++			request: "r1".to_string(),
+ 			since,
+ 			name: "Phone".to_string(),
+ 			address: Some(std::net::IpAddr::from([10, 0, 0, 7])),
+diff --git a/src/webserver/pairing.rs b/src/webserver/pairing.rs
+index 7be613b..6664576 100644
+--- a/src/webserver/pairing.rs
++++ b/src/webserver/pairing.rs
+@@ -7,6 +7,7 @@ use hyper::{
+ 	body::Bytes,
+ 	header::{self, HeaderValue},
+ };
++#[cfg(feature = "notify")]
+ use notify_rust::Notification;
+ use tokio::sync::Notify;
+ 
+@@ -60,10 +61,12 @@ fn not_paired_xml_response() -> Response<Full<Bytes>> {
+ ///   2. /pair?clientchallenge=...
+ ///      Challenge the server with a test (?).
+ ///   3. /pair?serverchallengeresp=...
+-///   4. /pair?phrase=pairchallenge
+-///   5. /pair?clientpairingsecret=...
++///   4. /pair?clientpairingsecret=...
++///   5. /pair?phrase=pairchallenge, over HTTPS with the client's certificate
++///      (`peer_cert_fingerprint`): Moonlight unpairs unless it answers paired.
+ ///
+ /// After completing these steps, we have paired with the client.
++#[allow(clippy::too_many_arguments)]
+ pub async fn handle_pair_request(
+ 	request: Request<hyper::body::Incoming>,
+ 	mut params: HashMap<String, String>,
+@@ -72,6 +75,7 @@ pub async fn handle_pair_request(
+ 	client_manager: &ClientManager,
+ 	http_port: u16,
+ 	shutdown: &ShutdownManager<ShutdownReason>,
++	peer_cert_fingerprint: Option<&str>,
+ ) -> Response<Full<Bytes>> {
+ 	if params.contains_key("phrase") {
+ 		match params.remove("phrase").unwrap().as_str() {
+@@ -87,7 +91,7 @@ pub async fn handle_pair_request(
+ 				)
+ 				.await
+ 			},
+-			"pairchallenge" => pair_challenge(params),
++			"pairchallenge" => pair_challenge(params, client_manager, peer_cert_fingerprint).await,
+ 			unknown => {
+ 				let message = format!("Unknown pair phrase received: {}", unknown);
+ 				tracing::warn!("{message}");
+@@ -172,6 +176,7 @@ async fn get_server_cert(
+ 	let pin_notifier = {
+ 		let pending_client = PendingClient {
+ 			id: unique_id.clone(),
++			request: String::new(),
+ 			pem: client_pem,
+ 			salt,
+ 			pin_notify: Arc::new(Notify::new()),
+@@ -189,17 +194,14 @@ async fn get_server_cert(
+ 				.take(64)
+ 				.collect(),
+ 			address: request.extensions().get::<super::PeerAddress>().map(|peer| peer.0.ip()),
++			outcome: None,
+ 		};
+ 		let notify = pending_client.pin_notify.clone();
+ 
+-		match client_manager.start_pairing(pending_client) {
+-			Ok(()) => {},
+-			Err(()) => {
+-				let message = "Failed to start pairing client".to_string();
+-				tracing::warn!("{message}");
+-				return bad_request(message);
+-			},
+-		};
++		if let Err(message) = client_manager.start_pairing(pending_client) {
++			tracing::warn!("{message}");
++			return bad_request(message);
++		}
+ 
+ 		notify
+ 	};
+@@ -211,7 +213,7 @@ async fn get_server_cert(
+ 			}
+ 			tracing::info!("Pairing {unique_id} with the one-time PIN.");
+ 		},
+-		None => announce_pin_request(local_address, http_port, &unique_id),
++		None => announce_pin_request(client_manager, local_address, http_port, &unique_id),
+ 	}
+ 
+ 	tokio::select! {
+@@ -222,8 +224,8 @@ async fn get_server_cert(
+ 		},
+ 	}
+ 
+-	// A denied request wakes without a key.
+-	if !client_manager.has_key(&unique_id) {
++	// A denied, replaced or failed request wakes without a key.
++	if !client_manager.has_key(&unique_id, &pin_notifier) {
+ 		tracing::info!("Pairing of {unique_id} ended without a PIN.");
+ 		return not_paired_xml_response();
+ 	}
+@@ -231,14 +233,34 @@ async fn get_server_cert(
+ 	paired_xml_response(format!("<plaincert>{}</plaincert>", hex::encode(server_pem_str)))
+ }
+ 
++/// The PIN page a pairing request is announced with, or `None` when it is not announced: a
++/// pushed register takes its PIN from its owner and has no PIN page, and without the local
++/// address there is no page to name.
++fn pin_page(
++	client_manager: &ClientManager,
++	local_address: Option<SocketAddr>,
++	http_port: u16,
++	unique_id: &str,
++) -> Option<String> {
++	let local_address = local_address.filter(|_| !client_manager.is_pushed())?;
++	let pin_address = SocketAddr::new(local_address.ip(), http_port);
++	Some(format!("http://{pin_address}/pin?uniqueid={unique_id}"))
++}
++
+ /// Emit a notification for a pairing request, allowing the user to automatically open the PIN
+-/// page.
+-pub(super) fn announce_pin_request(local_address: Option<SocketAddr>, http_port: u16, unique_id: &str) {
+-	if let Some(local_address) = local_address {
+-		let pin_address = SocketAddr::new(local_address.ip(), http_port);
+-		let pin_url = format!("http://{pin_address}/pin?uniqueid={unique_id}");
++/// page. With the `notify` feature each announced request starts a thread and shows a desktop
++/// notification; a pushed register, whose requests come from any LAN host while pairing is on,
++/// announces none (see [`pin_page`]).
++pub(super) fn announce_pin_request(
++	client_manager: &ClientManager,
++	local_address: Option<SocketAddr>,
++	http_port: u16,
++	unique_id: &str,
++) {
++	if let Some(pin_url) = pin_page(client_manager, local_address, http_port, unique_id) {
+ 		tracing::info!("Waiting for pin to be sent at {pin_url}");
+ 
++		#[cfg(feature = "notify")]
+ 		let _ = std::thread::Builder::new()
+ 			.name("pin-notification".to_string())
+ 			.spawn(move || {
+@@ -319,16 +341,24 @@ fn server_challenge_response(
+ 	))
+ }
+ 
+-fn pair_challenge(params: HashMap<String, String>) -> Response<Full<Bytes>> {
++/// Paired only for a certificate the register knows, as serverinfo's `PairStatus`: an answer of 1
++/// for any other would tell a client it paired when nothing did. Plain HTTP shows no certificate.
++async fn pair_challenge(
++	params: HashMap<String, String>,
++	client_manager: &ClientManager,
++	peer_cert_fingerprint: Option<&str>,
++) -> Response<Full<Bytes>> {
+ 	if !params.contains_key("uniqueid") {
+ 		let message = format!("Expected 'uniqueid' in pair challenge, got {:?}.", params.keys());
+ 		tracing::warn!("{message}");
+ 		return bad_request(message);
+ 	}
+ 
+-	// Client is not persisted here; it is only persisted after the
+-	// RSA signature verification succeeds in the clientpairingsecret step.
+-	paired_xml_response("")
++	if client_manager.is_paired_for_challenge(peer_cert_fingerprint).await {
++		paired_xml_response("")
++	} else {
++		not_paired_xml_response()
++	}
+ }
+ 
+ fn client_pairing_secret(mut params: HashMap<String, String>, client_manager: &ClientManager) -> Response<Full<Bytes>> {
+@@ -353,3 +383,48 @@ fn client_pairing_secret(mut params: HashMap<String, String>, client_manager: &C
+ 
+ 	paired_xml_response("")
+ }
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++	use crate::state::PersistentState;
++
++	/// A pushed register announces no pairing request: no thread, no notification and no PIN page
++	/// in the log. A stored one names its PIN page.
++	#[test]
++	fn a_pushed_register_announces_no_pairing_request() {
++		let local = Some(SocketAddr::from(([192, 0, 2, 1], 47984)));
++		let pushed = ClientManager::pushed(String::new(), String::new());
++		assert_eq!(pin_page(&pushed, local, 47989, "ABC"), None);
++
++		let dir = tempfile::tempdir().unwrap();
++		let host = rcgen::generate_simple_self_signed(vec!["host".to_string()]).unwrap();
++		let state = PersistentState::load(dir.path().join("state.toml")).unwrap();
++		let stored = ClientManager::with_state(host.cert.pem(), host.signing_key.serialize_pem(), state).unwrap();
++		assert_eq!(
++			pin_page(&stored, local, 47989, "ABC").as_deref(),
++			Some("http://192.0.2.1:47989/pin?uniqueid=ABC")
++		);
++	}
++
++	/// `pairchallenge` answers paired only for the certificate of the connection when the
++	/// register lists it.
++	#[tokio::test]
++	async fn pairchallenge_answers_from_the_register() {
++		let clients = ClientManager::pushed(String::new(), String::new());
++		let answer = |fingerprint: Option<&'static str>| {
++			let clients = clients.clone();
++			async move {
++				let params = HashMap::from([("uniqueid".to_string(), "ABC".to_string())]);
++				let body = pair_challenge(params, &clients, fingerprint).await.into_body();
++				let body = http_body_util::BodyExt::collect(body).await.unwrap().to_bytes();
++				String::from_utf8(body.to_vec()).unwrap()
++			}
++		};
++		assert!(answer(Some("aa")).await.contains("<paired>0</paired>"));
++		clients.set_paired(["aa".to_string()]).unwrap();
++		assert!(answer(Some("aa")).await.contains("<paired>1</paired>"));
++		assert!(answer(Some("bb")).await.contains("<paired>0</paired>"));
++		assert!(answer(None).await.contains("<paired>0</paired>"));
++	}
++}
+diff --git a/src/webserver/pake.rs b/src/webserver/pake.rs
+index 7e3299f..2bf9b0a 100644
+--- a/src/webserver/pake.rs
++++ b/src/webserver/pake.rs
+@@ -172,6 +172,7 @@ pub(super) async fn start(
+ 			tracing::warn!("PAKE pairing: a pairing request from {unique_id} already waits for its PIN.");
+ 			return status(StatusCode::CONFLICT, "A pairing request waits for its PIN.");
+ 		},
++		Err(PakeRequestError::Off) => return status(StatusCode::FORBIDDEN, "PAKE pairing is off."),
+ 		Err(PakeRequestError::Internal) => {
+ 			return status(StatusCode::INTERNAL_SERVER_ERROR, "Failed to start pairing.");
+ 		},
+@@ -190,7 +191,7 @@ pub(super) async fn start(
+ 			}
+ 			tracing::info!("PAKE pairing {unique_id} with the one-time PIN.");
+ 		},
+-		None => announce_pin_request(local_address, http_port, &unique_id),
++		None => announce_pin_request(client_manager, local_address, http_port, &unique_id),
+ 	}
+ 
+ 	tokio::select! {

@@ -1,0 +1,14 @@
+{
+  "calls": [
+    {
+      "args": {},
+      "call": "pre"
+    }
+  ],
+  "game": "example-game",
+  "held": [],
+  "pid": 4242,
+  "proc": "/fix/proc",
+  "setup": [],
+  "vault": "/fix/data/saves/stream-a/example-game"
+}

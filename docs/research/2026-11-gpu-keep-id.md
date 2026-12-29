@@ -213,7 +213,7 @@ userns as uid 1000.** Verified for the GPU only (I).
   appear as `nobody` inside the nested userns (seen for `/home/player`), so
   the image has to change too.
 - Not tested: Steam's bubblewrap/pressure-vessel one namespace deeper,
-  uinput/uhid, gamescope, and moonshine.
+  uinput/uhid, gamescope, and the stream host.
 - Risk: high. It touches the whole access model.
 
 **W3: other routes, not viable or not verified.**

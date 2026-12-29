@@ -1,0 +1,155 @@
+[
+  {
+    "mode": "0755",
+    "path": "/fix/art",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/art/example-grid.png",
+    "sha256": "241bf8c68558ee6c2fa2e43b89919ee47bec95c3a00fe5da1a2dfb914c2f02da",
+    "size": 32,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/art/example-icon.png",
+    "sha256": "0f6c3a09018d44c79811cb205e1e03f0f214fdd8728f82e6e92aaaf95da5ee49",
+    "size": 12,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam/compatibilitytools.d",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam/compatibilitytools.d/GE-Proton9-20",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/home/player1/.local/share/Steam/compatibilitytools.d/GE-Proton9-20/proton",
+    "sha256": "a8076d3d28d21e02012b20eaf7dbf75409a6277134439025f282e368e3305abf",
+    "size": 10,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam/config",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/home/player1/.local/share/Steam/config/config.vdf",
+    "sha256": "d2bb59f73d261ec1b8b5540114f9b735ecf2da7adb8c3807428f96d04e349a6a",
+    "size": 297,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam/steamapps",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/compatibilitytools.d",
+    "type": "dir"
+  },
+  {
+    "path": "/fix/sessions/stream-a/.local/share/Steam/compatibilitytools.d/GE-Proton9-20",
+    "target": "/fix/home/player1/.local/share/Steam/compatibilitytools.d/GE-Proton9-20",
+    "type": "link"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/config",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/sessions/stream-a/.local/share/Steam/config/config.vdf",
+    "sha256": "3de1266c650c3cb176c471aa2e8060bb54d144272951286693f2283bf11aee31",
+    "size": 166,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/sessions/stream-a/.local/share/Steam/config/loginusers.vdf",
+    "sha256": "7ab0c1d7e5be172b10d286f9d1e6040be3e7db95ea883bcd6d4045e3329cd577",
+    "size": 113,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/userdata",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/userdata/12345678",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/userdata/12345678/config",
+    "type": "dir"
+  }
+]

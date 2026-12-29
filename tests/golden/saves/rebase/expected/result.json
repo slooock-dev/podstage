@@ -1,0 +1,31 @@
+[
+  {
+    "args": {
+      "root": "/fix/sandbox/saves-0"
+    },
+    "call": "names_root",
+    "returned": true
+  },
+  {
+    "args": {
+      "new": "/fix/moved/",
+      "old": "/fix/sandbox"
+    },
+    "call": "rebase_identities",
+    "returned": null
+  },
+  {
+    "args": {
+      "root": "/fix/moved"
+    },
+    "call": "names_root",
+    "returned": true
+  },
+  {
+    "args": {
+      "root": "/fix/sandbox/saves-0"
+    },
+    "call": "names_root",
+    "returned": false
+  }
+]

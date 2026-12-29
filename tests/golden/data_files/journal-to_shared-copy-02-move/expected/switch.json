@@ -1,0 +1,34 @@
+{
+ "op": "to_shared",
+ "game": "sample-quest",
+ "sandbox": "stream-a",
+ "source": "/fix/sessions/stream-a/.local/share/Steam/steamapps/compatdata/3785318065",
+ "method": "copy",
+ "step": "move",
+ "stamp": "20010203T040506Z",
+ "replaced": "",
+ "vault_replaced": "",
+ "others": {
+  "stream-b": "/fix/sessions/stream-b/.local/share/Steam/steamapps/compatdata/3785318065"
+ },
+ "kept": {},
+ "kept_why": {},
+ "vaults": {
+  "stream-a": "/fix/data/saves/stream-a/sample-quest",
+  "stream-b": "/fix/data/saves/stream-b/sample-quest"
+ },
+ "roots": {
+  "stream-a": "/home/player/.local/share/Steam/steamapps/compatdata/3785318065/pfx",
+  "stream-b": "/home/player/.local/share/Steam/steamapps/compatdata/3785318065/pfx"
+ },
+ "new_root": "/fix/data/games/sample-quest/prefix/pfx",
+ "pin": "proton_experimental",
+ "kind": "proton",
+ "count": 2,
+ "at": "2001-02-03T04:05:06+00:00",
+ "copier": {
+  "pid": 4242,
+  "start": "777000",
+  "dest": "/fix/data/games/sample-quest/prefix.partial-20010203T040506000000Z"
+ }
+}

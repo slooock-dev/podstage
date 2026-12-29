@@ -1,0 +1,165 @@
+{
+  "data_dir": "/fix/data",
+  "rows": [
+    {
+      "home": "/fix/sessions/stream-a",
+      "library": "/fix/lib-a/steamapps"
+    },
+    {
+      "home": "/fix/sessions/stream-a",
+      "library": "/fix/lib-b/SteamLibrary/steamapps"
+    },
+    {
+      "home": "/fix/sessions/stream-a",
+      "library": "/fix/home/player1/.local/share/Steam/steamapps"
+    },
+    {
+      "home": "/fix/sessions/stream-a",
+      "library": "/fix/home/player1/.local/share/Steam/compatibilitytools.d"
+    },
+    {
+      "home": "/fix/sessions/stream-a",
+      "library": "/fix/lib-a/steamapps/"
+    },
+    {
+      "home": "/fix/sessions/stream-a",
+      "library": "/fix/games/Example Game"
+    },
+    {
+      "home": "/fix/sessions/stream-a",
+      "library": "/fix/Bibliothek Ü/steamapps"
+    },
+    {
+      "home": "/fix/sessions/stream-a",
+      "library": "/fix/extra:mount"
+    },
+    {
+      "home": "/fix/sessions/stream-b",
+      "library": "/fix/lib-a/steamapps"
+    },
+    {
+      "home": "/fix/sessions/stream-b",
+      "library": "/fix/lib-b/SteamLibrary/steamapps"
+    },
+    {
+      "home": "/fix/sessions/stream-b",
+      "library": "/fix/home/player1/.local/share/Steam/steamapps"
+    },
+    {
+      "home": "/fix/sessions/stream-b",
+      "library": "/fix/home/player1/.local/share/Steam/compatibilitytools.d"
+    },
+    {
+      "home": "/fix/sessions/stream-b",
+      "library": "/fix/lib-a/steamapps/"
+    },
+    {
+      "home": "/fix/sessions/stream-b",
+      "library": "/fix/games/Example Game"
+    },
+    {
+      "home": "/fix/sessions/stream-b",
+      "library": "/fix/Bibliothek Ü/steamapps"
+    },
+    {
+      "home": "/fix/sessions/stream-b",
+      "library": "/fix/extra:mount"
+    },
+    {
+      "home": "/fix/sessions/stream-c/",
+      "library": "/fix/lib-a/steamapps"
+    },
+    {
+      "home": "/fix/sessions/stream-c/",
+      "library": "/fix/lib-b/SteamLibrary/steamapps"
+    },
+    {
+      "home": "/fix/sessions/stream-c/",
+      "library": "/fix/home/player1/.local/share/Steam/steamapps"
+    },
+    {
+      "home": "/fix/sessions/stream-c/",
+      "library": "/fix/home/player1/.local/share/Steam/compatibilitytools.d"
+    },
+    {
+      "home": "/fix/sessions/stream-c/",
+      "library": "/fix/lib-a/steamapps/"
+    },
+    {
+      "home": "/fix/sessions/stream-c/",
+      "library": "/fix/games/Example Game"
+    },
+    {
+      "home": "/fix/sessions/stream-c/",
+      "library": "/fix/Bibliothek Ü/steamapps"
+    },
+    {
+      "home": "/fix/sessions/stream-c/",
+      "library": "/fix/extra:mount"
+    },
+    {
+      "home": "/fix/sessions/stream-x/../stream-a",
+      "library": "/fix/lib-a/steamapps"
+    },
+    {
+      "home": "/fix/sessions/stream-x/../stream-a",
+      "library": "/fix/lib-b/SteamLibrary/steamapps"
+    },
+    {
+      "home": "/fix/sessions/stream-x/../stream-a",
+      "library": "/fix/home/player1/.local/share/Steam/steamapps"
+    },
+    {
+      "home": "/fix/sessions/stream-x/../stream-a",
+      "library": "/fix/home/player1/.local/share/Steam/compatibilitytools.d"
+    },
+    {
+      "home": "/fix/sessions/stream-x/../stream-a",
+      "library": "/fix/lib-a/steamapps/"
+    },
+    {
+      "home": "/fix/sessions/stream-x/../stream-a",
+      "library": "/fix/games/Example Game"
+    },
+    {
+      "home": "/fix/sessions/stream-x/../stream-a",
+      "library": "/fix/Bibliothek Ü/steamapps"
+    },
+    {
+      "home": "/fix/sessions/stream-x/../stream-a",
+      "library": "/fix/extra:mount"
+    },
+    {
+      "home": "/fix/sessions/Spiele Ä",
+      "library": "/fix/lib-a/steamapps"
+    },
+    {
+      "home": "/fix/sessions/Spiele Ä",
+      "library": "/fix/lib-b/SteamLibrary/steamapps"
+    },
+    {
+      "home": "/fix/sessions/Spiele Ä",
+      "library": "/fix/home/player1/.local/share/Steam/steamapps"
+    },
+    {
+      "home": "/fix/sessions/Spiele Ä",
+      "library": "/fix/home/player1/.local/share/Steam/compatibilitytools.d"
+    },
+    {
+      "home": "/fix/sessions/Spiele Ä",
+      "library": "/fix/lib-a/steamapps/"
+    },
+    {
+      "home": "/fix/sessions/Spiele Ä",
+      "library": "/fix/games/Example Game"
+    },
+    {
+      "home": "/fix/sessions/Spiele Ä",
+      "library": "/fix/Bibliothek Ü/steamapps"
+    },
+    {
+      "home": "/fix/sessions/Spiele Ä",
+      "library": "/fix/extra:mount"
+    }
+  ]
+}

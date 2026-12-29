@@ -1,0 +1,241 @@
+[
+  {
+    "mode": "0755",
+    "path": "/fix/art",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/art/example-grid.png",
+    "sha256": "241bf8c68558ee6c2fa2e43b89919ee47bec95c3a00fe5da1a2dfb914c2f02da",
+    "size": 32,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/art/example-icon.png",
+    "sha256": "0f6c3a09018d44c79811cb205e1e03f0f214fdd8728f82e6e92aaaf95da5ee49",
+    "size": 12,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam/compatibilitytools.d",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam/compatibilitytools.d/GE-Proton9-20",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/home/player1/.local/share/Steam/compatibilitytools.d/GE-Proton9-20/proton",
+    "sha256": "a8076d3d28d21e02012b20eaf7dbf75409a6277134439025f282e368e3305abf",
+    "size": 10,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam/config",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/home/player1/.local/share/Steam/config/config.vdf",
+    "sha256": "d2bb59f73d261ec1b8b5540114f9b735ecf2da7adb8c3807428f96d04e349a6a",
+    "size": 297,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam/steamapps",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/compatibilitytools.d",
+    "type": "dir"
+  },
+  {
+    "path": "/fix/sessions/stream-a/.local/share/Steam/compatibilitytools.d/GE-Proton9-20",
+    "target": "/fix/home/player1/.local/share/Steam/compatibilitytools.d/GE-Proton9-20",
+    "type": "link"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/config",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/sessions/stream-a/.local/share/Steam/config/config.vdf",
+    "sha256": "2a955fd7ba5550156297caadcd58173c72d03913c56ed35f514fb96385bba556",
+    "size": 408,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/sessions/stream-a/.local/share/Steam/config/loginusers.vdf",
+    "sha256": "7ab0c1d7e5be172b10d286f9d1e6040be3e7db95ea883bcd6d4045e3329cd577",
+    "size": 113,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/compatdata",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/compatdata/2512678696",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/compatdata/2512678696/pfx",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/compatdata/2512678696/pfx.lock",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "size": 0,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/sessions/stream-a/.local/share/Steam/steamapps/compatdata/2512678696/pfx/system.reg",
+    "sha256": "55465b6e8e663b1b95e4a6890dac437aa2986efbf64744ccea7bf1eba085db64",
+    "size": 24,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/userdata",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/userdata/12345678",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/userdata/12345678/config",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/Steam/userdata/12345678/config/grid",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/sessions/stream-a/.local/share/Steam/userdata/12345678/config/grid/2512678696_logo.png",
+    "sha256": "241bf8c68558ee6c2fa2e43b89919ee47bec95c3a00fe5da1a2dfb914c2f02da",
+    "size": 32,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/sessions/stream-a/.local/share/Steam/userdata/12345678/config/grid/3141260276_hero.jpg",
+    "sha256": "f8146b6cb4961f87a1519047b8c83402754ed108ade55457d43166e564b7b4fe",
+    "size": 3,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/sessions/stream-a/.local/share/Steam/userdata/12345678/config/grid/3141260276p.png",
+    "sha256": "241bf8c68558ee6c2fa2e43b89919ee47bec95c3a00fe5da1a2dfb914c2f02da",
+    "size": 32,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/sessions/stream-a/.local/share/Steam/userdata/12345678/config/shortcuts.vdf",
+    "sha256": "513098793b029edf8a724583fe1540079b1b0643a20ae580f70ff8a7f9a8dafc",
+    "size": 561,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a/.local/share/podstage",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/sessions/stream-a/.local/share/podstage/own-prefix-stamps.json",
+    "sha256": "8daf388ff568c545c0d815b85e7a534250b36f07fb0d2d33d303a0a67942552f",
+    "size": 91,
+    "type": "file"
+  }
+]

@@ -1,0 +1,44 @@
+[package]
+name = "podstage-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Test hooks: `fsx::failpoint` fails the n-th write step and runs a test's
+# hook at a named point between a check and its use (`set_hook`,
+# `reached`), `auth::lock_wait` shortens the auth store lock's wait. Off in
+# every product build; the integration tests turn them on through the
+# dev-dependency on this crate itself, so `cargo test` runs them without a
+# feature flag.
+failpoints = []
+
+[dependencies]
+crc32fast.workspace = true
+getrandom.workspace = true
+include_dir.workspace = true
+libc.workspace = true
+log.workspace = true
+podstage-proto.workspace = true
+regex.workspace = true
+rustix = { workspace = true, features = ["event", "fs", "net", "process"] }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_path_to_error.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+signal-hook.workspace = true
+subtle.workspace = true
+toml.workspace = true
+unicode-properties.workspace = true
+
+[dev-dependencies]
+podstage-core = { workspace = true, features = ["failpoints"] }
+podstage-testkit.workspace = true
+proptest.workspace = true
+# `fs`: the runner tests open a fifo without waiting; `process`: the game
+# runner tests signal the runner and its game.
+rustix = { workspace = true, features = ["fs", "process"] }
+tempfile.workspace = true

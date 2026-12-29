@@ -1,0 +1,20 @@
+{
+  "check_mdns": {
+    "detail": "mDNS allowed (auto-discovery works)",
+    "fix": "",
+    "name": "mdns firewall",
+    "status": "OK"
+  },
+  "check_stream_firewall": {
+    "detail": "closed in ufw: 47989/tcp. Moonlight may fail to pair/stream",
+    "fix": "sudo ufw allow 47989/tcp",
+    "name": "stream firewall",
+    "status": "WARN"
+  },
+  "check_web_firewall": {
+    "detail": "closed in ufw: 47800/tcp. Devices on the network cannot reach the web service",
+    "fix": "sudo ufw allow 47800/tcp",
+    "name": "web firewall",
+    "status": "WARN"
+  }
+}

@@ -1,0 +1,12 @@
+[
+ {
+  "host": "/fix/host/saves-0",
+  "sandbox": "/fix/sandbox/saves-0",
+  "host_real": "/fix/real/saves-0"
+ },
+ {
+  "host": "/fix/host/saves-1",
+  "sandbox": "/fix/sandboxes/saves-1",
+  "host_real": "/fix/real/saves-1"
+ }
+]

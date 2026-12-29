@@ -1,0 +1,206 @@
+[
+  {
+    "mode": "0755",
+    "path": "/fix/home",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam/compatibilitytools.d",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam/compatibilitytools.d/GE-Proton8-1-broken.tmp",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam/compatibilitytools.d/GE-Proton9-20",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/home/player1/.local/share/Steam/compatibilitytools.d/GE-Proton9-20/proton",
+    "sha256": "a8076d3d28d21e02012b20eaf7dbf75409a6277134439025f282e368e3305abf",
+    "size": 10,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/home/player1/.local/share/Steam/compatibilitytools.d/readme.txt",
+    "sha256": "69eafd9a9bd971ca932004a203c283ebbbf5fc787f1cb5c8f29adb6b1605957e",
+    "size": 11,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam/config",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/home/player1/.local/share/Steam/config/config.vdf",
+    "sha256": "ec954f44aaa9e0846798b89fd707169c64197fa6b936d6d1de9adae5be43d118",
+    "size": 500,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam/steamapps",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/home/player1/.local/share/Steam/steamapps/appmanifest_1001.acf",
+    "sha256": "bca1ce14ff79a1df384a640315696c4932206287ebf997c35fde646199fc4cfd",
+    "size": 140,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/home/player1/.local/share/Steam/steamapps/appmanifest_1493710.acf",
+    "sha256": "b7e7b14b772a65452541d5c2de7a2357a2967ee75e497a2b1d6788d481052d7e",
+    "size": 157,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam/steamapps/common",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam/steamapps/common/Example Game",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/home/player1/.local/share/Steam/steamapps/common/Example Game/data.bin",
+    "sha256": "976739468700078f590fe954be078d14994452f88ce5fbd0ae76d0b067ffa0bc",
+    "size": 12,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/home/player1/.local/share/Steam/steamapps/common/Proton - Experimental",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/home/player1/.local/share/Steam/steamapps/common/Proton - Experimental/data.bin",
+    "sha256": "e6035c34caa7943441b5a80a55eb7cd589d432d39704cd555161908fc26ba8a4",
+    "size": 21,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/home/player1/.local/share/Steam/steamapps/libraryfolders.vdf",
+    "sha256": "a0b14597475d8db3e615dd0c4e91dc7aa741c0d8a8bd06c22aeb1c860118a731",
+    "size": 143,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/lib-a",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/lib-a/steamapps",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/lib-a/steamapps/appmanifest_1002.acf",
+    "sha256": "1c032e682de821221990f45da96c77a2822875b76a89076d4dbe8096013e9e5c",
+    "size": 136,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/lib-a/steamapps/appmanifest_1003.acf",
+    "sha256": "8c84f3b7d8fa92fad8612b2e6add261f39ca404056a4d3fd27d0fefde602543d",
+    "size": 221,
+    "type": "file"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/lib-a/steamapps/appmanifest_1004.acf",
+    "sha256": "c019c2808d2523842a768e7cfe0f00c0a7c7bab4e91a5ee634ee6d0c265d873b",
+    "size": 149,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/lib-a/steamapps/common",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/lib-a/steamapps/common/Demo Racer",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/lib-a/steamapps/common/Demo Racer/data.bin",
+    "sha256": "4e67f8265100a2365bdb48963cfd3d13d0f469e47cd9e0a4200fd1bacca76e6c",
+    "size": 10,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/lib-a/steamapps/common/Sample Quest",
+    "type": "dir"
+  },
+  {
+    "mode": "0644",
+    "mtime_ns": 981086706000000000,
+    "path": "/fix/lib-a/steamapps/common/Sample Quest/data.bin",
+    "sha256": "60542f170594f4d378d01e37ca29ef88b306893cde1c4b4252ca44b362de42b6",
+    "size": 12,
+    "type": "file"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions",
+    "type": "dir"
+  },
+  {
+    "mode": "0755",
+    "path": "/fix/sessions/stream-a",
+    "type": "dir"
+  }
+]

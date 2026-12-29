@@ -1,0 +1,1 @@
+{"defaultAction": "SCMP_ACT_ERRNO", "syscalls": [{"action": "SCMP_ACT_ALLOW", "names": ["getpid"]}, {"action": "SCMP_ACT_ALLOW", "names": ["kcmp"]}]}

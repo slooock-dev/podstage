@@ -1,0 +1,6 @@
+area = "firewall"
+case = "no-firewall"
+function = "podstage.core.doctor.check_stream_firewall"
+inputs = "port bases, [web] settings and firewalld answers as in input/case.json; ufw files as in input/tree"
+ids = ["R-DOC-04", "T-DOC-01", "R-SET-08"]
+notes = ["also check_mdns and check_web_firewall; bases [] means no sandbox (the default base applies)", "ufw lives in /fix/sbin (on the search path of ufw); a firewalld state other than running means not running"]

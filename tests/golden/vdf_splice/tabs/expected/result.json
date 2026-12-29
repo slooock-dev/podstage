@@ -1,0 +1,11 @@
+{
+  "compat_default_set": false,
+  "default_compat_tool": "proton_experimental",
+  "mirror": {
+    "changed": true,
+    "dropped": [
+      "GE-Proton8-1"
+    ],
+    "kept_from_session": 1
+  }
+}

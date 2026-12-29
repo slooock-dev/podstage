@@ -1,0 +1,100 @@
+//! The overlay drawn offscreen over a made-up picture at the reference size
+//! and at 1920x1080: the open menu and the stats chip. With
+//! `PODSTAGE_UI_SHOTS` set to a folder, each picture is written there as
+//! PNG for a look. One test: SDL belongs to the thread that started it.
+
+use podstage_play::events::Event;
+use podstage_play::overlay::Hud;
+use podstage_play::stats;
+use podstage_sdlui::widgets::{Frame, Image};
+use podstage_sdlui::{Action, Cache, Hints, Next, Options, Rect, Screen, Ui};
+
+/// A made-up picture: sky, ground and a sun.
+fn picture() -> Image {
+    let (w, h) = (320u32, 180u32);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (dx, dy) = (x as f32 - 230.0, y as f32 - 70.0);
+            let px = if dx.hypot(dy) < 22.0 {
+                [250, 210, 120]
+            } else if y > 120 {
+                [40, 70 + (y - 120) as u8, 60]
+            } else {
+                [60 + (y / 3) as u8, 90 + (y / 2) as u8, 160]
+            };
+            rgba.extend([px[0], px[1], px[2], 255]);
+        }
+    }
+    Image {
+        width: w,
+        height: h,
+        rgba: rgba.into(),
+    }
+}
+
+/// The overlay over the picture, as the stream client draws it.
+struct OverPicture(Box<dyn Screen>, Image);
+
+impl Screen for OverPicture {
+    fn view(&self, f: &mut Frame) {
+        let all = Rect::new(0.0, 0.0, f.width(), f.height());
+        f.image(all, &self.1);
+        self.0.view(f);
+    }
+
+    fn on(&mut self, a: Action) -> Next {
+        self.0.on(a)
+    }
+
+    fn hints(&self) -> Option<Hints> {
+        self.0.hints()
+    }
+}
+
+fn hud(open: bool) -> Hud {
+    let hud = Hud::new("en", "stream-a", true);
+    let figures = Event::Stats {
+        fps: 60.0,
+        decode_ms: 2.4,
+        rtt_ms: 4,
+        loss_pct: 0.0,
+    };
+    hud.set_line(stats::line("en", &figures));
+    if open {
+        hud.open();
+    }
+    hud
+}
+
+#[test]
+fn the_overlay_draws_at_both_sizes() {
+    let out = std::env::var_os("PODSTAGE_UI_SHOTS").map(std::path::PathBuf::from);
+    if let Some(dir) = &out {
+        std::fs::create_dir_all(dir).expect("shot folder");
+    }
+    for (width, height) in [(1280, 800), (1920, 1080)] {
+        for (name, open) in [("overlay-menu", true), ("overlay-stats", false)] {
+            podstage_sdlui::headless();
+            let options = Options {
+                title: "shots".into(),
+                width,
+                height,
+                fullscreen: false,
+            };
+            let hud = hud(open);
+            let screen = OverPicture(hud.screen(), picture());
+            let mut ui = Ui::new(options, Box::new(screen)).expect("window");
+            let creator = ui.textures();
+            let mut cache = Cache::new(&creator).expect("cache");
+            let shot = ui.shot(&mut cache).expect("shot");
+            // Open, the scrim darkens the picture's sky in the corner.
+            let corner = shot.pixel(width - 4, 4);
+            assert_eq!(corner.2 < 100, open, "{name}: {corner:?}");
+            if let Some(dir) = &out {
+                let file = dir.join(format!("play-{name}-{width}x{height}.png"));
+                std::fs::write(file, shot.png().expect("png")).expect("write");
+            }
+        }
+    }
+}

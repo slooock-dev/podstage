@@ -1,0 +1,5 @@
+area = "vdf_splice"
+case = "set-add-replace-drop"
+function = "podstage.core.provisioner.set_compat_mappings"
+inputs = "replace 1001, add 2001, drop 1003"
+ids = ["F-GAM-08", "R-GAM-20"]

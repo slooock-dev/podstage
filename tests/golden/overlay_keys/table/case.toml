@@ -1,0 +1,6 @@
+area = "overlay_keys"
+case = "table"
+function = "podstage.config.overlay_dirs"
+inputs = "every pair of five sandbox homes and eight library paths; DATA_DIR is /fix/data; no path exists on disk"
+ids = ["R-CFG-16", "F-CFG-11"]
+notes = ["home spellings are never created, so resolving one only normalises it lexically"]
