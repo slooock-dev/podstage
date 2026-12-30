@@ -6,12 +6,8 @@
 # %h is your home, %t your XDG_RUNTIME_DIR: mounts keep the host paths.
 # Network=host is part of the local rule: without it a caller on this machine
 # cannot be told from any other.
-# NVIDIA: a session started from this container is degraded, silently. It
-# has no nvidia-ctk, so no hook-free CDI spec is generated (the one in the
-# data folder is removed) and the host's spec with its hook applies, which
-# breaks nested sandboxes such as Proton's runtime. The 32-bit GL, the GLX
-# module and the DLSS files are looked up in the container's own /usr, which
-# has none, so they are not mounted.
+# NVIDIA: a session started from this container is degraded, silently
+# (docs/container.md).
 # The image and the container are named podstage-control, as 0.10's control
 # container was: building or starting this one replaces that one.
 [Unit]

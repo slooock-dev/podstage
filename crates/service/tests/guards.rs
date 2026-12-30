@@ -1,23 +1,23 @@
 //! The guards of a request, in their order: header count, Host, route,
 //! token, caller, query and body, and the headers every answer carries.
 
-mod common;
-
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-use common::{
-    BODY_ROUTES, Request, assert_frame_headers, echo, opts, send, start, start_body, start_with,
-    token,
-};
 use podstage_proto::api::{Body, ROUTES, StartRequest};
 use podstage_proto::{Code, Sid};
 use podstage_service::routes;
 use podstage_service::{Limits, ServeOpts};
 use podstage_testkit::{World, covers};
 use serde_json::json;
+
+use crate::common;
+use crate::common::{
+    BODY_ROUTES, Request, assert_frame_headers, echo, opts, send, start, start_body, start_with,
+    token,
+};
 
 /// The arguments `ip` is asked for the LAN addresses with.
 const IP_ADDR: [&str; 6] = ["-4", "-o", "addr", "show", "scope", "global"];
@@ -198,7 +198,7 @@ fn test_body_and_content_type_guards() {
 
 #[test]
 fn test_only_the_art_upload_relaxes_the_body_rules() {
-    covers!("R-SRV-11");
+    covers!("R-SRV-11", "T-API-19");
     let relaxed: Vec<&str> = ROUTES
         .iter()
         .filter(|r| r.body == Body::Image)
@@ -222,6 +222,15 @@ fn test_only_the_art_upload_relaxes_the_body_rules() {
     assert_eq!(answer.status, 200, "{answer:?}");
     send(&svc, &upload("application/json").body(b"{}")).refused(415, "unsupported_type");
     send(&svc, &upload("image/gif").body(b"GIF8")).refused(415, "unsupported_type");
+    // A JSON route keeps its cap and its type for the same picture.
+    let json_route = |body: &[u8]| {
+        Request::new("POST", "/api/v1/games")
+            .bearer(&token)
+            .header("Content-Type", "image/png")
+            .body(body)
+    };
+    send(&svc, &json_route(&png)).refused(413, "too_large");
+    send(&svc, &json_route(b"\x89PNG")).refused(415, "unsupported_type");
     // Above its own cap, announced only: refused before a byte is read.
     let answer = send(
         &svc,

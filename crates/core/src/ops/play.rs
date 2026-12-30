@@ -31,7 +31,7 @@ use crate::logs as journal;
 use crate::monitor::{self, Monitor};
 use crate::ops::settings;
 use crate::podman::argv::Host;
-use crate::podman::calls::{self, Inspect};
+use crate::podman::calls::Inspect;
 use crate::podman::image;
 use crate::prefix::desktop;
 use crate::run::{Caller, Ctx, Progress};
@@ -55,7 +55,7 @@ pub use login::{
     finish_gate, finish_login, finish_login_on, login, login_gate, login_on, login_request,
 };
 pub use refusal::{failure, still_starting_text};
-pub use stream::{connect, stream_ticket};
+pub use stream::{connect, global_ipv4, stream_ticket};
 pub use streams::streams;
 use view::{entry, foreign_entry, session_stream};
 
@@ -239,13 +239,7 @@ pub fn preview(ctx: &Ctx, caller: Caller, req: PreviewQuery) -> Result<Vec<u8>> 
 /// Whether the container of `sid`'s session lives, or podman does not say.
 fn live(ctx: &Ctx, sid: &Sid) -> bool {
     let record = state::load(ctx, sid).ok().flatten();
-    let container = record
-        .and_then(|r| r.container)
-        .unwrap_or_else(|| ctx.paths.container_name(sid));
-    matches!(
-        calls::inspect(ctx, &container, PREVIEW_INSPECT),
-        Inspect::Running | Inspect::NoAnswer
-    )
+    state::container_lives(ctx, sid, record.as_ref(), PREVIEW_INSPECT)
 }
 
 /// The log lines of one sandbox's sessions, or of every session the

@@ -2,21 +2,21 @@
 //! loopback, the TCP listener with and without LAN access, and the life
 //! of the sessions. The caller rule is `local_caller.rs`.
 
-mod common;
-
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use common::local_session::*;
-use common::{Request, local, send, start_with, tcp};
 use hyper::header::HeaderMap;
 use podstage_service::ServeOpts;
 use podstage_service::guards::{Authority, Peer};
 use podstage_service::local::{LOCAL_COOKIE, SESSION_MAX_AGE, Tickets};
-use podstage_testkit::{World, covers};
+use podstage_testkit::{World, covers, lan_ip};
+
+use crate::common;
+use crate::common::local_session::*;
+use crate::common::{Request, local, send, start_with, tcp};
 
 #[test]
 fn test_ticket_is_single_use_and_times_out() {
@@ -101,7 +101,7 @@ fn test_trade_needs_loopback_peer_and_own_user() {
         local: Some(lo(47900)),
         owner: Some(me),
     };
-    let t = tickets.issue(&ctx, None).unwrap();
+    let t = tickets.issue(&ctx, None, None).unwrap();
     let refused = [
         Peer {
             owner: Some(me + 1),
@@ -391,7 +391,7 @@ fn test_sessions_end_with_the_process() {
     };
     let values: Vec<String> = (0..17)
         .map(|_| {
-            let t = tickets.issue(&ctx, None).unwrap();
+            let t = tickets.issue(&ctx, None, None).unwrap();
             let s = tickets
                 .trade(&ctx, t.as_str(), Some(&peer), me, &HeaderMap::new(), &host)
                 .unwrap();
@@ -422,7 +422,9 @@ fn test_a_session_ends_a_day_after_its_trade() {
 #[test]
 fn test_a_session_ends_a_day_after_its_trade_in_wall_time_too() {
     // The monotonic clock stands while the machine sleeps: a laptop that
-    // slept through the day would keep the session alive, silently.
+    // slept through the day would keep the session alive, silently. A wall
+    // clock set forward counts the same and ends the session early, which
+    // fails closed (a new ticket opens a new one).
     covers!("R-LOC-06");
     let world = World::new();
     let svc = start_local(&world, None);
@@ -449,21 +451,6 @@ fn test_a_wall_clock_set_back_keeps_the_session_to_its_monotonic_day() {
     world.advance(SESSION_MAX_AGE - Duration::from_secs(61));
     assert_eq!(state_with(&svc, &cookie), (200, Some("local".to_owned())));
     world.advance(Duration::from_secs(1));
-    assert_eq!(state_with(&svc, &cookie).0, 401);
-    svc.stop().unwrap();
-}
-
-#[test]
-fn test_a_wall_clock_set_forward_past_a_day_ends_the_session() {
-    // A jump forward reads as a day passed: the session ends early, which
-    // fails closed (a new ticket opens a new one).
-    covers!("R-LOC-06");
-    let world = World::new();
-    let svc = start_local(&world, None);
-    let cookie = session(&svc);
-    world.suspend(Duration::from_secs(3_600));
-    assert_eq!(state_with(&svc, &cookie), (200, Some("local".to_owned())));
-    world.suspend(SESSION_MAX_AGE);
     assert_eq!(state_with(&svc, &cookie).0, 401);
     svc.stop().unwrap();
 }

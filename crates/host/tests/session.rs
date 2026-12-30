@@ -158,7 +158,7 @@ fn a_prepare_during_the_ticks_write_waits_for_it() {
         Point::Waits => {
             let _ = waits.send(());
         }
-        Point::Written(_) | Point::Refresh(_) => {}
+        Point::Written(_) | Point::Refresh(_) | Point::Cancelling => {}
     });
     let h = Harness::start_probed(60, probe);
     let mut c = h.greeted();
@@ -197,6 +197,9 @@ fn a_pinging_client_holds_the_session_while_no_frame_goes_out() {
         Some("steamdeck")
     );
     assert!(h.engine.book().resumes.is_empty());
+    // The pinging device itself resumes.
+    let answer = h.prepare(&mut c, 4, "steamdeck");
+    assert_eq!(answer["resumed"], true, "{answer}");
 }
 
 #[test]
@@ -248,13 +251,16 @@ fn the_hold_starts_at_the_answer_and_a_launched_session_resumes() {
 #[test]
 fn a_cancel_during_a_launch_stops_the_session_once_the_launch_returns() {
     covers!("F-HST-08");
-    let h = Harness::start(60);
-    h.engine.book().launch_time = Duration::from_secs(1);
+    let (h, cancels) = Harness::start_cancelling(60);
+    h.engine.book().launch_held = true;
     let mut launcher = h.greeted();
     let mut canceller = h.greeted();
     launcher.send(&prepare_line(2, "steamdeck", None));
     h.until("the launch runs", |h| h.engine.book().calls == ["launch"]);
     canceller.send(r#"{"type":"cancel","id":3}"#);
+    // The launch returns only after the cancel is counted.
+    cancels.recv_timeout(WAIT).expect("the cancel arrives");
+    h.engine.book().launch_held = false;
     let done = canceller.line().expect("an answer");
     assert_eq!(done["ok"], true, "{done}");
     assert_eq!(h.engine.book().calls, ["launch", "launched", "cancel"]);
@@ -270,14 +276,18 @@ fn a_cancel_during_a_launch_stops_the_session_once_the_launch_returns() {
 #[test]
 fn a_cancel_naming_a_device_ends_only_that_devices_stream() {
     covers!("F-HST-08");
-    let h = Harness::start(60);
-    h.engine.book().launch_time = Duration::from_secs(1);
+    let (h, cancels) = Harness::start_cancelling(60);
+    h.engine.book().launch_held = true;
     let mut launcher = h.greeted();
     let mut canceller = h.greeted();
     let launching = |h: &Harness, n: usize| h.engine.book().calls.len() == n;
+    let arrives = || cancels.recv_timeout(WAIT).expect("the cancel arrives");
     launcher.send(&prepare_line(2, "steamdeck", None));
     h.until("the launch runs", |h| launching(h, 1));
-    let done = canceller.ask(r#"{"type":"cancel","id":3,"device":"tablet"}"#);
+    canceller.send(r#"{"type":"cancel","id":3,"device":"tablet"}"#);
+    arrives();
+    h.engine.book().launch_held = false;
+    let done = canceller.line().expect("an answer");
     assert_eq!(done["ok"], true, "{done}");
     assert_eq!(launcher.line().expect("an answer")["ok"], true);
     h.stream_to_client();
@@ -297,9 +307,15 @@ fn a_cancel_naming_a_device_ends_only_that_devices_stream() {
     let done = canceller.ask(r#"{"type":"cancel","id":5,"device":"steamdeck"}"#);
     assert_eq!(done["ok"], true, "{done}");
     assert_eq!(h.until_phase("idle").device, None);
+    // The arrivals of the cancels so far.
+    while cancels.try_recv().is_ok() {}
+    h.engine.book().launch_held = true;
     launcher.send(&prepare_line(6, "steamdeck", None));
     h.until("the second launch runs", |h| launching(h, 4));
-    let done = canceller.ask(r#"{"type":"cancel","id":7,"device":"steamdeck"}"#);
+    canceller.send(r#"{"type":"cancel","id":7,"device":"steamdeck"}"#);
+    arrives();
+    h.engine.book().launch_held = false;
+    let done = canceller.line().expect("an answer");
     assert_eq!(done["ok"], true, "{done}");
     let answer = launcher.line().expect("an answer");
     assert_eq!(answer["error"]["code"], "launch_failed", "{answer}");

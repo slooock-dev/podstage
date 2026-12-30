@@ -12,7 +12,6 @@ use crate::run::Ctx;
 use podstage_proto::Code;
 use podstage_proto::session_files::paths::SAVES_DIR;
 use std::ffi::OsStr;
-use std::io;
 use std::path::{Component, Path, PathBuf};
 
 /// The guard error a step can show in a refusal.
@@ -130,12 +129,7 @@ pub(super) fn vaults_settled(world: &World, game: &Game) -> Result<()> {
         ];
         let vault = match Folder::open_beneath(&world.data, &parts, false) {
             Ok(vault) => vault,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
-            {
+            Err(e) if crate::fsx::absent(&e) => {
                 continue;
             }
             Err(e) => {

@@ -36,6 +36,8 @@ use tokio::sync::mpsc;
 use super::local_session::LAN_OFF;
 use super::start_with;
 
+pub use podstage_testkit::sid;
+
 /// What the tray's logic sent out; each model with the `config_rev` of
 /// its state, which [`Scene::set`] stamps.
 #[derive(Default)]
@@ -59,10 +61,6 @@ impl Outputs for Recorder {
     fn notice(&mut self, notice: Notice) {
         self.0.lock().unwrap().notices.push(notice);
     }
-}
-
-pub fn sid(name: &str) -> Sid {
-    Sid::parse(name).unwrap()
 }
 
 pub fn session(name: &str, status: SessionStatus) -> SessionEntry {

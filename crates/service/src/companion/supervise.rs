@@ -116,6 +116,9 @@ pub(super) async fn run(shared: Arc<Shared>, opts: Arc<CompanionOpts>) {
                 if !wait_for_image(&shared, &opts, &mut stop).await {
                     break;
                 }
+                // Built: the start below runs the identity and the caps
+                // first, which takes seconds.
+                set_image_missing(&shared, false);
                 backoff.reset();
                 continue;
             }

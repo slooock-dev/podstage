@@ -141,6 +141,17 @@ fn test_config_prints_and_sets() {
     assert_eq!(cli.ok(&["config", "same-account"]).out, "on\n");
     cli.ok(&["config", "host-name", "podstage-two"]);
     assert_eq!(cli.ok(&["config", "host-name"]).out, "podstage-two\n");
+    // An empty name is the machine's again.
+    let reset = cli.ok(&["config", "host-name", ""]);
+    let machine = cli.ok(&["config", "host-name"]).out;
+    assert!(!machine.trim().is_empty() && machine != "podstage-two\n");
+    assert_eq!(
+        reset.out,
+        format!(
+            "host-name {} (applies at the next session start)\n",
+            machine.trim()
+        )
+    );
     let zero = cli.run(&["config", "max-sessions", "0"]);
     assert_eq!(zero.code, 1, "{zero:?}");
     assert!(
@@ -455,26 +466,15 @@ fn test_cli_works_without_the_service() {
     assert!(!cli.calls().contains("podstage.service"), "{}", cli.calls());
 }
 
-/// Every command path the surface names (but `game`, another command set)
-/// is a command of the program.
+/// The command list leaves out the in-session roles and is hidden from
+/// help. `cargo xtask surface` checks every surface path against it.
 #[test]
-fn test_the_command_list_holds_every_surface_path() {
+fn test_the_command_list_leaves_out_the_session_roles() {
     covers!("F-CLI-10");
     let cli = Cli::new();
     let listed = cli.ok(&["__commands"]).out;
     let lines: Vec<&str> = listed.lines().collect();
-    let surface = include_str!("../../../contracts/surface.toml");
-    let mut named = 0;
-    for line in surface.lines().filter_map(|l| l.strip_prefix("cli = ")) {
-        for path in line.split('"').skip(1).step_by(2) {
-            if path.starts_with("game ") {
-                continue;
-            }
-            named += 1;
-            assert!(lines.contains(&path), "{path} missing in\n{listed}");
-        }
-    }
-    assert!(named > 30, "{named}");
+    assert!(lines.len() > 30, "{listed}");
     for role in ["game-run", "healthcheck", "saves"] {
         assert!(!lines.contains(&role), "{role} is no surface command");
     }

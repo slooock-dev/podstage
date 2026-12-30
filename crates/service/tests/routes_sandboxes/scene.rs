@@ -5,21 +5,18 @@
 use std::fs;
 use std::path::PathBuf;
 
-use podstage_proto::contract::{Contract, check_sample};
+use podstage_proto::contract::check_sample;
 use podstage_service::Running;
-use podstage_testkit::World;
+use podstage_testkit::{World, contract};
 use serde_json::Value;
 
 use crate::common::jobs::wait_done;
+pub use crate::common::post;
 use crate::common::{self, Answer, Request, local, send, start_with, token};
 
 pub const CONFIG: &str = "schema = 1\n\n[web]\nlan = true\n\n\
     [[sandbox]]\nname = \"stream-a\"\nport_base = 52000\n\n\
     [[sandbox]]\nname = \"stream-b\"\nport_base = 53000\n";
-
-pub fn contract() -> Contract {
-    Contract::load(include_str!("../../../../contracts/client-v2.json")).unwrap()
-}
 
 /// What podman says.
 #[derive(Clone, Copy)]
@@ -114,13 +111,13 @@ impl Scene {
     /// The 202 of a job route, its job's end as the socket caller reads it.
     pub fn job(&self, answer: Answer) -> Value {
         assert_eq!(answer.status, 202, "{answer:?}");
-        check_sample(&contract(), "JobStarted", &answer.json()).unwrap();
+        check_sample(contract::client(), "JobStarted", &answer.json()).unwrap();
         let id = answer.json()["job"].as_str().unwrap().to_owned();
         wait_done(self.svc.jobs(), &id);
         let job = self
             .socket(Request::get(&format!("/api/v1/jobs/{id}")))
             .json();
-        check_sample(&contract(), "Job", &job).unwrap();
+        check_sample(contract::client(), "Job", &job).unwrap();
         job
     }
 
@@ -128,7 +125,7 @@ impl Scene {
     pub fn result(&self, answer: Answer, object: &str) -> Value {
         let job = self.job(answer);
         assert_eq!(job["state"], "done", "{job}");
-        check_sample(&contract(), object, &job["result"]).unwrap();
+        check_sample(contract::client(), object, &job["result"]).unwrap();
         job["result"].clone()
     }
 }
@@ -142,10 +139,6 @@ pub fn new_root() -> (tempfile::TempDir, String) {
     (dir, root)
 }
 
-pub fn post(path: &str, body: Value) -> Request {
-    Request::post(path, &body.to_string())
-}
-
 pub fn request(method: &str, path: &str, body: Value) -> Request {
     Request::new(method, path)
         .header("Content-Type", "application/json")
@@ -155,7 +148,7 @@ pub fn request(method: &str, path: &str, body: Value) -> Request {
 pub fn ok(answer: &Answer, status: u16, object: &str) -> Value {
     assert_eq!(answer.status, status, "{answer:?}");
     let body = answer.json();
-    check_sample(&contract(), object, &body).unwrap();
+    check_sample(contract::client(), object, &body).unwrap();
     body
 }
 

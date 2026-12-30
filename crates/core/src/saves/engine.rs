@@ -26,7 +26,7 @@ use super::run::Run;
 use super::text::{py_repr, py_repr_value};
 use super::vault::{Vault, VaultGuard, refused, snapshot_seconds};
 
-pub use super::rebase::{names_root, names_root_read, rebase};
+pub use super::rebase::{names_root_read, rebase};
 
 /// What a run did, with its log lines (appended to `log.txt` as well).
 #[derive(Debug, Clone, PartialEq)]
@@ -381,7 +381,9 @@ pub fn restore(ctx: &Ctx, vault: &Vault, snapshot: &str) -> Result<Outcome> {
         let (host, sandbox) = (host.to_path_buf(), sandbox.to_path_buf());
         let outside = decide::read_sides(&mut run, target)?.outside;
         decide::forget(&mut run, target, &outside);
-        if side == Side::Host && !is_dir(&host) {
+        let host_there = is_dir(&host);
+        run.compared |= host_there;
+        if side == Side::Host && !host_there {
             run.log(format!(
                 "pair {target}: host unavailable, {snapshot} not restored"
             ));

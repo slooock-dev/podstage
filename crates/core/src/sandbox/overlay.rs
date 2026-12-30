@@ -9,7 +9,6 @@
 //! A changed formula, or another rule of resolving the HOME, orphans the
 //! sandbox-side game updates of every sandbox without a message.
 
-use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -137,11 +136,7 @@ fn move_failed(src: &Path, dst: &Path, e: &io::Error) -> Error {
 
 /// The first `n` hex digits of the SHA-1 of `bytes`.
 fn hex_prefix(bytes: &[u8], n: usize) -> String {
-    let mut out = String::with_capacity(40);
-    for b in Sha1::digest(bytes) {
-        // Writing to a String does not fail.
-        let _ = write!(out, "{b:02x}");
-    }
+    let mut out = fsx::hex(&Sha1::digest(bytes));
     out.truncate(n);
     out
 }

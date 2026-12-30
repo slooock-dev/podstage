@@ -3,20 +3,19 @@
 //! what a device sees of the host-path settings, loaded in headless Chromium
 //! over canned answers (`web_support`).
 
-mod web_support;
-
 #[path = "web_devices/late.rs"]
 mod late;
-#[path = "web_support/manage.rs"]
-mod manage;
 #[path = "web_devices/pairing.rs"]
 mod pairing;
 
-use manage::*;
 use podstage_testkit::browser::present;
 use podstage_testkit::covers;
 use serde_json::{Value, json};
-use web_support::{Site, fixture};
+
+use crate::manage;
+use crate::manage::*;
+use crate::web_support;
+use crate::web_support::{Site, fixture};
 
 fn device(id: &str, name: &str, kind: &str, sandboxes: Value) -> Value {
     json!({"id": id, "name": name, "created": 1800000000, "kind": kind,
@@ -68,6 +67,88 @@ fn devices_page_lists_kind_last_seen_sandboxes_and_waiting_pairings() {
         assert!(dom.contains(line), "{line}: {dom}");
     }
     assert!(has_action(&dom, "devices.pair"), "{dom}");
+}
+
+/// Notes in `data-pitch` the distances between the tops of each card's lines.
+const WATCH_PITCH: &str = r#"
+new MutationObserver(() => {
+  const pitches = [...document.querySelectorAll(".m-cards .card")].flatMap((card) => {
+    const tops = [...card.querySelectorAll("p")].map((p) => p.getBoundingClientRect().top);
+    return tops.slice(1).map((top, i) => Math.round(top - tops[i]));
+  }).join();
+  if (document.documentElement.dataset.pitch !== pitches) document.documentElement.dataset.pitch = pitches;
+}).observe(document, { subtree: true, childList: true, attributes: true });
+"#;
+
+/// The lines of a card stand as tight as the facts of a sandbox card: a line
+/// that keeps its default margins in the card's grid stands about 60 px apart.
+#[test]
+fn devices_page_sets_the_lines_of_a_card_tight() {
+    if !present() {
+        return;
+    }
+    covers!("F-WEB-12");
+    let s = devices_site();
+    s.answer(
+        "GET",
+        "/api/v1/auth/requests",
+        200,
+        json!({"enabled": true, "requests": [{"id": "r1", "name": "tablet",
+            "address": "192.0.2.60", "created": 1800000000, "check": 42}]}),
+    );
+    script(&s, WATCH_PITCH);
+    let dom = page(&s, "devices", 3000);
+    let tag = element(&dom, "data-pitch=", ">");
+    let noted = tag.split("data-pitch=\"").nth(1).expect("pitches");
+    let noted = noted.split('"').next().expect("pitches");
+    let pitches: Vec<u32> = noted.split(',').map(|p| p.parse().expect("px")).collect();
+    // One between the request's two lines, two in each device card.
+    assert_eq!(pitches.len(), 5, "{noted}");
+    assert!(pitches.iter().all(|p| (15..=30).contains(p)), "{noted}");
+}
+
+/// Notes in `data-gap` the distance from the header buttons to the first card
+/// that shows.
+const WATCH_GAP: &str = r#"
+new MutationObserver(() => {
+  const add = document.querySelector('[data-action="devices.invite"]');
+  const card = [...document.querySelectorAll(".m-content .card")].find((c) => !c.hidden);
+  if (!add || !card) return;
+  const gap = String(Math.round(card.getBoundingClientRect().top - add.getBoundingClientRect().bottom));
+  if (document.documentElement.dataset.gap !== gap) document.documentElement.dataset.gap = gap;
+}).observe(document, { subtree: true, childList: true, attributes: true });
+"#;
+
+/// The warning of switched-off network access keeps the distance to the header
+/// buttons that the cards keep without it.
+#[test]
+fn devices_page_sets_its_network_warning_as_far_from_the_header_as_a_card() {
+    if !present() {
+        return;
+    }
+    covers!("F-WEB-12");
+    let gap = |lan: bool| {
+        let s = devices_site();
+        let mut set = settings();
+        set["web"]["lan"] = json!(lan);
+        s.answer("GET", "/api/v1/settings", 200, set);
+        let none = json!({"pending": []});
+        s.answer("GET", "/api/v1/auth/devices/pending", 200, none);
+        script(&s, WATCH_GAP);
+        let dom = page(&s, "devices", 3000);
+        assert_eq!(
+            element(&dom, "card m-row m-banner", ">").contains("hidden"),
+            lan,
+            "{dom}"
+        );
+        let tag = element(&dom, "data-gap=", ">");
+        let noted = tag.split("data-gap=\"").nth(1).expect("gap");
+        let noted = noted.split('"').next().expect("gap");
+        noted.parse::<i32>().expect("px")
+    };
+    let cards = gap(true);
+    assert!(cards >= 12, "{cards}");
+    assert_eq!(gap(false), cards);
 }
 
 #[test]
@@ -211,11 +292,10 @@ fn close_desktop_steam_names_the_pad_limit() {
         return;
     }
     covers!("F-WEB-10");
-    let pads = "Xbox, Switch, DualSense and app-made pads";
     let dom = page(&site(), "setup", 3000);
     let line = element(&dom, "class=\"muted m-pad-limit\"", "</p>");
     assert!(
-        line.contains(pads) && line.contains("Started again"),
+        line.contains("started again during a session") && line.contains("session's controllers"),
         "{line}"
     );
 
@@ -226,7 +306,7 @@ fn close_desktop_steam_names_the_pad_limit() {
     let dom = page(&s, "setup", 3000);
     let line = element(&dom, "class=\"muted m-pad-limit\"", "</p>");
     assert!(
-        line.contains(pads) && line.contains("drives it too"),
+        line.contains("A running desktop Steam also reacts to the session's controllers."),
         "{line}"
     );
 }

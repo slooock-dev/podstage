@@ -243,7 +243,7 @@ impl Look<'_> {
     fn sandbox(&mut self, sandbox: &SandboxConfig, games: &[Game], lines: &mut Lines) {
         let shown: Vec<Game> = games
             .iter()
-            .filter(|g| !sandbox.hidden_games.contains(&g.id))
+            .filter(|g| sandbox.shows(&g.id))
             .cloned()
             .collect();
         if shown.is_empty() {

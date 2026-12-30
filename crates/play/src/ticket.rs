@@ -83,12 +83,8 @@ pub struct Mode {
 }
 
 /// The stream's sound: 2, 6 or 8 channels, and the WAVE channel mask (3
-/// for stereo).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct Audio {
-    pub channels: u8,
-    pub mask: u32,
-}
+/// for stereo). The service's own type: unknown keys are ignored there too.
+pub use podstage_proto::api::StreamAudio as Audio;
 
 /// Reads the ticket at `path` and removes the file before parsing it: it
 /// holds the session keys, valid or not. A removal that fails is reported on

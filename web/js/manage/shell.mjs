@@ -12,8 +12,9 @@
 import { chose, registerFirstRun, registerManage, registerQuit } from "../app.mjs";
 import { api, report } from "../api.mjs";
 import { append, clear, el } from "../dom.mjs";
-import { deliberate, focus, focusFirst, focusables } from "../focus.mjs";
+import { focus } from "../focus.mjs";
 import { t } from "../i18n.mjs";
+import { layerStack } from "../layers.mjs";
 import "./session.mjs";
 import "./sandboxes.mjs";
 import "./games.mjs";
@@ -110,7 +111,7 @@ registerFirstRun(async (show) => {
     report(err);
     return;
   }
-  if (!layers.length && (last.checks || []).some((c) => c.status === "fail")) show("setup");
+  if (!dialogs.isOpen() && (last.checks || []).some((c) => c.status === "fail")) show("setup");
 });
 
 // -- poll loop -------------------------------------------------------------------
@@ -140,67 +141,17 @@ export function every(node, ms, fn) {
 
 // -- dialog --------------------------------------------------------------------
 
-const layers = [];
+// Manage's own layer stack (layers.mjs); Play's overlays are another.
+const dialogs = layerStack({ dialog: "m-dialog", box: "m-dialog-box card", actions: "m-actions" });
 
-function setInert() {
-  const top = layers[layers.length - 1] || null;
-  for (const id of ["bar", "hint", "play", "manage"]) {
-    const node = document.getElementById(id);
-    if (node) node.inert = Boolean(top);
-  }
-  for (const layer of layers) layer.node.inert = layer !== top;
-}
-
-// Shows content as a modal layer; the page behind is inert, so arrows and
-// Tab stay in it. Returns the layer for closeDialog; layer.cleanup runs on
-// close.
 export function openDialog(content) {
-  const node = el("div", { class: "m-dialog", role: "dialog", "aria-modal": "true" },
-    el("div", { class: "m-dialog-box card" }, content));
-  const layer = { node, before: document.activeElement, cleanup: [] };
-  layers.push(layer);
-  document.body.append(node);
-  setInert();
-  focusFirst(node);
-  return layer;
+  return dialogs.open(content);
 }
 
 export function closeDialog(layer) {
-  const i = layers.indexOf(layer);
-  if (i < 0) return;
-  layers.splice(i, 1);
-  for (const fn of layer.cleanup) fn();
-  layer.node.remove();
-  setInert();
-  const top = layers[layers.length - 1];
-  if (top) focusFirst(top.node);
-  else if (layer.before && layer.before.isConnected && focusables().includes(layer.before)) focus(layer.before);
+  dialogs.close(layer);
 }
 
-// A question with one button per choice ([label, value, primary]) and
-// Cancel. Resolves with the chosen value, null on Cancel or Escape. The
-// questions delete, close Steam or uninstall: the dialog starts on Cancel
-// and a choice takes no activation left over from the press that opened
-// it (focus.deliberate).
 export function ask(title, lines, choices) {
-  return new Promise((resolve) => {
-    let layer = null;
-    const done = (value) => {
-      closeDialog(layer);
-      resolve(value);
-    };
-    const cancel = el("button", { type: "button", "data-focus": true, "data-back": true,
-      onclick: () => done(null) }, t("Cancel"));
-    layer = openDialog([
-      el("h2", {}, title),
-      lines.map((line) => el("p", {}, line)),
-      el("div", { class: "m-actions" },
-        choices.map(([text, value, primary, attrs]) => deliberate(el("button", {
-          type: "button", class: primary ? "primary" : null, "data-focus": true,
-          onclick: () => done(value), ...attrs,
-        }, text))),
-        cancel),
-    ]);
-    focus(cancel);
-  });
+  return dialogs.ask(title, lines, choices);
 }

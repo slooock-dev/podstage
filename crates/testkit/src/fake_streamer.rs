@@ -29,11 +29,11 @@ use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::os::fd::AsFd;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -45,6 +45,9 @@ use podstage_proto::host::{
     StatusAnswer, StreamPhase, StreamState, decode_request,
 };
 use podstage_proto::session_files::SessionFile;
+
+use crate::lock;
+use crate::net::bind;
 
 pub use handle::Streamer;
 
@@ -246,19 +249,6 @@ fn inode(path: &Path) -> Option<(u64, u64)> {
     fs::symlink_metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
-/// Binds `path` with mode 0600, non-blocking; a socket left there by a
-/// streamer that died is removed first.
-fn bind(path: &Path) -> Result<UnixListener, String> {
-    if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
-        let _ = fs::remove_file(path);
-    }
-    let listener = UnixListener::bind(path).map_err(|e| format!("bind {}: {e}", path.display()))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-        .and_then(|()| listener.set_nonblocking(true))
-        .map_err(|e| format!("set up {}: {e}", path.display()))?;
-    Ok(listener)
-}
-
 /// The contract's peer check: pid 0 (a peer outside this pid namespace) or
 /// a peer in this pid namespace. Anything else, or a link that cannot be
 /// read, is refused.
@@ -266,11 +256,7 @@ fn admitted(conn: &UnixStream, shared: &Shared) -> bool {
     let Ok(pid) = sys::peer_pid(conn.as_fd()) else {
         return false;
     };
-    shared
-        .peers
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(pid);
+    lock(&shared.peers).push(pid);
     if pid == 0 {
         return true;
     }
@@ -313,11 +299,7 @@ fn connection(conn: UnixStream, shared: &Shared) {
                 continue;
             }
         };
-        shared
-            .log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(request.message().as_str().to_owned());
+        lock(&shared.log).push(request.message().as_str().to_owned());
         if shared.opts.mute {
             return;
         }
@@ -364,11 +346,7 @@ fn connection(conn: UnixStream, shared: &Shared) {
                 send(&mut writer, serde_json::to_vec(&answer));
             }
             Request::Prepare(prepare) => {
-                shared
-                    .prepares
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(prepare.clone());
+                lock(&shared.prepares).push(prepare.clone());
                 held(shared, shared.opts.hold_prepare.as_deref());
                 let (mode, channels) = (&prepare.mode, prepare.audio.channels);
                 if mode.width == 0
@@ -415,11 +393,7 @@ fn connection(conn: UnixStream, shared: &Shared) {
                 send(&mut writer, serde_json::to_vec(&DoneAnswer::new(id)));
             }
             Request::Status(_) | Request::Subscribe(_) => {
-                let now = shared
-                    .stream
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clone();
+                let now = lock(&shared.stream).clone();
                 send(&mut writer, serde_json::to_vec(&StatusAnswer::new(id, now)));
             }
             Request::Stop(_) => {
@@ -447,7 +421,7 @@ fn held(shared: &Shared, gate: Option<&Path>) {
 /// that was a resume.
 fn launch(shared: &Shared, app_id: i32, device: &Option<String>) -> Option<bool> {
     {
-        let now = shared.stream.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = lock(&shared.stream);
         let holds = matches!(
             now.state.known(),
             Some(StreamPhase::Starting | StreamPhase::Streaming)
@@ -498,7 +472,7 @@ fn set_phase(
     device: Option<String>,
 ) -> bool {
     let resumed = {
-        let mut now = shared.stream.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut now = lock(&shared.stream);
         let was = now.state == StreamPhase::Starting;
         *now = state(phase);
         now.app_id = app_id;
@@ -526,11 +500,7 @@ fn state(phase: StreamPhase) -> StreamState {
 
 /// `stream.json`, written whole through a temporary file.
 fn write_stream(shared: &Shared) -> Result<(), String> {
-    let now = shared
-        .stream
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let now = lock(&shared.stream).clone();
     let path = shared.opts.share.join("stream.json");
     let tmp = shared.opts.share.join(".stream.json.tmp");
     let text = serde_json::to_vec(&now).map_err(|e| format!("encode stream.json: {e}"))?;
@@ -546,8 +516,4 @@ fn send(writer: &mut UnixStream, encoded: serde_json::Result<Vec<u8>>) {
         line.push(b'\n');
         let _ = writer.write_all(&line);
     }
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }

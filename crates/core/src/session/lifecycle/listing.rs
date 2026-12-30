@@ -19,7 +19,8 @@ use super::{REAP_AFTER, reap};
 /// another holder has (a start under way, `reserved`), and, while podman
 /// does not answer, every state as `Inspect::NoAnswer`. A state without a
 /// live container and a free lock is stale: never listed, and reaped once
-/// older than [`REAP_AFTER`].
+/// older than [`REAP_AFTER`]. A silent podman refuses every start
+/// (`Listing::NoAnswer`), never "nothing runs".
 pub fn listing(ctx: &Ctx) -> (Vec<SessionInfo>, Listing) {
     let (sessions, listing, _) = listed(ctx, None, true);
     (sessions, listing)
@@ -31,11 +32,6 @@ pub fn listing(ctx: &Ctx) -> (Vec<SessionInfo>, Listing) {
 pub fn listing_rows(ctx: &Ctx) -> (Vec<SessionInfo>, Listing, Option<Vec<PsRow>>) {
     let (sessions, listing, running) = listed(ctx, None, true);
     (sessions, listing, running.map(|r| r.sessions))
-}
-
-/// [`listing`]'s sessions.
-pub fn status_all(ctx: &Ctx) -> Result<Vec<SessionInfo>> {
-    Ok(listing(ctx).0)
 }
 
 /// [`listing`] for the start of `own`, which holds its lock: a state of
@@ -105,7 +101,7 @@ pub(super) fn listed(
             }
             continue;
         }
-        if locks::sandbox_busy(ctx, sid) && !locks::held_here(Some(sid)) {
+        if locks::sandbox_busy(ctx, sid) && !locks::held_here(sid) {
             out.push(info(sid, None, Inspect::Absent, rec.as_ref(), true));
             continue;
         }

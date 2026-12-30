@@ -10,11 +10,10 @@ use std::path::{Path, PathBuf};
 
 use podstage_proto::api::{SaveCandidate, Side};
 
-use crate::config::{PREFIX_VAR, SANDBOX_HOME};
+use crate::config::{PREFIX_VAR, PrefixMode, SANDBOX_HOME};
 use crate::fsx::{Folder, Kind, Opened};
 use crate::games::model::{Game, Roots};
 
-use super::plan;
 use super::tree::mtime_ns;
 
 /// The folders below a user folder where games keep saves.
@@ -170,7 +169,7 @@ pub fn own_place(roots: &Roots, game: &Game, home: Option<&Path>) -> Option<Plac
     let root = game.prefix().root()?;
     let r = Path::new(root);
     let has_drive = |f: &Folder| f.open_dir(OsStr::new("drive_c")).is_ok();
-    if plan::scope(game) == podstage_proto::api::SaveScope::Shared {
+    if game.prefix().mode() == PrefixMode::Shared {
         let folder = Folder::open_beneath(r, &[], false).ok().filter(has_drive)?;
         return Some(Place {
             root: folder,
@@ -185,7 +184,7 @@ pub fn own_place(roots: &Roots, game: &Game, home: Option<&Path>) -> Option<Plac
         let folder = Folder::open_beneath(home, &parts, false)
             .ok()
             .filter(has_drive)?;
-        let apps = Path::new(".local/share/Steam/steamapps");
+        let apps = Path::new(crate::paths::steam_home::STEAMAPPS);
         let shown = match rel.strip_prefix(apps) {
             Ok(below) => below.to_string_lossy().into_owned(),
             Err(_) => format!("${{SANDBOX_HOME}}/{}", rel.display()),

@@ -383,6 +383,14 @@ impl Page<'_> {
         must(self.try_eval(expression), expression)
     }
 
+    /// Sets the viewport of this page, 1280x800 at first.
+    pub fn resize(&self, width: u32, height: u32) {
+        self.call(
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false}),
+        );
+    }
+
     /// Loads `url` and waits for its load event.
     pub fn goto(&self, url: &str) {
         let done = self.call("Page.navigate", json!({"url": url}));

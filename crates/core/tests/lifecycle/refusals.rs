@@ -16,10 +16,10 @@ use podstage_core::session::files;
 use podstage_core::session::state::{self, Record};
 use podstage_proto::Code;
 use podstage_proto::api::Origin;
-use podstage_testkit::{Chmod, covers};
+use podstage_testkit::{Chmod, contract, covers};
 
-use crate::scene::*;
-use crate::start::blocker_codes;
+use super::scene::*;
+use super::start::blocker_codes;
 
 const PS: [&str; 8] = [
     "ps",
@@ -61,24 +61,18 @@ fn other_record(s: &Scene) -> Record {
 
 /// The codes `play.start` may end with, from the contract.
 fn job_codes() -> Vec<String> {
-    let text = include_str!("../../../../contracts/client-v2.json");
-    let contract: serde_json::Value = serde_json::from_str(text).unwrap();
-    let route = contract["routes"]
-        .as_array()
-        .unwrap()
+    let contract = contract::client();
+    let route = contract
+        .routes
         .iter()
-        .find(|r| r["id"] == "play.start")
+        .find(|r| r.id == "play.start")
         .unwrap();
-    let mut out: Vec<String> = Vec::new();
-    for list in [&route["job_codes"], &contract["common_codes"]] {
-        out.extend(
-            list.as_array()
-                .unwrap()
-                .iter()
-                .map(|c| c.as_str().unwrap().to_owned()),
-        );
-    }
-    out
+    route
+        .job_codes
+        .iter()
+        .chain(&contract.common_codes)
+        .cloned()
+        .collect()
 }
 
 #[test]
@@ -279,7 +273,7 @@ fn test_a_state_folder_that_cannot_be_listed_refuses() {
     let home = s.home("stream-a");
     s.procs
         .add_complete(3001, "steamwebhelper")
-        .environ([("HOME", home.to_str().unwrap())]);
+        .home(home.to_str().unwrap());
     let (procs, ctx) = (s.procs.clone(), s.ctx.clone());
     s.w.run().on("steam", ["-shutdown"]).answer_with(move |_| {
         procs.remove(3001);

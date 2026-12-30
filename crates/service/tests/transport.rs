@@ -1,20 +1,20 @@
 //! What the transport answers itself, the time a body may take, and the
 //! answers that end a connection.
 
-mod common;
-
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-use common::{
-    Answer, BODY_ROUTES, Request, assert_frame_headers, echo, local, opts, send, start, start_with,
-    token,
-};
 use podstage_proto::Code;
 use podstage_service::routes::{Answer as Reply, Refusal, Req};
 use podstage_service::{Limits, ServeOpts, Shared};
 use podstage_testkit::{World, covers};
+
+use crate::common;
+use crate::common::{
+    Answer, BODY_ROUTES, Request, assert_frame_headers, echo, local, opts, send, start, start_with,
+    token,
+};
 
 /// Sends `raw` as it is, reads to the end of the connection.
 fn exchange(svc: &podstage_service::Running, raw: &[u8]) -> Vec<u8> {
@@ -148,10 +148,10 @@ fn test_options_is_not_allowed_and_grants_no_origin() {
     svc.stop().unwrap();
 }
 
-/// A route without a handler answers before its body is read: an
-/// announced body that never comes does not delay the 404.
+/// An unknown path answers before its body is read: an announced body
+/// that never comes does not delay the 404.
 #[test]
-fn test_a_route_without_a_handler_answers_before_the_body() {
+fn test_an_unknown_path_answers_before_the_body() {
     let world = World::new();
     world.config(common::LAN_ON);
     let svc = start_with(
@@ -161,12 +161,11 @@ fn test_a_route_without_a_handler_answers_before_the_body() {
                 drain: Duration::from_millis(300),
                 ..Limits::default()
             },
-            unserved: vec!["auth.logout"],
             ..opts()
         },
     );
     let token = token(&world);
-    let head = Request::new("POST", "/api/v1/auth/logout")
+    let head = Request::new("POST", "/api/v1/nothing-here")
         .bearer(&token)
         .header("Content-Type", "application/json")
         .header("Content-Length", "1000")

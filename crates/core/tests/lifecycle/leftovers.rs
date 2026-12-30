@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use podstage_testkit::covers;
 
-use crate::scene::*;
-use crate::start::native;
+use super::scene::*;
+use super::start::native;
 
 #[test]
 fn test_leftovers_of_a_crashed_session_block_neither_the_next_start_nor_its_save_lock() {
@@ -49,15 +49,15 @@ fn test_leftovers_of_a_crashed_session_block_neither_the_next_start_nor_its_save
     s.age("stream-a", Duration::from_secs(60));
     let share = s.ctx.paths.share_dir(&sid("stream-a"));
     put(
-        &share.join("session.json"),
+        share.join("session.json"),
         br#"{"session": "stream-a", "started": 100}"#,
     );
     put(
-        &share.join("stream.json"),
+        share.join("stream.json"),
         br#"{"state": "streaming", "since": 100}"#,
     );
     put(
-        &share.join("app/locks/save-example-game.json"),
+        share.join("app/locks/save-example-game.json"),
         br#"{"game": "example-game", "session": "stream-a", "since": "2027-01-15T08:00:00+0100", "pid": 77}"#,
     );
     drop(UnixListener::bind(share.join("host.sock")).unwrap());

@@ -50,7 +50,7 @@ impl Keys {
 
     /// The key as 32 lowercase hex digits.
     pub fn hex(&self) -> String {
-        self.key.iter().map(|b| format!("{b:02x}")).collect()
+        crate::fsx::hex(&self.key)
     }
 
     /// The key id, 1 to 2^31-1.

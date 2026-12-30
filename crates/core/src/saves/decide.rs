@@ -370,28 +370,28 @@ fn past_bound(idx: usize, h: Option<&Scan>, s: Option<&Scan>) -> Option<Error> {
 fn first_sync(
     run: &mut Run<'_>,
     idx: usize,
-    hn: Option<Manifest>,
+    hn: Manifest,
     sn: Option<Manifest>,
     outside: &[String],
 ) -> Result<()> {
-    let h_empty = hn.as_ref().is_none_or(|m| m.is_empty());
+    let h_empty = hn.is_empty();
     let s_empty = sn.as_ref().is_none_or(|m| m.is_empty());
     if h_empty && s_empty {
         agree(run, idx, Manifest::new());
         run.log(format!("pair {idx}: first sync, both sides empty"));
     } else if s_empty {
-        let m = push(run, idx, Side::Sandbox, outside, &hn.unwrap_or_default())?;
+        let m = push(run, idx, Side::Sandbox, outside, &hn)?;
         agree(run, idx, m);
         run.log(format!("pair {idx}: first sync, host -> sandbox"));
     } else if h_empty {
         let m = push(run, idx, Side::Host, outside, &sn.unwrap_or_default())?;
         agree(run, idx, m);
         run.log(format!("pair {idx}: first sync, sandbox -> host"));
-    } else if same(hn.as_ref(), sn.as_ref()) {
-        agree(run, idx, hn.unwrap_or_default());
+    } else if same(Some(&hn), sn.as_ref()) {
+        agree(run, idx, hn);
         run.log(format!("pair {idx}: first sync, sides equal"));
     } else {
-        conflict(run, idx, &hn.unwrap_or_default(), &sn.unwrap_or_default())?;
+        conflict(run, idx, &hn, &sn.unwrap_or_default())?;
     }
     Ok(())
 }
@@ -446,8 +446,9 @@ pub(crate) fn pair_pre(run: &mut Run<'_>, idx: usize) -> Result<()> {
         run.log(format!("pair {idx}: host unavailable, nothing changed"));
         return Ok(());
     };
+    run.compared = true;
     let Some(agreed) = agreed else {
-        return first_sync(run, idx, Some(hn), s, &outside);
+        return first_sync(run, idx, hn, s, &outside);
     };
     let Some(sn) = s else {
         let m = push(run, idx, Side::Sandbox, &outside, &hn)?;
@@ -498,8 +499,9 @@ pub(crate) fn pair_post(run: &mut Run<'_>, idx: usize) -> Result<()> {
         run.log(format!("pair {idx}: sandbox unavailable, nothing changed"));
         return Ok(());
     };
+    run.compared = true;
     let Some(agreed) = agreed else {
-        return first_sync(run, idx, Some(hn), Some(sn), &outside);
+        return first_sync(run, idx, hn, Some(sn), &outside);
     };
     let hc = !same(Some(&hn), Some(&agreed));
     let sc = !same(Some(&sn), Some(&agreed));
@@ -533,6 +535,7 @@ pub(crate) fn settle(run: &mut Run<'_>, idx: usize, to: Side) -> Result<()> {
     forget(run, idx, &outside);
     let m = push(run, idx, to, &outside, &seen)?;
     agree(run, idx, m);
+    run.compared = true;
     Ok(())
 }
 

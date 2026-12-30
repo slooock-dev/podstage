@@ -8,9 +8,9 @@ use std::os::unix::fs::symlink;
 
 use podstage_core::sandbox::{compat, provision};
 use podstage_core::steam::vdf::Doc;
-use podstage_testkit::covers;
+use podstage_testkit::{Lines, covers, golden};
 
-use crate::scene::{self, BASELINE, HOST_STEAM, Lines, SANDBOX_CFG, STEAMAPPS, Scene, put, sid};
+use super::scene::{BASELINE, HOST_STEAM, SANDBOX_CFG, STEAMAPPS, Scene, put, sid};
 
 const MAPPING: [&str; 5] = [
     "InstallConfigStore",
@@ -83,12 +83,12 @@ fn test_sandbox_choice_survives_the_mirror() {
     // A file without Steam's block gets nothing, no baseline either: with
     // one, every desktop entry would read as deleted by the sandbox once
     // Steam writes its block.
-    put(&s.at(SANDBOX_CFG), b"\"InstallConfigStore\"\n{\n}\n");
+    put(s.at(SANDBOX_CFG), b"\"InstallConfigStore\"\n{\n}\n");
     assert!(!compat::mirror(&s.ctx(), &home).unwrap().written);
     assert!(!s.at(BASELINE).exists());
     // Without a baseline every entry of the sandbox is its own choice.
     put(
-        &s.at(SANDBOX_CFG),
+        s.at(SANDBOX_CFG),
         config_vdf(&[("0", "proton_experimental"), ("1001", "proton_9")]).as_bytes(),
     );
     let first = compat::mirror(&s.ctx(), &home).unwrap();
@@ -125,7 +125,7 @@ fn test_sandbox_choice_survives_the_mirror() {
         .as_bytes(),
     );
     put(
-        &s.at(SANDBOX_CFG),
+        s.at(SANDBOX_CFG),
         config_vdf(&[
             ("0", "proton_experimental"),
             ("1001", "proton_9"),
@@ -178,12 +178,12 @@ fn test_sandbox_choice_survives_the_mirror() {
 #[test]
 fn test_tool_uninstalled_on_the_host_is_handled_as_recorded() {
     covers!("F-PRV-05", "F-PRV-07", "R-PRV-04", "R-PRV-08");
-    let case = scene::golden("provision").join("fresh");
+    let case = golden::path("provision").join("fresh");
     let s = Scene::planted(&case);
     s.config(&[], "");
     // The session's own choice of a GE build the sandbox never had.
     let cfg = config_vdf(&[("0", "proton_experimental"), ("2001", "GE-Proton7-55")]);
-    put(&s.at(SANDBOX_CFG), cfg.as_bytes());
+    put(s.at(SANDBOX_CFG), cfg.as_bytes());
     s.idle();
     let report = provision::run(&s.ctx(), &sid(), &Lines::default()).unwrap();
     s.fake.finish();

@@ -8,10 +8,10 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use podstage_core::sandbox::provision;
-use podstage_testkit::covers;
+use podstage_testkit::{Lines, covers, golden};
 
-use crate::guards::library_list;
-use crate::scene::{self, HOST_STEAM, Lines, STEAMAPPS, Scene, put, sid};
+use super::guards::library_list;
+use super::scene::{HOST_STEAM, STEAMAPPS, Scene, put, sid};
 
 /// What ends a blind run for a missing library, in its line.
 const REMEDY: &str = "connect the drive or remove the library in Steam's storage settings";
@@ -24,14 +24,14 @@ const MARKER: &str = "libraryfolder.vdf";
 /// Another run with the same desktop changes nothing.
 fn steady() -> Scene {
     settle(Scene::planted(
-        &scene::golden("provision").join("shared-earlier"),
+        &golden::path("provision").join("shared-earlier"),
     ))
 }
 
 /// [`steady`] with Example Game moved from the root into lib-a first:
 /// three shares point into lib-a.
 fn steady_three() -> Scene {
-    let s = Scene::planted(&scene::golden("provision").join("shared-earlier"));
+    let s = Scene::planted(&golden::path("provision").join("shared-earlier"));
     let (root, lib) = (s.at(HOST_STEAM), s.at("lib-a"));
     for rel in [
         "steamapps/appmanifest_1001.acf",
@@ -194,7 +194,7 @@ fn test_added_library_without_apps_does_not_stop_the_retraction() {
     for (case, steamapps) in [("empty steamapps", true), ("no steamapps", false)] {
         let s = steady();
         library_list(&s, &[HOST_STEAM, "lib-a", "lib-c"]);
-        put(&s.at("lib-c").join(MARKER), b"\"libraryfolder\"\n{\n}\n");
+        put(s.at("lib-c").join(MARKER), b"\"libraryfolder\"\n{\n}\n");
         if steamapps {
             fs::create_dir(s.at("lib-c/steamapps")).unwrap();
         }
@@ -223,7 +223,7 @@ fn test_added_library_without_apps_does_not_stop_the_retraction() {
 fn test_marked_library_without_game_folders_retracts_its_apps() {
     covers!("F-PRV-05", "R-PRV-04");
     let s = steady();
-    put(&s.at("lib-a").join(MARKER), b"\"libraryfolder\"\n{\n}\n");
+    put(s.at("lib-a").join(MARKER), b"\"libraryfolder\"\n{\n}\n");
     fs::rename(s.at("lib-a/steamapps/common"), s.at("disk-a")).unwrap();
     retracts(&s, &["Demo Racer", "Sample Quest"], "absent common");
 }
@@ -281,7 +281,7 @@ fn test_unreadable_manifest_of_another_app_does_not_stop_the_retraction() {
     for (case, lib) in [("another library", HOST_STEAM), ("same library", "lib-a")] {
         let s = steady();
         put(
-            &s.at(lib).join("steamapps/appmanifest_1007.acf"),
+            s.at(lib).join("steamapps/appmanifest_1007.acf"),
             b"\"AppState\" { \"appid\"",
         );
         uninstall_sample_quest(&s);
@@ -317,7 +317,7 @@ fn test_alias_link_into_a_read_library_is_retracted() {
     fs::remove_file(&link).unwrap();
     symlink(alias.join("steamapps/common/Example Game"), &link).unwrap();
     let upper = upper_of(&s, 1, "Example Game");
-    put(&upper.join("patched.bin"), b"update");
+    put(upper.join("patched.bin"), b"update");
 
     retracts(&s, &["Example Game"], "alias link");
     assert!(fs::symlink_metadata(&link).is_err());

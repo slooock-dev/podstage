@@ -10,7 +10,7 @@ use podstage_proto::Code;
 use podstage_proto::api::LoginStart;
 use podstage_testkit::{World, covers};
 
-use crate::{ctx, lines, read};
+use super::{ctx, lines, read};
 
 fn systemctl_ok(w: &World) {
     w.run().on("systemctl", ["--user"]).ok("");
@@ -352,7 +352,7 @@ fn test_run_with_other_xdg_folders_never_takes_over_or_rewrites() {
     fs::create_dir_all(menu.parent().unwrap()).unwrap();
     fs::write(&menu, &entry).unwrap();
 
-    let mut scratch = crate::ctx(&w);
+    let mut scratch = super::ctx(&w);
     scratch.paths.config_dir = w.root().join("scratch/config/podstage");
     scratch.paths.data_dir = w.root().join("scratch/data/podstage");
     for text in [&older, &orphan] {

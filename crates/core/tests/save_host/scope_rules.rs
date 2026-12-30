@@ -9,16 +9,19 @@ use std::path::{Component, Path, PathBuf};
 use podstage_core::config::{self, SANDBOX_HOME};
 use podstage_core::games::model::{Game, PrefixMode, Roots};
 use podstage_core::prefix;
+use podstage_core::saves::candidates;
 use podstage_core::saves::engine::{self, Ending};
 use podstage_core::saves::plan;
 use podstage_core::saves::vault::Vault;
 use podstage_proto::Code;
-use podstage_proto::api::SaveScope;
-use podstage_proto::session_files::VaultStateFile;
+use podstage_proto::api::{SaveScope, Side};
+use podstage_proto::session_files::{VaultPair, VaultStateFile};
 use podstage_testkit::covers;
 
-use crate::bench::{self, Bench, GAME, RUNNER};
-use crate::support::{fix, sid};
+use super::bench::{self, Bench, GAME, RUNNER};
+use super::plan_rules::plan_of;
+use super::support::{fix, sid};
+use podstage_core::prefix::lock;
 
 /// `example-game` on the shared prefix, its one pair's session side as
 /// `side`.
@@ -54,7 +57,7 @@ fn out_of_prefix(root: &str) -> String {
 }
 
 /// The game of a world whose pair leaves the shared prefix.
-fn escaped(f: &crate::support::Fix) -> Game {
+fn escaped(f: &super::support::Fix) -> Game {
     f.write_config(&shared_with("${PREFIX}/drive_c/users/steamuser/Saves"));
     let root = f.game(GAME).prefix().root().unwrap().to_owned();
     f.write_config(&shared_with(&out_of_prefix(&root)));
@@ -212,4 +215,27 @@ fn test_an_old_shared_vault_of_such_a_game_gives_a_safe_first_sync() {
     assert_eq!(snapshots, 2);
     assert_ne!(a, shared);
     assert_eq!(bench::files(&shared), kept);
+}
+
+#[test]
+fn test_a_climbing_side_still_reads_and_locks_the_shared_prefix() {
+    covers!("F-SAV-02", "R-SAV-14");
+    let f = fix("");
+    let game = escaped(&f);
+    let ctx = f.ctx();
+    let root = PathBuf::from(game.prefix().root().unwrap());
+    fs::create_dir_all(root.join("drive_c")).unwrap();
+    let place = candidates::own_place(&Roots::resolve(&ctx.paths), &game, None).unwrap();
+    assert_eq!(
+        place.side,
+        Side::Sandbox,
+        "the shared prefix is no host folder"
+    );
+
+    plan_of(&f);
+    let dir = plan::vault_dir(&ctx.paths, &sid("stream-a"), &game);
+    let pairs: Vec<VaultPair> =
+        serde_json::from_slice(&fs::read(dir.join("pairs.json")).unwrap()).unwrap();
+    let held = lock::path(&ctx, game.prefix().host_folder().unwrap().path());
+    assert_eq!(pairs[0].lock.as_deref(), held.to_str());
 }

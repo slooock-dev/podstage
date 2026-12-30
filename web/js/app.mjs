@@ -205,7 +205,7 @@ function atBoot(shell, mode, asked) {
 // The Manage page the address names (`/#setup`, as `podstage open --page`
 // and the tray open it), read once at load and then dropped from the
 // address; null for none or an unknown name. `#session:<sandbox>` (a session
-// line of the tray) also hands that sandbox to the Session page, which shows
+// line of the tray) also hands that sandbox to the Sessions page, which shows
 // its tab once (LINKED_KEY in manage/session.mjs); the stored standard
 // sandbox stays.
 function askedPage() {

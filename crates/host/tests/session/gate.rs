@@ -84,12 +84,16 @@ fn a_prepare_naming_its_client_admits_that_client_alone() {
     assert_eq!(c.ask(&line.to_string())["ok"], true);
     let (client, racer) = ([192, 0, 2, 60], [192, 0, 2, 99]);
     // A host that races the client to the port: refused, the gate stays
-    // armed for the client. So are the sources of a client on the host:
-    // a game in the app sandbox shares the session's network.
+    // armed for the client. So are the sources of a client on the host and
+    // the session's own addresses: a game in the app sandbox shares the
+    // session's network.
     assert!(!h.admit(racer, RtspStep::Options));
     assert!(!h.admit(racer, RtspStep::Setup("video".into())));
     assert!(!h.admit(MAP_GUEST, RtspStep::Options));
     assert!(!h.admit([127, 0, 0, 1], RtspStep::Options));
+    for own in own_addresses() {
+        assert!(!h.admit(own, RtspStep::Options), "{own:?}");
+    }
     assert!(h.admit(client, RtspStep::Options));
     assert!(h.admit(client, RtspStep::Setup("video".into())));
     assert!(!h.admit(racer, RtspStep::Setup("audio".into())));
@@ -108,16 +112,22 @@ fn prepare_from(id: u64, peer: &str) -> String {
 }
 
 /// The session's own IPv4 addresses (not loopback), as the streamer reads
-/// them at a prepare.
+/// them at a prepare. None on a machine without a LAN address, where the
+/// loops over them assert nothing; the gate's container has one
+/// (`PODSTAGE_REQUIRE_LAN`), so there an empty list fails.
 fn own_addresses() -> Vec<[u8; 4]> {
-    podstage_core::sys::interface_addresses()
+    let own: Vec<[u8; 4]> = podstage_core::sys::interface_addresses()
         .unwrap()
         .into_iter()
         .filter_map(|a| match a.to_canonical() {
             IpAddr::V4(v4) if !v4.is_loopback() => Some(v4.octets()),
             _ => None,
         })
-        .collect()
+        .collect();
+    if own.is_empty() && std::env::var_os("PODSTAGE_REQUIRE_LAN").is_some() {
+        panic!("no address of the session's interfaces, and PODSTAGE_REQUIRE_LAN is set");
+    }
+    own
 }
 
 #[test]

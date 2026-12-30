@@ -1,8 +1,7 @@
 //! The sandbox routes over the API: each success shape against the
-//! contract, each listed code, the caller class and the job lane. podman is
+//! contract, each listed code, the local-only calls and the job lane. podman is
 //! the testkit's preset and `/proc` holds only the processes a test adds.
 
-mod common;
 #[path = "routes_sandboxes/scene.rs"]
 mod scene;
 
@@ -10,55 +9,15 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use common::jobs::{held, sid, spec, wait_done};
-use common::{Request, send, start_with};
 use podstage_core::locks;
 use podstage_core::sandbox::overlay;
-use podstage_proto::api::{Method, ROUTES};
 use podstage_testkit::{Chmod, covers};
 use scene::{A, CONFIG, Podman, new_root, ok, post, request, scene};
-use serde_json::{Value, json};
+use serde_json::json;
 
-/// Every `sandboxes.*` route of the contract: its method, path and a body
-/// that decodes.
-fn every_route() -> Vec<(&'static str, &'static str, String, Value)> {
-    ROUTES
-        .iter()
-        .filter(|r| r.id.starts_with("sandboxes."))
-        .map(|r| {
-            let path = r.path.replace("{sid}", "stream-a");
-            let body = match r.id {
-                "sandboxes.add" => json!({"name": "stream-c"}),
-                "sandboxes.adopt_check" => json!({"path": "/nowhere"}),
-                "sandboxes.rename" => json!({"name": "stream-c"}),
-                "sandboxes.host_login_finish" => json!({"lease": "0"}),
-                "sandboxes.move_root" => json!({"path": "/nowhere"}),
-                _ => json!({}),
-            };
-            (r.id, r.method.as_str(), path, body)
-        })
-        .collect()
-}
-
-#[test]
-fn test_every_sandbox_route_has_a_handler_and_refuses_without_a_token() {
-    let s = scene(Podman::Idle);
-    let served: Vec<&str> = podstage_service::routes::sandboxes::HANDLERS
-        .iter()
-        .map(|(id, _)| *id)
-        .collect();
-    let routes = every_route();
-    assert_eq!(routes.len(), served.len());
-    for (id, method, path, body) in routes {
-        assert!(served.contains(&id), "{id} has no handler");
-        let req = if method == Method::Get.as_str() {
-            Request::get(&path)
-        } else {
-            request(method, &path, body)
-        };
-        send(&s.svc, &req).refused(401, "unauthorized");
-    }
-}
+use crate::common;
+use crate::common::jobs::{held, sid, spec, wait_done};
+use crate::common::{Request, start_with};
 
 #[test]
 fn test_the_host_login_answers_a_local_caller_only() {

@@ -12,8 +12,8 @@ use podstage_proto::session_files::{GamesFile, SessionFile, limits};
 use podstage_testkit::covers;
 use serde_json::{Value, json};
 
-use crate::fix::{STARTED, exists, fix, json as read_json, mode, names};
-use crate::scene::put;
+use super::fix::{STARTED, exists, fix, json as read_json, mode, names};
+use super::scene::put;
 
 fn contract() -> Value {
     read_json(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/session-files-v1.json"))
@@ -169,8 +169,8 @@ fn test_share_dir_is_private_and_emptied() {
     f.set(Vec::new(), |_| {});
     let share = f.share();
     fs::set_permissions(&share, fs::Permissions::from_mode(0o755)).unwrap();
-    put(&share.join("stream.json"), b"{}");
-    put(&share.join("app/locks/0123456789abcdef.json"), b"{}");
+    put(share.join("stream.json"), b"{}");
+    put(share.join("app/locks/0123456789abcdef.json"), b"{}");
     let target = f.root().join("kept.txt");
     put(&target, b"kept");
     symlink(&target, share.join("planted")).unwrap();
@@ -200,7 +200,7 @@ fn test_app_command_per_surface() {
     covers!("F-GAM-09", "F-IMG-07", "F-MON-04");
     let f = fix();
     let staged = "/home/player/.local/share/podstage/bin/podstage";
-    let app_of = |f: &crate::fix::Fix, app: Option<App>| -> Vec<String> {
+    let app_of = |f: &super::fix::Fix, app: Option<App>| -> Vec<String> {
         let mut games = f.games(&[]);
         if let Some(app) = app {
             games.app = app;

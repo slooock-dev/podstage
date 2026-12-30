@@ -13,7 +13,7 @@ use podstage_core::saves::plan;
 use podstage_proto::Code;
 use podstage_testkit::covers;
 
-use crate::scene::{
+use super::scene::{
     Scene, dests, dir, env_of, joined, left, mounts, put, rw, scene, scene_with, sid, two, values,
 };
 
@@ -122,7 +122,7 @@ fn test_link_planted_from_another_sandbox_is_left_out() {
     assert_eq!(left(&spec), [(x.join("save"), inside.clone())]);
 
     // A bind source below it, and a HOME below it, refuse the start.
-    put(&target.join("file"), b"");
+    put(target.join("file"), b"");
     let mut parts = Parts::default();
     parts.binds.push(Bind {
         host: x.join("file"),
@@ -318,7 +318,7 @@ fn test_home_link_folder_is_put_right() {
     type Plant = fn(&Path);
     let plants: [Plant; 6] = [
         |d| symlink("/nowhere", d.join("player1")).unwrap(),
-        |d| put(&d.join("player1"), b""),
+        |d| put(d.join("player1"), b""),
         |d| drop(dir(&d.join("player1/Games/Example Game"))),
         |d| symlink("/nowhere", d.join("old-user")).unwrap(),
         |d| drop(dir(&d.join("other/Games"))),
@@ -336,7 +336,7 @@ fn test_home_link_folder_is_put_right() {
     // The folder itself as a link: the link goes, its target stays.
     reset();
     let elsewhere = dir(&s.root().join("elsewhere"));
-    put(&elsewhere.join("keep"), b"data");
+    put(elsewhere.join("keep"), b"data");
     symlink(&elsewhere, &link_dir).unwrap();
     let spec = s.stream(Parts::default());
     argv::prepare(&spec).unwrap();
@@ -351,7 +351,7 @@ fn test_home_link_folder_is_put_right() {
         ("other", "other/notes.txt"),
     ] {
         reset();
-        put(&link_dir.join(file), b"data");
+        put(link_dir.join(file), b"data");
         let spec = s.stream(Parts::default());
         let e = argv::prepare(&spec).unwrap_err();
         assert_eq!(e.code, Code::TargetExists, "{name}: {e}");
@@ -531,7 +531,7 @@ fn test_a_host_write_below_an_unreadable_library_is_refused_others_go_on() {
     // can be judged, the start still goes on.
     fs::remove_dir(&mine).unwrap();
     put(
-        &s.w.user()
+        s.w.user()
             .join(".local/share/Steam/steamapps/libraryfolders.vdf"),
         b"\"libraryfolders\" {",
     );

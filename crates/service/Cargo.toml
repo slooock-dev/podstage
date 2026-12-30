@@ -4,11 +4,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+# The integration tests are one binary, `tests/all.rs` declares each file;
+# four keep their own process for its logger (see there).
+autotests = false
 
 [features]
 # Test hook: `ServeOpts.stand_ins` replaces an area's handler for a route
 # id. Off in every product build (`podstage` has no such option); this
-# crate's tests turn it on through the dev-dependency on the crate itself.
+# crate's tests (through the dev-dependency on the crate itself) and the
+# client's tests turn it on.
 stand-ins = []
 
 [dependencies]
@@ -25,13 +29,32 @@ serde_json.workspace = true
 serde_path_to_error.workspace = true
 sha2.workspace = true
 subtle.workspace = true
-toml.workspace = true
 ksni = { version = "0.4.0", default-features = false, features = ["tokio"] }
 zbus = { version = "6.9.0", default-features = false, features = ["tokio"] }
-tokio = { version = "1.54.2", features = ["fs", "macros", "net", "rt", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "macros", "net", "rt", "signal", "sync", "time"] }
 
 [dev-dependencies]
 zbus = { version = "6.9.0", default-features = false, features = ["tokio", "p2p", "bus-impl", "proxy", "service"] }
 podstage-service = { path = ".", features = ["stand-ins"] }
 podstage-testkit.workspace = true
 tempfile.workspace = true
+
+[[test]]
+name = "all"
+path = "tests/all.rs"
+
+[[test]]
+name = "discovery_log"
+path = "tests/discovery_log.rs"
+
+[[test]]
+name = "jobs"
+path = "tests/jobs.rs"
+
+[[test]]
+name = "poll_cost"
+path = "tests/poll_cost.rs"
+
+[[test]]
+name = "tray_log"
+path = "tests/tray_log.rs"

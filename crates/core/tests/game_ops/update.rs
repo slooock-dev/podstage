@@ -12,8 +12,8 @@ use podstage_proto::{Code, GameId};
 use podstage_testkit::covers;
 use serde_json::json;
 
-use crate::common::*;
-use crate::desk::*;
+use super::common::*;
+use super::desk::*;
 
 /// `(field, old, new)` of each change.
 fn changes(u: &podstage_proto::api::SourceUpdate) -> Vec<(String, String, String)> {
@@ -152,14 +152,14 @@ fn heroic(f: &Fix) -> (String, podstage_proto::api::SourceRow) {
     let prefix = home.join("games/prefix-quest");
     fs::create_dir_all(prefix.join("drive_c")).unwrap();
     put(
-        &root.join("sideload_apps/library.json"),
-        &json!({"games": [{"app_name": "side1", "title": "Sample Quest",
+        root.join("sideload_apps/library.json"),
+        json!({"games": [{"app_name": "side1", "title": "Sample Quest",
                            "install": {"executable": exe, "platform": "Windows"}}]})
         .to_string(),
     );
     put(
-        &root.join("GamesConfig/side1.json"),
-        &json!({"side1": {"winePrefix": prefix,
+        root.join("GamesConfig/side1.json"),
+        json!({"side1": {"winePrefix": prefix,
                           "wineVersion": {"bin": "/opt/wine/bin/wine", "type": "wine"}}})
         .to_string(),
     );

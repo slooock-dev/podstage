@@ -256,3 +256,91 @@ fn test_post_names_a_process_it_cannot_read() {
         "{log}"
     );
 }
+
+#[test]
+fn test_last_sync_stays_while_no_host_side_is_there() {
+    covers!("R-SAV-01");
+    let b = Bench::new(2);
+    for i in 0..2 {
+        fs::remove_dir(b.host(i)).unwrap();
+    }
+    b.pre();
+    assert_eq!(b.state().last_sync, None, "never synced");
+    b.post(Ending::Returned);
+    assert_eq!(b.state().last_sync, None);
+    // One pair reached is a sync.
+    fs::create_dir_all(b.host(0)).unwrap();
+    put(&b.host(0), "a.sav", "1");
+    b.pre();
+    let first = b.state().last_sync.unwrap();
+    // Gone again: the stamp stays, in pre and in post.
+    b.clock.advance(Duration::from_secs(60));
+    fs::remove_dir_all(b.host(0)).unwrap();
+    b.post(Ending::Returned);
+    assert_eq!(b.state().last_sync, Some(first));
+    b.pre();
+    assert_eq!(b.state().last_sync, Some(first));
+}
+
+#[test]
+fn test_last_sync_stays_while_every_pair_is_left_out() {
+    covers!("R-SAV-01", "R-SAV-33");
+    let b = Bench::new(1);
+    synced(&b, &[("a.sav", "1")]);
+    let first = b.state().last_sync.unwrap();
+    b.clock.advance(Duration::from_secs(60));
+    fs::remove_dir_all(b.host(0)).unwrap();
+    symlink(b.root.join("nowhere"), b.host(0)).unwrap();
+    let out = b.pre();
+    assert_eq!(out.left_out, [0]);
+    assert_eq!(b.state().last_sync, Some(first));
+}
+
+#[test]
+fn test_last_sync_stays_when_the_post_finds_no_sandbox_side() {
+    covers!("R-SAV-03");
+    let b = Bench::new(1);
+    synced(&b, &[("a.sav", "1")]);
+    let first = b.state().last_sync;
+    b.clock.advance(Duration::from_secs(60));
+    fs::remove_dir_all(b.sandbox(0)).unwrap();
+    b.post(Ending::Returned);
+    assert_eq!(b.state().last_sync, first);
+}
+
+#[test]
+fn test_last_sync_stays_while_every_pair_is_in_conflict() {
+    covers!("R-SAV-04");
+    let b = Bench::new(1);
+    synced(&b, &[("a.sav", "1")]);
+    put(&b.host(0), "a.sav", "host");
+    put(&b.sandbox(0), "a.sav", "sandbox");
+    b.pre();
+    assert_eq!(b.status(0).as_deref(), Some("conflict"));
+    let first = b.state().last_sync;
+    b.clock.advance(Duration::from_secs(60));
+    b.pre();
+    assert_eq!(b.state().last_sync, first);
+    b.post(Ending::Returned);
+    assert_eq!(b.state().last_sync, first);
+}
+
+#[test]
+fn test_a_restore_moves_last_sync_only_with_the_host_side_there() {
+    covers!("R-SAV-10");
+    let b = Bench::new(1);
+    synced(&b, &[("a.sav", "1")]);
+    put(&b.host(0), "a.sav", "2");
+    b.pre(); // a sync snapshot of the sandbox
+    b.runner_gone();
+    let name = b.snapshots().pop().unwrap();
+    let first = b.state().last_sync.unwrap();
+    b.clock.advance(Duration::from_secs(60));
+    let away = b.root.join("away");
+    fs::rename(b.host(0), &away).unwrap();
+    b.restore(&name).unwrap();
+    assert_eq!(b.state().last_sync, Some(first));
+    fs::rename(&away, b.host(0)).unwrap();
+    b.restore(&name).unwrap();
+    assert!(b.state().last_sync.unwrap() > first);
+}

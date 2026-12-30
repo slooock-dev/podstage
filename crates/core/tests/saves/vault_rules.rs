@@ -92,11 +92,8 @@ fn test_rebase_only_on_an_exact_root() {
     let new = b.root.join("moved");
     let near = b.root.join("sandbox/saves");
     let ident = |p: &str| b.root.join(p).to_string_lossy().into_owned();
-    assert!(engine::names_root(
-        &b.vault_dir(),
-        &ident("sandbox/saves-0")
-    ));
-    assert!(!engine::names_root(&b.vault_dir(), &ident("sandbox/saves")));
+    assert!(engine::names_root_read(&b.vault_dir(), &ident("sandbox/saves-0")).unwrap());
+    assert!(!engine::names_root_read(&b.vault_dir(), &ident("sandbox/saves")).unwrap());
     // `.../saves` is no root of `.../saves-0`: nothing moves.
     engine::rebase(&b.ctx, &b.vault_dir(), &[(near, new.clone())]).unwrap();
     assert_eq!(
@@ -114,11 +111,8 @@ fn test_rebase_only_on_an_exact_root() {
     assert_eq!(identity(), before);
     // The root itself moves, in the state and in every snapshot.
     engine::rebase(&b.ctx, &b.vault_dir(), &[(old, new)]).unwrap();
-    assert!(engine::names_root(&b.vault_dir(), &ident("moved")));
-    assert!(!engine::names_root(
-        &b.vault_dir(),
-        &ident("sandbox/saves-0")
-    ));
+    assert!(engine::names_root_read(&b.vault_dir(), &ident("moved")).unwrap());
+    assert!(!engine::names_root_read(&b.vault_dir(), &ident("sandbox/saves-0")).unwrap());
     let snap = b.snapshots().pop().unwrap();
     let text =
         fs::read_to_string(b.vault_dir().join("snapshots").join(snap).join("0.json")).unwrap();
@@ -134,7 +128,7 @@ fn test_rebase_only_on_an_exact_root() {
     let none = b.root.join("data/saves/stream-b/example-game");
     engine::rebase(&b.ctx, &none, &[(PathBuf::from("/a"), PathBuf::from("/b"))]).unwrap();
     assert!(!none.exists());
-    assert!(!engine::names_root(&none, "/a"));
+    assert!(!engine::names_root_read(&none, "/a").unwrap());
 }
 
 #[test]

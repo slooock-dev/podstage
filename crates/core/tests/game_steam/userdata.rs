@@ -6,7 +6,7 @@ use std::fs;
 use podstage_core::games::shortcuts;
 use podstage_testkit::{Chmod, covers};
 
-use crate::shortcuts::{USER, fresh, refs};
+use super::shortcuts::{USER, fresh, refs};
 
 #[test]
 fn test_a_userdata_folder_that_does_not_list_is_not_no_login() {

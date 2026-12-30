@@ -16,13 +16,14 @@ use podstage_proto::Code;
 
 use crate::config::Config;
 use crate::error::{Error, Result};
+use crate::fsx::absent;
 use crate::podman::cdi;
 use crate::podman::cgroup;
 use crate::podman::gpu::{self, Vendor};
 use crate::run::Ctx;
 use crate::session::apps::safe_name;
 
-use super::gather::{absent, gpu_unknown, not_found, spellable};
+use super::gather::{gpu_unknown, not_found, spellable};
 use super::{Args, INSTANCE_LABEL, text};
 
 /// The head's folder in its container.

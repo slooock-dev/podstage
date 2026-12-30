@@ -2,16 +2,12 @@
 //! sent before the confirmation, one request after it also when the control
 //! is used again while it runs, and the host's refusal is shown.
 
-mod web_support;
-
-#[path = "web_support/manage.rs"]
-mod manage;
-
-use manage::*;
 use podstage_testkit::browser::present;
 use podstage_testkit::covers;
 use serde_json::{Value, json};
-use web_support::{Site, fixture};
+
+use crate::manage::*;
+use crate::web_support::{Site, fixture};
 
 const GAME: &str = "[data-key=\"example-game\"]";
 const TOP: &str = "body > .m-dialog:last-child button.primary";

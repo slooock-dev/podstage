@@ -4,12 +4,6 @@
 //! No reference recording holds an MO2 instance; the ini files here are
 //! written by hand after the format MO2 writes (Qt's `QSettings`).
 
-mod game_support;
-mod mo2_support;
-
-#[path = "game_files/fix.rs"]
-mod fix;
-
 use std::cell::RefCell;
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -22,8 +16,8 @@ use podstage_core::games::model::{self, Roots};
 use podstage_core::games::own;
 use podstage_testkit::covers;
 
-use fix::*;
-use mo2_support::{ALL, instance, profile, read};
+use crate::game_files::fix::*;
+use crate::mo2_support::{ALL, instance, profile, read};
 
 /// A portable instance as MO2 writes it: CRLF, a BOM, Qt's quoting.
 const INI: &str = "\u{feff}[General]\r\n\
@@ -69,7 +63,7 @@ fn test_mo2_titles_and_start_from_the_recorded_ini() {
     assert!(!info.local_settings);
 
     // A listed title in the start word wins.
-    let start = |args: &str| mo2::default_start(&info, args);
+    let start = |args: &str| mo2::desktop_start(&info, args).start;
     assert_eq!(
         start("\"moshortcut://:Example Launcher\""),
         "Example Launcher"
@@ -79,11 +73,11 @@ fn test_mo2_titles_and_start_from_the_recorded_ini() {
     // Without a script extender the first row; without rows the MO2 window.
     let plain = INI.replace("example_SE_Loader.exe", "tool.exe");
     let other = instance(&f.folder.join("mo2-plain"), &plain);
-    assert_eq!(mo2::default_start(&read(&other), ""), "Example Game");
+    assert_eq!(mo2::desktop_start(&read(&other), "").start, "Example Game");
     let empty = instance(&f.folder.join("mo2-empty"), "[General]\n");
     let empty = read(&empty);
     assert!(empty.titles.is_empty());
-    assert_eq!(mo2::default_start(&empty, ""), "");
+    assert_eq!(mo2::desktop_start(&empty, "").start, "");
     // The direct start of arguments, and of arguments that do not split.
     assert_eq!(
         mo2::start_of("-p Default \"moshortcut://:Example Game\""),
@@ -204,7 +198,7 @@ fn test_start_word_is_swapped_in_args_and_nothing_else() {
 }
 
 #[test]
-fn test_start_of_and_default_start_read_one_title() {
+fn test_start_of_and_desktop_start_read_one_title() {
     covers!("F-GAC-10");
     let f = fix();
     let info = read(&instance(&f.folder.join("mo2"), INI));
@@ -227,7 +221,7 @@ fn test_start_of_and_default_start_read_one_title() {
         } else {
             "Script Extender"
         };
-        assert_eq!(mo2::default_start(&info, args), listed, "{args}");
+        assert_eq!(mo2::desktop_start(&info, args).start, listed, "{args}");
     }
     // The swap replaces every word of the title.
     assert_eq!(

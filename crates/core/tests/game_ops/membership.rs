@@ -6,7 +6,7 @@ use podstage_proto::api::EntryStatus;
 use podstage_testkit::covers;
 use serde_json::json;
 
-use crate::common::*;
+use super::common::*;
 
 fn both() -> Fix {
     fix(&format!("{EXAMPLE}{QUEST}"))

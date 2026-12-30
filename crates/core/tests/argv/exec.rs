@@ -15,8 +15,8 @@ use podstage_core::session::files;
 use podstage_proto::{Code, Sid};
 use podstage_testkit::covers;
 
-use crate::scene::{dests, dir, env_of, mounts, put, scene, values};
-use crate::support::{ANY, ran};
+use super::scene::{dests, dir, env_of, mounts, put, scene, values};
+use podstage_testkit::fake_run::{ANY, ran};
 
 /// Where the host binds its binary in every session.
 const EXEC_TARGET: &str = "/run/podstage-bin/podstage";

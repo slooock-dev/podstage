@@ -15,7 +15,9 @@
 //! time it takes counts against the rest.
 //! A timeout too long to add to the clock is no deadline: the call waits
 //! without end. A body buffer grows with the bytes that arrive, never to the
-//! announced length first.
+//! announced length first. [`start_download`] differs in both: a stall
+//! timeout per read and write instead of the deadline, and the body left
+//! to its caller.
 
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -35,12 +37,13 @@ const LINE_MAX: usize = 8 * 1024;
 /// The largest body read: the contract's biggest answer is a game's artwork.
 const BODY_MAX: u64 = ART_BYTES_MAX;
 
-/// The port of a host address that names none: the web service's.
-pub const DEFAULT_PORT: u16 = 47800;
+/// The port of a host address that names none: the default of the web
+/// service's `web.port`, pinned to it by a client test.
+const DEFAULT_PORT: u16 = 47800;
 
 /// `http://<host>:<port>` for what a user typed: a name or address, with or
 /// without a port, with or without `http://`; the port defaults to
-/// [`DEFAULT_PORT`], a name reads in lower case. `Protocol` for another
+/// `DEFAULT_PORT`, a name reads in lower case. `Protocol` for another
 /// scheme, a path, a query, a fragment, credentials or a malformed host or
 /// port: kept, such a part would send the token somewhere the user did not
 /// mean.
@@ -288,29 +291,36 @@ impl Transport {
                         "{base:?} is not a host:port over http"
                     )));
                 }
-                let addrs = authority
-                    .to_socket_addrs()
-                    .map_err(|e| ClientError::Down(format!("{authority}: {e}")))?;
                 // Every address gets a try, all within the one deadline.
-                let mut last = format!("{authority}: no address");
-                for addr in addrs {
-                    let connected = match remaining(end) {
-                        Some(left) if left.is_zero() => break,
-                        Some(left) => TcpStream::connect_timeout(&addr, left),
-                        None => TcpStream::connect(addr),
-                    };
-                    match connected {
-                        Ok(stream) => {
-                            let stream = Deadline { stream, end };
-                            return talk(stream, req, authority, token.as_deref());
-                        }
-                        Err(e) => last = format!("{addr}: {e}"),
-                    }
-                }
-                Err(ClientError::Down(last))
+                let stream = connect_tcp(authority, || remaining(end))?;
+                talk(Deadline { stream, end }, req, authority, token.as_deref())
             }
         }
     }
+}
+
+/// The first address of `authority` that takes a connection. `limit()` is
+/// the time the next try may take: none waits without end, zero stops.
+fn connect_tcp(
+    authority: &str,
+    limit: impl Fn() -> Option<Duration>,
+) -> Result<TcpStream, ClientError> {
+    let addrs = authority
+        .to_socket_addrs()
+        .map_err(|e| ClientError::Down(format!("{authority}: {e}")))?;
+    let mut last = format!("{authority}: no address");
+    for addr in addrs {
+        let connected = match limit() {
+            Some(left) if left.is_zero() => break,
+            Some(left) => TcpStream::connect_timeout(&addr, left),
+            None => TcpStream::connect(addr),
+        };
+        match connected {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last = format!("{addr}: {e}"),
+        }
+    }
+    Err(ClientError::Down(last))
 }
 
 fn down(e: io::Error) -> ClientError {
@@ -391,7 +401,9 @@ fn read_line<R: BufRead>(reader: &mut R) -> Result<Option<String>, ClientError> 
     Ok(Some(text.trim_end_matches(['\r', '\n']).to_owned()))
 }
 
-fn read_response<R: BufRead>(mut reader: R) -> Result<Response, ClientError> {
+/// The status and the `Content-Length` of an answer, read up to the end
+/// of its head.
+fn read_head<R: BufRead>(mut reader: R) -> Result<(u16, Option<u64>), ClientError> {
     let status_line = read_line(&mut reader)?
         .ok_or_else(|| ClientError::Down("the connection closed without an answer".to_owned()))?;
     let mut parts = status_line.split_whitespace();
@@ -439,6 +451,11 @@ fn read_response<R: BufRead>(mut reader: R) -> Result<Response, ClientError> {
             length = Some(n);
         }
     }
+    Ok((status, length))
+}
+
+fn read_response<R: BufRead>(mut reader: R) -> Result<Response, ClientError> {
+    let (status, length) = read_head(&mut reader)?;
     let length = match length {
         Some(n) => n,
         None if status == 204 || status == 304 => 0,
@@ -464,4 +481,54 @@ fn read_response<R: BufRead>(mut reader: R) -> Result<Response, ClientError> {
         ));
     }
     Ok(Response { status, body })
+}
+
+/// An answer whose body the caller reads as it arrives: a file larger than
+/// any API answer. [`Read`] yields the body; past `length` bytes a read
+/// waits for the peer to close.
+pub struct Download {
+    pub status: u16,
+    pub length: Option<u64>,
+    body: BufReader<TcpStream>,
+}
+
+impl Read for Download {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.body.read(buf)
+    }
+}
+
+/// GETs `target` from `base` (`host:port`, with or without `http://`)
+/// without a token, for an open route. Each address gets `connect` to
+/// answer; every read and write after that waits at most `stall`, with no
+/// deadline over the whole exchange. No redirect is followed and no proxy
+/// is used. The head is framed as an API answer's; the body is the
+/// caller's to bound.
+pub fn start_download(
+    base: &str,
+    target: &str,
+    connect: Duration,
+    stall: Duration,
+) -> Result<Download, ClientError> {
+    let authority = base.strip_prefix("http://").unwrap_or(base);
+    let authority = authority.trim_end_matches('/');
+    if authority.is_empty() || authority.contains(['/', '@']) {
+        return Err(ClientError::Protocol(format!(
+            "{base:?} is not a host:port over http"
+        )));
+    }
+    let failed = |e: io::Error| ClientError::Down(format!("{authority}: {e}"));
+    let stream = connect_tcp(authority, || Some(connect))?;
+    stream.timeouts(Some(stall)).map_err(failed)?;
+    let head = format!(
+        "GET {target} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nAccept: */*\r\n\r\n"
+    );
+    (&stream).write_all(head.as_bytes()).map_err(failed)?;
+    let mut body = BufReader::new(stream);
+    let (status, length) = read_head(&mut body)?;
+    Ok(Download {
+        status,
+        length,
+        body,
+    })
 }

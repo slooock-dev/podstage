@@ -91,7 +91,7 @@ pub(crate) fn leftovers(ctx: &Ctx) -> Result<Vec<Leftover>> {
     }
     for (sandbox, place) in world.cfg.sandboxes.iter().zip(&world.places) {
         for game in &world.games {
-            let hidden = sandbox.hidden_games.contains(&game.id);
+            let hidden = !sandbox.shows(&game.id);
             let mode = game.prefix().mode();
             if !(mode == PrefixMode::Shared || hidden && mode == PrefixMode::Parallel) {
                 continue;

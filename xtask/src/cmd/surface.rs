@@ -16,11 +16,8 @@
 //!   lists a `local_only` field (a device sending it is refused). A route
 //!   whose caller is `local` or `socket` is named only by an action with
 //!   `local = true`; a route a device may call never is;
-//! - every surface that exists offers each action naming it (how each
-//!   surface is read, and the marker path that turns it on: `scan.rs`),
-//!   unless the action lists the surface in `pending`. A pending surface
-//!   that offers the action fails, so the list shrinks with each task and
-//!   a gap is never silent: it is named in the file and counted here;
+//! - every surface offers each action naming it (how each surface is
+//!   read: `scan.rs`); a surface whose list cannot be read is one failure;
 //! - the reverse: every id a surface offers is an action that names the
 //!   surface, every cli command path is named by an action (groups and
 //!   hidden helpers aside), so a control added to a surface and not to the
@@ -32,15 +29,10 @@
 //! Not checked: a `[[field]]` against the web (only against the contract),
 //! `local = true` against the page's `ctx.local`, and whether an id offered
 //! by a `data-action` literal is reachable.
-//!
-//! The gate runs the check as is: a surface whose marker is missing is
-//! skipped with one notice line, and each surface's `pending` entries are
-//! one notice with their count. `--final` turns both into failures, one
-//! line per pending entry and per skipped surface.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use podstage_proto::contract::{Contract, RouteSpec};
 use serde::Deserialize;
@@ -58,37 +50,20 @@ const CATALOG: &str = "i18n/de.toml";
 /// The CLI's command paths, one per entry (`session start`).
 pub type CliCommands<'a> = &'a dyn Fn(&Path) -> Result<Vec<String>, String>;
 
-/// The gate's form, or the final one that fails on every gap left.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Form {
-    Gate,
-    Final,
-}
-
 /// What one run found.
 #[derive(Debug, Default)]
 pub struct Report {
-    pub notices: Vec<String>,
     pub failures: Vec<String>,
     pub pages: usize,
     pub actions: usize,
     pub fields: usize,
 }
 
-/// `cargo xtask surface [--final] [--root PATH]`.
+/// `cargo xtask surface [--root PATH]`.
 pub fn run(args: &[String]) -> Result<(), String> {
-    let mut root = PathBuf::from(".");
-    let mut form = Form::Gate;
-    let mut it = args.iter();
-    while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "--root" => root = PathBuf::from(it.next().ok_or("--root needs a path")?),
-            "--final" => form = Form::Final,
-            other => return Err(format!("unknown option {other}")),
-        }
-    }
-    let r = check(&root, &scan::cli_commands, form)?;
-    for line in r.notices.iter().chain(&r.failures) {
+    let root = super::root_arg(args)?;
+    let r = check(&root, &scan::cli_commands)?;
+    for line in &r.failures {
         println!("surface: {line}");
     }
     println!(
@@ -103,11 +78,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
     } else {
         Err(format!("{FILE}: {} failures", r.failures.len()))
     }
-}
-
-/// The gate step, without `--final`.
-pub fn run_gate() -> Result<(), String> {
-    run(&[])
 }
 
 #[derive(Deserialize)]
@@ -139,8 +109,6 @@ struct Action {
     #[serde(default)]
     local: bool,
     no_route: Option<String>,
-    #[serde(default)]
-    pending: Vec<String>,
 }
 
 /// One command path or several (`web enable` and `web disable`).
@@ -169,9 +137,9 @@ struct Field {
 }
 
 /// Checks the file of the tree at `root`. `cli` lists the CLI's command
-/// paths; it runs only once the CLI's marker exists. An unreadable file,
-/// contract or catalog is an error, not a report.
-pub fn check(root: &Path, cli: CliCommands, form: Form) -> Result<Report, String> {
+/// paths. An unreadable file, contract or catalog is an error, not a
+/// report.
+pub fn check(root: &Path, cli: CliCommands) -> Result<Report, String> {
     let text = read(root, FILE)?;
     let file: SurfaceFile = toml::from_str(&text).map_err(|e| format!("{FILE}: {e}"))?;
     let contract =
@@ -210,14 +178,6 @@ pub fn check(root: &Path, cli: CliCommands, form: Form) -> Result<Report, String
     for (s, o) in &offered {
         let name = s.name();
         match o {
-            Offered::Skipped(marker) if form == Form::Final => r.failures.push(format!(
-                "{name}: skipped, {} does not exist (--final)",
-                scan::waits_for(*s, marker)
-            )),
-            Offered::Skipped(marker) => r.notices.push(format!(
-                "{name} skipped until {} exists",
-                scan::waits_for(*s, marker)
-            )),
             Offered::Unreadable(why) => r.failures.push(format!("{name}: {why}")),
             Offered::Found(found) => {
                 for why in &found.unreadable {
@@ -228,28 +188,13 @@ pub fn check(root: &Path, cli: CliCommands, form: Form) -> Result<Report, String
     }
 
     let mut seen = BTreeSet::new();
-    let mut pending: BTreeMap<&str, usize> = BTreeMap::new();
     for a in &file.action {
         if !seen.insert(a.id.as_str()) {
             r.failures.push(format!("{}: listed twice", a.id));
             continue;
         }
-        for p in &a.pending {
-            if form == Form::Final {
-                r.failures
-                    .push(format!("{}: pending for {p} (--final)", a.id));
-            }
-            *pending.entry(p.as_str()).or_default() += 1;
-        }
         for why in check_action(a, &pages, &routes, &contract, &offered) {
             r.failures.push(format!("{}: {why}", a.id));
-        }
-    }
-    if form == Form::Gate {
-        for (s, n) in pending {
-            let noun = if n == 1 { "action" } else { "actions" };
-            r.notices
-                .push(format!("{s} pending for {n} {noun} (pending in {FILE})"));
         }
     }
     r.failures.extend(unlisted(&file.action, &offered));
@@ -329,12 +274,6 @@ fn shape(
     if surfaces.is_empty() {
         return Err("surfaces is empty".to_owned());
     }
-    let listed = |p: &String| Surface::parse(p).is_some_and(|s| surfaces.contains(&s));
-    if let Some(p) = a.pending.iter().find(|p| !listed(p)) {
-        return Err(format!(
-            "pending names {p}, which is not among its surfaces"
-        ));
-    }
     let commands = a.cli.as_ref().map(Commands::paths).unwrap_or_default();
     if surfaces.contains(&Surface::Cli) == commands.is_empty() {
         return Err("cli holds the command path exactly when cli is a surface".to_owned());
@@ -405,8 +344,7 @@ fn lists_local_only<'a>(
         })
 }
 
-/// One failure per key a surface that exists lacks, and per pending
-/// surface that offers every key already.
+/// One failure per key a surface lacks.
 fn presence(
     a: &Action,
     surfaces: &BTreeSet<Surface>,
@@ -424,20 +362,12 @@ fn presence(
             (Surface::Cli, Some(cli)) => cli.paths(),
             _ => vec![a.id.as_str()],
         };
-        let missing: Vec<&str> = wanted
-            .into_iter()
-            .filter(|k| !keys.contains_key(*k))
-            .collect();
-        if a.pending.iter().any(|p| p == s.name()) {
-            if missing.is_empty() {
-                out.push(format!(
-                    "pending for {} but offered there: drop it from pending",
-                    s.name()
-                ));
-            }
-        } else {
-            out.extend(missing.into_iter().map(|k| scan::looked_in(*s, k)));
-        }
+        out.extend(
+            wanted
+                .into_iter()
+                .filter(|k| !keys.contains_key(*k))
+                .map(|k| scan::looked_in(*s, k)),
+        );
     }
     out
 }

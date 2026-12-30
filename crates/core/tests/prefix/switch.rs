@@ -9,7 +9,7 @@ use podstage_proto::Code;
 use podstage_proto::api::PrefixReport;
 use podstage_testkit::{Tree, covers};
 
-use crate::support::*;
+use super::support::*;
 
 /// Stream-a's prefix is the newer one.
 fn two_prefixes(f: &Fix) {
@@ -72,7 +72,7 @@ fn test_backup_before_replace() {
     // A leftover under the game's id: never this game's new prefix.
     make_prefix(&f.s("example-game"), "a removed game's");
     let sv = f.data().join("saves/_shared/example-game");
-    put(&sv.join("state.json"), "{}\n");
+    put(sv.join("state.json"), "{}\n");
     to_shared(&f).unwrap();
     let j = f.switch_json("example-game");
     let replaced = j["replaced"].as_str().unwrap();
@@ -235,7 +235,7 @@ fn test_detach_copies_the_desktop_prefix_and_leaves_it_as_it_is() {
     let text = DESKTOP.replace("@D", d.to_str().unwrap());
     f.write_config(&format!("{text}prefix_base = \"parallel\"\n"));
     make_prefix(&d, "the desktop's");
-    put(&d.join("pfx/drive_c/settings.ini"), "volume=3\n");
+    put(d.join("pfx/drive_c/settings.ini"), "volume=3\n");
     symlink("drive_c", d.join("pfx/c_link")).unwrap();
     let before = Tree::of(&d);
     let done = detach_of(&f, "sample-quest").unwrap();
@@ -310,8 +310,8 @@ fn list_b_respelled(f: &Fix) -> std::path::PathBuf {
     symlink(f.home("stream-b"), &alias).unwrap();
     let spelled = alias.join(b.strip_prefix(f.home("stream-b")).unwrap());
     put(
-        &f.game_dir("example-game").join("backups.json"),
-        &serde_json::json!([{"path": spelled.to_str().unwrap(), "sandbox": "stream-b",
+        f.game_dir("example-game").join("backups.json"),
+        serde_json::json!([{"path": spelled.to_str().unwrap(), "sandbox": "stream-b",
                              "why": "not chosen", "size": 30,
                              "measured": "2027-01-15T08:00:00+00:00"}])
         .to_string(),
@@ -368,7 +368,7 @@ fn test_an_unreadable_backups_list_refuses_every_switch_before_it_begins() {
     // to_shared
     let f = fix(EXAMPLE);
     two_prefixes(&f);
-    put(&list(&f, "example-game"), "{not json");
+    put(list(&f, "example-game"), "{not json");
     let homes = Tree::of(&f.data().join("homes"));
     let e = to_shared(&f).unwrap_err();
     assert_eq!(e.code, Code::StoreInvalid, "{e:?}");
@@ -387,7 +387,7 @@ fn test_an_unreadable_backups_list_refuses_every_switch_before_it_begins() {
     let d = f.root().join("desktop/compatdata/4242");
     f.write_config(&DESKTOP.replace("@D", d.to_str().unwrap()));
     make_prefix(&d, "the desktop's");
-    put(&list(&f, "sample-quest"), "");
+    put(list(&f, "sample-quest"), "");
     let e = detach_of(&f, "sample-quest").unwrap_err();
     assert_eq!(e.code, Code::StoreInvalid, "{e:?}");
     assert!(!exists(&f.s("sample-quest")));
@@ -403,7 +403,7 @@ fn test_a_copy_keeps_a_folder_without_owner_write() {
     two_prefixes(&f);
     let a = f.p("stream-a", "example-game");
     let locked = a.join("pfx/drive_c/locked");
-    put(&locked.join("inside.txt"), "kept\n");
+    put(locked.join("inside.txt"), "kept\n");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
     podstage_core::fsx::failpoint::split_devices();
     let got = to_shared(&f);
@@ -445,10 +445,10 @@ prefix_mode = "shared"
     raw.prefix_mode = PrefixMode::Parallel;
     let parallel = Game::parse(&raw, &Roots::resolve(&ctx.paths)).unwrap();
     let b = model::parallel_dir(&f.home("stream-b"), &parallel).unwrap();
-    put(&b.join("drive_c/marker.txt"), "stream-b's own");
+    put(b.join("drive_c/marker.txt"), "stream-b's own");
     put(
-        &f.game_dir("umu-a").join("backups.json"),
-        &serde_json::json!([{"path": b.to_str().unwrap(), "sandbox": "stream-b",
+        f.game_dir("umu-a").join("backups.json"),
+        serde_json::json!([{"path": b.to_str().unwrap(), "sandbox": "stream-b",
                              "why": "not chosen", "size": 1, "measured": "2027-01-15T08:00:00+00:00"}])
         .to_string(),
     );

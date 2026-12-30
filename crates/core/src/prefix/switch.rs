@@ -21,7 +21,7 @@ pub use super::detach::{check_detach, detach_with};
 use super::folders::World;
 use super::gamedir::GameDir;
 use super::journal;
-pub use super::resume::{Carry, Moved, no_carry};
+pub use super::resume::{Carry, Moved};
 use super::resume::{base_journal, finish, resume, started};
 use super::steps::Steps;
 use super::survey::{ordered, pin_of, replaced_names, survey};
@@ -90,7 +90,8 @@ pub(super) fn open(ctx: &Ctx, game: &GameId) -> Result<(World, GameDir)> {
 /// is finished.
 ///
 /// `carry` runs under the guard, before the survey of the sandboxes'
-/// prefixes ([`no_carry`] runs none); refused also with `carry`'s error.
+/// prefixes (a `Carry` that returns no lines runs none); refused also with
+/// `carry`'s error.
 /// `DesktopUsesPrefix` and a `from` that holds no prefix are refused after
 /// it: what `carry` moved stays moved.
 pub fn to_shared_with(
@@ -269,8 +270,8 @@ fn same_device(world: &World, src: &Path, dir: &GameDir) -> bool {
 /// codes, `LockBusy` while a game runs on S, `MoveUnfinished`.
 ///
 /// `carry` runs under the guard, before the backups at the sandboxes' own
-/// prefixes are looked for ([`no_carry`] runs none); refused also with
-/// `carry`'s error. Not run for a game that is per sandbox already.
+/// prefixes are looked for (a `Carry` that returns no lines runs none);
+/// refused also with `carry`'s error. Not run for a game that is per sandbox already.
 pub fn to_parallel_with(
     ctx: &Ctx,
     game: &GameId,

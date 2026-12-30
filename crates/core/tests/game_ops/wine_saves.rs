@@ -16,8 +16,8 @@ use podstage_testkit::covers;
 use rustix::fs::inotify;
 use serde_json::json;
 
-use crate::common::*;
-use crate::desk::*;
+use super::common::*;
+use super::desk::*;
 
 const DOCS: &str = "Documents/My Games/Sample Quest";
 const ROAMING: &str = "AppData/Roaming/Sample Quest";
@@ -35,7 +35,7 @@ fn wine_prefix(prefix: &Path) {
             .set_modified(SystemTime::now() - Duration::from_secs(age))
             .unwrap();
     }
-    put(&prefix.join("user.reg"), "WINE REGISTRY");
+    put(prefix.join("user.reg"), "WINE REGISTRY");
 }
 
 /// Heroic with a sideloaded game on a Wine build (`side1`) and a GOG-free
@@ -43,7 +43,7 @@ fn wine_prefix(prefix: &Path) {
 /// GE-Proton one (2), each on a prefix of its own.
 fn launchers(d: &Desk) {
     let tool = d.path(".local/share/Steam/compatibilitytools.d/GE-Proton9-20");
-    put(&tool.join("proton"), "#!/bin/sh\n");
+    put(tool.join("proton"), "#!/bin/sh\n");
     for name in [
         "heroic-wine",
         "heroic-proton",
@@ -51,13 +51,13 @@ fn launchers(d: &Desk) {
         "lutris-proton",
     ] {
         wine_prefix(&d.path(&format!("prefixes/{name}")));
-        put(&d.path(&format!("games/{name}/Quest.exe")), "MZ");
+        put(d.path(&format!("games/{name}/Quest.exe")), "MZ");
     }
     let root = d.path(".config/heroic");
     let exe = |name: &str| d.path(&format!("games/{name}/Quest.exe"));
     put(
-        &root.join("sideload_apps/library.json"),
-        &json!({"games": [
+        root.join("sideload_apps/library.json"),
+        json!({"games": [
             {"app_name": "side1", "title": "Sample Quest",
              "install": {"executable": exe("heroic-wine"), "platform": "Windows"}},
             {"app_name": "side2", "title": "Demo Racer",
@@ -66,14 +66,14 @@ fn launchers(d: &Desk) {
         .to_string(),
     );
     put(
-        &root.join("GamesConfig/side1.json"),
-        &json!({"side1": {"winePrefix": d.path("prefixes/heroic-wine"),
+        root.join("GamesConfig/side1.json"),
+        json!({"side1": {"winePrefix": d.path("prefixes/heroic-wine"),
                           "wineVersion": {"bin": "/opt/wine/bin/wine", "type": "wine"}}})
         .to_string(),
     );
     put(
-        &root.join("GamesConfig/side2.json"),
-        &json!({"side2": {"winePrefix": d.path("prefixes/heroic-proton"),
+        root.join("GamesConfig/side2.json"),
+        json!({"side2": {"winePrefix": d.path("prefixes/heroic-proton"),
                           "wineVersion": {"bin": tool.join("proton"), "type": "proton"}}})
         .to_string(),
     );
@@ -95,8 +95,8 @@ fn launchers(d: &Desk) {
         )
         .unwrap();
         put(
-            &d.path(&format!(".config/lutris/games/{dir}.yml")),
-            &format!(
+            d.path(&format!(".config/lutris/games/{dir}.yml")),
+            format!(
                 "game:\n  exe: Quest.exe\n  prefix: {}\nwine:\n  version: {version}\n",
                 d.path(&format!("prefixes/{dir}")).display()
             ),
@@ -373,7 +373,7 @@ fn test_two_wine_users_with_one_folder_name_are_refused_together() {
     // A second Wine user with the same folder: both sync into one session
     // folder (the session's user is `steamuser`).
     put(
-        &d.path("prefixes/heroic-wine/drive_c/users/other")
+        d.path("prefixes/heroic-wine/drive_c/users/other")
             .join(DOCS)
             .join("s.sav"),
         "save",

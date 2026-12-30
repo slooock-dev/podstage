@@ -2,15 +2,11 @@
 //! source, and a run interrupted at any write step never loses the only
 //! copy of a save (R-SAV-05, R-SAV-07).
 
-#[path = "saves/bench.rs"]
-mod bench;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::Path;
 
-use bench::Bench;
 use podstage_core::error::Error;
 use podstage_core::fsx::failpoint;
 use podstage_core::saves::engine::{self, Ending, Outcome};
@@ -19,6 +15,9 @@ use podstage_proto::api::Side;
 use podstage_testkit::covers;
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
+
+use crate::save_engine::bench;
+use crate::save_engine::bench::Bench;
 
 /// `cases` cases from a fixed seed, so a failure in the gate replays from
 /// the run itself; proptest's own variables (`PROPTEST_CASES`,

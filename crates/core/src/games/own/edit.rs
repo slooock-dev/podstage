@@ -1,7 +1,7 @@
 //! An own file read and written as text by the surfaces.
 
 use std::ffi::OsStr;
-use std::io::{self, Read};
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
@@ -9,7 +9,7 @@ use podstage_proto::Code;
 use podstage_proto::api::OwnSource;
 
 use crate::error::{Error, Result};
-use crate::fsx::{Folder, Kind, Opened};
+use crate::fsx::{self, Folder, Kind, Opened};
 use crate::run::Ctx;
 
 use super::super::model::{self, Game, Roots};
@@ -164,14 +164,8 @@ fn read_capped(dir: &Folder, name: &OsStr, what: &str) -> Result<Option<Vec<u8>>
             if meta.len() > TEXT_MAX {
                 return Err(too_large(what));
             }
-            let mut data = Vec::new();
-            file.take(TEXT_MAX + 1)
-                .read_to_end(&mut data)
-                .map_err(failed)?;
-            if data.len() as u64 > TEXT_MAX {
-                return Err(too_large(what));
-            }
-            Ok(Some(data))
+            let data = fsx::read_capped(file, TEXT_MAX).map_err(failed)?;
+            data.ok_or_else(|| too_large(what)).map(Some)
         }
     }
 }

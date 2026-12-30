@@ -47,7 +47,7 @@ fn target(
         })?;
     let game = find(ctx, cfg, id)?;
     if plan::scope(&game) == SaveScope::Sandbox {
-        if sandbox.hidden_games.contains(id) {
+        if !sandbox.shows(id) {
             return Err(Error::new(
                 Code::NotFound,
                 format!("{} is hidden in {sid}", game.name),
@@ -113,7 +113,7 @@ fn find(ctx: &Ctx, cfg: &Config, id: &GameId) -> Result<Game> {
 fn showing<'a>(cfg: &'a Config, id: &'a GameId) -> impl Iterator<Item = &'a Sid> {
     cfg.sandboxes
         .iter()
-        .filter(move |s| !s.hidden_games.contains(id))
+        .filter(move |s| s.shows(id))
         .map(|s| &s.name)
 }
 

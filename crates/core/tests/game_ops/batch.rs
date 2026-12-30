@@ -13,8 +13,8 @@ use podstage_proto::Code;
 use podstage_proto::api::SourceScan;
 use podstage_testkit::covers;
 
-use crate::common::*;
-use crate::desk::*;
+use super::common::*;
+use super::desk::*;
 
 #[test]
 fn test_duplicate_rules() {
@@ -235,7 +235,7 @@ fn test_batch_from_a_device_stays_inside_its_roots() {
     let before = config_text(&f);
     // A path the device names itself, outside its browse roots.
     let outside = f.root().join("outside/racer");
-    put(&outside.join("Racer.exe"), "MZ");
+    put(outside.join("Racer.exe"), "MZ");
     let scan = serde_json::json!({"source": "scan", "ref": {
         "folder": outside.display().to_string(),
         "target": outside.join("Racer.exe").display().to_string()
@@ -271,7 +271,7 @@ fn test_a_device_scan_reference_walks_nothing_outside_the_game_folders() {
     let home = f.ctx().paths.home.clone().unwrap();
     fs::create_dir_all(home.join("Games/x")).unwrap();
     fs::create_dir_all(home.join("elsewhere/deep")).unwrap();
-    put(&home.join("elsewhere/Racer.exe"), "MZ");
+    put(home.join("elsewhere/Racer.exe"), "MZ");
     std::os::unix::fs::symlink(home.join("elsewhere/deep"), home.join("Games/x/link")).unwrap();
     let before = config_text(&f);
     let req: podstage_proto::api::BatchAdd = serde_json::from_value(serde_json::json!({

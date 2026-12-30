@@ -1,18 +1,15 @@
 //! The Manage pages (Session, Sandboxes, Logs, Devices) and their shell,
 //! loaded in headless Chromium over canned answers (`web_support`).
 
-mod web_support;
-
-#[path = "web_support/manage.rs"]
-mod manage;
-
 use std::time::{Duration, Instant};
 
-use manage::*;
 use podstage_testkit::browser::{self, present};
 use podstage_testkit::covers;
 use serde_json::json;
-use web_support::{Site, fixture};
+
+use crate::manage::*;
+use crate::web_support::{Site, fixture};
+
 // -- shell ----------------------------------------------------------------
 
 #[test]

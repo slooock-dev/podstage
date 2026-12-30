@@ -48,7 +48,12 @@
 .m-grid .m-field input[type="text"] { flex: 1; min-width: 200px; }
 .m-check { display: inline-flex; align-items: center; gap: calc(var(--grid) * 2); }
 .m-check.m-indent { margin-left: calc(var(--grid) * 6); }
+/* Takes its room without showing: what turns up later moves nothing. */
+.m-unshown { visibility: hidden; }
 .m-state { margin: 0; font-weight: 600; }
+/* A card's text lines: the card's gap and default margins would set them far apart. */
+.m-lines { display: grid; gap: var(--grid); }
+.m-lines p { margin: 0; }
 .m-detail, .m-hint { margin: 0; min-height: 1.4em; overflow-wrap: anywhere; }
 .m-hint { flex: 1; min-width: 240px; }
 .m-meter { display: inline-flex; align-items: center; gap: calc(var(--grid) * 2); }
@@ -68,9 +73,6 @@
 }
 .m-preview-img { width: 100%; height: 100%; object-fit: contain; }
 .m-preview p { padding: calc(var(--grid) * 4); text-align: center; margin: 0; }
-
-.m-login { display: grid; gap: calc(var(--grid) * 2); }
-.m-login input { flex: 1; min-width: 240px; font-family: var(--mono); }
 
 /* -- devices -------------------------------------------------------------- */
 .m-code { margin: 0; font-size: 28px; letter-spacing: 4px; }
@@ -219,19 +221,40 @@
 .m-add-saves { display: grid; gap: var(--grid); justify-items: start; }
 
 /* -- setup ---------------------------------------------------------------- */
-.m-group { display: grid; gap: var(--grid); }
-.m-group-title { margin: calc(var(--grid) * 2) 0 0; font-size: 13px; color: var(--secondary); }
-.m-check-row {
-  display: grid;
-  grid-template-columns: 16px 150px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: calc(var(--grid) * 2);
-  padding-left: calc(var(--grid) * 2);
+/* One column of cards of one width. Lines are spaced by the card's gap
+   alone: a paragraph keeps no margin, and an empty line or status region
+   leaves the flow (it stays in the tree, so it still announces). */
+.m-setup p { margin: 0; }
+.m-setup :is(p, .m-panel):empty { position: absolute; }
+.m-setup h3 { margin: 0; font-size: 13px; color: var(--secondary); }
+.m-setup .m-card > button { justify-self: start; }
+.m-setup .m-banner { display: grid; gap: var(--ps-space-8); }
+/* The box's size is fixed: the pad hint is indented to its label. */
+.m-setup .m-check input { flex: none; width: 13px; height: 13px; margin: 0; }
+.m-setup .m-pad-limit { margin-left: calc(13px + var(--grid) * 2); }
+.m-image { padding-top: var(--ps-space-12); border-top: 1px solid var(--border); }
+/* One caption column, where there is room beside it; below that the image
+   buttons stand under their caption. */
+@media (min-width: 481px) {
+  .m-setup .m-caption { min-width: 130px; }
 }
+@media (max-width: 480px) {
+  .m-image > .m-caption { flex-basis: 100%; }
+}
+.m-check-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ps-space-8);
+  padding-left: var(--ps-space-8);
+}
+.m-check-row > .m-glyph { width: 12px; text-align: center; }
 .m-check-name { overflow-wrap: anywhere; }
-.m-check-detail { overflow-wrap: anywhere; }
-.m-commands { width: 100%; font-family: var(--mono); font-size: 12px; resize: vertical; }
-.m-commands-panel { padding: calc(var(--grid) * 3); background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius-s); }
+.m-check-detail { min-width: 0; overflow-wrap: anywhere; }
+.m-full { flex-basis: 100%; }
+/* The openers of the passed checks and of a long detail. */
+.m-fold::after { content: " \25B8"; }
+.m-fold[aria-expanded="true"]::after { content: " \25BE"; }
 .m-ellipsis { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .m-card progress { width: 180px; }
 .m-card .m-row input[type="text"] { flex: 1; min-width: 240px; }
@@ -265,13 +288,10 @@
 /* Paths in a dialog's lines (save folders, prefixes) break anywhere. */
 .m-dialog-box p { margin: 0; overflow-wrap: anywhere; }
 .m-form { display: grid; gap: calc(var(--grid) * 3); }
-.m-requests { display: grid; gap: var(--grid); }
 /* Full width, so arrows move straight down the dialog (focus.mjs scores
    distance across the pressed axis twice). */
 .m-form .m-field { display: grid; gap: var(--grid); }
 .m-form input { width: 100%; }
-.m-request { display: flex; justify-content: space-between; gap: calc(var(--grid) * 3); text-align: left; }
-.m-request[aria-pressed="true"] { border-color: var(--accent); }
 .m-pin-request[aria-pressed="true"] { border-color: var(--accent); }
 .m-pair-address, .m-pair-name { display: block; }
 .m-actions { display: flex; flex-wrap: wrap; gap: calc(var(--grid) * 2); }
@@ -307,9 +327,10 @@
 }
 
 .m-tabs { display: flex; gap: var(--ps-space-8); flex-wrap: wrap; }
+.m-tabbar { display: grid; gap: var(--ps-space-8); }
+.m-tabs-reason { display: grid; margin: 0; }
+.m-tabs-reason > span { grid-area: 1 / 1; }
 .m-root .m-side > button { margin-top: var(--ps-space-12); }
-.m-check-row { display: flex; flex-wrap: wrap; gap: var(--ps-space-8); align-items: center; }
-.m-full { flex-basis: 100%; }
 .m-command { width: 100%; }
 
 /* -- PIN pad -------------------------------------------------------------- */

@@ -5,7 +5,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use super::{SANDBOX_CONFIG, mapped_tool, read_build};
+use super::{mapped_tool, read_build};
+use crate::paths::steam_home;
 
 fn config(tool: &str) -> String {
     format!(
@@ -58,7 +59,7 @@ fn test_mapping_and_build_read_nothing_through_a_planted_link() {
 
     // The mapping: a real file reads, a link at its folder or a fifo
     // at its name does not.
-    let file = home.join(SANDBOX_CONFIG);
+    let file = home.join(steam_home::CONFIG);
     let folder = file.parent().unwrap().to_path_buf();
     fs::create_dir_all(&folder).unwrap();
     fs::write(&file, config("GE-Own")).unwrap();

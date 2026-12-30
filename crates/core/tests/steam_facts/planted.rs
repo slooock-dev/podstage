@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use podstage_core::steam::libraries;
 use podstage_core::steam::login;
-use podstage_testkit::covers;
+use podstage_testkit::{covers, put};
 
-use super::steam_fixture::{Fixture, ID_A, login_file, loginusers, user, write};
+use super::steam_fixture::{Fixture, ID_A, login_file, loginusers, user};
 use super::{install, library_folders, manifest, names};
 
 fn fifo(path: &Path) {
@@ -44,9 +44,9 @@ fn test_link_at_the_login_folder_reads_no_account() {
     let fx = Fixture::new();
     let home = fx.home();
     let elsewhere = fx.root().join("elsewhere");
-    write(
-        &elsewhere.join("loginusers.vdf"),
-        &loginusers(&[user(ID_A, "alice_example", true)]),
+    put(
+        elsewhere.join("loginusers.vdf"),
+        loginusers(&[user(ID_A, "alice_example", true)]),
     );
     let folder = login_file(&home).parent().unwrap().to_path_buf();
     fs::create_dir_all(folder.parent().unwrap()).unwrap();
@@ -76,9 +76,9 @@ fn test_links_and_fifos_at_library_manifests_read_nothing() {
     let steam = fx.steam();
     install(&steam, "10", "Example Game", "ExampleGame");
     let elsewhere = fx.root().join("elsewhere");
-    write(
-        &elsewhere.join("appmanifest_20.acf"),
-        &manifest("20", "Demo Racer", "DemoRacer"),
+    put(
+        elsewhere.join("appmanifest_20.acf"),
+        manifest("20", "Demo Racer", "DemoRacer"),
     );
     fs::create_dir_all(steam.join("steamapps/common/DemoRacer")).unwrap();
     let linked = steam.join("steamapps/appmanifest_20.acf");
@@ -104,7 +104,7 @@ fn test_link_at_the_library_list_adds_no_library() {
     let other = fx.root().join("games-disk");
     install(&other, "20", "Demo Racer", "DemoRacer");
     let elsewhere = fx.root().join("elsewhere/libraryfolders.vdf");
-    write(&elsewhere, &library_folders(&[&other]));
+    put(&elsewhere, library_folders(&[&other]));
     symlink(&elsewhere, steam.join("steamapps/libraryfolders.vdf")).unwrap();
     let libs = libraries::host(&fx.ctx()).unwrap();
     assert_eq!(names(&libs), ["Example Game"]);

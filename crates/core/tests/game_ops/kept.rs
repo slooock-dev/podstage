@@ -11,7 +11,7 @@ use podstage_proto::api::{COMMON_CODES, LockHolder, ROUTES, VaultStatus};
 use podstage_testkit::covers;
 use serde_json::json;
 
-use crate::common::*;
+use super::common::*;
 
 /// Example Game shared on Steam's own Proton, with a save pair.
 const SHARED: &str = r#"
@@ -34,7 +34,7 @@ fn test_list_probes_no_lock_and_reads_no_vault() {
     let f = fix(SHARED);
     let id = gid("example-game");
     put(
-        &f.data().join("saves/_shared/example-game/state.json"),
+        f.data().join("saves/_shared/example-game/state.json"),
         "{broken",
     );
     let _held = game_holds(&f.ctx(), &f.s("example-game"));
@@ -89,15 +89,15 @@ fn test_status_reports_lock_vaults_backups_and_the_pin_change() {
                       "sandbox": "stream-b", "older": false,
                       "at": "2001-02-03T04:05:06+00:00", "dismissed": false});
     put(
-        &f.game_dir("example-game").join("proton-change"),
-        &mark.to_string(),
+        f.game_dir("example-game").join("proton-change"),
+        mark.to_string(),
     );
     let backups = r#"[{"path": "/srv/old", "sandbox": "stream-a", "why": "not chosen"}]"#;
-    put(&f.game_dir("example-game").join("backups.json"), backups);
+    put(f.game_dir("example-game").join("backups.json"), backups);
     let state = json!({"pairs": {"0": {"status": "conflict"}}});
     put(
-        &f.data().join("saves/_shared/example-game/state.json"),
-        &state.to_string(),
+        f.data().join("saves/_shared/example-game/state.json"),
+        state.to_string(),
     );
     let s = games::status(&ctx, local(), &id).unwrap();
     let change = s.proton_change.unwrap();
@@ -133,8 +133,8 @@ fn test_status_lists_a_vault_per_showing_sandbox() {
     .unwrap();
     let state = json!({"pairs": {"0": {"status": "synced", "manifest": {}}}});
     put(
-        &f.data().join("saves/stream-b/example-game/state.json"),
-        &state.to_string(),
+        f.data().join("saves/stream-b/example-game/state.json"),
+        state.to_string(),
     );
     let s = games::status(&f.ctx(), local(), &id).unwrap();
     assert_eq!(s.saves_status.len(), 1);
@@ -163,7 +163,7 @@ sandbox = "/srv/saves/racer"
     let id = gid("demo-racer");
     let state = json!({"pairs": {"0": {"status": "synced", "manifest": {}}}});
     let file = f.data().join("saves/stream-a/demo-racer/state.json");
-    put(&file, &state.to_string());
+    put(&file, state.to_string());
     let s = games::status(&f.ctx(), local(), &id).unwrap();
     let of = |name: &str| {
         s.saves_status
@@ -202,8 +202,8 @@ sandbox = "/srv/saves/racer"
     let f = fix(native);
     let state = json!({"pairs": {"0": {"status": "synced", "manifest": {}}}});
     put(
-        &f.data().join("saves/stream-a/demo-racer/state.json"),
-        &state.to_string(),
+        f.data().join("saves/stream-a/demo-racer/state.json"),
+        state.to_string(),
     );
     let s = games::status(&f.ctx(), local(), &gid("demo-racer")).unwrap();
     let of = |name: &str| {
@@ -353,9 +353,9 @@ fn test_route_codes_name_what_the_game_ops_answer() {
     let f = fix(SHARED);
     let ctx = f.ctx();
     let id = gid("example-game");
-    put(&f.game_dir("example-game").join("backups.json"), "{broken");
-    put(&f.game_dir("example-game").join("proton-change"), "{broken");
-    put(&f.game_dir("demo-racer").join("backups.json"), "{broken");
+    put(f.game_dir("example-game").join("backups.json"), "{broken");
+    put(f.game_dir("example-game").join("proton-change"), "{broken");
+    put(f.game_dir("demo-racer").join("backups.json"), "{broken");
     make_prefix(&f.s("demo-racer"), "kept");
     let answers = [
         (

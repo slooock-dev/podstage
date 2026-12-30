@@ -17,8 +17,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use podstage_core::games::model::shortcut_appid;
+use podstage_core::games::shortcuts::defaults;
 use podstage_core::run::Runner;
-use podstage_core::steam::binvdf::{self, BinDoc, Field, Value};
+use podstage_core::steam::binvdf::{self, BinDoc, Field, Value, last, set};
 
 use crate::setup::{install_bytes, steam_running};
 
@@ -49,24 +50,6 @@ const FLATPAK_ROOTS: [&str; 2] = [
 ];
 /// Largest `shortcuts.vdf` read.
 const MAX_BYTES: u64 = 64 << 20;
-
-/// Fields Steam writes into every shortcut, set where the entry lacks them.
-fn defaults() -> [(&'static str, Value); 11] {
-    let s = |v: &str| Value::Str(v.as_bytes().to_vec());
-    [
-        ("ShortcutPath", s("")),
-        ("IsHidden", Value::Int32(0)),
-        ("AllowDesktopConfig", Value::Int32(1)),
-        ("AllowOverlay", Value::Int32(1)),
-        ("openvr", Value::Int32(0)),
-        ("Devkit", Value::Int32(0)),
-        ("DevkitGameID", s("")),
-        ("DevkitOverrideAppID", Value::Int32(0)),
-        ("LastPlayTime", Value::Int32(0)),
-        ("FlatpakAppID", s("")),
-        ("sortas", s("")),
-    ]
-}
 
 /// What [`write`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,24 +109,6 @@ pub fn exe(launch_sh: &Path) -> String {
 /// Steam's app id of the client's shortcut; its art and layout hang off it.
 pub fn appid(launch_sh: &Path) -> u32 {
     shortcut_appid(&exe(launch_sh), NAME)
-}
-
-fn last<'a>(fields: &'a [Field], key: &str) -> Option<&'a Value> {
-    fields
-        .iter()
-        .rev()
-        .find(|f| f.key == key.as_bytes())
-        .map(|f| &f.value)
-}
-
-fn set(entry: &mut Vec<Field>, key: &str, value: Value) {
-    match entry.iter_mut().find(|f| f.key == key.as_bytes()) {
-        Some(f) => f.value = value,
-        None => entry.push(Field {
-            key: key.as_bytes().to_vec(),
-            value,
-        }),
-    }
 }
 
 /// The record that starts `launch_sh`; Steam's own fields of `old` (play

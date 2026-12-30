@@ -6,9 +6,6 @@
 
 #[path = "podman_image/bundle.rs"]
 mod bundle;
-#[path = "support/podman.rs"]
-mod fixtures;
-mod support;
 
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -17,14 +14,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use fixtures::{IMAGE, IMAGE_DEV, code, ino, scene, scene_of};
 use podstage_core::locks;
 use podstage_core::podman::image;
 use podstage_core::run::{Outcome, Progress};
 use podstage_proto::Code;
-use podstage_testkit::covers;
+use podstage_testkit::fake_run::{FakeRun, failed, ran};
+use podstage_testkit::{Lines, covers};
 use serde_json::{Value, json};
-use support::{FakeRunner, failed, ran};
+
+use crate::fixtures::{IMAGE, IMAGE_DEV, code, ino, scene, scene_of};
 
 // ---- image -------------------------------------------------------------------
 
@@ -39,7 +37,7 @@ fn inspect_image(labels: Value) -> String {
     .to_string()
 }
 
-fn expect_labels(fake: &FakeRunner, image: &str, labels: Value) {
+fn expect_labels(fake: &FakeRun, image: &str, labels: Value) {
     fake.expect(&["podman", "image", "exists", image], ran(0, ""));
     fake.expect(
         &["podman", "image", "inspect", "--format", "json", image],
@@ -167,7 +165,7 @@ fn test_a_slow_look_never_stalls_a_peek() {
     expect_labels(&s.fake, IMAGE, json!(null));
     cache.get(&s.ctx).unwrap();
     s.fake.finish();
-    let slow = |fake: &FakeRunner, answer: Outcome| {
+    let slow = |fake: &FakeRun, answer: Outcome| {
         let entered = Arc::new(AtomicBool::new(false));
         let flag = entered.clone();
         fake.expect_with(&["podman", "image", "exists", IMAGE], answer, move |_| {
@@ -213,14 +211,6 @@ fn test_a_slow_look_never_stalls_a_peek() {
     }
     assert!(entered.load(Ordering::SeqCst));
     s.fake.finish();
-}
-
-struct Lines(Mutex<Vec<String>>);
-
-impl Progress for Lines {
-    fn step(&self, line: &str) {
-        self.0.lock().unwrap().push(line.to_owned());
-    }
 }
 
 fn build_argv<'a>(image: &'a str, hash_arg: &'a str, label: &'a str, dir: &'a str) -> Vec<&'a str> {
@@ -345,7 +335,7 @@ fn test_image_sources_are_embedded_and_staged() {
 /// Progress that notes, per line, whether the runner was still in the
 /// call that produced it.
 struct Seen {
-    fake: Arc<FakeRunner>,
+    fake: Arc<FakeRun>,
     lines: Mutex<Vec<(String, bool)>>,
 }
 

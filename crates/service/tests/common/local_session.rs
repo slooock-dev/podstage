@@ -4,7 +4,7 @@
 //! page sends with the session cookie.
 
 use std::fs;
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::net::SocketAddr;
 use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -165,22 +165,6 @@ pub fn post_local(svc: &Running, path: &str, cookie: Option<&str>, origin: Optio
 
 pub fn origin(svc: &Running) -> String {
     format!("http://{}", host_of(svc))
-}
-
-/// An address of this machine that is not loopback, if it has one.
-pub fn lan_ip() -> Option<IpAddr> {
-    let found = (|| {
-        let probe = UdpSocket::bind("0.0.0.0:0").ok()?;
-        probe.connect("192.0.2.1:9").ok()?;
-        let ip = probe.local_addr().ok()?.ip();
-        (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
-    })();
-    // The gate's container has a LAN address: there a case that needs one
-    // fails instead of passing without an assertion.
-    if found.is_none() && std::env::var_os("PODSTAGE_REQUIRE_LAN").is_some() {
-        panic!("no LAN address, and PODSTAGE_REQUIRE_LAN is set");
-    }
-    found
 }
 
 pub fn wait_for(what: &str, done: impl FnMut() -> bool) {

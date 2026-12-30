@@ -12,6 +12,8 @@ pub enum Action {
     Cmd(&'static [&'static str]),
     /// An in-process check.
     Check(fn() -> Result<(), String>),
+    /// A command of `cargo xtask`, run without options.
+    Run(fn(&[String]) -> Result<(), String>),
 }
 
 pub struct Step {
@@ -96,11 +98,11 @@ pub const STEPS: &[Step] = &[
     },
     Step {
         name: "layers",
-        action: Action::Check(cmd::layers::run_gate),
+        action: Action::Run(cmd::layers::run),
     },
     Step {
         name: "fs-guard",
-        action: Action::Check(cmd::fs_guard::run_gate),
+        action: Action::Run(cmd::fs_guard::run),
     },
     Step {
         name: "names",
@@ -109,27 +111,27 @@ pub const STEPS: &[Step] = &[
     // What ships in a binary: an embedded folder holds tracked files only.
     Step {
         name: "embedded",
-        action: Action::Check(cmd::embedded::run_gate),
+        action: Action::Run(cmd::embedded::run),
     },
     Step {
         name: "features",
-        action: Action::Check(cmd::features::run_gate),
+        action: Action::Run(cmd::features::run),
     },
     Step {
         name: "contracts",
-        action: Action::Check(cmd::contracts::run_gate),
+        action: Action::Run(cmd::contracts::run),
     },
     Step {
         name: "surface",
-        action: Action::Check(cmd::surface::run_gate),
+        action: Action::Run(cmd::surface::run),
     },
     Step {
         name: "links",
-        action: Action::Check(cmd::links::run_gate),
+        action: Action::Run(cmd::links::run),
     },
     Step {
         name: "web",
-        action: Action::Check(cmd::web::run_gate),
+        action: Action::Run(cmd::web::run),
     },
     // Last: the one step that needs the network on every run, so an offline
     // run reports all other steps before it fails here.
@@ -150,6 +152,7 @@ pub fn run_steps(steps: &[Step], out: &mut dyn Write) -> Result<(), String> {
         let result = match &step.action {
             Action::Cmd(argv) => run_cmd(argv),
             Action::Check(check) => check(),
+            Action::Run(run) => run(&[]),
         };
         let time = start.elapsed();
         let _ = writeln!(out, "== {}: {}", step.name, seconds(time));

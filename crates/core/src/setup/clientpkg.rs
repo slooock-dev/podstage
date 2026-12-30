@@ -14,7 +14,6 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use podstage_proto::Code;
-use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
 use crate::fsx;
@@ -179,16 +178,7 @@ impl Packages {
 }
 
 fn hash(file: &mut File) -> io::Result<String> {
-    let mut h = Sha256::new();
-    let mut buf = vec![0; 1 << 20];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    fsx::sha256(file).map(|d| fsx::hex(&d))
 }
 
 fn sum_path(package: &Path) -> PathBuf {

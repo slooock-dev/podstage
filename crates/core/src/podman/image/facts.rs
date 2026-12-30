@@ -13,6 +13,8 @@
 //!
 //! A rebuild outside the service (the CLI) shows only once the facts are
 //! looked at again: at the next job, start or surface read past the age.
+//!
+//! Beside them the image listing by filter ([`images`]), one row per image.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -22,11 +24,8 @@ use podstage_proto::Code;
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
-use crate::podman::calls::{answer, decode, failure};
+use crate::podman::calls::{ASK_TIMEOUT, answer, decode, decode_list, failure};
 use crate::run::{Cmd, Ctx, Outcome};
-
-/// What a label question waits for podman, per call.
-const ASK_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long facts are kept while nothing changes them.
 pub const FACTS_AGE: Duration = Duration::from_secs(60);
@@ -87,6 +86,46 @@ fn inspected(ctx: &Ctx, image: &str) -> Result<Option<InspectJson>> {
             format!("{} listed no image", cmd.display()),
         )),
     }
+}
+
+/// One row of `podman images --format json`, the fields read here.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ImageRow {
+    #[serde(rename = "Id")]
+    pub id: String,
+    #[serde(rename = "Names")]
+    pub names: Option<Vec<String>>,
+    #[serde(rename = "Labels")]
+    pub labels: Option<HashMap<String, String>>,
+    #[serde(rename = "Size")]
+    pub size: Option<i64>,
+    #[serde(rename = "VirtualSize")]
+    pub virtual_size: Option<i64>,
+}
+
+impl ImageRow {
+    /// The size podman lists: the virtual size, else the size, else 0.
+    pub fn bytes(&self) -> u64 {
+        u64::try_from(self.virtual_size.or(self.size).unwrap_or(0)).unwrap_or(0)
+    }
+}
+
+/// `podman images --format json` with one `--filter` per entry of
+/// `filters`, waiting at most `timeout`.
+pub(crate) fn images_cmd(filters: &[&str], timeout: Duration) -> Cmd {
+    let mut cmd = Cmd::new("podman").arg("images");
+    for filter in filters {
+        cmd = cmd.args(["--filter", filter]);
+    }
+    cmd.args(["--format", "json"]).timeout(timeout)
+}
+
+/// The rows [`images_cmd`] lists; podman's `null` is none. A podman that
+/// fails is the error of [`answer`], a document that is no listing
+/// `Code::Internal`.
+pub(crate) fn images(ctx: &Ctx, filters: &[&str], timeout: Duration) -> Result<Vec<ImageRow>> {
+    let cmd = images_cmd(filters, timeout);
+    decode_list(&cmd, &answer(ctx, &cmd)?)
 }
 
 /// The part of `podman image inspect --format json` read here.

@@ -10,11 +10,12 @@ use podstage_core::doctor::{DESKTOP_REFRESH, UNIT_INSTALL};
 use podstage_core::locks;
 use podstage_core::ops::settings::{self, SettingsPatch};
 use podstage_core::run::{Caller, Ctx};
-use podstage_core::setup::{self, Install, desktop, fix, unit};
-use podstage_proto::api::{CheckStatus, LoginStart};
+use podstage_core::setup::{self, Install, desktop, fix, uninstall, unit};
+use podstage_proto::api::{CheckStatus, LoginStart, UninstallRequest};
 use podstage_testkit::{World, covers};
 
-use crate::{ctx, host, report, row};
+use super::uninstall::{installed, no_firewall};
+use super::{Quiet, ctx, host, report, row};
 
 fn world() -> World {
     let w = World::new();
@@ -142,6 +143,24 @@ fn test_a_menu_entry_patch_waits_for_the_files_lock() {
 }
 
 #[test]
+fn test_the_marks_of_a_service_start_wait_for_the_files_lock() {
+    covers!("F-SET-05");
+    let w = world();
+    let ctx = ctx(&w);
+    desktop::menu_entry(&ctx, true).unwrap();
+    let mark = desktop::symbolic_icon_path(&ctx.paths).unwrap();
+    fs::remove_file(&mark).unwrap();
+    waits(
+        &ctx,
+        "desktop.refresh_marks",
+        || !mark.exists(),
+        || {
+            desktop::refresh_marks(&ctx).unwrap();
+        },
+    );
+}
+
+#[test]
 fn test_the_appimage_move_waits_for_the_files_lock() {
     covers!("F-SET-08");
     let w = world();
@@ -153,6 +172,25 @@ fn test_the_appimage_move_waits_for_the_files_lock() {
         || source.exists(),
         || {
             desktop::move_appimage(&ctx).unwrap();
+        },
+    );
+}
+
+#[test]
+fn test_the_uninstall_waits_for_the_files_lock() {
+    covers!("F-SET-07");
+    let w = World::new();
+    w.run().podman();
+    no_firewall(&w);
+    let ctx = ctx(&w);
+    installed(&w, &ctx);
+    let path = unit::path(&ctx.paths).unwrap();
+    waits(
+        &ctx,
+        "uninstall",
+        || path.exists(),
+        || {
+            uninstall::run(&ctx, &host(&w), &UninstallRequest::default(), &Quiet).unwrap();
         },
     );
 }

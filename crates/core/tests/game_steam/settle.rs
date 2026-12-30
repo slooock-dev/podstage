@@ -8,10 +8,10 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use podstage_core::config::SANDBOX_HOME;
-use podstage_testkit::{Chmod, covers};
+use podstage_testkit::{Chmod, covers, golden};
 use serde_json::json;
 
-use crate::world::*;
+use super::world::*;
 
 /// The game whose appid is the new one of the recorded 0.10 sample.
 const RECORDED: &str = r#"
@@ -27,8 +27,7 @@ prefix_mode = "parallel"
 /// The 0.10 record of a move under way, as recorded (`game-appids-moving`):
 /// 4040770936 to 2512678696, the inode replaced by `ino`.
 fn recorded_moving(ino: u64) -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/golden/data_files/game-appids-moving/expected/game-appids.json");
+    let path = golden::path("data_files/game-appids-moving/expected/game-appids.json");
     fs::read_to_string(path)
         .unwrap()
         .replace("1234567", &ino.to_string())
@@ -55,7 +54,7 @@ fn test_recorded_moving_entry_of_0_10_is_finished() {
     make_prefix(&dir, "own");
     set_times(&dir, 981_086_709);
     plant_vault(&f, "stream-a", &root(old), &root(old));
-    put(&record_path(&f, "stream-a"), &recorded_moving(ino(&dir)));
+    put(record_path(&f, "stream-a"), recorded_moving(ino(&dir)));
     let report = run(&f, "stream-a", &["example-game"]).unwrap();
     assert!(report.problems.is_empty(), "{:?}", report.problems);
     assert_eq!(record(&f, "stream-a"), json!({"example-game": new}));
@@ -181,7 +180,7 @@ fn test_a_carried_rename_keeps_the_agreed_state_and_the_snapshots() {
     // under way, named; the next start finishes it.
     let (f, old) = renamed_world(EXAMPLE, RENAMED);
     plant_vault(&f, "stream-a", &root(old), &root(old));
-    put(&vault(&f, "stream-a").join("state.json"), "{not json");
+    put(vault(&f, "stream-a").join("state.json"), "{not json");
     let report = run(&f, "stream-a", &["example-game"]).unwrap();
     assert!(
         report
@@ -236,7 +235,7 @@ fn test_no_answer_keeps_the_move_under_way() {
     fs::rename(at(&f, "stream-a", old), &dir).unwrap();
     under_way(&f, old, new, ino(&dir), 7);
     plant_vault(&f, "stream-a", &root(old), &root(old));
-    put(&vault(&f, "stream-a").join("state.json"), "{not json");
+    put(vault(&f, "stream-a").join("state.json"), "{not json");
     let before = record(&f, "stream-a");
     let closed = Chmod::set(&dir.join("pfx"), 0o000);
     let got = run(&f, "stream-a", &["example-game"]);

@@ -1,7 +1,8 @@
 //! The client every caller of the podstage service uses: the transport,
-//! one typed call per route of `contracts/client-v2.json`, the job wait and
-//! starting the service on demand. The objects sent and read are
-//! `podstage-proto` types.
+//! a call for every route of `contracts/client-v2.json` that takes a JSON
+//! body or none and answers JSON (typed ones for the routes the surfaces
+//! use, plus the preview picture), the job wait and starting the service on
+//! demand. The objects sent and read are `podstage-proto` types.
 
 use std::time::Duration;
 
@@ -16,11 +17,10 @@ mod api;
 mod service;
 mod transport;
 
-pub use api::CALLS;
 pub use podstage_core::paths::Paths;
 pub use podstage_core::run::{Runner, SystemRunner};
 pub use service::{ensure_service, ensure_service_within};
-pub use transport::{DEFAULT_PORT, Transport, normalize_host};
+pub use transport::{Download, Transport, normalize_host, start_download};
 
 use transport::{Request, Response};
 
@@ -125,26 +125,6 @@ impl Client {
             )));
         }
         Ok(self.send(route, params, req)?.body)
-    }
-
-    /// A route that takes an image as its body.
-    pub(crate) fn call_image<Res: DeserializeOwned>(
-        &self,
-        id: &str,
-        params: &[&str],
-        content_type: &str,
-        bytes: &[u8],
-    ) -> Result<Res, ClientError> {
-        let route = route(id)?;
-        let target = target(route, params)?;
-        let request = Request {
-            method: route.method.as_str(),
-            target: &target,
-            content_type: Some(content_type),
-            body: bytes,
-        };
-        let raw = self.exchange(&request)?;
-        decode(&raw.body)
     }
 
     pub(crate) fn call_at<Req: Serialize, Res: DeserializeOwned>(

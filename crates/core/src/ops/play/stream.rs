@@ -41,8 +41,10 @@ use super::queued;
 
 /// What a ticket waits for each answer of the streamer.
 const TICKET_WAIT: Duration = Duration::from_secs(20);
-/// What a ticket waits for `ip` to list the host's addresses.
+/// What `ip` may take to list the host's addresses.
 const IP_TIMEOUT: Duration = Duration::from_secs(5);
+/// The arguments of `ip` that list the host's global IPv4 addresses.
+const IP_ARGS: [&str; 6] = ["-4", "-o", "addr", "show", "scope", "global"];
 /// The largest width and height a ticket names (`podstage-play`'s bound).
 const SIZE_MAX: u32 = 8192;
 /// The highest frame rate a ticket names (`podstage-play`'s bound).
@@ -263,31 +265,13 @@ fn session_address(ctx: &Ctx, sid: &Sid, session: &[Ipv4Addr]) -> Option<Ipv4Add
         );
         return None;
     }
-    let args = ["-4", "-o", "addr", "show", "scope", "global"];
-    let cmd = Cmd::new("ip").args(args).timeout(IP_TIMEOUT);
-    let out = match ctx.run.run(&cmd) {
-        Outcome::Ran { status: 0, out, .. } => out,
-        Outcome::Ran { status, err, .. } => {
-            log::info!("ip {} exited with {status}: {}", args.join(" "), err.trim());
-            return None;
-        }
-        Outcome::NoAnswer => {
-            log::info!("ip {} did not answer", args.join(" "));
-            return None;
-        }
-        Outcome::NotFound => {
-            log::info!("ip is not installed: a ticket on the host streams through loopback");
+    let host = match global_ipv4(ctx) {
+        Ok(host) => host,
+        Err(why) => {
+            log::info!("{why}: a ticket on the host streams through loopback");
             return None;
         }
     };
-    let host: Vec<Ipv4Addr> = out
-        .lines()
-        .filter_map(|line| {
-            let mut words = line.split_whitespace();
-            words.find(|w| *w == "inet")?;
-            words.next()?.split('/').next()?.parse().ok()
-        })
-        .collect();
     let found = session.iter().copied().find(|a| host.contains(a));
     if found.is_none() {
         log::info!(
@@ -301,6 +285,34 @@ fn session_address(ctx: &Ctx, sid: &Sid, session: &[Ipv4Addr]) -> Option<Ipv4Add
         );
     }
     found
+}
+
+/// The host's global IPv4 addresses, read now (`ip -4 -o addr show scope
+/// global`): the session address of a ticket and the LAN names the
+/// service's Host guard allows. Why they are unknown when `ip` is
+/// missing, gives no answer or exits with an error; each caller logs it.
+pub fn global_ipv4(ctx: &Ctx) -> std::result::Result<Vec<Ipv4Addr>, String> {
+    let shown = IP_ARGS.join(" ");
+    let cmd = Cmd::new("ip").args(IP_ARGS).timeout(IP_TIMEOUT);
+    match ctx.run.run(&cmd) {
+        Outcome::Ran { status: 0, out, .. } => Ok(inet_addresses(&out)),
+        Outcome::Ran { status, err, .. } => {
+            Err(format!("ip {shown} exited with {status}: {}", err.trim()))
+        }
+        Outcome::NoAnswer => Err(format!("ip {shown} did not answer")),
+        Outcome::NotFound => Err("ip is not installed".to_owned()),
+    }
+}
+
+/// The address after each `inet` word of `ip -o` output.
+fn inet_addresses(out: &str) -> Vec<Ipv4Addr> {
+    out.lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            words.find(|w| *w == "inet")?;
+            words.next()?.split('/').next()?.parse().ok()
+        })
+        .collect()
 }
 
 /// The mode of a ticket or a Moonlight launch, or `Code::Invalid` with the
@@ -378,4 +390,19 @@ pub fn connect(
         port: cfg.host.port_base,
         app: req.sandbox.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ip_output_parse() {
+        let out = "2: eth0    inet 192.168.1.50/24 brd 192.168.1.255 scope global eth0\n\
+                   3: wlan0    inet 10.0.0.7/8 scope global wlan0\n";
+        assert_eq!(
+            inet_addresses(out),
+            [Ipv4Addr::new(192, 168, 1, 50), Ipv4Addr::new(10, 0, 0, 7)]
+        );
+    }
 }

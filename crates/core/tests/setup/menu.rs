@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use podstage_core::setup::{Install, desktop};
 use podstage_testkit::{World, covers};
 
-use crate::{ctx, lines, read};
+use super::{ctx, lines, read};
 
 /// The menu entry this build writes for the world's program, then removed.
 fn current_menu(ctx: &podstage_core::run::Ctx) -> (PathBuf, String) {
@@ -116,9 +116,21 @@ fn test_the_symbolic_mark_is_installed_beside_the_icon_and_removed_with_it() {
     // A host that recolours it needs the KDE color scheme class.
     assert!(read(&mark).contains("current-color-scheme"));
 
-    // An entry of an install without the mark gains it at the next refresh.
-    fs::remove_file(&mark).unwrap();
-    let rewritten = podstage_core::setup::refresh_entries(&ctx, &Install::of(&ctx.paths)).unwrap();
-    assert_eq!(rewritten.len(), 1);
-    assert!(mark.is_file());
+    let badged = desktop::badged_icon_path(&ctx.paths).unwrap();
+    assert!(badged.ends_with("icons/hicolor/symbolic/apps/podstage-badged-symbolic.svg"));
+    assert!(read(&badged).contains("current-color-scheme"));
+
+    // An entry of an install without a mark, or with another build's,
+    // gains this one at the next refresh.
+    let refresh = || podstage_core::setup::refresh_entries(&ctx, &Install::of(&ctx.paths)).unwrap();
+    for path in [&mark, &badged] {
+        let ours = read(path);
+        fs::remove_file(path).unwrap();
+        assert_eq!(refresh().len(), 1);
+        assert_eq!(read(path), ours);
+        fs::write(path, "<svg/>").unwrap();
+        assert_eq!(refresh().len(), 1);
+        assert_eq!(read(path), ours);
+    }
+    assert!(refresh().is_empty());
 }

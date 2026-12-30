@@ -16,7 +16,7 @@ use super::scene::*;
 /// `launch.json` of `name`'s share dir, in its app folder.
 fn launch_file(s: &Scene, name: &str, text: &str) {
     put(
-        &s.w.paths().share_dir(&sid(name)).join("app/launch.json"),
+        s.w.paths().share_dir(&sid(name)).join("app/launch.json"),
         text.as_bytes(),
     );
 }
@@ -129,7 +129,7 @@ fn test_launch_hold_hidden_while_a_game_runs() {
     assert!(s.one("stream-a").launch.is_some());
     // The state shows a hold while a stream of this start runs.
     put(
-        &s.w.paths().share_dir(&sid("stream-a")).join("stream.json"),
+        s.w.paths().share_dir(&sid("stream-a")).join("stream.json"),
         format!(r#"{{"state": "streaming", "device": null, "app_id": null, "since": {STARTED}, "mode": null, "codec": null}}"#).as_bytes(),
     );
     game_runs(&s);

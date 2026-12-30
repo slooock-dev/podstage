@@ -44,7 +44,7 @@ impl Screen for All {
         ];
         f.grid(
             Rect::new(0.0, 160.0, 600.0, 200.0),
-            10,
+            &[10, 11, 12],
             &Grid::new(3, 4),
             &tiles,
         );

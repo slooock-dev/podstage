@@ -11,7 +11,7 @@ use podstage_core::session::lifecycle;
 use podstage_proto::Code;
 use podstage_testkit::covers;
 
-use crate::scene::*;
+use super::scene::*;
 
 const RACER: &str = r#"
 [[game]]
@@ -125,7 +125,7 @@ fn test_stop_all_stops_every_session() {
     let mut stopped = lifecycle::stop_all(&s.ctx).unwrap();
     stopped.sort();
     assert_eq!(stopped, [sid("stream-a"), sid("stream-b")]);
-    assert!(lifecycle::status_all(&s.ctx).unwrap().is_empty());
+    assert!(lifecycle::listing(&s.ctx).0.is_empty());
     // podman silent and no state names a container: no answer, not
     // "stopped".
     let s = scene(59200);

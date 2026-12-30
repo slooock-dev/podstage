@@ -1,7 +1,5 @@
 //! The fixture of the game file tests: one world, two sandboxes, one game.
 
-#![allow(dead_code)]
-
 use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;

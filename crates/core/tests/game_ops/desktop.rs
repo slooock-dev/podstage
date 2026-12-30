@@ -8,7 +8,7 @@ use podstage_proto::Code;
 use podstage_testkit::covers;
 use serde_json::json;
 
-use crate::common::*;
+use super::common::*;
 
 fn shared(games: &str) -> String {
     games.replace("prefix_mode = \"parallel\"", "prefix_mode = \"shared\"")

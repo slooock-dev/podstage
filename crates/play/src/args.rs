@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use podstage_proto::api::BITRATE_KBPS;
+use podstage_proto::stream::AudioLayout;
 
 use crate::conn::StreamOptions;
 use crate::events::Codec;
@@ -36,11 +37,15 @@ pub struct Args {
     pub options: StreamOptions,
 }
 
-/// The value after `name`.
+fn needs_value(name: &str) -> String {
+    format!("{name} needs a value; {USAGE}")
+}
+
+/// The text after `name`.
 fn value<'a>(it: &mut impl Iterator<Item = &'a OsString>, name: &str) -> Result<&'a str, String> {
     it.next()
         .and_then(|v| v.to_str())
-        .ok_or_else(|| format!("{name} needs a value; {USAGE}"))
+        .ok_or_else(|| needs_value(name))
 }
 
 fn bitrate(text: &str) -> Result<u32, String> {
@@ -54,22 +59,17 @@ fn bitrate(text: &str) -> Result<u32, String> {
 }
 
 fn codec(text: &str) -> Result<Option<Codec>, String> {
-    match text {
-        "auto" => Ok(None),
-        "h264" => Ok(Some(Codec::H264)),
-        "hevc" => Ok(Some(Codec::Hevc)),
-        "av1" => Ok(Some(Codec::Av1)),
+    match (text, Codec::of_name(text)) {
+        ("auto", _) => Ok(None),
+        (_, Some(codec)) => Ok(Some(codec)),
         _ => Err(format!("--codec is auto, h264, hevc or av1, not {text:?}")),
     }
 }
 
 fn audio(text: &str) -> Result<u8, String> {
-    match text {
-        "stereo" => Ok(2),
-        "5.1" => Ok(6),
-        "7.1" => Ok(8),
-        _ => Err(format!("--audio is stereo, 5.1 or 7.1, not {text:?}")),
-    }
+    AudioLayout::of_name(text)
+        .map(AudioLayout::channels)
+        .ok_or_else(|| format!("--audio is stereo, 5.1 or 7.1, not {text:?}"))
 }
 
 pub fn parse(args: &[OsString]) -> Result<Command, String> {
@@ -83,7 +83,8 @@ pub fn parse(args: &[OsString]) -> Result<Command, String> {
     while let Some(a) = it.next() {
         match a.to_str() {
             Some("--ticket") => {
-                let path = value(&mut it, "--ticket")?;
+                // Any path the system takes, UTF-8 or not.
+                let path = it.next().ok_or_else(|| needs_value("--ticket"))?;
                 if ticket.replace(PathBuf::from(path)).is_some() {
                     return Err(format!("--ticket given twice; {USAGE}"));
                 }

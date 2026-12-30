@@ -1,11 +1,6 @@
 //! Pairing a Moonlight by its PIN through the head, and what it refuses.
 //! The head is the testkit's fake on a real socket, podman the fake table.
 
-#[path = "lifecycle/scene.rs"]
-mod scene;
-#[path = "headlink/support.rs"]
-mod support;
-
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -19,11 +14,12 @@ use podstage_core::session::{apps, headlink};
 use podstage_proto::Code;
 use podstage_proto::api::DeviceKind;
 use podstage_proto::host::{CONTRACT, HeadDevice, HostCode, Pending, PermittedApps};
-use podstage_testkit::covers;
 use podstage_testkit::fake_head::{FakeHead, Options, Pair, waiting};
+use podstage_testkit::{covers, session_scene as scene};
 
-use crate::scene::*;
-use crate::support::*;
+use self::scene::*;
+
+use crate::headlink::support::*;
 
 /// A scene with a proven head that pairs certificate A for `name`.
 fn paired_head(base: u16, name: &str) -> (Scene, FakeHead) {

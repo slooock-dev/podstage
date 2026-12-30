@@ -2,11 +2,6 @@
 //! contract, the game looked up in the named sandbox, the contract's
 //! objects in and out.
 
-mod game_support;
-
-#[path = "game_files/fix.rs"]
-mod fix;
-
 use std::any::type_name;
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -23,12 +18,14 @@ use podstage_proto::api::{
     ArtQuery, ArtStored, Empty, FsListing, FsQuery, GamePatch, Mo2Query, Mo2Starts, OwnAdd,
     OwnFile, OwnPath, OwnSource, OwnText, OwnWrite,
 };
-use podstage_proto::{Code, DeviceId, GameId, Sid};
-use podstage_testkit::covers;
-use serde_json::Value;
+use podstage_proto::contract::RouteSpec;
+use podstage_proto::{Code, GameId, Sid};
+use podstage_testkit::{contract, covers, device};
 
-use fix::*;
-use game_support::sid;
+use crate::game_files::fix::*;
+use crate::game_support::sid;
+
+use crate::game_files::fix;
 
 /// The fixture with the folder above its game as the one game folder: a
 /// device reads and names paths inside the game folders only.
@@ -36,10 +33,6 @@ fn fix() -> Fix {
     let f = fix::fix();
     game_dirs(&f, &[f.folder.parent().unwrap()]);
     f
-}
-
-fn device() -> Caller {
-    Caller::Device(DeviceId::parse("0a1b2c3d").unwrap())
 }
 
 fn id(s: &str) -> GameId {
@@ -126,43 +119,39 @@ fn test_each_game_file_route_has_one_ops_function() {
         ("games.own_write", of_sandbox_game(ops::own_write)),
         ("games.fs", plain(host_fs::list)),
     ];
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/client-v2.json");
-    let contract: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
-    let area: Vec<&Value> = contract["routes"]
-        .as_array()
-        .unwrap()
+    let area: Vec<&RouteSpec> = contract::client()
+        .routes
         .iter()
         .filter(|r| {
-            let id = r["id"].as_str().unwrap();
             ["games.art", "games.mo2", "games.own_", "games.fs"]
                 .iter()
-                .any(|p| id.starts_with(p))
+                .any(|p| r.id.starts_with(p))
         })
         .collect();
-    let ids: Vec<&str> = area.iter().map(|r| r["id"].as_str().unwrap()).collect();
+    let ids: Vec<&str> = area.iter().map(|r| r.id.as_str()).collect();
     let mut want: Vec<&str> = ops_of.iter().map(|(id, _)| *id).collect();
     want.sort_unstable();
     let mut have = ids.clone();
     have.sort_unstable();
     assert_eq!(have, want, "every route of the area has one function");
     for route in area {
-        let id = route["id"].as_str().unwrap();
+        let id = route.id.as_str();
         let (params, req, res) = &ops_of.iter().find(|(i, _)| *i == id).unwrap().1;
-        let path = route["path"].as_str().unwrap();
-        let in_path: Vec<&str> = path
+        let in_path: Vec<&str> = route
+            .path
             .split('/')
             .filter_map(|s| s.strip_prefix('{')?.strip_suffix('}'))
             .collect();
         assert_eq!(&in_path, params, "{id}");
         // A picture body comes as bytes, a picture answer as `Served`.
-        let want_req = match (route["request"].as_str(), route["body"].as_str()) {
+        let want_req = match (route.request.as_deref(), route.body.as_str()) {
             (Some(name), _) => name,
-            (None, Some("image")) => "&[u8]",
+            (None, "image") => "&[u8]",
             (None, _) => "()",
         };
-        let want_res = match (route["response"].as_str(), route["media"].as_str()) {
+        let want_res = match (route.response.as_deref(), route.media.as_str()) {
             (Some(name), _) => name,
-            (None, Some("image")) => "Served",
+            (None, "image") => "Served",
             (None, _) => "()",
         };
         assert_eq!((req.as_str(), res.as_str()), (want_req, want_res), "{id}");

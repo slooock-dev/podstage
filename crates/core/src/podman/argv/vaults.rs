@@ -13,20 +13,17 @@
 use std::fs;
 use std::path::PathBuf;
 
-use podstage_proto::{Code, Sid};
+use podstage_proto::Sid;
+use podstage_proto::session_files::paths::SHARED_VAULT;
 
 use crate::error::{Error, Result};
-use crate::games::mounts::{Cause, HomeLink};
+use crate::fsx::absent;
+use crate::games::mounts::HomeLink;
 use crate::run::Ctx;
 
-use super::gather::{absent, must_be_dir, not_found, spellable};
-use super::rows::unaliased;
+use super::gather::{bind, check_binds, must_be_dir, not_found};
 use super::{Bind, Vaults};
 use crate::games::places::Own;
-
-/// The folder of the shared vaults in the saves: a folder name, not a
-/// sandbox (`Sid` refuses names that start with `_`).
-const SHARED: &str = "_shared";
 
 /// The binds of `vaults` for the sandbox `sid`, each landing at its own
 /// path (`/home/<user>` unaliased, as every bind's destination). Refused
@@ -57,7 +54,7 @@ pub(super) fn binds(
     shared.sort_unstable();
     shared.dedup();
     for game in shared {
-        let root = saves.join(SHARED).join(game);
+        let root = saves.join(SHARED_VAULT).join(game);
         let lock = root.join("lock");
         roots.push((root, vec![lock]));
     }
@@ -74,28 +71,6 @@ pub(super) fn binds(
             out.push(bind(lock, true, link));
         }
     }
-    for b in &out {
-        let why = if !spellable(&b.host, false) || !spellable(&b.dest, false) {
-            "a path holds ':' or is not UTF-8".to_owned()
-        } else if let Some(folder) = own.hit_vault(&b.host) {
-            Cause::OwnFolder(folder).detail()
-        } else if taken.iter().any(|t| t.dest == b.dest) {
-            "a second bind of one destination".to_owned()
-        } else {
-            continue;
-        };
-        return Err(Error::new(
-            Code::Invalid,
-            format!("save vault bind {}: {why}", b.host.display()),
-        ));
-    }
+    check_binds(&out, "save vault bind", |p| own.hit_vault(p), taken)?;
     Ok(out)
-}
-
-fn bind(host: PathBuf, read_only: bool, link: Option<&HomeLink>) -> Bind {
-    Bind {
-        dest: unaliased(host.clone(), link),
-        host,
-        read_only,
-    }
 }

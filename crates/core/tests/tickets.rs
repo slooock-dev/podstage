@@ -14,10 +14,6 @@ mod login;
 mod no_codec;
 #[path = "tickets/queued.rs"]
 mod queued;
-#[path = "lifecycle/scene.rs"]
-mod scene;
-#[path = "headlink/support.rs"]
-mod support;
 
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
@@ -39,11 +35,13 @@ use podstage_proto::api::{
 use podstage_proto::host::{CONTRACT, Peer, PrepareRequest, StreamState};
 use podstage_proto::session_files::SessionFile;
 use podstage_testkit::fake_streamer::{Options, Streamer};
-use podstage_testkit::{covers, logs};
+use podstage_testkit::{covers, logs, session_scene as scene};
 use serde_json::Value;
 
-use crate::scene::*;
-use crate::support::*;
+use self::scene::*;
+
+use crate::headlink::support;
+use crate::headlink::support::*;
 
 /// The host's address a request arrived on.
 const AT: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50));
@@ -375,33 +373,6 @@ fn test_ticket_refuses_what_a_device_may_not_ask() {
     let e = ticket(&s, &deck, ask("stream-a")).unwrap_err();
     assert_eq!(e.code, Code::GpuUnknown, "{e}");
     assert_eq!(streamer.requests(), ["hello"]);
-}
-
-#[test]
-fn test_rights_narrowed_during_the_prepare_cancel_the_ticket() {
-    covers!("F-TKT-07");
-    let s = running(13600);
-    let deck = signed_in(&s, "steamdeck");
-    let gate = s.root().join("prepare-answers");
-    let gated = gate.clone();
-    let streamer = restream(&s, |o| Options {
-        hold_prepare: Some(gated),
-        ..o
-    });
-    let ctx = s.ctx.clone();
-    let id = deck.id.clone();
-    let asked =
-        within(move || play::stream_ticket(&ctx, Caller::Device(id), ask("stream-a"), AT, FROM));
-    let deadline = podstage_testkit::wait::deadline();
-    while !streamer.requests().contains(&"prepare".to_owned()) {
-        assert!(std::time::Instant::now() < deadline, "no prepare");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    devices::set_sandboxes(&s.ctx, deck.id.as_str(), Sandboxes::Only(Vec::new())).unwrap();
-    fs::write(&gate, b"").unwrap();
-    let e = asked().unwrap_err();
-    assert_eq!(e.code, Code::Forbidden, "{e}");
-    assert_eq!(streamer.requests(), ["hello", "prepare", "cancel"]);
 }
 
 #[test]

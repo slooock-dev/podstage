@@ -9,21 +9,15 @@ use std::path::PathBuf;
 use podstage_core::doctor::{FIREWALL_OPEN, Host, Report, Row, UDEV_INSTALL};
 use podstage_core::lease;
 use podstage_core::ops;
-use podstage_core::run::{Caller, Cmd, Ctx, Outcome, Progress};
+use podstage_core::run::{Caller, Cmd, Ctx, Outcome};
 use podstage_core::setup::{elevate, fix, udev, uninstall};
 use podstage_proto::api::{
     AppliedRequest, CheckGroup, CheckStatus, FixRun, SidList, UninstallRequest,
 };
 use podstage_proto::{Code, Sid};
-use podstage_testkit::{World, covers};
+use podstage_testkit::{Quiet, World, covers};
 
 const CONFIG: &str = "schema = 1\n\n[[sandbox]]\nname = \"stream-a\"\nport_base = 47989\n";
-
-struct Quiet;
-
-impl Progress for Quiet {
-    fn step(&self, _line: &str) {}
-}
 
 fn host(w: &World) -> Host {
     Host::under(&w.root().join("host"))

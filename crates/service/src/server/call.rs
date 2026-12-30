@@ -58,7 +58,7 @@ pub(crate) fn run_handler(shared: &Shared, handler: Handler, req: Req) -> Answer
         shared.stops.note(sid, job.to_owned());
     }
     if changes && answer.is_ok() {
-        shared.touched.send_modify(|n| *n = n.wrapping_add(1));
+        shared.touch();
     }
     answer
 }
@@ -87,10 +87,12 @@ fn json_of(body: &Body) -> Option<Value> {
 
 impl Shared {
     /// The route `route_id` as the local caller, with `body` when the route
-    /// takes one. A route with captures or an image body is not for this
-    /// entry. The handler runs on the calling thread: call it from a
-    /// blocking context. A refusal comes back as the client would read it:
-    /// an `internal` detail is logged and blanked.
+    /// takes one. Only for routes without captures or an image body: the
+    /// entry checks neither, and a handler that reads a capture runs on an
+    /// empty value (`not_found`, `invalid`, or a page for an empty code).
+    /// The handler runs on the calling thread: call it from a blocking
+    /// context. A refusal comes back as the client would read it: an
+    /// `internal` detail is logged and blanked.
     pub fn call_local(
         &self,
         route_id: &str,
@@ -112,14 +114,6 @@ impl Shared {
             .router
             .by_id(route_id)
             .ok_or_else(|| Refusal::new(Code::NotFound, "no such route"))?;
-        let handler =
-            handler.ok_or_else(|| Refusal::new(Code::NotFound, "not served by this version"))?;
-        if route.path.contains('{') || route.body == BodyKind::Image {
-            return Err(Refusal::new(
-                Code::Internal,
-                format!("{route_id} is not for a call in process"),
-            ));
-        }
         let body = match route.body {
             BodyKind::None => ReqBody::None,
             _ => ReqBody::Json(body),

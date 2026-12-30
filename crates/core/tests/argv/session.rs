@@ -13,7 +13,7 @@ use podstage_core::sys::SystemProcs;
 use podstage_proto::{Code, Sid};
 use podstage_testkit::covers;
 
-use crate::scene::{dests, dir, env_of, put, scene, scene_with, script_managed, sid, values};
+use super::scene::{dests, dir, env_of, put, scene, scene_with, script_managed, sid, values};
 
 #[test]
 fn test_name_label_and_share_dir_per_sid() {

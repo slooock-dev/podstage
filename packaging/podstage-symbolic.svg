@@ -8,6 +8,6 @@
   <circle cx="128" cy="38" r="20"/>
   <path fill-rule="evenodd"
         d="M128 70 L196 176 L60 176 Z M116 112 L116 156 L152 134 Z"/>
-  <ellipse cx="128" cy="214" rx="104" ry="22"/>
+  <path d="M24 214 A104 22 0 1 0 232 214 A104 22 0 1 0 24 214 Z"/>
   </g>
 </svg>

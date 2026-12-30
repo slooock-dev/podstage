@@ -13,14 +13,13 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, FileTimes};
-use std::io::{self, Read};
+use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use podstage_proto::session_files::ManifestEntry;
-use sha2::{Digest, Sha256};
 
-use crate::fsx::{Folder, Kind, Opened, failpoint};
+use crate::fsx::{self, Folder, Kind, Opened, absent, failpoint};
 
 /// Relative path (with `/`) to size, mtime in nanoseconds and SHA-256.
 pub type Manifest = BTreeMap<String, ManifestEntry>;
@@ -136,12 +135,6 @@ pub fn under_any(rel: &str, names: &[String]) -> bool {
 /// nothing): read as missing, pre would make it or fail to, and abort the
 /// pairs after it.
 pub fn open_side(path: &Path) -> io::Result<Option<Folder>> {
-    let absent = |e: &io::Error| {
-        matches!(
-            e.kind(),
-            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-        )
-    };
     match std::fs::metadata(path) {
         Ok(meta) if !meta.is_dir() => return Ok(None),
         Ok(_) => {}
@@ -182,7 +175,7 @@ pub fn scan(root: &Folder, found: &[Found], agreed: Option<&Manifest>) -> io::Re
             .map(|(_, _, h)| h.clone());
         let digest = match reused {
             Some(h) => h,
-            None => sha256(&mut file)?,
+            None => fsx::hex(&fsx::sha256(&mut file)?),
         };
         out.insert(f.rel.clone(), (size, mtime, digest));
     }
@@ -211,19 +204,6 @@ pub(crate) fn mtime_ns(meta: &std::fs::Metadata) -> i64 {
     meta.mtime()
         .saturating_mul(1_000_000_000)
         .saturating_add(meta.mtime_nsec())
-}
-
-fn sha256(file: &mut File) -> io::Result<String> {
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 1 << 16];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Content equality (R-SAV-06): the same paths, sizes and hashes; mtime

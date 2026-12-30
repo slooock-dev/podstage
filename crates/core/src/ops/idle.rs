@@ -22,7 +22,7 @@
 //! podman forever.
 
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use podstage_proto::Sid;
 use podstage_proto::api::{Origin, StopRequest};
@@ -134,7 +134,7 @@ impl IdleWatch {
             Vec::new()
         };
         self.seen.retain(|sid, _| sids.contains(sid));
-        let now = unix_now(ctx);
+        let now = ctx.unix_secs();
         let mut due = Vec::new();
         let mut rights_unread = false;
         for sid in sids {
@@ -288,11 +288,4 @@ fn reap_ended(ctx: &Ctx, sids: &[Sid]) -> Vec<Sid> {
         }
     }
     reaped
-}
-
-fn unix_now(ctx: &Ctx) -> u64 {
-    ctx.clock
-        .now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }

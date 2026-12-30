@@ -1,28 +1,24 @@
 //! The listeners and the open routes: the socket and the TCP listener,
 //! `hello`, `state`, the embedded files and the router's table.
 
-mod common;
-
 use std::fs;
 use std::io::Write;
 use std::net::TcpListener;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 
-use common::{Request, assert_frame_headers, local, opts, send, start, start_with};
 use hyper::body::Body as _;
 use podstage_proto::Code;
 use podstage_proto::api::ROUTES;
-use podstage_proto::contract::{Contract, check_sample};
+use podstage_proto::contract::check_sample;
 use podstage_service::ServeOpts;
 use podstage_service::routes::{self, Handler, Router};
 use podstage_service::static_files::{self, FileBody};
-use podstage_testkit::{World, covers};
+use podstage_testkit::{World, contract, covers};
 use serde_json::json;
 
-fn contract() -> Contract {
-    Contract::load(include_str!("../../../contracts/client-v2.json")).unwrap()
-}
+use crate::common;
+use crate::common::{Request, assert_frame_headers, local, opts, send, start, start_with};
 
 #[test]
 fn test_static_serves_manifest_names_only_with_revalidation() {
@@ -327,7 +323,7 @@ fn test_a_loopback_config_at_a_busy_port_never_reopens_the_lan() {
 #[test]
 fn test_a_config_that_breaks_at_a_busy_loopback_port_keeps_the_lan_closed() {
     covers!("F-SVC-02", "F-SVC-05");
-    let Some(ip) = common::local_session::lan_ip() else {
+    let Some(ip) = podstage_testkit::lan_ip() else {
         return;
     };
     let world = World::new();
@@ -368,7 +364,7 @@ fn test_hello_keeps_the_bootstrap_shape() {
     let answer = send(&svc, &Request::get("/api/v1/hello"));
     assert_eq!(answer.status, 200);
     let hello = answer.json();
-    check_sample(&contract(), "Hello", &hello).unwrap();
+    check_sample(contract::client(), "Hello", &hello).unwrap();
     assert_eq!(hello["product"], "podstage");
     assert_eq!(hello["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(hello["api"], 2);
@@ -391,7 +387,7 @@ fn test_hello_answers_on_an_unreadable_config() {
     let answer = local(&svc, &Request::get("/api/v1/hello"));
     assert_eq!(answer.status, 200);
     let hello = answer.json();
-    check_sample(&contract(), "Hello", &hello).unwrap();
+    check_sample(contract::client(), "Hello", &hello).unwrap();
     assert_eq!(hello["lang"], json!(null));
     assert_eq!(hello["access_requests"], false);
     // The state names the broken config.
@@ -418,7 +414,7 @@ fn test_state_answers_the_contract_shape() {
     let answer = local(&svc, &Request::get("/api/v1/state"));
     assert_eq!(answer.status, 200, "{answer:?}");
     let state = answer.json();
-    check_sample(&contract(), "State", &state).unwrap();
+    check_sample(contract::client(), "State", &state).unwrap();
     assert_eq!(state["sessions"], json!([]));
     assert_eq!(state["jobs"], json!([]));
     assert_eq!(state["limits"], json!({"max_sessions": 2, "running": 0}));
@@ -445,14 +441,18 @@ fn noop(_: &podstage_service::Shared, _: routes::Req) -> routes::Answer {
 }
 
 /// Refused at start: two handlers for one route, a handler for no route,
-/// and two routes of one method that one path matches with as many
-/// literal segments. Of two with different counts the one with more
-/// literals answers.
+/// a route without a handler, and two routes of one method that one path
+/// matches with as many literal segments. Of two with different counts
+/// the one with more literals answers. The service's own table builds,
+/// so every contract route has a handler.
 #[test]
 fn test_one_route_per_method_and_pattern() {
     covers!("T-API-24");
     let h: Handler = noop;
-    assert!(Router::build(ROUTES, &[("open.hello", h)]).is_ok());
+    let hello = *ROUTES.iter().find(|r| r.id == "open.hello").unwrap();
+    assert!(Router::build(&[hello], &[("open.hello", h)]).is_ok());
+    let e = Router::build(&[hello], &[]).err().unwrap();
+    assert!(e.detail.contains("open.hello has no handler"), "{e}");
     let e = Router::build(ROUTES, &[("open.hello", h), ("open.hello", h)])
         .err()
         .unwrap();
@@ -481,11 +481,11 @@ fn test_one_route_per_method_and_pattern() {
     // Other methods, or more literals on one side, do not clash.
     let mut post = b;
     post.method = podstage_proto::api::Method::Post;
-    assert!(Router::build(&[a, post], &[]).is_ok());
+    assert!(Router::build(&[a, post], &[("test.a", h), ("test.b", h)]).is_ok());
     let mut c = base;
     c.id = "test.c";
     c.path = "/api/v1/a/b";
-    assert!(Router::build(&[a, c], &[]).is_ok());
+    assert!(Router::build(&[a, c], &[("test.a", h), ("test.c", h)]).is_ok());
     // The service's own table builds.
     assert!(routes::table().is_ok());
 }

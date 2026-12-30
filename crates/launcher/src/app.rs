@@ -4,6 +4,8 @@
 
 mod end;
 mod input;
+#[cfg(test)]
+mod pointer_tests;
 mod view;
 
 use end::{Ending, Waiting};
@@ -63,6 +65,9 @@ pub struct Launcher {
     overlays: Vec<Panel>,
     visible: bool,
     grab: bool,
+    /// The pointer was last on a button or a game that is listed no more:
+    /// the confirm of that click does nothing.
+    missed: bool,
     note: String,
     volume: u8,
     /// Counts changes of the overlay stack: the window ends a running hold on
@@ -88,6 +93,7 @@ impl Launcher {
             overlays: Vec::new(),
             visible: true,
             grab: false,
+            missed: false,
             note: String::new(),
             volume: volume::START,
             generation: 0,
@@ -154,6 +160,9 @@ impl Launcher {
     }
 
     fn changed(&mut self) {
+        // A release missed on the view before this one confirms nothing here,
+        // and its confirm may have been dropped unbound.
+        self.missed = false;
         self.generation += 1;
         self.dirty = true;
     }

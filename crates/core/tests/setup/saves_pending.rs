@@ -18,12 +18,12 @@ use podstage_core::sandbox;
 use podstage_core::saves::pending;
 use podstage_core::saves::reconcile::VaultResult;
 use podstage_core::session::{lifecycle, state};
-use podstage_proto::{Code, Sid};
-use podstage_testkit::{Chmod, World, covers};
+use podstage_proto::Code;
+use podstage_testkit::{Chmod, World, covers, sid};
 
-use crate::Quiet;
-use crate::guard::{CONFIG, in_place, installed, run, with_sandboxes};
-use crate::stops::{
+use super::Quiet;
+use super::guard::{CONFIG, in_place, installed, run, with_sandboxes};
+use super::stops::{
     CONTAINER, RACER, failed, final_pass, kept_state, kept_state_with, racer_synced, racing, vault,
 };
 
@@ -38,10 +38,6 @@ prefix_mode = "none"
 [[game.saves]]
 host = "~/.local/share/demo-puzzle"
 "#;
-
-fn sid(name: &str) -> Sid {
-    Sid::parse(name).unwrap()
-}
 
 #[test]
 fn test_a_failed_final_reconcile_guards_the_home_until_a_later_one_covers_it() {

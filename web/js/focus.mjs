@@ -19,6 +19,11 @@
 // and Up/Down leave it only where it has no control in that direction: the
 // bar's mode switch is reached by Up from the first row, never by running
 // off the end of a row.
+//
+// A [data-focus-column] element (a list whose lines hold buttons at any
+// width) is walked line by line: Up/Down go to the first control of the next
+// line, whatever its distance across, and Left/Right move within a line.
+// Scored by centres, Down from a button far right passes over a short line.
 
 const DIRS = {
   ArrowUp: "up",
@@ -108,6 +113,21 @@ export function focusFirst(root) {
   return first;
 }
 
+// The leftmost control of the line below ("down") or above from, within
+// column; null when the column has none there. A line is what overlaps the
+// nearest control in height.
+function nextLine(column, from, dir) {
+  const a = from.getBoundingClientRect();
+  const down = dir === "down";
+  // A pixel of slack: fractional layout lets adjacent lines touch.
+  const ahead = focusables(column).map((node) => [node, node.getBoundingClientRect()])
+    .filter(([, r]) => (down ? r.top >= a.bottom - 1 : r.bottom <= a.top + 1));
+  if (!ahead.length) return null;
+  const [, near] = ahead.reduce((x, y) => ((down ? y[1].top < x[1].top : y[1].bottom > x[1].bottom) ? y : x));
+  const line = ahead.filter(([, r]) => (down ? r.top < near.bottom : r.bottom > near.top));
+  return line.reduce((x, y) => (y[1].left < x[1].left ? y : x))[0];
+}
+
 // Focus the nearest visible data-focus element whose centre lies in dir
 // ("up", "down", "left", "right") from the focused one. Score: distance on
 // the pressed axis plus twice the distance across it, so a control in line
@@ -123,8 +143,14 @@ export function move(dir) {
     return items[0] || null;
   }
   const a = centre(from);
-  const scope = from.closest("[data-focus-scope]");
   const across = dir === "left" || dir === "right";
+  const column = across ? null : from.closest("[data-focus-column]");
+  const next = column && nextLine(column, from, dir);
+  if (next) {
+    focus(next);
+    return next;
+  }
+  const scope = from.closest("[data-focus-scope]");
   let best = null;
   let bestScore = Infinity;
   let bestInside = false;

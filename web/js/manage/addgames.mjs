@@ -21,7 +21,7 @@ import { pickPath } from "./filepicker.mjs";
 import { BY_HAND, SOURCES, batchItems, confirmCodes, defaultPick, noteKey, rowNoteKey, sourceLabelKey, sourceRows,
   switchesSandboxes } from "./games_model.mjs";
 import { ask, closeDialog, openDialog } from "./shell.mjs";
-import { jobRefusal, refusal, sizeText } from "./util.mjs";
+import { jobRefusal, prefixLabel, refusal, sizeText } from "./util.mjs";
 
 const JOB_DONE = "done";
 
@@ -97,10 +97,6 @@ export function rowNote(row, local) {
 // host's text (error details are English).
 function outcomeText(entry) {
   return entry.note ? tk(noteKey(entry.note, tk)) : entry.detail || entry.code;
-}
-
-function prefixLabel(mode) {
-  return mode === "desktop" ? t("From the desktop") : t("Shared");
 }
 
 // -- dialog --------------------------------------------------------------------

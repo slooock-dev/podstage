@@ -4,13 +4,10 @@
 //! is in `auth_switch.rs`. Time is the fake clock of `auth_support`; no
 //! test sleeps.
 
-mod auth_support;
-
 use std::collections::BTreeSet;
 use std::fs;
 use std::time::{Duration, Instant};
 
-use auth_support::{A, B, T0, World, ask, poll, refused, token};
 use podstage_core::auth::devices;
 use podstage_core::auth::requests::{self, AccessRequest, AccessState};
 use podstage_core::locks;
@@ -18,6 +15,8 @@ use podstage_core::ops::devices as ops;
 use podstage_core::run::Caller;
 use podstage_proto::Code;
 use podstage_testkit::covers;
+
+use crate::auth_support::{A, B, T0, World, ask, poll, refused, token};
 
 #[test]
 fn test_one_pending_slot_and_the_address_limits() {
@@ -378,4 +377,22 @@ fn test_no_oracle_for_poll_and_cancel() {
     requests::allow(&w.ctx, &t.id).unwrap();
     token(poll(&w, &t));
     assert!(matches!(poll(&w, &t), AccessState::Unknown));
+}
+
+#[test]
+fn test_the_auth_store_lock_has_its_place_in_the_order() {
+    covers!("R-LCK-03");
+    let w = World::new();
+    let (ctx, prefix) = (w.ctx.clone(), w.dir.path().join("prefix"));
+    let caught = std::thread::spawn(move || {
+        let _prefix = podstage_core::prefix::lock::take(&ctx, &prefix).unwrap();
+        let _ = requests::hold(&ctx);
+    })
+    .join()
+    .unwrap_err();
+    let said = caught.downcast::<String>().unwrap();
+    assert!(
+        said.contains("lock order: a wait for the AuthStore lock while Prefix is held"),
+        "{said}"
+    );
 }

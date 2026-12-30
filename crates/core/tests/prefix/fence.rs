@@ -10,7 +10,7 @@ use podstage_core::config::PrefixMode;
 use podstage_proto::Code;
 use podstage_testkit::covers;
 
-use crate::support::*;
+use super::support::*;
 
 const DESKTOP: &str = r#"
 [[game]]
@@ -66,8 +66,8 @@ fn test_detach_reroots_only_own_files_reached_outside_the_fence() {
     let f = fix("");
     let d = f.root().join("desktop/compatdata/4242");
     make_prefix(&d, "the desktop's");
-    put(&d.join("pfx/drive_c/settings.ini"), "volume=3\n");
-    put(&d.join("pfx/drive_c/keys.ini"), "keys\n");
+    put(d.join("pfx/drive_c/settings.ini"), "volume=3\n");
+    put(d.join("pfx/drive_c/keys.ini"), "keys\n");
     // A folder in stream-a's HOME that links into the desktop's prefix: a
     // line through it is never walked, so it is no file below D.
     let via = f.home("stream-a").join("via");

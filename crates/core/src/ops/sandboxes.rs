@@ -343,12 +343,8 @@ fn device_reach(ctx: &Ctx, caller: &Caller, path: &str) -> Result<()> {
 /// The sandboxes whose session container is live; empty when podman does
 /// not answer, logged.
 fn live(ctx: &Ctx) -> Vec<Sid> {
-    match calls::ps_sessions(ctx) {
-        Ok(rows) => rows
-            .into_iter()
-            .filter(calls::PsRow::live)
-            .map(|r| r.sid)
-            .collect(),
+    match calls::running(ctx) {
+        Ok(now) => now.sids(),
         Err(e) => {
             log::warn!("sandbox rows read as not running: {e}");
             Vec::new()

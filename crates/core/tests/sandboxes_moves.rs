@@ -6,21 +6,14 @@
 //! root at a desktop Steam folder is refused. podman never runs and `cp`
 //! is scripted: the runner answers in their place, the test copies.
 
-#[path = "support/fake_procs.rs"]
-mod fake_procs;
-#[path = "support/podman.rs"]
-mod fixtures;
 #[path = "sandboxes_moves/rename.rs"]
 mod rename;
 #[path = "sandboxes_moves/resume.rs"]
 mod resume;
 #[path = "sandboxes_moves/root.rs"]
 mod root;
-#[path = "support/sandbox_world.rs"]
-mod sandbox_world;
 #[path = "sandboxes_moves/settle.rs"]
 mod settle;
-mod support;
 
 use std::collections::BTreeMap;
 use std::fs::{self, Permissions};
@@ -30,27 +23,15 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use podstage_core::error::Error;
 use podstage_core::fsx::failpoint;
 use podstage_core::run::{Caller, Cmd, Outcome, Progress};
 use podstage_core::sandbox::{self, hostlogin, overlay};
+use podstage_proto::Code;
 use podstage_proto::api::HostLoginPrepare;
-use podstage_proto::{Code, Sid};
-use podstage_testkit::covers;
-use sandbox_world::{Lines, World, put, tree, world};
-use support::{failed, ran};
+use podstage_testkit::fake_run::{failed, ran};
+use podstage_testkit::{Lines, covers, fields, sid};
 
-fn sid(name: &str) -> Sid {
-    Sid::parse(name).unwrap()
-}
-
-fn fields(e: &Error) -> Vec<String> {
-    e.extra
-        .get("fields")
-        .and_then(|f| f.as_object())
-        .map(|f| f.keys().cloned().collect())
-        .unwrap_or_default()
-}
+use crate::sandbox_world::{World, put, tree, world};
 
 /// A root with stream-a at `<root>/stream-a`, stream-b at `<root>/folder-b`
 /// (both derived), stream-c pinned to `<root>/pinned`, and a foreign
@@ -65,14 +46,14 @@ fn crowded() -> (World, PathBuf) {
         ("stream-b", 48289, "folder-b"),
         ("stream-c", 48589, pinned.to_str().unwrap()),
     ]);
-    put(&homes.join("stream-a/f"), "a");
-    put(&homes.join("folder-b/f"), "b");
-    put(&pinned.join("f"), "c");
-    put(&homes.join("foreign/deep/file"), "x");
-    put(&homes.join("notes.txt"), "n");
+    put(homes.join("stream-a/f"), "a");
+    put(homes.join("folder-b/f"), "b");
+    put(pinned.join("f"), "c");
+    put(homes.join("foreign/deep/file"), "x");
+    put(homes.join("notes.txt"), "n");
     symlink("foreign", homes.join("to-foreign")).unwrap();
     put(
-        &overlay::root(&w.ctx, &homes.join("stream-a")).join("slot/upper/u"),
+        overlay::root(&w.ctx, &homes.join("stream-a")).join("slot/upper/u"),
         "u",
     );
     let target = w.root.join("srv/sandboxes");
@@ -156,9 +137,9 @@ fn script_cp(w: &World, from: &Path, to: &Path, outcome: Outcome, after: AfterCp
                 assert!(done.success());
                 failpoint::arm_as(n, kind);
             }
-            AfterCp::Partial => put(&to.join("part"), "x"),
+            AfterCp::Partial => put(to.join("part"), "x"),
             AfterCp::PartialLocked => {
-                put(&to.join("pfx/locked/f"), "x");
+                put(to.join("pfx/locked/f"), "x");
                 fs::set_permissions(to.join("pfx/locked"), Permissions::from_mode(0o555)).unwrap();
             }
         });

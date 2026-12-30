@@ -51,7 +51,7 @@ use std::fs::{self, DirBuilder, File, Permissions};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 use podstage_proto::Code;
 use serde::de::DeserializeOwned;
@@ -60,8 +60,8 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::error::{Error, Result};
-use crate::fsx;
-use crate::locks::{self, FileGuard};
+use crate::fsx::{self, hex};
+use crate::locks::{self, FileGuard, Rank};
 use crate::run::Ctx;
 
 /// The `schema` every store file carries. A file of another schema is
@@ -182,43 +182,14 @@ impl<'de> Deserialize<'de> for Hash {
     /// The error names no character of the value.
     fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Hash, D::Error> {
         let text = String::deserialize(d)?;
-        unhex(&text)
+        fsx::unhex(&text)
             .map(Hash)
             .ok_or_else(|| serde::de::Error::custom("a hash is 64 lowercase hex digits"))
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        out.push(char::from(DIGITS[usize::from(b >> 4)]));
-        out.push(char::from(DIGITS[usize::from(b & 0xf)]));
-    }
-    out
-}
-
-fn unhex(text: &str) -> Option<[u8; 32]> {
-    let digit = |c: u8| match c {
-        b'0'..=b'9' => Some(c - b'0'),
-        b'a'..=b'f' => Some(c - b'a' + 10),
-        _ => None,
-    };
-    let (pairs, []) = text.as_bytes().as_chunks::<2>() else {
-        return None;
-    };
-    if pairs.len() != 32 {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    for (byte, [high, low]) in out.iter_mut().zip(pairs) {
-        *byte = (digit(*high)? << 4) | digit(*low)?;
-    }
-    Some(out)
-}
-
 /// Fills `buf` from the operating system's generator (getrandom(2)).
-fn random(buf: &mut [u8]) -> Result<()> {
+pub fn random(buf: &mut [u8]) -> Result<()> {
     getrandom::fill(buf).map_err(|e| {
         Error::new(
             Code::Internal,
@@ -267,14 +238,6 @@ fn is_id(s: &str) -> bool {
     s.len() == 8 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// The wall clock in whole Unix seconds; 0 before 1970.
-fn now(ctx: &Ctx) -> u64 {
-    ctx.clock
-        .now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
 /// True while `now` is before `expires` and `expires` lies at most
 /// `lifetime` ahead: a deadline further ahead was set before the clock
 /// went back and counts as passed.
@@ -319,7 +282,7 @@ fn lock(ctx: &Ctx) -> Result<FileGuard> {
 fn lock_within(ctx: &Ctx, wait: Duration) -> Result<FileGuard> {
     let dir = ensure_dir(ctx)?;
     lock_wait::reached();
-    locks::file_lock(&dir.join("auth.lock"), wait)
+    locks::file_lock_ranked(&dir.join("auth.lock"), wait, Rank::AuthStore)
 }
 
 /// Writes `value` as the store file `name`, 0600. Called under [`lock`].

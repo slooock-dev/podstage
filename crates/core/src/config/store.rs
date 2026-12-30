@@ -21,6 +21,7 @@ use crate::paths::Paths;
 use crate::run::Ctx;
 
 use super::schema::{Config, SandboxConfig};
+use super::validate::PORT_BASE_DEFAULT;
 
 /// The schema this program reads and writes. A file of another schema is
 /// refused before any other key is looked at: a newer program's file
@@ -32,7 +33,6 @@ const SCHEMA: i64 = 1;
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 const SEED_NAME: &str = "sandbox-steam";
-const SEED_PORT_BASE: u16 = 47989;
 const SEED_RESOLUTION: &str = "1080p60";
 
 /// The config as the file says, defaults where it is silent, settled and
@@ -116,7 +116,7 @@ fn fresh(ctx: &Ctx) -> Result<Config> {
         let name = Sid::parse(SEED_NAME).map_err(|e| Error::new(Code::Internal, e.to_string()))?;
         cfg.sandboxes.push(SandboxConfig {
             resolution: SEED_RESOLUTION.to_owned(),
-            ..SandboxConfig::new(name, SEED_PORT_BASE)
+            ..SandboxConfig::new(name, PORT_BASE_DEFAULT)
         });
     }
     Ok(cfg)

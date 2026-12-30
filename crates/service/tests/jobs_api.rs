@@ -1,24 +1,23 @@
 //! Jobs and the state over the API: `jobs.get`, who reads a job's result,
 //! and the cached state.
 
-mod common;
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use common::jobs::{held, session, spec, wait_done};
-use common::{Request, local, send, start, token};
 use podstage_core::error::Error;
 use podstage_core::podman::image;
 use podstage_core::run::{Caller, Progress as _};
 use podstage_proto::api::{ROUTES, State};
-use podstage_proto::contract::{Contract, check_sample};
+use podstage_proto::contract::check_sample;
 use podstage_proto::{Blocker, Code};
 use podstage_service::jobs::Jobs;
 use podstage_service::snapshot::{self, Builder, Snapshot};
 use podstage_testkit::{World, covers, wait};
 use serde_json::json;
+
+use crate::common::jobs::{held, session, spec, wait_done};
+use crate::common::{Request, local, send, start, token};
 
 fn counting() -> (Builder, Arc<AtomicUsize>) {
     let calls = Arc::new(AtomicUsize::new(0));
@@ -88,24 +87,24 @@ fn test_jobs_are_read_over_the_api() {
     let svc = start(&world);
     let token = token(&world);
     let (id, release) = held(svc.jobs(), session("stream-a"));
-    let contract = Contract::load(include_str!("../../../contracts/client-v2.json")).unwrap();
+    let contract = podstage_testkit::contract::client();
     let answer = send(
         &svc,
         &Request::get(&format!("/api/v1/jobs/{id}")).bearer(&token),
     );
     assert_eq!(answer.status, 200, "{answer:?}");
     let job = answer.json();
-    check_sample(&contract, "Job", &job).unwrap();
+    check_sample(contract, "Job", &job).unwrap();
     assert_eq!(job["state"], "running");
     assert_eq!(job["lane"], "session:stream-a");
     assert_eq!(job["kind"], "play.start");
     let state = local(&svc, &Request::get("/api/v1/state")).json();
-    check_sample(&contract, "State", &state).unwrap();
+    check_sample(contract, "State", &state).unwrap();
     assert_eq!(state["jobs"][0]["id"], json!(id));
     drop(release);
     wait_done(svc.jobs(), &id);
     let job = local(&svc, &Request::get(&format!("/api/v1/jobs/{id}"))).json();
-    check_sample(&contract, "Job", &job).unwrap();
+    check_sample(contract, "Job", &job).unwrap();
     assert_eq!(job["state"], "done");
     assert_eq!(
         local(&svc, &Request::get("/api/v1/state")).json()["jobs"],
@@ -124,7 +123,7 @@ fn test_a_local_job_shows_a_device_no_more_than_its_state() {
     let world = World::new();
     let svc = start(&world);
     let token = token(&world);
-    let contract = Contract::load(include_str!("../../../contracts/client-v2.json")).unwrap();
+    let contract = podstage_testkit::contract::client();
     let local_done = svc
         .jobs()
         .start(
@@ -170,7 +169,7 @@ fn test_a_local_job_shows_a_device_no_more_than_its_state() {
     wait_done(svc.jobs(), &device_job);
     let read = |id: &str| Request::get(&format!("/api/v1/jobs/{id}"));
     let job = send(&svc, &read(&local_done).bearer(&token)).json();
-    check_sample(&contract, "Job", &job).unwrap();
+    check_sample(contract, "Job", &job).unwrap();
     assert_eq!(job["state"], "done");
     assert_eq!(job["result"], json!(null));
     let job = local(&svc, &read(&local_done)).json();
@@ -181,7 +180,7 @@ fn test_a_local_job_shows_a_device_no_more_than_its_state() {
         (&failed[1], "blocked", "blocked"),
     ] {
         let job = send(&svc, &read(id).bearer(&token)).json();
-        check_sample(&contract, "Job", &job).unwrap();
+        check_sample(contract, "Job", &job).unwrap();
         assert_eq!(job["id"], json!(id));
         assert_eq!(job["kind"], "sandboxes.host_login_finish");
         assert_eq!(job["state"], state);
@@ -217,7 +216,7 @@ fn test_the_state_shows_a_device_no_progress_of_a_local_job() {
     let world = World::new();
     let svc = start(&world);
     let token = token(&world);
-    let contract = Contract::load(include_str!("../../../contracts/client-v2.json")).unwrap();
+    let contract = podstage_testkit::contract::client();
     let mut releases = Vec::new();
     let mut ids = Vec::new();
     for spec in [
@@ -257,7 +256,7 @@ fn test_the_state_shows_a_device_no_progress_of_a_local_job() {
             .clone()
     };
     let device = send(&svc, &Request::get("/api/v1/state").bearer(&token)).json();
-    check_sample(&contract, "State", &device).unwrap();
+    check_sample(contract, "State", &device).unwrap();
     assert_eq!(progress(&device, &ids[0]), json!(null));
     assert_eq!(progress(&device, &ids[1])["text"], "waiting for Steam");
     let socket = local(&svc, &Request::get("/api/v1/state")).json();

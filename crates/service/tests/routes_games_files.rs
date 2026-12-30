@@ -1,16 +1,16 @@
 //! The game routes of files and jobs: sources, batch, prefixes, backups,
 //! artwork, MO2, own copies and the folder browser.
 
-mod common;
-mod routes_support;
-
 use std::fs;
 
-use common::jobs::{held, spec};
-use common::{Request, send};
+use podstage_proto::api::limits::BODY_JSON_BYTES;
 use podstage_testkit::covers;
-use routes_support::*;
 use serde_json::json;
+
+use crate::common;
+use crate::common::jobs::{held, spec};
+use crate::common::{Request, send};
+use crate::routes_support::*;
 
 fn upload(f: &Fix, path: &str, body: &[u8]) -> common::Answer {
     send(
@@ -28,8 +28,8 @@ fn folder_game(f: &Fix) -> String {
     let games = f.host_home().join("games");
     let dir = games.join("example");
     fs::create_dir_all(&dir).unwrap();
-    put(&dir.join("settings.ini"), "a=1\n");
-    put(&dir.join("run.sh"), "#!/bin/sh\n");
+    put(dir.join("settings.ini"), "a=1\n");
+    put(dir.join("run.sh"), "#!/bin/sh\n");
     let dir = dir.display().to_string();
     f.config(&format!(
         "\n[[game]]\nid = \"example-game\"\nname = \"Example Game\"\nkind = \"native\"\n\
@@ -48,7 +48,10 @@ fn test_art_is_served_from_the_entry_only() {
     let f = fix(EXAMPLE);
     let art = "/api/v1/games/example-game/art/grid";
     f.get(art).refused(404, "not_found");
-    let stored = f.ok(upload(&f, art, PNG), 200, "ArtStored");
+    // Above the JSON body cap: the art route reads up to its own.
+    let mut png = PNG.to_vec();
+    png.resize(BODY_JSON_BYTES as usize + 1, 0);
+    let stored = f.ok(upload(&f, art, &png), 200, "ArtStored");
     let path = stored["path"].as_str().unwrap().to_owned();
     let saved = f.ok(
         f.patch("/api/v1/games/example-game", json!({"art": {"grid": path}})),
@@ -60,7 +63,7 @@ fn test_art_is_served_from_the_entry_only() {
     assert_eq!(answer.header("Content-Type"), Some("image/png"));
     assert_eq!(answer.header("Cache-Control"), Some("private, no-cache"));
     assert_eq!(answer.header("X-Content-Type-Options"), Some("nosniff"));
-    assert_eq!(answer.body, PNG);
+    assert_eq!(answer.body, png);
     let etag = answer.header("ETag").unwrap().to_owned();
     let again = send(
         &f.svc,
@@ -205,7 +208,7 @@ fn test_sources_and_batch_run_as_jobs() {
     covers!("F-GAC-15", "F-GAC-16");
     let f = fix("\n[app]\ngame_dirs = [\"~/Games\"]\n");
     let games = f.host_home().join("Games");
-    put(&games.join("Demo Racer/Racer.exe"), "MZ");
+    put(games.join("Demo Racer/Racer.exe"), "MZ");
     let scan = json!({"dirs": [games.display().to_string()]});
     let rows = f.done(f.post("/api/v1/game-sources/scan", scan), "SourceRows");
     let row = rows["rows"][0].clone();
@@ -246,7 +249,7 @@ fn test_an_unreadable_source_fails_its_job() {
     covers!("F-GAC-15");
     let f = fix("");
     put(
-        &f.host_home()
+        f.host_home()
             .join(".config/heroic/sideload_apps/library.json"),
         "{broken",
     );

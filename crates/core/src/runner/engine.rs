@@ -19,7 +19,7 @@ use crate::error::Result;
 use crate::run::{Cmd, Ctx, Outcome, Stream};
 use crate::saves::engine::{self, Ending};
 use crate::saves::liveness::GAME_ENV;
-use crate::saves::text::{log_stamp, unix_secs};
+use crate::saves::text::{log_stamp, unix_secs_i64};
 use crate::saves::vault::Vault;
 
 use super::{FAILED, LOCK_BUSY, STAGED};
@@ -76,7 +76,7 @@ pub fn saves(ctx: &Ctx, run: &SavesRun) -> i32 {
     let result = Vault::open(run.vault()).and_then(|vault| match engine_run(ctx, &vault, run) {
         Ok(lines) => Ok(lines),
         Err(e) => {
-            let stamp = log_stamp(unix_secs(ctx.clock.now()));
+            let stamp = log_stamp(unix_secs_i64(ctx.clock.now()));
             vault.append_log(&[format!(
                 "{stamp} reconcile {} failed: {}",
                 run.name(),

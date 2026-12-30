@@ -226,13 +226,21 @@ mod tests {
         .all(|step| gate.admit(from, step))
     }
 
+    /// The sources of a host and a client prepare. tests/session/gate.rs
+    /// sends the prepares through the streamer; this sets up what it
+    /// cannot: a mapped spelling, a session.json without a map-guest
+    /// address, and that neither reads the interfaces.
     #[test]
-    fn a_host_address_prepare_admits_the_map_guest_address_alone() {
+    fn host_and_client_sources_read_no_interface_and_need_the_map_guest_address() {
         podstage_testkit::covers!("F-HST-09", "F-TKT-09");
         let sources = Sources::of(Peer::Host, Some(MAP_GUEST), || {
             panic!("the session's addresses read for a host-address client")
         });
         assert_eq!(sources, Sources::MapGuest(Some(MAP_GUEST)));
+        let client = Sources::of(Peer::Address(LAN), Some(MAP_GUEST), || {
+            panic!("read for a client elsewhere")
+        });
+        assert_eq!(client, Sources::Client(LAN));
         assert!(handshake(&sources, MAP_GUEST, &[LOOPBACK, OWN, LAN]));
         // A mapped spelling of the map-guest address is the address.
         let mapped = IpAddr::from(std::net::Ipv4Addr::new(169, 254, 1, 2).to_ipv6_mapped());
@@ -245,8 +253,10 @@ mod tests {
         }
     }
 
+    /// The sources of a loopback prepare from an interface list that names
+    /// the map-guest address, which the streamer's test cannot set up.
     #[test]
-    fn a_loopback_prepare_admits_loopback_and_the_sessions_addresses_never_the_map_guest() {
+    fn loopback_sources_drop_a_listed_map_guest_address_and_bind_to_the_first_setup() {
         podstage_testkit::covers!("F-HST-09", "F-TKT-09");
         // The map-guest address is refused even if an interface listed it.
         let sources = Sources::of(Peer::Loopback, Some(MAP_GUEST), || vec![OWN, MAP_GUEST]);
@@ -261,24 +271,5 @@ mod tests {
         assert!(gate.admit(OWN, &RtspStep::Setup("video".into())));
         assert!(!gate.admit(LOOPBACK, &RtspStep::Setup("audio".into())));
         assert!(gate.admit(OWN, &RtspStep::Setup("audio".into())));
-    }
-
-    #[test]
-    fn a_prepare_naming_a_client_admits_no_local_address() {
-        podstage_testkit::covers!("F-HST-09", "F-TKT-09");
-        // A LAN client's prepare: the session's own addresses, loopback
-        // and the map-guest address are refused (a game in the app
-        // sandbox shares the session's network), and the interface list
-        // is not even read.
-        let client = IpAddr::from([192, 0, 2, 60]);
-        let sources = Sources::of(Peer::Address(client), Some(MAP_GUEST), || {
-            panic!("read for a client elsewhere")
-        });
-        assert_eq!(sources, Sources::Client(client));
-        assert!(handshake(
-            &sources,
-            client,
-            &[MAP_GUEST, OWN, LOOPBACK, LAN]
-        ));
     }
 }

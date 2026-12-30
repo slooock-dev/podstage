@@ -102,10 +102,7 @@ impl Probe {
 pub fn name(prefix: &Path) -> String {
     let real = paths::resolve(prefix);
     let digest = Sha1::digest(real.as_os_str().as_encoded_bytes());
-    let mut out = String::with_capacity(16 + LOCK_SUFFIX.len());
-    for b in &digest[..8] {
-        out.push_str(&format!("{b:02x}"));
-    }
+    let mut out = crate::fsx::hex(&digest[..8]);
     out.push_str(LOCK_SUFFIX);
     out
 }

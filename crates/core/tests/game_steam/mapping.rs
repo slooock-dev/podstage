@@ -11,8 +11,8 @@ use podstage_core::sandbox::compat;
 use podstage_testkit::covers;
 use serde_json::json;
 
-use crate::scene::Scene;
-use crate::shortcuts::{fresh, from_recording, raw, refs};
+use super::scene::Scene;
+use super::shortcuts::{fresh, from_recording, raw, refs};
 
 const SANDBOX_CFG: &str = "sessions/stream-a/.local/share/Steam/config/config.vdf";
 

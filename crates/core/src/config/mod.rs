@@ -20,8 +20,8 @@ mod store;
 mod validate;
 
 pub use game_rules::{
-    GAME_SOURCES, HOST_HOME_VAR, PREFIX_VAR, SANDBOX_HOME, SANDBOX_HOME_VAR, duplicate_ids,
-    env_prefix_key, has_category_c, is_system_path, trim_space,
+    HOST_HOME_VAR, PREFIX_VAR, SANDBOX_HOME, SANDBOX_HOME_VAR, duplicate_ids, env_prefix_key,
+    has_category_c, is_system_path, py_space, trim_space,
 };
 pub use schema::{
     ASK, AppConfig, Art, Config, EXPERIMENTAL, Experimental, GameKind, HostConfig, Language,
@@ -30,5 +30,6 @@ pub use schema::{
 pub use store::{load, old_config_present, revision, update};
 pub(crate) use validate::block as port_block;
 pub use validate::{
-    HEAD_PORTS, PORT_BASES, PORT_BLOCK_TCP, PORT_BLOCK_UDP, Problems, SESSION_PORTS, field,
+    HEAD_PORTS, PORT_BASE_DEFAULT, PORT_BASES, PORT_BLOCK_TCP, PORT_BLOCK_UDP, Problems,
+    SESSION_PORTS, field,
 };

@@ -58,7 +58,7 @@ pub fn check(
     require_stopped(ctx, sid)?;
     let mut out = gates(ctx, &cfg, sandbox, caller, req)?;
     if !out.iter().any(|b| b.code == Code::SteamOff)
-        && !locks::held_here(Some(sid))
+        && !locks::held_here(sid)
         && locks::sandbox_busy(ctx, sid)
     {
         out.push(Blocker::new(

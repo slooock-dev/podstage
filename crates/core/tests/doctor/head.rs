@@ -7,7 +7,7 @@ use podstage_proto::api::CheckStatus::{Fail, Info, Ok, Warn};
 use podstage_testkit::covers;
 use serde_json::json;
 
-use crate::world::{World, ran};
+use super::world::{World, ran};
 
 const HEAD_PS: &str = "podman ps -a --filter label=io.podstage.head --format json";
 

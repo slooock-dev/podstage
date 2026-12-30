@@ -14,11 +14,11 @@
 //! command may see one fail and return before the watch exits:
 //! [`Interrupt::status`] makes that return carry the signal's status too.
 
-use std::fs;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
+use podstage_core::sys::{ProcRead, Procs, SystemProcs};
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
@@ -106,7 +106,7 @@ pub fn watch(interrupt: Arc<Interrupt>) {
         for signal in signals.forever() {
             let mut attached = Vec::new();
             let mut groups = Vec::new();
-            for child in children(std::process::id()) {
+            for child in children(&SystemProcs::new(), std::process::id()) {
                 match child {
                     // A group of its own in this session: a program the
                     // runner waits for. A detached one (`spawn_detached`)
@@ -157,38 +157,26 @@ struct Child {
 }
 
 /// The processes whose parent is `parent`, ended ones left out.
-fn children(parent: u32) -> Vec<Child> {
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return Vec::new();
-    };
-    entries
-        .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok())
+fn children(procs: &dyn Procs, parent: u32) -> Vec<Child> {
+    let pids = procs.pids().unwrap_or_default();
+    pids.into_iter()
         .filter_map(|pid| {
-            let stat = fs::read(format!("/proc/{pid}/stat")).ok()?;
-            child(pid, &String::from_utf8_lossy(&stat), parent)
+            let ProcRead::Found(stat) = procs.stat(pid) else {
+                return None;
+            };
+            (stat.ppid == parent && stat.state != b'Z').then_some(Child {
+                pid: i32::try_from(pid).ok()?,
+                group: stat.group,
+                session: stat.session,
+            })
         })
         .collect()
 }
 
-/// `stat` is `pid (name) state ppid pgrp session ...`; the name may hold
-/// blanks and parentheses, so the fields start after the last `)`.
-fn child(pid: i32, stat: &str, parent: u32) -> Option<Child> {
-    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
-    let state = fields.next()?;
-    let ppid: u32 = fields.next()?.parse().ok()?;
-    let group = fields.next()?.parse().ok()?;
-    let session = fields.next()?.parse().ok()?;
-    (ppid == parent && state != "Z").then_some(Child {
-        pid,
-        group,
-        session,
-    })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Child, Interrupt, Then, child};
-    use podstage_testkit::covers;
+    use super::{Child, Interrupt, Then, children};
+    use podstage_testkit::{FakeProcs, covers};
     use std::process::ExitCode;
 
     #[test]
@@ -231,18 +219,25 @@ mod tests {
     }
 
     #[test]
-    fn test_stat_names_with_blanks_and_parentheses() {
+    fn test_children_are_the_live_processes_of_the_parent_with_group_and_session() {
         covers!("F-CLI-05");
-        let stat = "7 (a b) c) S 5 7 3 0";
-        assert_eq!(
-            child(7, stat, 5),
-            Some(Child {
-                pid: 7,
-                group: 7,
-                session: 3
-            })
-        );
-        assert_eq!(child(7, stat, 6), None);
-        assert_eq!(child(7, "7 (x) Z 5 7 3 0", 5), None);
+        let procs = FakeProcs::new();
+        for (pid, state, ppid) in [(7, b'S', 5), (8, b'Z', 5), (9, b'S', 6)] {
+            procs
+                .add(pid)
+                .name("child")
+                .state(state)
+                .ppid(ppid)
+                .group(pid as i32, 3)
+                .start(987_654);
+        }
+        let want = Child {
+            pid: 7,
+            group: 7,
+            session: 3,
+        };
+        assert_eq!(children(&procs, 5), [want], "the zombie 8 is left out");
+        assert!(children(&procs, 7).is_empty());
+        procs.assert_no_unset_reads();
     }
 }

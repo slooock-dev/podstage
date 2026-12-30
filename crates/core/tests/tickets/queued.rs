@@ -19,9 +19,9 @@ use podstage_proto::session_files::SessionFile;
 use podstage_testkit::covers;
 use podstage_testkit::fake_streamer::{Options, Streamer};
 
-use crate::scene::*;
-use crate::support::*;
-use crate::{AT, FROM, ask, restream, signed_in, ticket};
+use super::scene::*;
+use super::support::*;
+use super::{AT, FROM, ask, restream, signed_in, ticket};
 
 /// stream-a started with 1234 queued.
 fn queued(s: &Scene) {

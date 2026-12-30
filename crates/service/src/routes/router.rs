@@ -29,14 +29,14 @@ enum Segment {
 struct Entry {
     route: Route,
     segments: Vec<Segment>,
-    handler: Option<Handler>,
+    handler: Handler,
 }
 
 /// What a path and method lead to.
 pub enum Found<'a> {
     Route {
         route: &'a Route,
-        handler: Option<Handler>,
+        handler: Handler,
         captures: Captures,
     },
     /// The path is known, the method is not: the methods it takes.
@@ -52,10 +52,11 @@ impl Router {
     /// The router of `routes` with `handlers` by route id. Fails on two
     /// routes of one method that one request path matches and that have
     /// as many literal segments (equal patterns included: captures are
-    /// compared by place, not name), on a handler id given twice and on a
-    /// handler id no route has. Each would leave a route or a handler
-    /// unreachable, silently; of two overlapping patterns with different
-    /// literal counts the one with more literals answers ([`Router::find`]).
+    /// compared by place, not name), on a handler id given twice, on a
+    /// handler id no route has and on a route without a handler. Each would
+    /// leave a route or a handler unreachable, silently; of two overlapping
+    /// patterns with different literal counts the one with more literals
+    /// answers ([`Router::find`]).
     pub fn build(routes: &[Route], handlers: &[(&str, Handler)]) -> Result<Router> {
         let mut by_id: BTreeMap<&str, Handler> = BTreeMap::new();
         for (id, handler) in handlers {
@@ -66,32 +67,29 @@ impl Router {
                 ));
             }
         }
-        let mut entries: Vec<Entry> = Vec::with_capacity(routes.len());
+        let mut staged: Vec<(Route, Vec<Segment>, Option<Handler>)> =
+            Vec::with_capacity(routes.len());
         for route in routes {
             let segments = segments(route.path);
-            for other in &entries {
-                if other.route.method == route.method
-                    && overlap(&other.segments, &segments)
-                    && literals(&other.segments) == literals(&segments)
+            for (other, others, _) in &staged {
+                if other.method == route.method
+                    && overlap(others, &segments)
+                    && literals(others) == literals(&segments)
                 {
                     return Err(Error::new(
                         Code::Internal,
                         format!(
                             "{} {} ({}) and {} ({}) match one request",
                             route.method.as_str(),
-                            other.route.path,
-                            other.route.id,
+                            other.path,
+                            other.id,
                             route.path,
                             route.id
                         ),
                     ));
                 }
             }
-            entries.push(Entry {
-                route: *route,
-                segments,
-                handler: by_id.remove(route.id),
-            });
+            staged.push((*route, segments, by_id.remove(route.id)));
         }
         if let Some(id) = by_id.keys().next() {
             return Err(Error::new(
@@ -99,6 +97,19 @@ impl Router {
                 format!("a handler for {id}, which is no route"),
             ));
         }
+        let entries = staged
+            .into_iter()
+            .map(|(route, segments, handler)| {
+                let handler = handler.ok_or_else(|| {
+                    Error::new(Code::Internal, format!("route {} has no handler", route.id))
+                })?;
+                Ok(Entry {
+                    route,
+                    segments,
+                    handler,
+                })
+            })
+            .collect::<Result<_>>()?;
         Ok(Router { entries })
     }
 
@@ -140,7 +151,7 @@ impl Router {
 
     /// The route `id` and its handler, for a call in process; None for an
     /// id the table does not have.
-    pub fn by_id(&self, id: &str) -> Option<(&Route, Option<Handler>)> {
+    pub fn by_id(&self, id: &str) -> Option<(&Route, Handler)> {
         self.entries
             .iter()
             .find(|e| e.route.id == id)
@@ -216,31 +227,21 @@ mod tests {
         assert_eq!(route.id, "sandboxes.adoptable");
     }
 
-    #[test]
-    fn test_every_area_of_the_contract_has_its_file() {
-        use podstage_proto::api::ROUTES;
-        for route in ROUTES {
-            let area = route.id.split('.').next().unwrap_or_default();
-            assert!(
-                routes::AREAS.iter().any(|(a, _)| *a == area),
-                "{}: no routes/{area}.rs",
-                route.id
-            );
-        }
-        let names: Vec<&str> = routes::AREAS.iter().map(|(a, _)| *a).collect();
-        let mut sorted = names.clone();
-        sorted.sort_unstable();
-        assert_eq!(names, sorted);
-    }
-
+    /// Each area file lists its own routes only, the areas in name order.
+    /// That every route of the contract has a handler, and so its area a
+    /// file, is `Router::build`'s refusal, which `routes::table()` meets.
     #[test]
     fn test_each_area_registers_its_own_routes() {
-        let all = routes::handlers().map_err(|e| e.detail).unwrap();
+        let all = routes::handlers();
         assert!(all.iter().any(|(id, _)| *id == "open.hello"));
         for &(area, table) in routes::AREAS {
             for (id, _) in table {
                 assert!(id.starts_with(&format!("{area}.")), "{area}: {id}");
             }
         }
+        let names: Vec<&str> = routes::AREAS.iter().map(|(a, _)| *a).collect();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        assert_eq!(names, sorted);
     }
 }

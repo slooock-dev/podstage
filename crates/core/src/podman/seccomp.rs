@@ -11,8 +11,9 @@
 //!
 //! The text is the one 0.10 wrote: JSON with sorted keys, `", "` and
 //! `": "` as separators and every character outside printable ASCII
-//! escaped (Python's `json.dumps(sort_keys=True)`). The recordings under
-//! `tests/golden/seccomp` pin it byte for byte.
+//! escaped (Python's `json.dumps(sort_keys=True)`), written by
+//! [`json_compact`] from a `serde_json::Value`, whose map sorts its keys.
+//! The recordings under `tests/golden/seccomp` pin it byte for byte.
 //!
 //! Without podman's default no profile can be derived, and the start is
 //! refused: podman's default as it is would gate `kcmp`, and the stream
@@ -37,6 +38,7 @@ use serde_json::{Map, Value};
 use super::calls::{answer, decode};
 use crate::error::{Error, Result};
 use crate::fsx;
+use crate::pyjson::json_compact;
 use crate::run::{Cmd, Ctx};
 
 /// podman's built-in location, used when `podman info` names none.
@@ -74,10 +76,14 @@ pub fn profile_and_manager(ctx: &Ctx, root: &Path) -> Result<(PathBuf, Option<St
     let parsed: Value =
         serde_json::from_slice(&bytes).map_err(|e| invalid(format!("is no JSON: {e}")))?;
     let derived = allow_kcmp(parsed).map_err(|why| invalid(why.to_owned()))?;
-    let mut text = String::new();
-    write_value(&derived, &mut text);
+    let text = json_compact(&derived).map_err(|e| {
+        Error::new(
+            Code::Internal,
+            format!("cannot write a seccomp profile: {e}"),
+        )
+    })?;
     let path = ctx.paths.data_dir.join("setup").join("seccomp-kcmp.json");
-    fsx::write_if_changed(&path, text.as_bytes())?;
+    fsx::write_if_changed(&path, &text)?;
     Ok((path, manager))
 }
 
@@ -215,120 +221,6 @@ fn allow_kcmp(mut profile: Value) -> std::result::Result<Value, &'static str> {
     Ok(profile)
 }
 
-/// Appends `v` as `json.dumps(v, sort_keys=True)` writes it. An integer
-/// past the 64-bit range is read as a float by serde_json and written as
-/// one; podman's profiles hold none.
-fn write_value(v: &Value, out: &mut String) {
-    match v {
-        Value::Null => out.push_str("null"),
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Number(n) => match (n.as_i64(), n.as_u64(), n.as_f64()) {
-            (Some(i), _, _) => out.push_str(&i.to_string()),
-            (None, Some(u), _) => out.push_str(&u.to_string()),
-            (None, None, Some(f)) => write_float(f, out),
-            (None, None, None) => out.push_str(&n.to_string()),
-        },
-        Value::String(s) => write_string(s, out),
-        Value::Array(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                write_value(item, out);
-            }
-            out.push(']');
-        }
-        Value::Object(map) => {
-            // Code point order, as Python sorts str keys; UTF-8 byte order
-            // is the same order.
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            out.push('{');
-            for (i, key) in keys.into_iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                write_string(key, out);
-                out.push_str(": ");
-                if let Some(value) = map.get(key) {
-                    write_value(value, out);
-                }
-            }
-            out.push('}');
-        }
-    }
-}
-
-/// A JSON string with Python's ASCII escapes: `\"`, `\\`, `\b`, `\f`,
-/// `\n`, `\r`, `\t`, and `\uXXXX` (lowercase, surrogate pairs past the
-/// BMP) for every other character outside space to `~`.
-fn write_string(s: &str, out: &mut String) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            ' '..='~' => out.push(c),
-            _ => {
-                let mut units = [0u16; 2];
-                for unit in c.encode_utf16(&mut units) {
-                    out.push_str(&format!("\\u{unit:04x}"));
-                }
-            }
-        }
-    }
-    out.push('"');
-}
-
-/// A float as Python's `repr`: the shortest digits that read back, fixed
-/// notation while the decimal exponent lies in -4 < e <= 16 (with `.0`
-/// for a whole number), else `d.ddde+XX`.
-fn write_float(f: f64, out: &mut String) {
-    // Rust's `{:e}` gives the same shortest digits: `-1.5e-7`, `1e16`.
-    let sci = format!("{f:e}");
-    let (mantissa, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
-    let exp: i32 = exp.parse().unwrap_or(0);
-    let (sign, mantissa) = match mantissa.strip_prefix('-') {
-        Some(m) => ("-", m),
-        None => ("", mantissa),
-    };
-    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
-    let point = exp + 1;
-    out.push_str(sign);
-    if -4 < point && point <= 16 {
-        let len = i32::try_from(digits.len()).unwrap_or(i32::MAX);
-        if point <= 0 {
-            out.push_str("0.");
-            out.push_str(&"0".repeat(point.unsigned_abs() as usize));
-            out.push_str(&digits);
-        } else if point >= len {
-            out.push_str(&digits);
-            out.push_str(&"0".repeat((point - len) as usize));
-            out.push_str(".0");
-        } else {
-            let (whole, frac) = digits.split_at(point as usize);
-            out.push_str(whole);
-            out.push('.');
-            out.push_str(frac);
-        }
-    } else {
-        let (first, rest) = digits.split_at(1.min(digits.len()));
-        out.push_str(first);
-        if !rest.is_empty() {
-            out.push('.');
-            out.push_str(rest);
-        }
-        let e = point - 1;
-        out.push_str(&format!("e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs()));
-    }
-}
-
 /// The part of `podman info --format json` read here.
 #[derive(Deserialize)]
 struct Info {
@@ -349,54 +241,4 @@ struct Host {
 struct Security {
     #[serde(rename = "seccompProfilePath")]
     seccomp_profile_path: Option<String>,
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::{write_float, write_value};
-
-    fn py(v: serde_json::Value) -> String {
-        let mut out = String::new();
-        write_value(&v, &mut out);
-        out
-    }
-
-    fn float(f: f64) -> String {
-        let mut out = String::new();
-        write_float(f, &mut out);
-        out
-    }
-
-    #[test]
-    fn test_python_json_text() {
-        podstage_testkit::covers!("R-RUN-17");
-        assert_eq!(
-            py(json!({"b": [1, -2, true, null], "a": {}, "c": []})),
-            r#"{"a": {}, "b": [1, -2, true, null], "c": []}"#
-        );
-        assert_eq!(
-            py(json!("tab\t \"q\" \\ \u{7f} \u{e9} \u{1F600} \u{1}")),
-            r#""tab\t \"q\" \\ \u007f \u00e9 \ud83d\ude00 \u0001""#
-        );
-        // repr(float) for the values Python spells differently from Rust.
-        let cases = [
-            (0.0, "0.0"),
-            (-0.0, "-0.0"),
-            (1.0, "1.0"),
-            (1.5, "1.5"),
-            (0.0001, "0.0001"),
-            (0.00001, "1e-05"),
-            (1.5e-7, "1.5e-07"),
-            (123456789.125, "123456789.125"),
-            (1e15, "1000000000000000.0"),
-            (1e16, "1e+16"),
-            (1.25e100, "1.25e+100"),
-            (-2.5e-300, "-2.5e-300"),
-        ];
-        for (f, want) in cases {
-            assert_eq!(float(f), want, "{f:e}");
-        }
-    }
 }

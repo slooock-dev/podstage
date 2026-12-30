@@ -1,8 +1,10 @@
-// The preflight card of Setup: the doctor by group with its fixes, fix all,
-// what setup would do, and the image. A fix that runs as root shows its
-// command to copy; a local session may have the host run it through pkexec,
-// where the person authenticates in the system's dialog. "Mark as applied"
-// is for a check whose effect the doctor cannot read back (fix_by_hand).
+// The preflight card of Setup: the doctor with its fixes, fix all, what setup
+// would do, and the image. Problems stand first (blockers, warnings, notes with
+// an action), the passed checks and the other notes fold into one line that
+// opens to them by group, and a long detail opens on its button. A fix that runs as root shows its command to
+// copy; a local session may have the host run it through pkexec, where the
+// person authenticates in the system's dialog. "Mark as applied" is for a
+// check whose effect the doctor cannot read back (fix_by_hand).
 // Doctor names, details and commands are host text: text nodes only.
 
 import { api } from "../api.mjs";
@@ -13,6 +15,26 @@ import { commandBox } from "./setup_uninstall.mjs";
 import { button, enc, jobRefusal, refusal, sizeText } from "./util.mjs";
 
 const GLYPHS = { ok: "✓", warn: "!", fail: "✗", info: "i" };
+
+// The order of the checks listed on top.
+const RANKS = { fail: 0, warn: 1 };
+
+// A note with nothing to press is no problem: it folds with the passed checks.
+function folds(check) {
+  return check.status === "ok" || (check.status === "info" && !check.fix && !check.fix_by_hand);
+}
+
+// The fold's line: how many passed, and how many notes fold with them.
+function foldLabel(folded) {
+  const passed = folded.filter((c) => c.status === "ok").length;
+  const notes = folded.length - passed;
+  const text = passed === 1 ? t("1 check passed") : t("{n} checks passed", { n: passed });
+  if (!notes) return text;
+  return `${text} \u00b7 ${notes === 1 ? t("1 note") : t("{n} notes", { n: notes })}`;
+}
+
+// A longer detail stays behind its button.
+const SHORT_DETAIL = 60;
 
 function groupTitle(group) {
   switch (group) {
@@ -27,6 +49,18 @@ function headline(checks) {
   const warns = checks.filter((c) => c.status === "warn").length;
   if (fails) return t("{n} blocker(s), {m} warning(s). Fix top to bottom.", { n: fails, m: warns });
   return warns ? t("Ready, {m} warning(s).", { m: warns }) : t("All set");
+}
+
+// A button that shows and hides target. data-fold names it for tests: a
+// view toggle calls no route, so it is no data-action of the surface.
+function opener(text, open, target, fold, toggled) {
+  target.hidden = !open;
+  const node = button(text, "m-fold", () => {
+    target.hidden = !target.hidden;
+    node.setAttribute("aria-expanded", String(!target.hidden));
+    toggled(!target.hidden);
+  }, { "aria-expanded": String(open), "data-fold": fold });
+  return node;
 }
 
 // page: {ctx, running(), say(text), busy(on)}. busy holds every job button.
@@ -44,15 +78,18 @@ export function checksCard(page) {
   const plan = button(t("What setup does …"), "", () => showPlan(), { "data-action": "setup.plan" });
   const build = button(t("Build image"), "", () => buildImage(), { "data-action": "setup.image_build" });
   const prune = button(t("Clean up images"), "", () => pruneImages(), { "data-action": "setup.image_prune" });
-  const card = el("section", { class: "card m-card" },
+  const card = el("section", { class: "card m-card", "data-focus-column": true },
     el("h2", {}, t("Preflight checks")),
     el("div", { class: "m-row" }, summary, recheck, fixAll, plan),
     rows,
-    el("div", { class: "m-actions" }, build, prune),
+    el("div", { class: "m-row m-image" }, el("span", { class: "m-caption" }, t("Session image")), build, prune),
     output);
   let checks = [];
   // check id -> the root line shown under its row.
   const lines = new Map();
+  // What the person opened stays open over a new report.
+  const opened = new Set();
+  let passedOpen = false;
 
   function say(text, ...more) {
     output.replaceChildren(el("p", {}, text), ...more);
@@ -76,13 +113,39 @@ export function checksCard(page) {
         actions.append(button(t("Mark as applied"), "", () => markApplied(c), { "data-action": "setup.mark_applied" }));
       }
     }
-    return el("div", { class: "m-check-row" },
+    const long = c.detail.length > SHORT_DETAIL;
+    const detail = el(long ? "p" : "span",
+      { class: `m-check-detail muted m-wrap${long ? " m-full" : ""}` }, c.detail);
+    const more = long ? el("span", {},
+      opener(t("Details"), opened.has(c.id), detail, "detail",
+        (on) => (on ? opened.add(c.id) : opened.delete(c.id)))) : null;
+    const name = el("span", { class: "m-check-name" }, checkName(c.name));
+    // Every opener reads "Details": a screen reader needs its check.
+    if (long) {
+      name.id = `check-name-${c.id}`;
+      detail.id = `check-detail-${c.id}`;
+      more.firstChild.setAttribute("aria-describedby", name.id);
+      more.firstChild.setAttribute("aria-controls", detail.id);
+    }
+    return el("div", { class: "m-check-row", "data-check": c.id },
       el("span", { class: `m-glyph ${c.status === "ok" ? "ok" : c.status === "info" ? "muted" : "warn"}` },
         GLYPHS[c.status] || "?"),
-      el("span", { class: "m-check-name" }, checkName(c.name)),
-      el("span", { class: "muted m-wrap m-grow" }, c.detail),
-      actions,
+      name,
+      long ? more : detail,
+      actions.childElementCount ? actions : null,
+      long ? detail : null,
       lines.has(c.id) ? rootBox(lines.get(c.id), c.id) : null);
+  }
+
+  // The line that stands for the folded checks, and they by group.
+  function passedFold(folded) {
+    const body = el("div", { class: "m-panel" }, ["host", "streaming", "web"].map((group) => {
+      const own = folded.filter((c) => c.group === group);
+      return own.length ? el("div", { class: "m-panel" }, el("h3", {}, groupTitle(group)), own.map(row)) : null;
+    }));
+    return el("div", { class: "m-panel" },
+      el("div", {}, opener(foldLabel(folded), passedOpen, body, "passed", (on) => { passedOpen = on; })),
+      body);
   }
 
   // The command to copy, and in a local session the run through pkexec.
@@ -97,10 +160,10 @@ export function checksCard(page) {
     summary.textContent = headline(checks);
     const runnable = checks.filter((c) => c.status !== "ok" && c.fix && (c.fix_all || c.fix_root));
     fixAll.hidden = runnable.length < 2;
-    rows.replaceChildren(...["host", "streaming", "web"].map((group) => {
-      const own = checks.filter((c) => c.group === group);
-      return own.length ? el("div", { class: "m-panel" }, el("h3", {}, groupTitle(group)), own.map(row)) : null;
-    }).filter(Boolean));
+    const rank = (c) => (c.status in RANKS ? RANKS[c.status] : 2);
+    const listed = checks.filter((c) => !folds(c)).sort((x, y) => rank(x) - rank(y));
+    const folded = checks.filter(folds);
+    rows.replaceChildren(...[...listed.map(row), folded.length ? passedFold(folded) : null].filter(Boolean));
     lock();
   }
 

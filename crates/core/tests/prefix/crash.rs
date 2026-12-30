@@ -14,7 +14,7 @@ use podstage_proto::Code;
 use podstage_proto::api::PrefixReport;
 use podstage_testkit::covers;
 
-use crate::support::*;
+use super::support::*;
 
 #[derive(Clone, Copy, Debug)]
 enum Op {
@@ -46,7 +46,7 @@ fn setup(op: Op) -> Fix {
                 d.display()
             ));
             make_prefix(&d, "the desktop's");
-            put(&d.join("pfx/drive_c/user.reg"), "user");
+            put(d.join("pfx/drive_c/user.reg"), "user");
             read_only(&d.join("pfx/drive_c/locked"));
             f
         }
@@ -54,7 +54,7 @@ fn setup(op: Op) -> Fix {
             let f = fix(EXAMPLE);
             make_prefix(&f.p("stream-a", "example-game"), "from stream-a");
             put(
-                &f.p("stream-a", "example-game").join("pfx/drive_c/user.reg"),
+                f.p("stream-a", "example-game").join("pfx/drive_c/user.reg"),
                 "user",
             );
             read_only(&f.p("stream-a", "example-game").join("pfx/drive_c/locked"));
@@ -71,7 +71,7 @@ fn setup(op: Op) -> Fix {
 /// A folder without owner write, a file inside: a copy that makes it with
 /// its mode before its entries fails, a partial that holds it is removed.
 fn read_only(dir: &std::path::Path) {
-    put(&dir.join("inside.txt"), "kept");
+    put(dir.join("inside.txt"), "kept");
     fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
 }
 

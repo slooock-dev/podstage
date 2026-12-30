@@ -23,7 +23,6 @@ use crate::config;
 use crate::error::{Error, Result};
 use crate::fsx;
 use crate::games::model::{self, Game, Roots};
-use crate::podman::calls;
 use crate::run::Ctx;
 use crate::saves::host;
 
@@ -192,17 +191,10 @@ fn shown(ctx: &Ctx, cfg: &config::Config, sid: &Sid, id: &GameId) -> Result<Game
         .ok_or_else(|| Error::new(Code::NotShown, format!("{sid} does not show the game {id}")))
 }
 
-/// The container of the session: the id its state names, else this
-/// instance's own live row (never a bare name, which can be another
-/// instance's).
+/// The container of the session ([`state::own_container`]);
+/// `Code::NotFound` without one.
 fn container(ctx: &Ctx, sid: &Sid, record: &Record) -> Result<String> {
-    if let Some(id) = &record.container {
-        return Ok(id.clone());
-    }
-    calls::ps_sessions(ctx)?
-        .into_iter()
-        .find(|row| &row.sid == sid && row.live())
-        .map(|row| row.id)
+    state::own_container(ctx, sid, Some(record))?
         .ok_or_else(|| Error::new(Code::NotFound, format!("no container of {sid} runs")))
 }
 

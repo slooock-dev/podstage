@@ -22,6 +22,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use super::words;
 use crate::doctor::Host;
 use crate::error::{Error, Result};
 use crate::fsx;
@@ -200,15 +201,6 @@ pub fn rule_lines(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The device-name patterns of the rule lines (the quoted matches with a
-/// `*`), for tests that assert none reaches a detail.
-pub fn owner_rule_name_matches() -> Vec<&'static str> {
-    rules()
-        .flat_map(|r| r.line.split('"'))
-        .filter(|part| part.contains('*'))
-        .collect()
-}
-
 /// The two generated files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rules {
@@ -377,8 +369,4 @@ pub fn removal_steps() -> Vec<Vec<String>> {
         words(&["udevadm", "control", "--reload"]),
         words(&TRIGGER),
     ]
-}
-
-fn words(list: &[&str]) -> Vec<String> {
-    list.iter().map(|w| (*w).to_owned()).collect()
 }

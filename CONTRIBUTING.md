@@ -43,12 +43,20 @@ own `target/gate` instead and takes compiled crates from the sccache volume
 `podstage-sccache`. Downloaded vendor sources are cached in the volume
 `podstage-vendor-cache`; clear it with `podman volume rm podstage-vendor-cache`.
 
+`cargo xtask dev-image` (host, podman) builds the session image's development
+variant from `containers/session/Containerfile.fake`: testkit's `fake-streamer`
+as its streamer, for starts and stops without a stream.
+
 The gate's last step, `advisories`, checks the locked crates against the RustSec
 database (`cargo deny check advisories`) and needs the network. It fetches the
 database and the crates.io index on every run and fails when it cannot, so an
 offline run reports every other step and then fails as unchecked. A new advisory
 can fail a commit that changed no dependency: update the crate, or ignore the
 advisory by id in `deny.toml` with its reason.
+
+For a live check of a running session, `enet-probe` (`crates/testkit`) connects
+to its control port without the session key and reports whether the streamer
+refuses the peer or keeps it silent; `--help` lists the options.
 
 ## Workspace
 
@@ -91,6 +99,10 @@ code against them.
 A change of a public interface is a contract change: a test that declares each
 route, a handler and the surface entry go in the same commit.
 
+A route edit in `client-v2.json` changes the router: `cargo xtask routes
+--write` regenerates the route table `crates/proto/src/api/routes.rs` from it,
+and the `contracts` gate step fails while that file is stale.
+
 ## Vendored sources
 
 `vendor/pins.toml` pins the sources the image and the client are built from
@@ -124,8 +136,13 @@ otherwise. `cargo xtask catalog --emit` writes the files the web UI loads.
   Doctor detail strings are English technical diagnostics and are not
   translated.
 - Every test names the inventory ids it covers (`contracts/features.toml`).
-- Recordings under `tests/golden` are reference data: change them only with
-  their `MANIFEST`.
+- The integration tests of `podstage-core` and `podstage-service` are one
+  binary per crate: a new file in `tests/` gets its `mod` line in
+  `tests/all.rs`, or a `[[test]]` of its own when it cannot share the
+  process (`autotests = false`).
+- A golden file under `tests/golden` changes in the commit that changes the
+  behaviour, together with its `MANIFEST` (command in
+  [tests/golden/README.md](tests/golden/README.md)).
 
 ## Docs
 

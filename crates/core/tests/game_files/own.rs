@@ -12,7 +12,7 @@ use podstage_proto::api::OwnSource;
 use podstage_proto::api::limits::OWN_TEXT_BYTES_MAX;
 use podstage_testkit::covers;
 
-use crate::fix::*;
+use super::fix::*;
 use crate::game_support::{id, native, sid};
 
 #[test]

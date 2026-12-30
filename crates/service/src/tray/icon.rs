@@ -1,7 +1,9 @@
 //! The pixels of the item: the monochrome mark for a panel without the
 //! themed name, and the state badge, drawn as a filled dot (running) or a
 //! ring (attention). The shapes are those of
-//! `packaging/podstage-symbolic.svg`.
+//! `packaging/podstage-symbolic.svg`; `podstage-badged-symbolic.svg` has
+//! the mark cut back around the badge, so [`BADGE`] plus [`GAP`] is its
+//! geometry too.
 
 use ksni::Icon;
 
@@ -21,7 +23,7 @@ const SAMPLES: i32 = 4;
 const BADGE: (f32, f32, f32) = (0.76, 0.76, 0.23);
 
 /// The margin the mark keeps off the badge, so it reads at 16 px.
-const GAP: f32 = 0.08;
+const GAP: f32 = 0.05;
 
 /// The inner radius of the attention ring, of the outer.
 const HOLE: f32 = 0.52;
@@ -93,14 +95,70 @@ pub fn pixmaps(state: IconState) -> Vec<Icon> {
         .collect()
 }
 
-/// The badge alone, filling its square: a host draws an overlay into the
-/// bottom right quarter of the icon. None while idle.
+/// The badge alone, where the pixmap has it: a host draws an overlay into
+/// the bottom right quarter of the icon. None while idle.
 pub fn overlay(state: IconState) -> Vec<Icon> {
     if state == IconState::Idle {
         return Vec::new();
     }
     SIZES
         .iter()
-        .map(|&size| draw(size, |x, y| badge(x * 2.0 - 1.0, y * 2.0 - 1.0, state)))
+        .map(|&size| {
+            draw(size, |x, y| {
+                let (cx, cy, r) = BADGE;
+                badge((0.5 + x / 2.0 - cx) / r, (0.5 + y / 2.0 - cy) / r, state)
+            })
+        })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The themed mark is cut where the pixmap leaves room: another
+    /// [`BADGE`] or [`GAP`] would misalign the overlay on it, silently.
+    #[test]
+    fn test_the_badged_mark_is_cut_around_the_badge_and_gap() {
+        podstage_testkit::covers!("F-TRY-01");
+        let svg = include_str!("../../../../packaging/podstage-badged-symbolic.svg");
+        let (cx, cy, r) = BADGE;
+        let (cx, cy, r) = (cx * 256.0, cy * 256.0, (r + GAP) * 256.0);
+        let on_the_cut = |p: (f32, f32)| ((p.0 - cx).hypot(p.1 - cy) - r).abs() < 0.05;
+        let mut cuts = 0;
+        for data in svg.split(" d=\"").skip(1) {
+            let data = data.split('"').next().unwrap();
+            let mut words = data.split_whitespace();
+            let mut at = (0.0, 0.0);
+            while let Some(word) = words.next() {
+                let (command, first) = word.split_at(1);
+                let mut number = |first: &str| -> f32 {
+                    let word = if first.is_empty() {
+                        words.next().unwrap()
+                    } else {
+                        first
+                    };
+                    word.parse().unwrap()
+                };
+                match command {
+                    "M" | "L" => at = (number(first), number("")),
+                    "A" => {
+                        let radii = (number(first), number(""));
+                        let _flags = (number(""), number(""), number(""));
+                        let to = (number(""), number(""));
+                        if radii.0 == radii.1 {
+                            assert!((radii.0 - r).abs() < 0.05, "{data}: radius");
+                            assert!(on_the_cut(at) && on_the_cut(to), "{data}: ends");
+                            cuts += 1;
+                        }
+                        at = to;
+                    }
+                    "Z" => {}
+                    other => panic!("{data}: command {other}"),
+                }
+            }
+        }
+        // The light cone and the stage floor.
+        assert_eq!(cuts, 2);
+    }
 }

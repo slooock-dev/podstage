@@ -59,6 +59,10 @@ impl FlowHandle {
         is_set(&self.streaming)
     }
 
+    pub(super) fn sandbox(&self) -> &Sid {
+        &self.sandbox
+    }
+
     /// Ends the flow without waiting; a stream it just opened is stopped.
     /// The thread is returned for [`wait`].
     fn cancel(self) -> Option<JoinHandle<()>> {
@@ -164,6 +168,30 @@ pub fn status_text(lang: &str, sandbox: &Sid, status: &Status) -> (String, color
             error,
         ),
         Status::NoCodec => (super::stream::no_codec_text(lang), error),
+        Status::OtherCodec(codec) => (
+            tr(
+                lang,
+                "The running stream uses {codec}: connecting with it.",
+                &[("codec", codec.label())],
+            ),
+            muted,
+        ),
+        Status::CodecLocked(codec) => (
+            tr(
+                lang,
+                "This device cannot decode the running {codec} stream. End the session to change the codec.",
+                &[("codec", codec.label())],
+            ),
+            error,
+        ),
+        Status::ResumeRefused => (
+            tr(
+                lang,
+                "The running stream does not fit this client. End the session and connect again.",
+                &[],
+            ),
+            error,
+        ),
         Status::PlayFailed { exit, detail } => {
             let mut text = format!(
                 "{} ({exit})",
@@ -221,6 +249,7 @@ impl App {
             pointer: self.state.pointer_of(sandbox.as_str()),
             stream,
             retry_pause: flow::RETRY_PAUSE.min(self.env.pause * 4),
+            notice_pause: flow::NOTICE.min(self.env.pause * 20),
             login_settle: flow::LOGIN_SETTLE.min(self.env.pause * 20),
             login_poll: flow::LOGIN_POLL.min(self.env.pause * 10),
         };
@@ -228,6 +257,7 @@ impl App {
         local.status = None;
         local.failed = false;
         local.returned = false;
+        local.gone = false;
         local.login = login;
         local.decode_ms = None;
         let (cancel, quit, streaming) = (flag(), flag(), flag());
@@ -330,7 +360,10 @@ impl App {
         match end {
             Ok(outcome) => {
                 local.returned = outcome == Outcome::Returned;
-                local.failed = matches!(outcome, Outcome::Failed | Outcome::Blocked);
+                // A session that does not fit this client runs on: no failed
+                // start.
+                local.failed = matches!(outcome, Outcome::Failed | Outcome::Blocked)
+                    && local.status != Some(Status::ResumeRefused);
                 if matches!(outcome, Outcome::Stopped | Outcome::Cancelled) {
                     local.status = None;
                 }

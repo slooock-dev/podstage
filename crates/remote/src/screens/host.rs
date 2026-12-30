@@ -3,6 +3,7 @@
 //! the page naming what a start through Steam misses.
 
 use std::cell::Cell;
+use std::net::SocketAddrV4;
 use std::sync::mpsc::Sender;
 
 use podstage_client::{Client, ClientError, Transport, normalize_host};
@@ -11,7 +12,7 @@ use podstage_proto::api::{Hello, PairRequest};
 use podstage_sdlui::chrome::wrapped_height;
 use podstage_sdlui::theme::{CAPTION, DISPLAY, ROW, S12, S16, S24, TOP};
 use podstage_sdlui::widgets::{Align, Button, Part, Text, TextField, color};
-use podstage_sdlui::{Action, Bind, CODE_ROWS, Frame, Hints, Id, Rect, line_height, tr};
+use podstage_sdlui::{Action, Bind, CODE_ROWS, Frame, Hints, Rect, line_height, tr};
 
 use super::entry::{Field, Typed};
 use super::{
@@ -75,55 +76,6 @@ pub struct Host {
     pub entry: Option<(Editing, Field)>,
     /// A sign-in exists to go back to.
     pub can_leave: bool,
-}
-
-impl Host {
-    pub fn rows(&self) -> Vec<Row> {
-        let mut rows: Vec<Row> = (0..self.hosts.len().min(HOSTS_SHOWN))
-            .map(Row::Found)
-            .collect();
-        rows.extend([Row::Address, Row::Code, Row::Device, Row::SignIn]);
-        if self.takes_requests {
-            rows.push(Row::Request);
-        }
-        rows.push(Row::Leave);
-        rows
-    }
-
-    pub(super) fn set_hosts(&mut self, hosts: Vec<Found>) {
-        let selected = self.rows().get(self.focus).copied();
-        self.hosts = hosts;
-        self.refocus(selected);
-    }
-
-    fn refocus(&mut self, row: Option<Row>) {
-        let rows = self.rows();
-        self.focus = row
-            .and_then(|r| rows.iter().position(|x| *x == r))
-            // A row that is gone never leaves its focus to Cancel or Quit.
-            .unwrap_or_else(|| self.focus.min(rows.len() - 2));
-    }
-
-    /// The answer about the hello of `address`.
-    pub(super) fn probed(&mut self, address: &str, hello: Option<&Hello>) {
-        if address != self.address {
-            return;
-        }
-        let selected = self.rows().get(self.focus).copied();
-        self.takes_requests = hello.is_some_and(|h| h.product == "podstage" && h.access_requests);
-        self.refocus(selected);
-    }
-
-    pub(super) fn point(&mut self, id: Id) {
-        match &mut self.entry {
-            Some((_, field)) => field.point(id),
-            None => {
-                let at = self.rows().iter().position(|r| r.id() == id);
-                self.missed = at.is_none();
-                self.focus = at.unwrap_or(self.focus);
-            }
-        }
-    }
 }
 
 /// The client of `address` for the routes without a token.
@@ -307,8 +259,8 @@ impl App {
         let field =
             |title: String, rows: &[&str], max, value: &str| Field::new(title, rows, max, value);
         match row {
-            Row::Found(i) => {
-                if let Some(found) = page.hosts.get(i) {
+            Row::Found(at) => {
+                if let Some(found) = page.found(at) {
                     page.address = format!("{}:{}", found.address, found.port);
                     page.takes_requests = false;
                     let address = page.address.clone();
@@ -447,10 +399,7 @@ impl App {
     fn host_label(&self, page: &Host, row: Row) -> String {
         let lang = self.lang();
         match row {
-            Row::Found(n) => page
-                .hosts
-                .get(n)
-                .map_or_else(String::new, |h| h.name.clone()),
+            Row::Found(at) => page.found(at).map_or_else(String::new, |h| h.name.clone()),
             Row::Address => tr(lang, "Host address", &[]),
             Row::Code => tr(lang, "Code", &[]),
             Row::Device => tr(lang, "Device name", &[]),
@@ -534,7 +483,7 @@ impl App {
             let rect = Rect::new(x, y, width, h);
             let focused = i == page.focus;
             match (rows[i], &fields[i]) {
-                (Row::Found(n), _) => self.host_card(page, n, rect, focused, f),
+                (Row::Found(at), _) => self.host_card(page, at, rect, focused, f),
                 (row, Some(field)) => {
                     f.text_field(rect, Some(row.id()), &field.clone().focused(focused));
                 }
@@ -554,11 +503,11 @@ impl App {
     }
 
     /// A found host: a card with its connection dot, name and address.
-    fn host_card(&self, page: &Host, n: usize, rect: Rect, focused: bool, f: &mut Frame) {
-        let Some(host) = page.hosts.get(n) else {
+    fn host_card(&self, page: &Host, at: SocketAddrV4, rect: Rect, focused: bool, f: &mut Frame) {
+        let Some(host) = page.found(at) else {
             return;
         };
-        f.card(rect, Some(Row::Found(n).id()), focused);
+        f.card(rect, Some(Row::Found(at).id()), focused);
         let name = Rect::new(rect.x + S24, rect.y + S12, rect.w - 2.0 * S24, 30.0);
         let parts = vec![
             Part::Dot(color::SUCCESS.into(), 10.0),

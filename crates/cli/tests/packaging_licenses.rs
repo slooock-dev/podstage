@@ -93,6 +93,7 @@ fn checkout(dir: &Path) -> PathBuf {
         "packaging/podstage.desktop",
         "packaging/podstage.svg",
         "packaging/podstage-symbolic.svg",
+        "packaging/podstage-badged-symbolic.svg",
         "packaging/metainfo.xml",
     ];
     for file in tracked {

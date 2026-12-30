@@ -2,8 +2,6 @@
 //! cost of a large file, hostile shapes. Every answer here is one of the
 //! reader's two: the instance as the ini says, or no MO2 data.
 
-mod mo2_support;
-
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -12,7 +10,9 @@ use std::time::{Duration, Instant};
 use podstage_core::games::mo2;
 use podstage_testkit::covers;
 
-use mo2_support::{ALL, instance};
+use crate::mo2_support::{ALL, instance};
+
+use crate::mo2_support;
 
 /// Sections and keys a parse takes, as `games::mo2` documents them.
 const SECTIONS_MAX: usize = 4096;

@@ -1,34 +1,23 @@
 use super::*;
+use crate::cmd::tree::Root;
 use std::fs;
 use std::path::PathBuf;
 
 /// A repository root in a temp dir, removed on drop.
-pub(super) struct Tree(pub(super) PathBuf);
+pub(super) struct Tree(pub(super) Root);
 
 impl Tree {
     fn new(name: &str) -> Tree {
-        let dir =
-            std::env::temp_dir().join(format!("podstage-catalog-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Tree(dir)
+        Tree(Root::new(&format!("catalog-{name}")))
     }
 
     pub(super) fn put(&self, rel: &str, text: &str) -> &Tree {
-        let path = self.0.join(rel);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
+        self.0.put(rel, text);
         self
     }
 
     fn check(&self) -> Result<(), String> {
         check(&self.0)
-    }
-}
-
-impl Drop for Tree {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -152,6 +141,40 @@ fn test_catalog_check_reads_key_literal_forms() {
         "t(`Web back\\`tick`); format(\"No call\"); a.t(\"No call\");\n",
     );
     t.check().unwrap();
+}
+
+/// A regex literal that holds a quote opens no string: the call after it
+/// on the same line is read, and its missing key fails.
+#[test]
+fn test_a_regex_with_a_quote_hides_no_call() {
+    let t = base("regex");
+    t.put(
+        "web/js/p.mjs",
+        "s.replace(/\"/g, \"\"); t(\"Web missing\");\n",
+    );
+    let err = t.check().unwrap_err();
+    assert!(
+        err.contains("without an entry") && err.contains("Web missing"),
+        "{err}"
+    );
+}
+
+/// A template that ends at the end of the file or holds an escape that
+/// does not decode still has its placeholders read.
+#[test]
+fn test_a_broken_template_hides_no_call() {
+    for (name, src) in [
+        ("template-open", "x = `a${t(\"Web missing\")}b\n"),
+        ("template-escape", "x = `\\u{zz}${t(\"Web missing\")}`;\n"),
+    ] {
+        let t = base(name);
+        t.put("web/js/p.mjs", src);
+        let err = t.check().unwrap_err();
+        assert!(
+            err.contains("without an entry") && err.contains("Web missing"),
+            "{name}: {err}"
+        );
+    }
 }
 
 /// A lookup in English reaches no reader: its key counts as unused, also

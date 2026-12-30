@@ -1,7 +1,6 @@
 //! A stand-in for the head: its side of the head socket
 //! (`contracts/host-v2.json`, note "Head socket"), with no Moonlight
-//! behind it. The binary `fake-head --socket PATH --contract N` runs it in
-//! the dev image; a test runs it on a thread ([`FakeHead::start`]).
+//! behind it. A test runs it on a thread ([`FakeHead::start`]).
 //!
 //! It binds the socket (mode 0600) and serves several connections at once.
 //! `hello` must come first and names the session `_head`; one with
@@ -22,11 +21,10 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -36,6 +34,9 @@ use podstage_proto::host::{
     HelloAnswer, HostCode, MAX_LINE_BYTES, PairDone, Pending, PendingAnswer, read_from_service,
 };
 use serde_json::Value;
+
+use crate::lock;
+use crate::net::bind;
 
 /// How often the accept loop looks at the stop flag.
 const POLL: Duration = Duration::from_millis(10);
@@ -58,30 +59,6 @@ impl Options {
             session: Sid::HEAD,
         }
     }
-}
-
-/// Reads `--socket PATH --contract N`.
-pub fn parse_args(args: &[String]) -> Result<Options, String> {
-    let (mut socket, mut contract) = (None, None);
-    let mut it = args.iter();
-    while let Some(flag) = it.next() {
-        let value = it.next().ok_or_else(|| format!("{flag} needs a value"))?;
-        match flag.as_str() {
-            "--socket" => socket = Some(PathBuf::from(value)),
-            "--contract" => {
-                contract = Some(
-                    value
-                        .parse()
-                        .map_err(|_| format!("--contract {value}: no number"))?,
-                );
-            }
-            other => return Err(format!("unknown argument {other}")),
-        }
-    }
-    Ok(Options::new(
-        &socket.ok_or("--socket is missing")?,
-        contract.ok_or("--contract is missing")?,
-    ))
 }
 
 /// A request that waits for its PIN, for [`FakeHead::pending_with`];
@@ -139,17 +116,15 @@ struct Shared {
 
 impl Shared {
     fn seen(&self) -> std::sync::MutexGuard<'_, Seen> {
-        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.seen)
     }
 
     fn held_request(&self) -> std::sync::MutexGuard<'_, Option<String>> {
-        self.held_request
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.held_request)
     }
 
     fn pending(&self) -> std::sync::MutexGuard<'_, Vec<Pending>> {
-        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.pending)
     }
 
     fn waits(&self, request: &str) -> bool {
@@ -226,20 +201,12 @@ impl FakeHead {
 
     /// What the next `pair.pin` answers.
     pub fn pair_with(&self, pair: Pair) {
-        *self
-            .shared
-            .pair
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = pair;
+        *lock(&self.shared.pair) = pair;
     }
 
     /// What `pair.pending` answers.
     pub fn pending_with(&self, pending: Vec<Pending>) {
-        *self
-            .shared
-            .pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = pending;
+        *lock(&self.shared.pending) = pending;
     }
 
     /// Whether `pair.pending` gets no answer: its connection closes.
@@ -290,19 +257,13 @@ impl FakeHead {
         };
         let mut line = line.to_vec();
         line.push(b'\n');
-        let _ = stream
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .write_all(&line);
+        let _ = lock(&stream).write_all(&line);
     }
 
     /// Ends the subscribed connection, as a head that restarts does.
     pub fn drop_subscribed(&self) {
         if let Some(stream) = self.shared.seen().subscribed.take() {
-            let _ = stream
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .shutdown(std::net::Shutdown::Both);
+            let _ = lock(&stream).shutdown(std::net::Shutdown::Both);
         }
     }
 
@@ -348,28 +309,6 @@ impl Drop for FakeHead {
     }
 }
 
-/// Runs the stand-in in the foreground until `stop` is set; the socket
-/// is removed then.
-pub fn serve(opts: Options, stop: &Arc<AtomicBool>) -> Result<(), String> {
-    let listener = bind(&opts.socket)?;
-    let shared = Arc::new(Shared {
-        opts,
-        seen: Mutex::new(Seen::default()),
-        pair: Mutex::new(Pair::Fails(HostCode::NoPending)),
-        pending: Mutex::new(Vec::new()),
-        drop_pending: AtomicBool::new(false),
-        hold: AtomicBool::new(false),
-        handshake: AtomicBool::new(false),
-        held_request: Mutex::new(None),
-        hold_list: AtomicBool::new(false),
-        list_held: AtomicBool::new(false),
-        stop: stop.clone(),
-    });
-    accept(&listener, &shared);
-    let _ = fs::remove_file(&shared.opts.socket);
-    Ok(())
-}
-
 fn waited(flag: &AtomicBool, wait: Duration) -> bool {
     let deadline = Instant::now() + wait;
     while !flag.load(Ordering::SeqCst) {
@@ -379,17 +318,6 @@ fn waited(flag: &AtomicBool, wait: Duration) -> bool {
         thread::sleep(POLL);
     }
     true
-}
-
-fn bind(path: &Path) -> Result<UnixListener, String> {
-    if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
-        let _ = fs::remove_file(path);
-    }
-    let listener = UnixListener::bind(path).map_err(|e| format!("bind {}: {e}", path.display()))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-        .and_then(|()| listener.set_nonblocking(true))
-        .map_err(|e| format!("set up {}: {e}", path.display()))?;
-    Ok(listener)
 }
 
 fn accept(listener: &UnixListener, shared: &Arc<Shared>) {
@@ -417,10 +345,7 @@ fn connection(conn: UnixStream, shared: &Shared) {
     let send = |value: serde_json::Result<Vec<u8>>| {
         if let Ok(mut line) = value {
             line.push(b'\n');
-            let _ = writer
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .write_all(&line);
+            let _ = lock(&writer).write_all(&line);
         }
     };
     let mut greeted = false;
@@ -557,11 +482,7 @@ fn connection(conn: UnixStream, shared: &Shared) {
                     shared.handshake.store(false, Ordering::SeqCst);
                     *shared.held_request() = None;
                 }
-                let pair = shared
-                    .pair
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clone();
+                let pair = lock(&shared.pair).clone();
                 if pair != Pair::Fails(HostCode::NoPending) {
                     shared.finish(&pin.request);
                 }
@@ -576,15 +497,11 @@ fn connection(conn: UnixStream, shared: &Shared) {
             }
             HeadRequest::PairPending(_) => {
                 if shared.drop_pending.load(Ordering::SeqCst) {
-                    let conn = writer.lock().unwrap_or_else(PoisonError::into_inner);
+                    let conn = lock(&writer);
                     let _ = conn.shutdown(std::net::Shutdown::Both);
                     return;
                 }
-                let pending = shared
-                    .pending
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clone();
+                let pending = lock(&shared.pending).clone();
                 send(serde_json::to_vec(&PendingAnswer::new(id, pending)));
             }
         }

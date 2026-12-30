@@ -1,16 +1,15 @@
 //! The auth routes and the invite page: sign-in, access requests, the
 //! invite and sign-out, over TCP and the socket.
 
-mod common;
-
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use common::invites::{assert_never_logged, invite_code, pair, post, sample};
-use common::{Answer, LAN_ON, Request, assert_frame_headers, local, send, start, token};
 use podstage_testkit::{World, covers, logs};
 use serde_json::{Value, json};
+
+use crate::common::invites::{assert_never_logged, invite_code, pair, post, sample};
+use crate::common::{Answer, LAN_ON, Request, assert_frame_headers, local, send, start, token};
 
 const IP_ADDR: [&str; 6] = ["-4", "-o", "addr", "show", "scope", "global"];
 const CLEARED: &str = "podstage_token=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0";
@@ -299,12 +298,10 @@ fn test_invite_urls_and_the_link_invite() {
 }
 
 #[test]
-fn test_invite_refusals_and_device_routes_need_a_token() {
+fn test_invite_and_logout_refusals() {
     let world = World::new();
     let svc = start(&world);
     let device = token(&world);
-    send(&svc, &post("/api/v1/auth/invite", json!({}))).refused(401, "unauthorized");
-    send(&svc, &post("/api/v1/auth/logout", json!({}))).refused(401, "unauthorized");
     local(&svc, &post("/api/v1/auth/invite", json!({"link": true}))).refused(400, "invalid");
     local(&svc, &post("/api/v1/auth/logout", json!({}))).refused(400, "invalid");
     fs::write(store(&world, "devices.json"), "{").unwrap();

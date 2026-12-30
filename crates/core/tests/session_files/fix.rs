@@ -13,17 +13,15 @@ use podstage_core::run::Ctx;
 use podstage_core::saves::plan;
 use podstage_core::session::Kind;
 use podstage_core::session::files::{self, App, SessionGames};
-use podstage_proto::{GameId, Sid};
+use podstage_proto::GameId;
 
+use super::scene::{Scene, dir, put, scene};
 use crate::game_support::{native, proton, raw};
-use crate::scene::{Scene, dir, put, scene};
+
+pub use podstage_testkit::sid;
 
 /// The start's one stamp.
 pub const STARTED: u64 = 981_173_106;
-
-pub fn sid(name: &str) -> Sid {
-    Sid::parse(name).unwrap()
-}
 
 pub fn gid(id: &str) -> GameId {
     GameId::parse(id).unwrap()
@@ -151,7 +149,7 @@ impl Fix {
         let prefix = self.folder("prefixes/quest");
         let user = self.ctx().paths.home.clone().unwrap();
         put(
-            &user.join(".local/share/Steam/compatibilitytools.d/GE-Proton9-20/proton"),
+            user.join(".local/share/Steam/compatibilitytools.d/GE-Proton9-20/proton"),
             b"",
         );
         vec![

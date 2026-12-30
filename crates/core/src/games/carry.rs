@@ -29,15 +29,15 @@ use crate::fsx::{self, Folder, Kind as Entry};
 use crate::games::model::{self, Game, Kind, PrefixMode, Roots};
 use crate::locks::{self, SESSION_WAIT};
 use crate::prefix::{self, Pfx};
+use crate::pyjson::json_indent1;
 use crate::run::Ctx;
 use crate::sandbox;
-use crate::saves::text::json_indent1;
 use state::carry_in;
 
-/// Steam's folder below a HOME.
-pub(crate) const STEAM_DIR: &str = ".local/share/Steam";
 /// Steam's per-app compat data below a HOME.
 pub(crate) use crate::games::model::COMPATDATA;
+/// Steam's folder below a HOME.
+pub(crate) use crate::paths::steam_home::ROOT as STEAM_DIR;
 
 /// What one carry did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

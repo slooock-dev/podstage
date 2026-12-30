@@ -23,7 +23,6 @@ pub(crate) mod shlex;
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
@@ -35,9 +34,7 @@ use crate::fsx::{self, Folder, Kind, Opened, Place, Stop, Walked};
 
 use ini::Ini;
 
-pub use launch::{
-    DesktopStart, Mo2Note, default_start, desktop_start, start_args, start_of, with_start,
-};
+pub use launch::{DesktopStart, Mo2Note, desktop_start, start_args, start_of, with_start};
 
 /// The file beside `ModOrganizer.exe` this reads.
 pub const INI: &str = "ModOrganizer.ini";
@@ -198,11 +195,7 @@ fn read_ini(dir: &Folder, name: &str) -> Option<Ini> {
     if meta.len() > INI_BYTES_MAX {
         return None;
     }
-    let mut data = Vec::new();
-    file.take(INI_BYTES_MAX + 1).read_to_end(&mut data).ok()?;
-    if data.len() as u64 > INI_BYTES_MAX {
-        return None;
-    }
+    let data = fsx::read_capped(file, INI_BYTES_MAX).ok()??;
     Ini::parse(&String::from_utf8_lossy(&data))
 }
 

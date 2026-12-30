@@ -3,16 +3,15 @@
 //! LAN access, withdrawn when the head is down. A fake avahi answers on
 //! one end of a peer-to-peer pair.
 
-mod common;
-
 use std::ffi::OsString;
 use std::net::Ipv4Addr;
 
-use common::avahi::{Script, avahi, lines, started, stop, until};
-use common::{opts, start_with};
 use podstage_service::ServeOpts;
 use podstage_service::server::{Bus, DiscoveryOpts};
 use podstage_testkit::{World, covers};
+
+use crate::common::avahi::{Script, avahi, lines, started, stop, until};
+use crate::common::{opts, start_with};
 
 const HEAD_RECORD: &str = "AddService -1 0 0 podstage _nvstream._tcp [] [] 47989 []";
 

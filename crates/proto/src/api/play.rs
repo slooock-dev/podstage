@@ -297,6 +297,12 @@ pub struct StreamMode {
 /// The bitrates a native stream asks, kbit/s: Moonlight's range.
 pub const BITRATE_KBPS: std::ops::RangeInclusive<u32> = 1_000..=150_000;
 
+/// The 8-bit 4:2:0 bits of the GameStream `ServerCodecModeSupport` mask (moonlight's `SCM_H264`,
+/// `SCM_HEVC`, `SCM_AV1_MAIN8`): the streams `podstage-play` decodes.
+pub const SCM_H264: u32 = 0x1;
+pub const SCM_HEVC: u32 = 0x100;
+pub const SCM_AV1_MAIN8: u32 = 0x1_0000;
+
 /// Moonlight's default bitrate for a mode, kbit/s: a rate per resolution at
 /// 30 fps (360p 1, 480p 2, 720p 5, 1080p 10, 1440p 20, 2160p 40 Mbit/s),
 /// interpolated by pixel count between the rows, times fps over 30 (above

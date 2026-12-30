@@ -19,7 +19,7 @@ podstage experimental list|enable|disable
 podstage config mouse-keyboard|perf-metrics [on|off]   # without a value: print it
 podstage config max-sessions [N]
 podstage config same-account [on|off]
-podstage config host-name [NAME]
+podstage config host-name [NAME]                      # "" goes back to the machine's name
 ```
 
 ## Service, web and devices

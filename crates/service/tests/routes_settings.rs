@@ -1,64 +1,26 @@
 //! The settings routes: settings, hint, service status and the AppImage
 //! place. Quit is `routes_quit.rs`.
 
-mod common;
-
 use std::fs;
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
 
-use common::jobs::{held, spec, wait_done};
-use common::manage::{CONFIG, Device, job_of, patch_local, programs, sample, serve, serve_with};
-use common::{Request, local, opts, send};
 use podstage_core::auth::requests;
 use podstage_core::sys::{Port, Proto};
 use podstage_proto::Code;
 use podstage_proto::api::{JobState, ROUTES};
 use podstage_service::ServeOpts;
 use podstage_service::local::open_url;
-use podstage_service::routes;
 use podstage_testkit::{World, covers, wait};
 use serde_json::{Value, json};
 
+use crate::common::jobs::{held, spec, wait_done};
+use crate::common::manage::{
+    CONFIG, Device, job_of, patch_local, programs, sample, serve, serve_with,
+};
+use crate::common::{Request, local, opts, send};
+
 const SETTINGS: &str = "/api/v1/settings";
-
-#[test]
-fn test_every_setup_and_settings_route_has_a_handler() {
-    let handlers = routes::handlers().unwrap();
-    for route in ROUTES {
-        if route.id.starts_with("setup.") || route.id.starts_with("settings.") {
-            assert!(
-                handlers.iter().any(|(id, _)| *id == route.id),
-                "{}",
-                route.id
-            );
-        }
-    }
-}
-
-#[test]
-fn test_caller_classes_of_the_settings_routes() {
-    covers!("F-API-07");
-    let world = World::new();
-    programs(&world);
-    let svc = serve(&world);
-    let device = Device::new(&world, &svc);
-    for (method, path) in [
-        ("GET", SETTINGS),
-        ("PATCH", SETTINGS),
-        ("POST", "/api/v1/hint/dismiss"),
-        ("GET", "/api/v1/service"),
-    ] {
-        let mut req = Request::new(method, path);
-        if method != "GET" {
-            req = req.header("Content-Type", "application/json").body(b"{}");
-        }
-        send(&svc, &req).refused(401, "unauthorized");
-    }
-    for path in ["/api/v1/service/quit", "/api/v1/appimage/place"] {
-        device.post(path, "{}").refused(403, "local_only");
-    }
-}
 
 #[test]
 fn test_settings_are_read_and_patched() {
@@ -155,10 +117,6 @@ fn test_settings_patch_says_unit_failed() {
     patch_local(&svc, r#"{"web":{"lan":false}}"#).refused(500, "unit_failed");
 }
 
-fn until(what: &str, done: impl FnMut() -> bool) {
-    wait::until(what, done);
-}
-
 #[test]
 fn test_lan_switch_opens_and_closes_the_listener() {
     covers!("R-SET-11", "F-SVC-02");
@@ -185,7 +143,7 @@ fn test_lan_switch_opens_and_closes_the_listener() {
     assert_eq!(status["addresses"], json!([]));
 
     sample(&patch_local(&svc, r#"{"web":{"lan":true}}"#), "Settings");
-    until("the LAN listener", || {
+    wait::until("the LAN listener", || {
         ip(&svc).is_some_and(|a| a.is_unspecified())
     });
     let enabled = |verb: &str| {
@@ -205,7 +163,7 @@ fn test_lan_switch_opens_and_closes_the_listener() {
     assert_eq!(status["unit_installed"], true);
 
     sample(&patch_local(&svc, r#"{"web":{"lan":false}}"#), "Settings");
-    until("the loopback listener", || {
+    wait::until("the loopback listener", || {
         ip(&svc).is_some_and(|a| a.is_loopback())
     });
     assert!(enabled("disable"));
@@ -243,7 +201,7 @@ fn test_a_port_change_moves_the_listener_and_a_busy_port_keeps_it() {
     let second = free_port();
     let moved = patch_local(&svc, &format!(r#"{{"web":{{"port":{second}}}}}"#));
     assert_eq!(sample(&moved, "Settings")["web"]["port"], second);
-    until("the listener on the new port", || {
+    wait::until("the listener on the new port", || {
         port(&svc) == Some(second)
     });
     assert!(

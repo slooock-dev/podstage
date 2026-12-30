@@ -55,7 +55,6 @@ mod yaml;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -111,29 +110,23 @@ pub(crate) const LINUX: &str = "Linux";
 /// default.
 pub(crate) const UMU_PROTON: &str = "UMU-Proton";
 
-/// Test hook: runs a closure once after a database was read, before the
-/// reader checks that the file did not change. Without the feature
-/// `failpoints` it does nothing.
+/// Test hooks of the database reads: a closure between the read and its
+/// final check, and the progress bound. Without the feature `failpoints`
+/// the product's bound holds.
 #[cfg(feature = "failpoints")]
 pub mod failpoint {
-    use std::cell::RefCell;
-
-    type Hook = Box<dyn FnOnce()>;
-
-    thread_local! {
-        static AFTER_READ: RefCell<Option<Hook>> = const { RefCell::new(None) };
-    }
-
     /// `f` runs once, at the next database read of this thread, after its
-    /// last row and before the final check.
+    /// last row and before the final check: `fsx::failpoint`'s point
+    /// `lutris read`, through its hook.
     pub fn after_read(f: impl FnOnce() + 'static) {
-        AFTER_READ.with(|h| *h.borrow_mut() = Some(Box::new(f)));
-    }
-
-    pub(crate) fn run() {
-        if let Some(f) = AFTER_READ.with(|h| h.borrow_mut().take()) {
-            f();
-        }
+        let f = std::cell::Cell::new(Some(f));
+        crate::fsx::failpoint::set_hook(move |point, _| {
+            if point == "lutris read"
+                && let Some(f) = f.take()
+            {
+                f();
+            }
+        });
     }
 
     thread_local! {
@@ -155,9 +148,6 @@ pub mod failpoint {
 #[cfg(not(feature = "failpoints"))]
 pub(crate) mod failpoint {
     #[inline(always)]
-    pub(crate) fn run() {}
-
-    #[inline(always)]
     pub(crate) fn bound(ops: i32, steps: u32) -> (i32, u32) {
         (ops, steps)
     }
@@ -176,22 +166,22 @@ pub struct Source {
 
 static REGISTRY: [Source; 4] = [
     Source {
-        name: "desktop-steam",
+        name: GameSource::DesktopSteam.as_str(),
         source: GameSource::DesktopSteam,
         reads_dirs: false,
     },
     Source {
-        name: "heroic",
+        name: GameSource::Heroic.as_str(),
         source: GameSource::Heroic,
         reads_dirs: false,
     },
     Source {
-        name: "lutris",
+        name: GameSource::Lutris.as_str(),
         source: GameSource::Lutris,
         reads_dirs: false,
     },
     Source {
-        name: "scan",
+        name: GameSource::Scan.as_str(),
         source: GameSource::Scan,
         reads_dirs: true,
     },
@@ -401,14 +391,7 @@ impl Reader {
 pub(crate) fn dir_at(path: &Path) -> std::result::Result<bool, ()> {
     match std::fs::metadata(path) {
         Ok(m) => Ok(m.is_dir()),
-        Err(e)
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) =>
-        {
-            Ok(false)
-        }
+        Err(e) if crate::fsx::absent(&e) => Ok(false),
         Err(_) => Err(()),
     }
 }
@@ -442,16 +425,10 @@ pub(crate) fn read_bounded(
     if meta.len() > limit {
         return Err(format!("larger than {limit} bytes"));
     }
-    let mut bytes = Vec::new();
-    // One more byte than the limit: a file that grew after the stat is
-    // refused, not cut.
-    file.take(limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > limit {
-        return Err(format!("larger than {limit} bytes"));
+    match crate::fsx::read_capped(file, limit).map_err(|e| e.to_string())? {
+        Some(bytes) => Ok(Some(bytes)),
+        None => Err(format!("larger than {limit} bytes")),
     }
-    Ok(Some(bytes))
 }
 
 /// The names (UTF-8 only) in the folder `path`; empty for a folder that

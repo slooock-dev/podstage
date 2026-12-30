@@ -12,7 +12,7 @@ use podstage_proto::Code;
 use podstage_testkit::covers;
 use serde_json::json;
 
-use crate::support::*;
+use super::support::*;
 
 #[test]
 fn test_a_switch_plans_from_the_world_under_the_global_lock() {

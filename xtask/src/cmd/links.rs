@@ -18,14 +18,7 @@ const ROOT_PAGES: &[&str] = &["README.md", "CONTRIBUTING.md", "CHANGELOG.md"];
 
 /// `cargo xtask links [--root PATH]`.
 pub fn run(args: &[String]) -> Result<(), String> {
-    let mut root = PathBuf::from(".");
-    let mut it = args.iter();
-    while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "--root" => root = PathBuf::from(it.next().ok_or("--root needs a path")?),
-            other => return Err(format!("unknown option {other}")),
-        }
-    }
+    let root = super::root_arg(args)?;
     let findings = check(&root)?;
     for finding in &findings {
         eprintln!("{finding}");
@@ -34,11 +27,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
         0 => Ok(()),
         n => Err(format!("links: {n} broken link(s)")),
     }
-}
-
-/// The gate step.
-pub fn run_gate() -> Result<(), String> {
-    run(&[])
 }
 
 /// One `file:line: target: reason` per link that does not resolve.

@@ -32,6 +32,9 @@ pub struct Local {
     pub failed: bool,
     /// Came back from a stream; the session runs on.
     pub returned: bool,
+    /// The session was seen ended with `status` still shown; while a flow
+    /// of this client runs, in the last state it saw.
+    pub gone: bool,
     /// The flow is Steam's sign-in.
     pub login: bool,
     /// The decode time of the last second streamed, ms.
@@ -62,7 +65,8 @@ pub enum Do {
     Cancel,
 }
 
-fn starting(state: &State, sandbox: &Sid) -> bool {
+/// A start or login job of `sandbox` runs, or its session is reserved.
+pub(super) fn starting(state: &State, sandbox: &Sid) -> bool {
     let job = state.jobs.iter().any(|j| {
         j.sandbox.as_ref() == Some(sandbox)
             && j.state == JobState::Running

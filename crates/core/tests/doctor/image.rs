@@ -5,7 +5,7 @@ use podstage_proto::api::CheckStatus::{Fail, Ok, Warn};
 use podstage_testkit::covers;
 use serde_json::json;
 
-use crate::world::{World, failed, ran};
+use super::world::{World, failed, ran};
 
 const IMAGE: &str = "localhost/podstage-session:latest";
 const EXISTS: &str = "podman image exists localhost/podstage-session:latest";

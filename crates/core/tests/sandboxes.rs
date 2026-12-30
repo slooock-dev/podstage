@@ -1,21 +1,7 @@
 //! Sandboxes: overlay keys, adoption, rename, the root move and the port
 //! blocks; the guards are in `sandboxes_guards.rs`. podman never runs: a
-//! scripted runner answers in its place, and a scripted `/proc` holds no
+//! scripted runner answers in its place, and a fake process table holds no
 //! Steam unless a test adds one.
-
-#[path = "support/fake_procs.rs"]
-mod fake_procs;
-#[path = "support/podman.rs"]
-mod fixtures;
-// The recordings' VDF helpers serve other test crates.
-#[allow(dead_code)]
-#[path = "support/recordings.rs"]
-mod recordings;
-#[path = "support/sandbox_world.rs"]
-mod sandbox_world;
-#[path = "support/steam_fixture.rs"]
-mod steam_fixture;
-mod support;
 
 #[path = "sandboxes/planted.rs"]
 mod planted;
@@ -33,26 +19,18 @@ use podstage_core::run::{Caller, Ctx};
 use podstage_core::sandbox::{self, adopt, overlay};
 use podstage_proto::api::{LoginState, SandboxNew};
 use podstage_proto::{Code, Sid};
-use podstage_testkit::covers;
-use recordings::{golden, json};
-use sandbox_world::{Lines, World, put, tree, world};
+use podstage_testkit::{Lines, covers, fake_run, fields, golden, sid};
 use serde_json::json;
-use steam_fixture::{ID_A, login_file, loginusers, user};
 
-fn sid(name: &str) -> Sid {
-    Sid::parse(name).unwrap()
-}
+use crate::fixtures;
+use crate::recordings::json;
+use crate::sandbox_world;
+use crate::sandbox_world::{World, put, tree, world};
+use crate::steam_fixture;
+use crate::steam_fixture::{ID_A, login_file, loginusers, user};
 
 fn new(value: serde_json::Value) -> SandboxNew {
     serde_json::from_value(value).unwrap()
-}
-
-fn fields(e: &podstage_core::error::Error) -> Vec<String> {
-    e.extra
-        .get("fields")
-        .and_then(|f| f.as_object())
-        .map(|f| f.keys().cloned().collect())
-        .unwrap_or_default()
 }
 
 /// The overlay storage folder of the sandbox HOME `home`.
@@ -63,7 +41,7 @@ fn storage(w: &World, home: &Path) -> PathBuf {
 #[test]
 fn test_overlay_keys_match_the_recordings() {
     covers!("R-CFG-16", "F-CFG-11");
-    let case = golden().join("overlay_keys/table");
+    let case = golden::path("overlay_keys/table");
     let args = json(&case.join("input/args.json"));
     let want = json(&case.join("expected/result.json"));
     let mut paths = Paths::under(Path::new("/fix/unused"));
@@ -189,16 +167,16 @@ fn test_adoption_changes_no_byte_in_the_folder() {
     let old = w.root.join("srv/steam-old");
     let steam = old.join(".local/share/Steam");
     put(
-        &login_file(&old),
-        &String::from_utf8(loginusers(&[user(ID_A, "player", true)])).unwrap(),
+        login_file(&old),
+        String::from_utf8(loginusers(&[user(ID_A, "player", true)])).unwrap(),
     );
     for appid in ["480", "220"] {
         put(
-            &steam.join(format!("steamapps/compatdata/{appid}/pfx/user.reg")),
+            steam.join(format!("steamapps/compatdata/{appid}/pfx/user.reg")),
             "WINE REGISTRY",
         );
     }
-    put(&old.join(".cache/podstage/played.json"), "{}");
+    put(old.join(".cache/podstage/played.json"), "{}");
     symlink("/nonexistent/target", old.join("dangling")).unwrap();
     let before = tree(&old);
 
@@ -241,7 +219,7 @@ fn test_a_read_never_creates_a_missing_home() {
     let b = w.user().join("sb");
     let before = tree(&w.root);
 
-    w.fake.expect(fixtures::PS, support::ran(0, "[]"));
+    w.fake.expect(fixtures::PS, fake_run::ran(0, "[]"));
     let list = ops::list(&w.ctx, Caller::Local).unwrap();
     assert_eq!(list.sandboxes.len(), 2);
     assert_eq!(list.sandboxes[0].home_dir, a.to_str().unwrap());
@@ -253,7 +231,7 @@ fn test_a_read_never_creates_a_missing_home() {
     assert!(adopt::check(&w.ctx, &a).is_err());
     let listed = ops::adoptable(&w.ctx, Caller::Local).unwrap();
     assert!(listed.folders.is_empty());
-    let free = sandbox::free_port_base(&w.ctx, &w.cfg());
+    let free = sandbox::free_port_base_beside(&w.ctx, &w.cfg(), &[]);
     assert_eq!(free, Some(48589));
 
     assert_eq!(tree(&w.root), before, "a read created something");
@@ -271,20 +249,20 @@ fn test_rename_moves_overlay_storage_to_the_new_key() {
         ("stream-b", 48289, pinned.to_str().unwrap()),
     ]);
     let old = w.homes().join("stream-a");
-    put(&old.join(".local/share/Steam/steamapps/x.acf"), "manifest");
+    put(old.join(".local/share/Steam/steamapps/x.acf"), "manifest");
     let old_store = storage(&w, &old);
     put(
-        &old_store.join("lib-a-f6136cc4af/upper/update.bin"),
+        old_store.join("lib-a-f6136cc4af/upper/update.bin"),
         "update",
     );
-    put(&w.data().join("saves/stream-a/example-game/s.sav"), "save");
-    put(&w.data().join("own/stream-a/example-game/abc-x.ini"), "own");
+    put(w.data().join("saves/stream-a/example-game/s.sav"), "save");
+    put(w.data().join("own/stream-a/example-game/abc-x.ini"), "own");
     // A prefix record names a path in the HOME.
     let record = w.data().join("games/example-game/backups.json");
     let in_home = old.join(".local/share/Steam/steamapps/compatdata/480");
     put(
         &record,
-        &json!({ in_home.to_str().unwrap(): {"path": in_home.to_str().unwrap()} }).to_string(),
+        json!({ in_home.to_str().unwrap(): {"path": in_home.to_str().unwrap()} }).to_string(),
     );
 
     w.idle();
@@ -321,9 +299,9 @@ fn test_rename_moves_overlay_storage_to_the_new_key() {
     assert_eq!(names, ["stream-c", "stream-b"]);
 
     // A sandbox with a set home keeps its folder and its key.
-    put(&pinned.join("keep"), "x");
+    put(pinned.join("keep"), "x");
     let pinned_store = storage(&w, &pinned);
-    put(&pinned_store.join("slot/upper/f"), "x");
+    put(pinned_store.join("slot/upper/f"), "x");
     w.idle();
     let renamed = sandbox::rename(&w.ctx, &sid("stream-b"), &sid("stream-a")).unwrap();
     assert_eq!(renamed.home, pinned.to_str().unwrap());
@@ -366,8 +344,8 @@ fn test_root_move_rekeys_every_sandbox_and_is_undone_on_failure() {
     w.sandboxes(&entries);
     let old_root = w.homes();
     for n in names {
-        put(&old_root.join(n).join("file"), n);
-        put(&storage(&w, &old_root.join(n)).join("slot/upper/f"), n);
+        put(old_root.join(n).join("file"), n);
+        put(storage(&w, &old_root.join(n)).join("slot/upper/f"), n);
     }
     let target = w.root.join("srv/sandboxes");
     let before_old = tree(&old_root);
@@ -375,7 +353,7 @@ fn test_root_move_rekeys_every_sandbox_and_is_undone_on_failure() {
     let before_file = w.file_text();
 
     // A clash on one child moves none of the five and records nothing.
-    put(&target.join("stream-c/other"), "not ours");
+    put(target.join("stream-c/other"), "not ours");
     w.idle();
     let e = sandbox::move_root(&w.ctx, &target, &Lines::default()).unwrap_err();
     assert_eq!(
@@ -460,7 +438,7 @@ fn test_adopt_check_lists_leftover_names() {
     ] {
         fs::create_dir_all(w.data().join(dir)).unwrap();
     }
-    put(&w.data().join("saves/stray-file"), "x");
+    put(w.data().join("saves/stray-file"), "x");
     let old = w.root.join("srv/steam-old");
     fs::create_dir_all(&old).unwrap();
     let found = adopt::check(&w.ctx, &old).unwrap();
@@ -491,7 +469,10 @@ fn test_port_base_allocation() {
     assert_eq!(add("stream-a", Some(48289)).unwrap().port_base, 48289);
     assert_eq!(add("stream-b", None).unwrap().port_base, 47989);
     assert_eq!(add("stream-c", None).unwrap().port_base, 48589);
-    assert_eq!(sandbox::free_port_base(&w.ctx, &w.cfg()), Some(48889));
+    assert_eq!(
+        sandbox::free_port_base_beside(&w.ctx, &w.cfg(), &[]),
+        Some(48889)
+    );
     // A base whose block holds the web port or overlaps another block, or
     // that lies outside 1024..=64000, is refused with its field.
     for base in [47805, 48290, 48289 + 211, 1023, 64001] {
@@ -505,13 +486,16 @@ fn test_port_base_allocation() {
     // The web port in the next free block moves the pick past it.
     let mut cfg = w.cfg();
     cfg.web.port = 48889 + 111;
-    assert_eq!(sandbox::free_port_base(&w.ctx, &cfg), Some(49189));
+    assert_eq!(
+        sandbox::free_port_base_beside(&w.ctx, &cfg, &[]),
+        Some(49189)
+    );
     // No block left on the grid: no base, and adding without one says so.
     let mut full = config::Config::default();
     for (i, base) in (47989..=64000).step_by(300).enumerate() {
         let name = sid(&format!("s{i}"));
         full.sandboxes.push(config::SandboxConfig::new(name, base));
     }
-    assert_eq!(sandbox::free_port_base(&w.ctx, &full), None);
+    assert_eq!(sandbox::free_port_base_beside(&w.ctx, &full, &[]), None);
     w.fake.finish();
 }

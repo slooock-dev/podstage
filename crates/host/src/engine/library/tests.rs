@@ -203,14 +203,47 @@ fn built() -> Config {
     library_config(&file(json!({}))).expect("config")
 }
 
-/// The DVR stays off: no replay buffer of the game, no clip in the
-/// sandbox HOME, no DVR message in the DESCRIBE answer.
+/// The switches podstage keeps off, each with its reason: [`settings`]
+/// names false, the built config has it off, and true at the same path
+/// turns it on (the path reaches the library's field).
 #[test]
-fn the_dvr_is_off() {
+fn the_switches_podstage_keeps_off_are_off() {
     podstage_testkit::covers!("F-IMG-03");
-    assert_eq!(named(&["dvr", "enabled"]), Some(json!(false)));
-    assert!(!built().dvr.enabled);
-    assert!(with(&["dvr", "enabled"], json!(true)).dvr.enabled);
+    type Switch = (&'static [&'static str], fn(&Config) -> bool);
+    let switches: [Switch; 8] = [
+        // The DVR: no replay buffer of the game, no clip in the sandbox
+        // HOME, no DVR message in the DESCRIBE answer.
+        (&["dvr", "enabled"], |c| c.dvr.enabled),
+        // No USB device of a client reaches the session.
+        (&["usb", "enabled"], |c| c.usb.enabled),
+        // No client pauses the app's processes.
+        (&["stream", "control", "quick_suspend"], |c| {
+            c.stream.control.quick_suspend
+        }),
+        // No paired device puts the machine to sleep.
+        (&["allow_sleep"], |c| c.allow_sleep),
+        // No paired device restarts or shuts down the machine.
+        (&["allow_restart_shutdown"], |c| c.allow_restart_shutdown),
+        // The stream keeps the bitrate the client asked for, as Moonlight
+        // expects; the DESCRIBE answer offers no link notices.
+        (&["stream", "video", "adaptive_bitrate"], |c| {
+            c.stream.video.adaptive_bitrate
+        }),
+        // No HDR10+ or Dolby Vision metadata: HDR is plain HDR10.
+        (&["stream", "video", "dynamic_hdr"], |c| {
+            c.stream.video.dynamic_hdr
+        }),
+        // A stereo session captures stereo; a launch asks for nothing more.
+        (&["stream", "audio", "headphone_surround"], |c| {
+            c.stream.audio.headphone_surround
+        }),
+    ];
+    let built = built();
+    for (path, field) in switches {
+        assert_eq!(named(path), Some(json!(false)), "{path:?}");
+        assert!(!field(&built), "{path:?}");
+        assert!(field(&with(path, json!(true))), "{path:?}");
+    }
 }
 
 /// The app gets the session's pads and none of the host's controllers:
@@ -225,25 +258,6 @@ fn the_app_gets_no_host_controllers() {
     assert!(!application(steam(), &env).host_gamepads);
 }
 
-/// No USB device of a client reaches the session.
-#[test]
-fn usb_forwarding_is_off() {
-    podstage_testkit::covers!("F-IMG-03");
-    assert_eq!(named(&["usb", "enabled"]), Some(json!(false)));
-    assert!(!built().usb.enabled);
-    assert!(with(&["usb", "enabled"], json!(true)).usb.enabled);
-}
-
-/// No client pauses the app's processes.
-#[test]
-fn quick_suspend_is_off() {
-    podstage_testkit::covers!("F-IMG-03");
-    let path = ["stream", "control", "quick_suspend"];
-    assert_eq!(named(&path), Some(json!(false)));
-    assert!(!built().stream.control.quick_suspend);
-    assert!(with(&path, json!(true)).stream.control.quick_suspend);
-}
-
 /// No statistics socket beside the streamer's own `stats.json`.
 #[test]
 fn the_stats_socket_is_off() {
@@ -252,24 +266,6 @@ fn the_stats_socket_is_off() {
     assert_eq!(built().stats.socket, None);
     let socket = with(&["stats", "socket"], json!("/run/podstage/app/stats.sock"));
     assert!(socket.stats.socket.is_some());
-}
-
-/// No paired device puts the machine to sleep.
-#[test]
-fn sleep_is_off() {
-    podstage_testkit::covers!("F-IMG-03");
-    assert_eq!(named(&["allow_sleep"]), Some(json!(false)));
-    assert!(!built().allow_sleep);
-    assert!(with(&["allow_sleep"], json!(true)).allow_sleep);
-}
-
-/// No paired device restarts or shuts down the machine.
-#[test]
-fn restart_and_shutdown_are_off() {
-    podstage_testkit::covers!("F-IMG-03");
-    assert_eq!(named(&["allow_restart_shutdown"]), Some(json!(false)));
-    assert!(!built().allow_restart_shutdown);
-    assert!(with(&["allow_restart_shutdown"], json!(true)).allow_restart_shutdown);
 }
 
 /// A second device on the library's join path waits for the owner's
@@ -332,37 +328,6 @@ fn files_are_off() {
     let folder = json!([{ "name": "home", "path": "/home/player" }]);
     let shared = with(&["files", "shared_folder"], folder);
     assert_eq!(shared.files.shared_folders.len(), 1);
-}
-
-/// The stream keeps the bitrate the client asked for, as Moonlight
-/// expects; the DESCRIBE answer offers no link notices.
-#[test]
-fn adaptive_bitrate_is_off() {
-    podstage_testkit::covers!("F-IMG-03");
-    let path = ["stream", "video", "adaptive_bitrate"];
-    assert_eq!(named(&path), Some(json!(false)));
-    assert!(!built().stream.video.adaptive_bitrate);
-    assert!(with(&path, json!(true)).stream.video.adaptive_bitrate);
-}
-
-/// No HDR10+ or Dolby Vision metadata: HDR is plain HDR10.
-#[test]
-fn dynamic_hdr_is_off() {
-    podstage_testkit::covers!("F-IMG-03");
-    let path = ["stream", "video", "dynamic_hdr"];
-    assert_eq!(named(&path), Some(json!(false)));
-    assert!(!built().stream.video.dynamic_hdr);
-    assert!(with(&path, json!(true)).stream.video.dynamic_hdr);
-}
-
-/// A stereo session captures stereo; a launch asks for nothing more.
-#[test]
-fn headphone_surround_is_off() {
-    podstage_testkit::covers!("F-IMG-03");
-    let path = ["stream", "audio", "headphone_surround"];
-    assert_eq!(named(&path), Some(json!(false)));
-    assert!(!built().stream.audio.headphone_surround);
-    assert!(with(&path, json!(true)).stream.audio.headphone_surround);
 }
 
 /// The apps get a microphone source: the browser stream feeds it.

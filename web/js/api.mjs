@@ -67,7 +67,8 @@ export function report(err) {
   if (!(err instanceof ApiError)) console.error(err);
 }
 
-function sleep(ms) {
+// Resolves after ms; the polls of every page wait with it.
+export function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 

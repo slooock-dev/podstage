@@ -12,20 +12,11 @@ use std::time::Duration;
 
 use podstage_core::error::Error;
 use podstage_core::locks;
-use podstage_core::paths::Paths;
 use podstage_core::run::Ctx;
 use podstage_proto::{Code, Sid};
-use podstage_testkit::covers;
+use podstage_testkit::{covers, ctx, sid};
 
 const ZERO: Duration = Duration::ZERO;
-
-fn ctx(root: &Path) -> Ctx {
-    Ctx::system(Paths::under(root))
-}
-
-fn sid(name: &str) -> Sid {
-    Sid::parse(name).unwrap()
-}
 
 fn folder(ctx: &Ctx) -> PathBuf {
     ctx.paths.data_dir.join("runtime/locks")

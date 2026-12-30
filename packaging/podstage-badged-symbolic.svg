@@ -1,0 +1,13 @@
+<svg width="256" height="256" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+  <!-- The tray mark of podstage-symbolic.svg, cut back around the state badge
+       the overlay draws: centre 194.56, radius 71.68 (badge and gap, as in
+       the tray's pixmap). Paths and circles only: a panel recolours no other
+       shape. -->
+  <style id="current-color-scheme" type="text/css">.ColorScheme-Text { color: #232629; }</style>
+  <g class="ColorScheme-Text" fill="currentColor">
+  <circle cx="128" cy="38" r="20"/>
+  <path fill-rule="evenodd"
+        d="M128 70 L165.79 128.91 A71.68 71.68 0 0 0 125.32 176 L60 176 Z M116 112 L116 156 L152 134 Z"/>
+  <path d="M122.92 192.03 A104 22 0 1 0 136.03 235.93 A71.68 71.68 0 0 1 122.92 192.03 Z"/>
+  </g>
+</svg>

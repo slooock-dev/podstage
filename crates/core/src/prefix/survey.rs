@@ -149,7 +149,7 @@ pub(super) fn survey(
                 None
             }
             Ok(None) => {
-                let steam = place.home.join(".local/share/Steam");
+                let steam = place.home.join(crate::paths::steam_home::ROOT);
                 match std::fs::symlink_metadata(&steam) {
                     Ok(m) if m.is_dir() => None,
                     _ => Some(format!(

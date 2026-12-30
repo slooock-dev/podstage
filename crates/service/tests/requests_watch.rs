@@ -2,8 +2,6 @@
 //! a request is answered within two seconds, one at a time per sandbox,
 //! and without a session nothing is read or run.
 
-mod common;
-
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -12,26 +10,22 @@ use std::sync::mpsc;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use common::{opts, start_with};
 use podstage_core::config::Surface;
 use podstage_core::run::Caller;
 use podstage_core::session::Kind;
 use podstage_core::session::state::{self, Record};
-use podstage_proto::Sid;
 use podstage_proto::api::Origin;
 use podstage_proto::api::limits::STATE_CACHE_MS;
 use podstage_proto::session_files::{AnswerFile, RequestOp};
 use podstage_service::Running;
 use podstage_service::tray::notices::{Notices, Told};
-use podstage_testkit::{World, covers, wait};
+use podstage_testkit::{World, covers, sid, wait};
+
+use crate::common::{opts, start_with};
 
 const CONFIG: &str = "schema = 1\n\n\
     [[sandbox]]\nname = \"stream-a\"\nsteam = false\nport_base = 52000\n\n\
     [[sandbox]]\nname = \"stream-b\"\nsteam = false\nport_base = 52300\n";
-
-fn sid(name: &str) -> Sid {
-    Sid::parse(name).unwrap()
-}
 
 fn id(n: u8) -> String {
     format!("{n:064x}")

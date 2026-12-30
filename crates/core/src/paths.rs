@@ -16,6 +16,25 @@ use crate::fsx;
 /// ([`Paths::gpu_vendor_override`]); messages name it from here.
 pub const GPU_VENDOR_VAR: &str = "PODSTAGE_GPU_VENDOR";
 
+/// The certificate of the host identity in [`Paths::identity_dir`], as
+/// `podstage-host identity new` writes it: its presence is the identity's.
+pub const IDENTITY_CERT: &str = "cert.pem";
+
+/// Steam's layout below a HOME, relative to it: where the Steam of a
+/// sandbox keeps its data, and where the desktop's keeps it by default.
+pub mod steam_home {
+    /// Steam's folder.
+    pub const ROOT: &str = ".local/share/Steam";
+    /// The `steamapps` of its own library.
+    pub const STEAMAPPS: &str = ".local/share/Steam/steamapps";
+    /// Its per-app compat data; a proton prefix is `<COMPATDATA>/<appid>`.
+    pub const COMPATDATA: &str = ".local/share/Steam/steamapps/compatdata";
+    /// Its settings, the compat tool mappings among them.
+    pub const CONFIG: &str = ".local/share/Steam/config/config.vdf";
+    /// Its custom compat tools.
+    pub const TOOLS: &str = ".local/share/Steam/compatibilitytools.d";
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
     /// `$XDG_CONFIG_HOME/podstage`.
@@ -256,7 +275,7 @@ impl Paths {
             Some(rt) => rt.join(self.suffixed("podstage-host")),
             None => self.state_dir().join(self.suffixed("head")),
         }
-        .join("head.sock")
+        .join(podstage_proto::host::HEAD_SOCKET)
     }
 
     /// The host's files: `data_dir/host`, with the identity
@@ -265,7 +284,8 @@ impl Paths {
         self.data_dir.join("host")
     }
 
-    /// The host identity devices pair with: certificate, key, unique id.
+    /// The host identity devices pair with: certificate
+    /// ([`IDENTITY_CERT`]), key, unique id.
     pub fn identity_dir(&self) -> PathBuf {
         self.host_dir().join("identity")
     }
@@ -342,10 +362,6 @@ impl Paths {
         self.suffixed("podstage-host")
     }
 
-    pub fn network_name(&self) -> String {
-        self.suffixed("podstage-lan")
-    }
-
     pub fn unit_name(&self) -> String {
         format!("{}.service", self.suffixed("podstage"))
     }
@@ -364,6 +380,11 @@ impl Paths {
     /// recolours, also its file name without `.svg`.
     pub fn symbolic_icon_name(&self) -> String {
         format!("{}-symbolic", self.icon_name())
+    }
+
+    /// [`Paths::symbolic_icon_name`] of the mark that leaves a badge room.
+    pub fn badged_icon_name(&self) -> String {
+        format!("{}-badged-symbolic", self.icon_name())
     }
 
     /// The transient unit that runs an uninstall the service hands off.
@@ -479,7 +500,22 @@ fn valid_instance(s: &str) -> bool {
 mod tests {
     use std::path::Path;
 
-    use super::Paths;
+    use super::{Paths, steam_home};
+
+    #[test]
+    fn test_steam_home_paths_lie_in_its_root() {
+        let root = format!("{}/", steam_home::ROOT);
+        for rel in [
+            steam_home::STEAMAPPS,
+            steam_home::COMPATDATA,
+            steam_home::CONFIG,
+            steam_home::TOOLS,
+        ] {
+            assert!(rel.starts_with(&root), "{rel}");
+        }
+        let apps = format!("{}/", steam_home::STEAMAPPS);
+        assert!(steam_home::COMPATDATA.starts_with(&apps));
+    }
 
     #[test]
     fn test_session_image_carries_the_instance() {

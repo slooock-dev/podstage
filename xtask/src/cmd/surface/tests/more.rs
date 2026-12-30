@@ -1,5 +1,5 @@
-//! The rules beyond presence: shape, the reverse lookup per surface, the
-//! final form and how the web tree is read.
+//! The rules beyond presence: shape, the reverse lookup per surface and
+//! how the tree is read.
 
 use std::fs;
 
@@ -73,9 +73,10 @@ fn test_a_field_id_differs_from_every_action_id() {
     let t = Tree::new("fieldid");
     t.surface(&format!(
         "{}{}",
-        start(WEB, "pending = [\"web\"]"),
+        start(WEB, ""),
         field("session.start", "play.state:rev"),
-    ));
+    ))
+    .web(&["session.start"]);
     let r = t.check();
     assert_eq!(only_failure(&r), "session.start: listed twice");
 }
@@ -108,7 +109,7 @@ fn test_an_action_names_one_route() {
         "route = \"play.start\"",
         "route = [\"play.start\", \"play.state\"]",
     ));
-    let err = check(&t.0, &|_: &Path| Ok(Vec::new()), Form::Gate).unwrap_err();
+    let err = check(&t.0, &|_: &Path| Ok(Vec::new())).unwrap_err();
     assert!(err.contains("route"), "{err}");
 }
 
@@ -126,19 +127,20 @@ fn test_an_id_the_web_offers_must_be_an_action_naming_web() {
             "cli = \"session list\""
         ),
     );
+    let cli = ["session", "session list"];
     t.surface(&body).web(&["session.start"]);
-    assert_eq!(t.check().failures, Vec::<String>::new());
+    assert_eq!(t.check_cli(&cli).failures, Vec::<String>::new());
 
     t.web(&["session.start", "session.resume"]);
     assert_eq!(
-        only_failure(&t.check()),
+        only_failure(&t.check_cli(&cli)),
         "session.resume: offered in web/js/page.mjs, but is no action of \
          contracts/surface.toml"
     );
 
     t.web(&["session.start", "session.list"]);
     assert_eq!(
-        only_failure(&t.check()),
+        only_failure(&t.check_cli(&cli)),
         "session.list: offered in web/js/page.mjs, but the action does not name web"
     );
 }
@@ -163,15 +165,11 @@ fn test_an_id_the_tray_offers_must_be_an_action_naming_tray() {
 fn test_a_command_path_no_action_names_is_reported() {
     let t = Tree::new("unlistedcli");
     t.surface(&start("\"web\", \"cli\"", "cli = \"session start\""))
-        .web(&["session.start"])
-        .put("crates/cli/src/cmd/session.rs", "");
+        .web(&["session.start"]);
     let tree = ["__commands", "session", "session start"];
-    assert_eq!(
-        t.check_cli(&tree, Form::Gate).failures,
-        Vec::<String>::new()
-    );
+    assert_eq!(t.check_cli(&tree).failures, Vec::<String>::new());
 
-    let r = t.check_cli(&["session", "session start", "session resume"], Form::Gate);
+    let r = t.check_cli(&["session", "session start", "session resume"]);
     assert_eq!(
         only_failure(&r),
         "session resume: printed by podstage __commands, but no action of \
@@ -179,77 +177,29 @@ fn test_a_command_path_no_action_names_is_reported() {
     );
 }
 
-/// A tree where every surface exists and offers `session.start`.
-fn built(t: &Tree, extra: &str) {
-    t.surface(&start(
-        "\"web\", \"cli\", \"tray\"",
-        &format!("cli = \"session start\"\n{extra}"),
-    ))
-    .tray(&["session.start"])
-    .put("crates/cli/src/cmd/session.rs", "");
-}
-
+/// A missing tray table is one failure: the tray's actions are not
+/// skipped.
 #[test]
-fn test_final_fails_on_every_skipped_surface() {
-    let t = Tree::new("finalskip");
-    built(&t, "");
-    t.web(&["session.start"]);
-    let cli = ["session", "session start"];
-    assert_eq!(
-        t.check_cli(&cli, Form::Final).failures,
-        Vec::<String>::new()
-    );
+fn test_a_missing_tray_table_fails() {
+    let t = Tree::new("notray");
+    t.surface(&start("\"web\", \"tray\"", ""))
+        .web(&["session.start"])
+        .tray(&["session.start"]);
+    assert_eq!(t.check().failures, Vec::<String>::new());
 
     fs::remove_file(t.0.join("crates/service/src/tray.rs")).unwrap();
-    fs::remove_dir_all(t.0.join("crates/cli")).unwrap();
-    let gate = t.check_cli(&cli, Form::Gate);
-    assert_eq!(gate.failures, Vec::<String>::new());
-    assert_eq!(gate.notices.len(), 2, "{:#?}", gate.notices);
-
-    let last = t.check_cli(&cli, Form::Final);
-    assert!(last.notices.is_empty(), "{:#?}", last.notices);
-    assert_eq!(
-        last.failures,
-        vec![
-            "cli: skipped, crates/cli/src/cmd/ does not exist (--final)".to_owned(),
-            "tray: skipped, crates/service/src/tray.rs (the tray's entry table) does not \
-             exist (--final)"
-                .to_owned(),
-        ]
-    );
-}
-
-#[test]
-fn test_final_fails_on_every_pending_entry() {
-    let t = Tree::new("finalpending");
-    built(&t, "pending = [\"web\", \"tray\"]");
-    t.tray(&[]).web(&[]);
-    let cli = ["session", "session start"];
-    let gate = t.check_cli(&cli, Form::Gate);
-    assert_eq!(gate.failures, Vec::<String>::new());
-    assert_eq!(gate.notices.len(), 2, "{:#?}", gate.notices);
-
-    let last = t.check_cli(&cli, Form::Final);
-    assert_eq!(
-        last.failures,
-        vec![
-            "session.start: pending for web (--final)".to_owned(),
-            "session.start: pending for tray (--final)".to_owned(),
-        ]
-    );
-
-    built(&t, "");
-    t.web(&["session.start"]);
-    assert_eq!(
-        t.check_cli(&cli, Form::Final).failures,
-        Vec::<String>::new()
+    let r = t.check();
+    let line = only_failure(&r);
+    assert!(
+        line.starts_with("tray: cannot read crates/service/src/tray.rs"),
+        "{line}"
     );
 }
 
 #[test]
 fn test_a_web_file_that_cannot_be_read_fails() {
     let t = Tree::new("webread");
-    t.surface(&start(WEB, "pending = [\"web\"]"));
+    t.surface(&start(WEB, "")).web(&["session.start"]);
     fs::write(t.0.join("web/broken.mjs"), [0xff, 0xfe, 0x00]).unwrap();
     let r = t.check();
     let line = only_failure(&r);
@@ -268,4 +218,42 @@ fn test_a_symlinked_web_folder_is_not_entered() {
     );
     std::os::unix::fs::symlink(t.0.join("elsewhere"), t.0.join("web/linked")).unwrap();
     assert_eq!(t.check().failures, Vec::<String>::new());
+}
+
+/// Folders named like build output or packages and hidden ones below
+/// `web/` are read: an id offered there must be an action too.
+#[test]
+fn test_every_folder_below_web_is_scanned() {
+    for rel in [
+        "web/js/target/x.mjs",
+        "web/node_modules/x.js",
+        "web/.cache/x.mjs",
+    ] {
+        let t = Tree::new("webfolders");
+        t.surface(&start(WEB, "")).web(&["session.start"]).put(
+            rel,
+            "el(\"button\", { \"data-action\": \"session.resume\" });\n",
+        );
+        assert_eq!(
+            only_failure(&t.check()),
+            format!("session.resume: offered in {rel}, but is no action of contracts/surface.toml"),
+            "{rel}"
+        );
+    }
+}
+
+/// A `data-action` in a placeholder of a template literal is offered as
+/// one outside it.
+#[test]
+fn test_a_data_action_in_a_template_placeholder_is_offered() {
+    let t = Tree::new("placeholder");
+    t.surface(&start(WEB, "")).put(
+        "web/js/page.mjs",
+        "const a = `${el(\"button\", { \"data-action\": \"session.start\" })}`;\n\
+         const b = `<${`${el(\"button\", { \"data-action\": \"session.resume\" })}`}>`;\n",
+    );
+    assert_eq!(
+        only_failure(&t.check()),
+        "session.resume: offered in web/js/page.mjs, but is no action of contracts/surface.toml"
+    );
 }

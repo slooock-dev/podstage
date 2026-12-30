@@ -1,15 +1,13 @@
 //! What the head tests share: certificates, a device, a launch call, the
 //! head container in podman's table.
 
-#![allow(dead_code)] // each test uses some of it
-
 use std::sync::atomic::Ordering;
 
 use podstage_core::auth::devices::{self, Device};
 use podstage_core::session::apps;
 use podstage_proto::host::{Audio, HeadLaunch, Keys, Mode};
 
-use crate::scene::*;
+use super::scene::*;
 
 /// Two certificates: PEM text and the SHA-256 of its DER bytes.
 pub const CERT_A: &str = "-----BEGIN CERTIFICATE-----\n\

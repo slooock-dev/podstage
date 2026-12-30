@@ -9,16 +9,12 @@ use std::path::Path;
 use podstage_core::error::Error;
 use podstage_core::ops::fs as host_fs;
 use podstage_core::run::Caller;
+use podstage_proto::Code;
 use podstage_proto::api::{FsKind, FsQuery};
-use podstage_proto::{Code, DeviceId};
-use podstage_testkit::covers;
+use podstage_testkit::{covers, device};
 
-use crate::fix::*;
-use crate::oracle_own::{Disk, INSIDE, build, clear, places, start};
-
-fn device() -> Caller {
-    Caller::Device(DeviceId::parse("0a1b2c3d").unwrap())
-}
+use super::fix::*;
+use super::oracle_own::{Disk, INSIDE, build, clear, places, start};
 
 fn query(path: &Path, kind: FsKind) -> FsQuery {
     FsQuery {

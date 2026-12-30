@@ -1,23 +1,13 @@
 //! The prune of superseded session images (F-RUN-05): which builds go,
 //! which stay, and why. Re-exported as `image::prune`.
 
-use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::collections::HashSet;
 
-use podstage_proto::Code;
-use serde::Deserialize;
-
-use super::calls::{self, Container, answer, decode_list, failure};
-use super::image::{DEV_VARIANT_LABEL, IMAGE_LABEL, image_lock};
-use crate::error::{Error, Result};
+use super::calls::{self, ASK_TIMEOUT, Container, REMOVE_TIMEOUT, answer, failure};
+use super::image::{DEV_VARIANT_LABEL, IMAGE_LABEL, ImageRow, image_lock, images};
+use crate::error::Result;
 use crate::locks::{self, Mode};
 use crate::run::{Cmd, Ctx, Outcome};
-
-/// What the image listing waits for podman.
-const ASK_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// A removal may wait for podman's storage lock.
-const REMOVE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Removing one generation exposes the labelled layer below it, so prune
 /// repeats; the bound stops a podman that keeps listing a removed image.
@@ -144,15 +134,11 @@ pub fn prune(ctx: &Ctx) -> Result<Pruned> {
 pub fn idle(ctx: &Ctx) -> Result<()> {
     let running = calls::running(ctx)?;
     if !running.sessions.is_empty() {
-        let sids: Vec<&str> = running.sessions.iter().map(|r| r.sid.as_str()).collect();
-        return Err(Error::new(
-            Code::SessionRunning,
-            format!(
-                "a session runs ({}); old images are removed once it has stopped",
-                sids.join(", ")
-            ),
-        )
-        .with("sandboxes", sids));
+        let sids = running.sessions.iter().map(|r| &r.sid);
+        return Err(calls::session_running(
+            sids,
+            "old images are removed once it has stopped",
+        ));
     }
     Ok(())
 }
@@ -195,9 +181,7 @@ fn remove(ctx: &Ctx, row: &ImageRow, users: &[Container]) -> Option<KeptWhy> {
             });
         }
     }
-    let rm = Cmd::new("podman")
-        .args(["image", "rm", "--", &row.id])
-        .timeout(REMOVE_TIMEOUT);
+    let rm = calls::image_rm_cmd(&row.id);
     match ctx.run.run(&rm) {
         Outcome::Ran { status: 0, .. } => None,
         other => {
@@ -220,34 +204,8 @@ fn same_image(a: &str, b: &str) -> bool {
 /// The untagged builds of `image` that may go, from one listing.
 fn superseded(ctx: &Ctx, image: &str) -> Result<Vec<ImageRow>> {
     let label = format!("label={IMAGE_LABEL}={image}");
-    let cmd = Cmd::new("podman")
-        .args([
-            "images",
-            "--filter",
-            "dangling=true",
-            "--filter",
-            &label,
-            "--format",
-            "json",
-        ])
-        .timeout(ASK_TIMEOUT);
-    let rows: Vec<ImageRow> = decode_list(&cmd, &answer(ctx, &cmd)?)?;
+    let rows = images(ctx, &["dangling=true", &label], ASK_TIMEOUT)?;
     Ok(rows.into_iter().filter(|r| r.superseded(image)).collect())
-}
-
-/// One row of `podman images --format json`, the fields read here.
-#[derive(Deserialize)]
-struct ImageRow {
-    #[serde(rename = "Id")]
-    id: String,
-    #[serde(rename = "Names")]
-    names: Option<Vec<String>>,
-    #[serde(rename = "Labels")]
-    labels: Option<HashMap<String, String>>,
-    #[serde(rename = "Size")]
-    size: Option<i64>,
-    #[serde(rename = "VirtualSize")]
-    virtual_size: Option<i64>,
 }
 
 impl ImageRow {
@@ -262,10 +220,5 @@ impl ImageRow {
         let built_as = labels.and_then(|l| l.get(IMAGE_LABEL));
         let variant = labels.is_some_and(|l| l.contains_key(DEV_VARIANT_LABEL));
         !tagged && built_as.is_some_and(|b| b == image) && !variant
-    }
-
-    fn bytes(&self) -> u64 {
-        let size = self.virtual_size.or(self.size).unwrap_or(0);
-        u64::try_from(size).unwrap_or(0)
     }
 }

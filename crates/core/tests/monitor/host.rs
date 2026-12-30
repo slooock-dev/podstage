@@ -47,16 +47,13 @@ fn test_host_load_of_the_machine_and_an_amd_card() {
         base: Instant::now(),
     });
     let drm = s.root().join("sys/class/drm");
-    put(&drm.join("card0/device/vendor"), b"0x8086\n");
-    put(&drm.join("card1-DP-1/status"), b"connected\n");
-    put(&drm.join("card1/device/vendor"), b"0x1002\n");
-    put(&drm.join("card1/device/gpu_busy_percent"), b"37\n");
+    put(drm.join("card0/device/vendor"), b"0x8086\n");
+    put(drm.join("card1-DP-1/status"), b"connected\n");
+    put(drm.join("card1/device/vendor"), b"0x1002\n");
+    put(drm.join("card1/device/gpu_busy_percent"), b"37\n");
+    put(drm.join("card1/device/mem_info_vram_used"), b"2147483648\n");
     put(
-        &drm.join("card1/device/mem_info_vram_used"),
-        b"2147483648\n",
-    );
-    put(
-        &drm.join("card1/device/mem_info_vram_total"),
+        drm.join("card1/device/mem_info_vram_total"),
         b"8589934592\n",
     );
     let mut m = Monitor::at(&s.root());

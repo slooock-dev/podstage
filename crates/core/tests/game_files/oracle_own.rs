@@ -10,7 +10,7 @@ use podstage_core::games::own;
 use podstage_proto::Code;
 use podstage_testkit::{Chmod, covers};
 
-use crate::fix::*;
+use super::fix::*;
 
 /// What stands at the name a case is about.
 #[derive(Debug, Clone, Copy)]

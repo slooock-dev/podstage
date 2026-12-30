@@ -9,7 +9,7 @@ use podstage_core::prefix::lock::{self, Holder, Probe};
 use podstage_proto::Code;
 use podstage_testkit::covers;
 
-use crate::support::*;
+use super::support::*;
 
 #[test]
 fn test_one_lock_per_resolved_prefix_across_spellings() {
@@ -145,7 +145,7 @@ fn test_holder_record_after_the_lock() {
     // lock later: the newest record names the holder.
     let later = ctx.paths.share_dir(&sid("stream-b")).join("app/locks");
     put(
-        &later.join(format!("{hex}.json")),
+        later.join(format!("{hex}.json")),
         "{\"game\": \"example-game\", \"session\": \"stream-b\", \
          \"since\": \"2027-01-15T09:00:00+00:00\", \"pid\": 7}\n",
     );

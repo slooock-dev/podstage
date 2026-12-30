@@ -111,18 +111,3 @@ pub const OLD_IMAGES_REMOVE: Fix = Fix {
     all: false,
     by_hand: false,
 };
-
-/// Every fix a check names.
-pub const FIXES: &[Fix] = &[
-    UDEV_INSTALL,
-    FIREWALL_OPEN,
-    NTSYNC_LOAD,
-    AVAHI_ENABLE,
-    IMAGE_BUILD,
-    IMAGE_PRUNE,
-    UNIT_INSTALL,
-    LINGER_ENABLE,
-    DESKTOP_REFRESH,
-    OLD_UNIT_DISABLE,
-    OLD_IMAGES_REMOVE,
-];

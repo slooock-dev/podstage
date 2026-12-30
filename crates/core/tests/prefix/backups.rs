@@ -8,14 +8,11 @@ use std::path::Path;
 use podstage_core::i18n::tr;
 use podstage_core::prefix::backups::{self, State, Why};
 use podstage_proto::Code;
-use podstage_testkit::{Chmod, covers};
+use podstage_testkit::{Chmod, covers, golden};
 use serde_json::Value;
 
-use crate::support::*;
-
-#[path = "../support/recordings.rs"]
-#[allow(dead_code)]
-pub(crate) mod recordings;
+use super::support::*;
+use crate::recordings;
 
 const UMU: &str = r#"
 [[game]]
@@ -52,7 +49,7 @@ fn respell(f: &Fix, text: &str) -> String {
 #[test]
 fn test_recorded_backups_list_is_shown() {
     covers!("F-SAV-10", "R-PFX-01");
-    let cases = recordings::dirs(&recordings::golden().join("data_files"));
+    let cases = recordings::dirs(&golden::path("data_files"));
     let cases: Vec<_> = cases
         .into_iter()
         .filter(|d| {
@@ -133,7 +130,7 @@ fn test_every_backup_reason_round_trips_and_has_a_catalog_entry() {
     texts.dedup();
     assert_eq!(texts.len(), Why::ALL.len());
     // Every reason a recording of 0.10 wrote is one of the five.
-    for file in recordings::files(&recordings::golden().join("data_files"), "backups.json") {
+    for file in recordings::files(&golden::path("data_files"), "backups.json") {
         let entries: Vec<Value> = serde_json::from_slice(&recordings::read(&file)).unwrap();
         for e in entries {
             let text = e["why"].as_str().unwrap();
@@ -193,8 +190,8 @@ fn test_an_entry_outside_the_games_folders_is_dropped_and_never_deleted() {
     junk["path"] = Value::from(outside.to_str().unwrap());
     entries.push(junk);
     put(
-        &f.game_dir("example-game").join("backups.json"),
-        &serde_json::to_string_pretty(&entries).unwrap(),
+        f.game_dir("example-game").join("backups.json"),
+        serde_json::to_string_pretty(&entries).unwrap(),
     );
     let listed = backups::list(&f.ctx(), &gid("example-game")).unwrap();
     assert_eq!(listed[1].state, State::NotChecked);
@@ -212,8 +209,8 @@ fn test_an_entry_outside_the_games_folders_is_dropped_and_never_deleted() {
     live["path"] = Value::from(f.s("example-game").to_str().unwrap());
     entries.push(live);
     put(
-        &f.game_dir("example-game").join("backups.json"),
-        &serde_json::to_string_pretty(&entries).unwrap(),
+        f.game_dir("example-game").join("backups.json"),
+        serde_json::to_string_pretty(&entries).unwrap(),
     );
     let s = f.s("example-game");
     let e = backups::delete(&f.ctx(), &gid("example-game"), 1, s.to_str().unwrap()).unwrap_err();
@@ -234,8 +231,8 @@ fn test_a_present_unchecked_entry_stays_listed() {
     odd["path"] = Value::from(other.to_str().unwrap());
     entries.push(odd);
     put(
-        &f.game_dir("example-game").join("backups.json"),
-        &serde_json::to_string_pretty(&entries).unwrap(),
+        f.game_dir("example-game").join("backups.json"),
+        serde_json::to_string_pretty(&entries).unwrap(),
     );
     let listed = backups::list(&f.ctx(), &gid("example-game")).unwrap();
     assert_eq!(listed[1].state, State::NotChecked);
@@ -252,7 +249,7 @@ fn test_delete_backup_removes_a_folder_without_owner_write() {
     let f = switched();
     let b = f.p("stream-b", "example-game");
     let locked = b.join("pfx/drive_c/locked");
-    put(&locked.join("inside.txt"), "wine's");
+    put(locked.join("inside.txt"), "wine's");
     let closed = Chmod::set(&locked, 0o555);
     let got = backups::delete(&f.ctx(), &gid("example-game"), 0, b.to_str().unwrap());
     drop(closed);
@@ -272,8 +269,8 @@ fn test_a_carry_relists_a_backup_listed_under_another_spelling_of_the_home() {
     let spelled = alias.join(own.strip_prefix(f.home("stream-a")).unwrap());
     let listed = |path: &Path| {
         put(
-            &f.game_dir("example-game").join("backups.json"),
-            &serde_json::json!([{"path": path.to_str().unwrap(), "sandbox": "stream-a",
+            f.game_dir("example-game").join("backups.json"),
+            serde_json::json!([{"path": path.to_str().unwrap(), "sandbox": "stream-a",
                                  "why": "not chosen", "size": 30,
                                  "measured": "2027-01-15T08:00:00+00:00"}])
             .to_string(),
@@ -305,8 +302,8 @@ fn test_set_aside_finds_a_backup_listed_under_another_spelling_of_the_home() {
     std::os::unix::fs::symlink(f.home("stream-a"), &alias).unwrap();
     let spelled = alias.join(own.strip_prefix(f.home("stream-a")).unwrap());
     put(
-        &f.game_dir("example-game").join("backups.json"),
-        &serde_json::json!([{"path": spelled.to_str().unwrap(), "sandbox": "stream-a",
+        f.game_dir("example-game").join("backups.json"),
+        serde_json::json!([{"path": spelled.to_str().unwrap(), "sandbox": "stream-a",
                              "why": "not chosen", "size": 30,
                              "measured": "2027-01-15T08:00:00+00:00"}])
         .to_string(),
@@ -332,7 +329,7 @@ fn test_a_backup_delete_changes_nothing_on_a_mount_below() {
     // mounted below it with one of its own.
     let drive = b.join("pfx/drive_d");
     let locked = drive.join("locked");
-    put(&locked.join("f"), "keep");
+    put(locked.join("f"), "keep");
     let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o7777;
     let closed = Chmod::set(&locked, 0o555);
     podstage_core::fsx::failpoint::device(&drive, u64::MAX);

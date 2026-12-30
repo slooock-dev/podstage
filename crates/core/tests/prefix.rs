@@ -6,10 +6,12 @@
 //! from its process table and podman answers from its table.
 
 #[path = "prefix/support.rs"]
-mod support;
+pub(crate) mod support;
 
 #[path = "prefix/backups.rs"]
 mod backups;
+#[path = "prefix/claims.rs"]
+mod claims;
 #[path = "prefix/crash.rs"]
 mod crash;
 #[path = "prefix/desktop.rs"]

@@ -2,21 +2,21 @@
 //! and what a stale one does. The fake avahi (`common/avahi.rs`) queues
 //! signals behind a publish with `Script::inject`, as a bus delivers them.
 
-mod common;
-
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 
-use common::avahi::{
-    DAEMON, STRANGER, Script, adds, avahi, barrier, gone, group_state, lines, owner_changed,
-    server_state, started, stop, until,
-};
-use common::bus::PEER;
-use common::{LAN_ON, opts, start_with};
 use podstage_service::ServeOpts;
 use podstage_service::discovery::short_name;
 use podstage_service::server::{Bus, DiscoveryOpts};
 use podstage_testkit::{World, covers};
+
+use crate::common;
+use crate::common::avahi::{
+    DAEMON, STRANGER, Script, adds, avahi, barrier, gone, group_state, lines, owner_changed,
+    server_state, started, stop, until,
+};
+use crate::common::bus::PEER;
+use crate::common::{LAN_ON, opts, start_with};
 
 const GROUP1: &str = "/Client1/EntryGroup1";
 

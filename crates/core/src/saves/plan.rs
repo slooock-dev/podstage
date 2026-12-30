@@ -32,9 +32,10 @@ use crate::games::model::{Game, Roots};
 use crate::games::places::{self, Reach, SessionReach};
 use crate::paths::Paths;
 use crate::prefix::{desktop, lock, outside_pair};
+use crate::pyjson;
 use crate::run::Ctx;
 
-use super::text::{self, py_repr};
+use super::text::py_repr;
 
 pub use super::pairs::{
     Missing, default_sandbox_path, host_path, missing_host, pair_problems, pair_synced, problems,
@@ -250,8 +251,10 @@ fn pairs_of(
     writes: &OnceCell<Option<places::Writable>>,
     pending: &mut Vec<String>,
 ) -> Result<(Vec<VaultPair>, Vec<StagingBind>)> {
-    let lock = match (scope(game), game.prefix().host_folder()) {
-        (SaveScope::Shared, Some(h)) => Some(lock::path(ctx, h.path())),
+    // By the prefix, not the vault: a shared prefix is locked also when a
+    // side leaves it and the vault is per sandbox.
+    let lock = match (game.prefix().mode(), game.prefix().host_folder()) {
+        (PrefixMode::Shared, Some(h)) => Some(lock::path(ctx, h.path())),
         _ => None,
     };
     let mut pairs = Vec::new();
@@ -396,7 +399,7 @@ fn save_lock(ctx: &Ctx, game: &GameId) -> Result<PathBuf> {
 /// bytes differ: `json.dumps` indent 1 in the field order of 0.10, one LF.
 fn write_pairs(vault: &Folder, dir: &Path, pairs: &[VaultPair]) -> Result<()> {
     let path = dir.join(VAULT_PAIRS);
-    let mut bytes = text::json_indent1_ordered(&pairs).map_err(|e| {
+    let mut bytes = pyjson::json_indent1_ordered(&pairs).map_err(|e| {
         Error::new(
             Code::Internal,
             format!("cannot encode {}: {e}", path.display()),

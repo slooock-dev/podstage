@@ -7,7 +7,7 @@ use podstage_proto::api::GameNew;
 use podstage_testkit::covers;
 use serde_json::json;
 
-use crate::common::*;
+use super::common::*;
 
 #[test]
 fn test_id_with_leftover_data_needs_the_explicit_choice() {
@@ -44,7 +44,7 @@ fn test_id_with_leftover_data_needs_the_explicit_choice() {
 fn test_derived_id_skips_ids_with_leftover_data() {
     covers!("F-GAC-02", "T-GAM-06");
     let f = fix(EXAMPLE);
-    put(&f.data().join("saves/stream-a/demo-racer/marker"), "kept");
+    put(f.data().join("saves/stream-a/demo-racer/marker"), "kept");
     let saved = games::add(&f.ctx(), local(), proton("Demo Racer")).unwrap();
     assert_eq!(saved.game.id.as_str(), "demo-racer-2");
     // A reserved word is never an id.
@@ -67,11 +67,8 @@ fn test_adopted_data_is_found_unchanged() {
     covers!("F-GAC-02", "R-GAM-22");
     let f = fix(EXAMPLE);
     make_prefix(&f.s("demo-racer"), "kept");
-    put(&f.data().join("saves/_shared/demo-racer/marker"), "vault");
-    put(
-        &f.data().join("own/stream-a/demo-racer/settings.ini"),
-        "own",
-    );
+    put(f.data().join("saves/_shared/demo-racer/marker"), "vault");
+    put(f.data().join("own/stream-a/demo-racer/settings.ini"), "own");
     let before = (
         files(&f.game_dir("demo-racer")),
         files(&f.data().join("saves")),

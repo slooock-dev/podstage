@@ -22,7 +22,7 @@ aws-lc-rs = "1.17.3"
 hex = "0.4.3"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 rcgen = "0.14.8"
-tokio = { version = "1.54.2", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
 x509-parser = "0.18.1"
@@ -33,6 +33,6 @@ podstage-testkit.workspace = true
 rustls = "0.23.42"
 sha2.workspace = true
 tempfile.workspace = true
-tokio = { version = "1.54.2", features = ["test-util"] }
+tokio = { workspace = true, features = ["test-util"] }
 # A WebTransport client for the browser stream's tests.
 wtransport = { version = "0.7.2", default-features = false, features = ["aws-lc-rs"] }

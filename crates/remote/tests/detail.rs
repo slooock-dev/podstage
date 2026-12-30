@@ -4,20 +4,15 @@
 
 mod support;
 
-use podstage_proto::Sid;
 use podstage_remote::args::StartMode;
 use podstage_remote::flow::Status;
 use podstage_remote::screens::{App, Local, Page};
 use podstage_remote::state::ClientState;
 use podstage_sdlui::widgets::Image;
 use podstage_sdlui::{Action, Bind, Dir};
-use podstage_testkit::covers;
+use podstage_testkit::{covers, sid};
 use serde_json::json;
 use support::*;
-
-fn sid(name: &str) -> Sid {
-    Sid::parse(name).expect("sid")
-}
 
 fn picture() -> Image {
     Image {

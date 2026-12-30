@@ -305,7 +305,7 @@ fn test_script_output_loads_at_the_edges_of_the_limits() {
 /// The whole cross product of `edges.py --cross`: every sample of every
 /// construct inside every structure, every construct inside every pair of
 /// structures, each at the model's limit. Too slow for the gate; run it
-/// with `cargo test -p podstage-core --test migrate_output -- --ignored`.
+/// with `cargo test -p podstage-core --test all migrate_output:: -- --ignored`.
 #[test]
 #[ignore = "about 41000 patterns; run by hand after a change to the model"]
 fn test_cross_product_loads() {

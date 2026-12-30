@@ -41,6 +41,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::walk::{self, Skip};
 use crate::rustlex::lex;
 
 mod scan;
@@ -89,20 +90,8 @@ const FSX_FNS: &[&str] = &[
 
 /// `cargo xtask fs-guard [--root PATH]`.
 pub fn run(args: &[String]) -> Result<(), String> {
-    let mut root = PathBuf::from(".");
-    let mut it = args.iter();
-    while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "--root" => root = PathBuf::from(it.next().ok_or("--root needs a path")?),
-            other => return Err(format!("unknown option {other}")),
-        }
-    }
+    let root = super::root_arg(args)?;
     check(&root)
-}
-
-/// The gate step.
-pub fn run_gate() -> Result<(), String> {
-    run(&[])
 }
 
 /// One flagged call.
@@ -131,7 +120,7 @@ pub fn check(root: &Path) -> Result<(), String> {
     let src = root.join(SRC);
     let mut hits = Vec::new();
     let mut skipped: BTreeSet<PathBuf> = BTreeSet::new();
-    let files = guarded_files(&src);
+    let files = guarded_files(&src)?;
     for path in &files {
         let text =
             fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -252,30 +241,17 @@ fn load_allowlist(root: &Path) -> Result<Vec<Allow>, String> {
 }
 
 /// `.rs` files of the guarded modules, sorted.
-fn guarded_files(src: &Path) -> Vec<PathBuf> {
+fn guarded_files(src: &Path) -> Result<Vec<PathBuf>, String> {
     let mut out = Vec::new();
     for name in GUARDED {
         let file = src.join(format!("{name}.rs"));
         if file.is_file() {
             out.push(file);
         }
-        let mut stack = vec![src.join(name)];
-        while let Some(d) = stack.pop() {
-            let Ok(entries) = fs::read_dir(&d) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.extension().is_some_and(|e| e == "rs") {
-                    out.push(path);
-                }
-            }
-        }
+        out.extend(walk::files(&src.join(name), &["rs"], Skip::NOTHING)?);
     }
     out.sort();
-    out
+    Ok(out)
 }
 
 fn rel_name(path: &Path, src: &Path) -> String {

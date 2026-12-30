@@ -1,15 +1,13 @@
 //! What an older version left behind: its web unit and its images. Each
 //! check reports and names a fix of its own that is never part of fix all.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
-
-use serde::Deserialize;
 
 use super::image::size_text;
 use super::{CALL_TIMEOUT, Env, Finding, Lan};
-use crate::podman::image::{RECIPE_LABEL, SRC_HASH_LABEL};
-use crate::run::{Cmd, Ctx, Outcome};
+use crate::podman::image::{ImageRow, RECIPE_LABEL, SRC_HASH_LABEL, images_cmd};
+use crate::run::{Ctx, Outcome};
 
 /// The user unit of the older version. It listens on the web port of the
 /// older version's config, which may be this version's.
@@ -29,16 +27,11 @@ pub(super) struct UnitState {
     pub(super) enabled: bool,
 }
 
-/// `systemctl show` of `unit`; the finding of a check that cannot tell
-/// when systemctl is missing, silent or fails.
-pub(super) fn unit_state(env: &Env, unit: &str, user: bool) -> Result<UnitState, Finding> {
-    let mut args = Vec::new();
-    if user {
-        args.push("--user");
-    }
+/// `systemctl --user show` of `unit`; the finding of a check that cannot
+/// tell when systemctl is missing, silent or fails.
+pub(super) fn unit_state(env: &Env, unit: &str) -> Result<UnitState, Finding> {
     let property_list = "--property=LoadState,ActiveState,UnitFileState";
-    args.extend(["show", unit, property_list]);
-    match env.ask("systemctl", &args) {
+    match env.ask("systemctl", &["--user", "show", unit, property_list]) {
         Outcome::Ran { status: 0, out, .. } => Ok(UnitState {
             loaded: property(&out, "LoadState") == Some("loaded"),
             active: property(&out, "ActiveState") == Some("active"),
@@ -60,7 +53,7 @@ pub(super) fn unit_state(env: &Env, unit: &str, user: bool) -> Result<UnitState,
 /// know. Disabling it is a single fix of its own and never part of fix
 /// all.
 pub(super) fn old_unit(env: &Env) -> Finding {
-    let state = match unit_state(env, OLD_UNIT, true) {
+    let state = match unit_state(env, OLD_UNIT) {
         Ok(state) => state,
         Err(f) => return f,
     };
@@ -144,20 +137,6 @@ fn pids(out: &str) -> impl Iterator<Item = u32> + '_ {
     })
 }
 
-#[derive(Deserialize)]
-struct ImageRow {
-    #[serde(rename = "Id")]
-    id: String,
-    #[serde(rename = "Names")]
-    names: Option<Vec<String>>,
-    #[serde(rename = "Labels")]
-    labels: Option<BTreeMap<String, String>>,
-    #[serde(rename = "Size")]
-    size: Option<i64>,
-    #[serde(rename = "VirtualSize")]
-    virtual_size: Option<i64>,
-}
-
 /// One image of an older version: podman's id, its names as podman prints
 /// them, its size.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,9 +157,7 @@ pub(crate) struct OldImage {
 /// removes exactly what the check showed, by id.
 pub(crate) fn older_images(ctx: &Ctx) -> Result<Vec<OldImage>, String> {
     let filter = format!("label={SRC_HASH_LABEL}");
-    let cmd = Cmd::new("podman")
-        .args(["images", "--filter", &filter, "--format", "json"])
-        .timeout(CALL_TIMEOUT);
+    let cmd = images_cmd(&[&filter], CALL_TIMEOUT);
     let out = match ctx.run.run(&cmd) {
         Outcome::Ran { status: 0, out, .. } => out,
         Outcome::NoAnswer => return Err("podman gave no answer".to_owned()),
@@ -191,11 +168,11 @@ pub(crate) fn older_images(ctx: &Ctx) -> Result<Vec<OldImage>, String> {
         .map_err(|_| "podman's image listing cannot be read".to_owned())?;
     let mut found = Vec::new();
     for row in rows.into_iter().flatten() {
+        let bytes = row.bytes();
         let labels = row.labels.unwrap_or_default();
         if !labels.contains_key(SRC_HASH_LABEL) || labels.contains_key(RECIPE_LABEL) {
             continue;
         }
-        let bytes = u64::try_from(row.virtual_size.or(row.size).unwrap_or(0)).unwrap_or(0);
         let names: Vec<String> = row.names.into_iter().flatten().collect();
         if !names.is_empty() {
             found.push(OldImage {

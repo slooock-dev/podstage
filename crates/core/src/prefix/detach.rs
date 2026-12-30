@@ -37,8 +37,8 @@ use crate::run::{Ctx, Progress};
 /// the desktop's prefix and `DesktopUsesPrefix` for a desktop process the
 /// game's `host_lock` or the folder names; also with `carry`'s error.
 /// `carry` runs under the guard after the refusals, before the copy is
-/// planned ([`super::switch::no_carry`] runs none). A detach that stopped
-/// half way is finished by the same call.
+/// planned (a `Carry` that returns no lines runs none). A detach that
+/// stopped half way is finished by the same call.
 pub fn detach_with(
     ctx: &Ctx,
     game: &GameId,

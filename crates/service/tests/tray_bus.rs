@@ -7,8 +7,6 @@
 //! with `DBUS_SESSION_BUS_ADDRESS` naming the private bus. It is ignored
 //! in a normal run and does nothing outside the parent's call.
 
-mod common;
-
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -18,8 +16,6 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::tray::quit_stand_in;
-use common::{opts, start_with};
 use podstage_service::ServeOpts;
 use podstage_service::server::Bus;
 use podstage_service::tray::TrayOpts;
@@ -29,15 +25,26 @@ use podstage_testkit::{World, covers};
 use zbus::fdo::DBusProxy;
 use zbus::{OwnedVariant, Variant};
 
+use crate::common::tray::quit_stand_in;
+use crate::common::{opts, start_with};
+
 const DAEMON: &str = "/usr/bin/dbus-daemon";
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const WAIT: Duration = podstage_testkit::wait::LIVENESS;
 
+/// Set by the parent for its child.
+const CHILD_ENV: &str = "PODSTAGE_TEST_TRAY_CHILD";
+
 /// The child's part: the service with its tray on the session bus the
-/// environment names, until something stops it.
+/// environment names, until something stops it. Without [`CHILD_ENV`] it
+/// does nothing: in a run with the ignored tests it would install the
+/// product's logger in the process of the other tests.
 #[test]
 #[ignore = "the child of test_the_item_on_the_session_bus"]
 fn child_service_with_tray() {
+    if std::env::var_os(CHILD_ENV).is_none() {
+        return;
+    }
     // The parent waits for a line of the tray's log.
     podstage_service::logger::Logger::install();
     let world = World::new();
@@ -108,11 +115,12 @@ fn tray_child(address: &str, log: Stdio) -> Child {
     Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "child_service_with_tray",
+            "tray_bus::child_service_with_tray",
             "--ignored",
             "--nocapture",
         ])
         .env("DBUS_SESSION_BUS_ADDRESS", address)
+        .env(CHILD_ENV, "1")
         .stdout(Stdio::null())
         .stderr(log)
         .spawn()

@@ -320,6 +320,12 @@ impl Ctx {
             clock: Arc::new(SystemClock),
         }
     }
+
+    /// The wall clock of [`Ctx::clock`] in whole Unix seconds; 0 before
+    /// 1970.
+    pub fn unix_secs(&self) -> u64 {
+        crate::sys::unix_secs(self.clock.now())
+    }
 }
 
 /// Who asks. `Local`: the CLI or the unix socket, which only the user

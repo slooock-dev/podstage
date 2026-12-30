@@ -6,7 +6,9 @@
 //! and no V-Sync are the stream without settings.
 
 use podstage_proto::api::{BITRATE_KBPS, StreamMode, default_bitrate_kbps};
-use serde::{Deserialize, Serialize};
+use podstage_proto::stream::PlayCodec;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Resolution {
@@ -100,24 +102,32 @@ pub enum Codec {
 }
 
 impl Codec {
-    /// The 8-bit 4:2:0 bit of the GameStream `ServerCodecModeSupport` mask
-    /// (`SCM_H264`, `SCM_HEVC`, `SCM_AV1_MAIN8`): the stream
-    /// `podstage-play` decodes. Automatic needs none.
-    fn host_bit(self) -> u32 {
+    /// The one codec asked; none for Automatic.
+    fn fixed(self) -> Option<PlayCodec> {
         match self {
-            Codec::Auto => 0,
-            Codec::H264 => 0x1,
-            Codec::Hevc => 0x100,
-            Codec::Av1 => 0x10000,
+            Codec::Auto => None,
+            Codec::H264 => Some(PlayCodec::H264),
+            Codec::Hevc => Some(PlayCodec::Hevc),
+            Codec::Av1 => Some(PlayCodec::Av1),
         }
     }
 
+    /// The host's mask bit of this codec. Automatic needs none.
+    fn host_bit(self) -> u32 {
+        self.fixed().map_or(0, PlayCodec::host_bit)
+    }
+
     pub fn name(self) -> &'static str {
+        self.fixed().map_or("auto", PlayCodec::name)
+    }
+
+    /// The codec's name in the texts; none is shown for Automatic.
+    pub fn label(self) -> &'static str {
         match self {
             Codec::Auto => "auto",
-            Codec::H264 => "h264",
-            Codec::Hevc => "hevc",
-            Codec::Av1 => "av1",
+            Codec::H264 => "H.264",
+            Codec::Hevc => "HEVC",
+            Codec::Av1 => "AV1",
         }
     }
 
@@ -129,28 +139,17 @@ impl Codec {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Audio {
-    #[default]
-    #[serde(rename = "stereo")]
-    Stereo,
-    #[serde(rename = "5.1")]
-    Surround51,
-    #[serde(rename = "7.1")]
-    Surround71,
-}
+pub use podstage_proto::stream::AudioLayout as Audio;
 
-impl Audio {
-    pub const ALL: [Audio; 3] = [Audio::Stereo, Audio::Surround51, Audio::Surround71];
-
-    /// `podstage-play`'s `--audio` value, also the label.
-    pub fn name(self) -> &'static str {
-        match self {
-            Audio::Stereo => "stereo",
-            Audio::Surround51 => "5.1",
-            Audio::Surround71 => "7.1",
-        }
-    }
+/// A value this build does not know (a newer client wrote it) is the
+/// field's default, so it costs that field alone.
+fn or_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(T::deserialize(value).unwrap_or_default())
 }
 
 /// The settings of one host. Every field has its default when a file
@@ -158,11 +157,15 @@ impl Audio {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StreamSettings {
+    #[serde(deserialize_with = "or_default")]
     pub resolution: Resolution,
+    #[serde(deserialize_with = "or_default")]
     pub fps: FrameRate,
     /// Mbit/s, 1 to 150; none: Moonlight's default for the mode.
     pub bitrate_mbps: Option<u32>,
+    #[serde(deserialize_with = "or_default")]
     pub codec: Codec,
+    #[serde(deserialize_with = "or_default")]
     pub audio: Audio,
     pub vsync: bool,
     /// The host's codecs as its last ticket named them (the GameStream
@@ -296,14 +299,18 @@ impl StreamSettings {
         }
     }
 
-    /// The bitrate of a stream to a device of mode `device`, Mbit/s: the
-    /// chosen one, else Moonlight's default for the asked mode.
-    pub fn bitrate_mbps_at(&self, device: &StreamMode) -> u32 {
+    /// The mode of the next stream to a device of mode `device`: a
+    /// `running` stream resumes with its own, else the asked one.
+    pub fn next_mode(&self, device: &StreamMode, running: Option<&StreamMode>) -> StreamMode {
+        running.cloned().unwrap_or_else(|| self.mode(device))
+    }
+
+    /// The bitrate of a stream of `mode`, Mbit/s: the chosen one, else
+    /// Moonlight's default for `mode`.
+    pub fn bitrate_mbps_for(&self, mode: &StreamMode) -> u32 {
         let (low, high) = mbps_range();
-        self.bitrate_mbps.map_or_else(
-            || auto_bitrate_mbps(&self.mode(device)),
-            |v| v.clamp(low, high),
-        )
+        self.bitrate_mbps
+            .map_or_else(|| auto_bitrate_mbps(mode), |v| v.clamp(low, high))
     }
 
     /// `podstage-play`'s arguments beyond the ticket. A default adds none:
@@ -330,15 +337,15 @@ impl StreamSettings {
         args
     }
 
-    /// Moves `field` by `by`; `device` is the device's mode (for the
-    /// bitrate Automatic leaves at), `codecs` what [`offered_codecs`]
-    /// offers.
-    pub fn shift(&mut self, field: Field, by: Shift, device: &StreamMode, codecs: &[Codec]) {
+    /// Moves `field` by `by`; `next` is the mode of the next stream
+    /// ([`StreamSettings::next_mode`]; for the bitrate Automatic leaves
+    /// at), `codecs` what [`offered_codecs`] offers.
+    pub fn shift(&mut self, field: Field, by: Shift, next: &StreamMode, codecs: &[Codec]) {
         match field {
             Field::Resolution => self.resolution = step(&Resolution::ALL, self.resolution, by),
             Field::FrameRate => self.fps = step(&FrameRate::ALL, self.fps, by),
             Field::Bitrate => {
-                let auto = auto_bitrate_mbps(&self.mode(device));
+                let auto = auto_bitrate_mbps(next);
                 self.bitrate_mbps = bitrate_after(self.bitrate_mbps, auto, by);
             }
             // A step that leaves the shown codec keeps the stored one.

@@ -1,16 +1,17 @@
-//! The Manage Session tab's stream, quality and notice lines, loaded in
+//! The Sessions page's stream, quality and notice lines, loaded in
 //! headless Chromium over canned answers (`web_support`).
 
-mod web_support;
+// The tab row of the Sessions page.
+#[path = "web_session/tabs.rs"]
+mod tabs;
 
-#[path = "web_support/manage.rs"]
-mod manage;
-
-use manage::*;
-use podstage_testkit::browser::{self, present};
+use podstage_testkit::browser::present;
 use podstage_testkit::covers;
 use serde_json::{Value, json};
-use web_support::{Site, fixture};
+
+use crate::manage;
+use crate::manage::*;
+use crate::web_support::{Site, fixture};
 
 fn streaming(change: impl FnOnce(&mut Value)) -> Site {
     let s = site();
@@ -26,7 +27,7 @@ fn streaming(change: impl FnOnce(&mut Value)) -> Site {
 }
 
 #[test]
-fn session_tab_shows_quality_and_hint() {
+fn sessions_page_shows_quality_and_hint() {
     if !present() {
         return;
     }
@@ -55,7 +56,7 @@ fn session_tab_shows_quality_and_hint() {
 }
 
 #[test]
-fn session_tab_shows_round_trip() {
+fn sessions_page_shows_round_trip() {
     if !present() {
         return;
     }
@@ -76,7 +77,7 @@ fn session_tab_shows_round_trip() {
 }
 
 #[test]
-fn session_tab_says_when_the_loss_is_not_measured() {
+fn sessions_page_says_when_the_loss_is_not_measured() {
     if !present() {
         return;
     }
@@ -96,7 +97,7 @@ fn session_tab_says_when_the_loss_is_not_measured() {
 /// The shown session's own value while it runs (its streamer read it at
 /// the start), the host's where none runs; a difference is named.
 #[test]
-fn session_tab_says_when_mouse_and_keyboard_are_off() {
+fn sessions_page_says_when_mouse_and_keyboard_are_off() {
     if !present() {
         return;
     }
@@ -132,7 +133,7 @@ fn session_tab_says_when_mouse_and_keyboard_are_off() {
 }
 
 #[test]
-fn session_tab_shows_refused_and_saves_lines() {
+fn sessions_page_shows_refused_and_saves_lines() {
     if !present() {
         return;
     }
@@ -175,7 +176,7 @@ fn host_offline_line_shows() {
 }
 
 #[test]
-fn session_tab_says_when_the_surface_is_not_measured() {
+fn sessions_page_says_when_the_surface_is_not_measured() {
     if !present() {
         return;
     }
@@ -237,7 +238,7 @@ fn value<'a>(dom: &'a str, caption: &str) -> Option<&'a str> {
 }
 
 #[test]
-fn session_tab_shows_the_streams_mode_as_resolution() {
+fn sessions_page_shows_the_streams_mode_as_resolution() {
     if !present() {
         return;
     }
@@ -273,203 +274,4 @@ fn play_shows_the_streams_mode_as_resolution() {
     ));
     let dom = s.dom("/", 4000);
     assert!(dom.contains("1280x800 at 60 fps"), "session: {dom}");
-}
-
-// -- tabs -----------------------------------------------------------------
-
-/// The tabs in order as `(text, selected, disabled)`; "+" is the last.
-fn tabs(dom: &str) -> Vec<(String, bool, bool)> {
-    dom.match_indices("role=\"tab\"")
-        .map(|(at, _)| {
-            let start = dom[..at].rfind('<').expect("tag");
-            let end = at + dom[at..].find("</button>").expect("end");
-            let button = &dom[start..end];
-            let (tag, text) = button.rsplit_once('>').expect("text");
-            (
-                text.to_owned(),
-                tag.contains("aria-selected=\"true\""),
-                tag.contains("disabled"),
-            )
-        })
-        .collect()
-}
-
-fn names(dom: &str) -> Vec<String> {
-    tabs(dom).into_iter().map(|t| t.0).collect()
-}
-
-/// The Session page over `state` with `stored` as the remembered sandbox.
-fn tabbed(state: Value, stored: Option<&str>) -> String {
-    let s = site();
-    s.answer("GET", "/api/v1/state", 200, state);
-    if let Some(name) = stored {
-        script(
-            &s,
-            &format!("localStorage.setItem('podstage.manage.sandbox', '{name}');"),
-        );
-    }
-    page(&s, "session", 3000)
-}
-
-/// stream-b and stream-c run.
-fn two() -> Value {
-    let mut state = state();
-    let mut second = state["sessions"][0].clone();
-    second["sandbox"] = json!("stream-c");
-    state["sessions"]
-        .as_array_mut()
-        .expect("array")
-        .push(second);
-    state["limits"] = json!({"max_sessions": 3, "running": 2});
-    state
-}
-
-#[test]
-fn the_standard_tab_comes_first_and_plus_last() {
-    if !present() {
-        return;
-    }
-    covers!("F-UI-02", "F-WEB-07");
-    let mut idle = idle_state();
-    idle["limits"] = json!({"max_sessions": 2, "running": 0});
-    for (case, state, stored, expected, selected) in [
-        ("no session", idle, None, vec!["stream-a", "+"], 0),
-        ("standard runs", state(), None, vec!["stream-b", "+"], 0),
-        (
-            "standard and another",
-            two(),
-            None,
-            vec!["stream-b", "stream-c", "+"],
-            0,
-        ),
-        (
-            "only another",
-            state(),
-            Some("stream-a"),
-            vec!["stream-a", "stream-b", "+"],
-            0,
-        ),
-    ] {
-        let dom = tabbed(state, stored);
-        assert_eq!(names(&dom), expected, "{case}: {dom}");
-        let marked: Vec<bool> = tabs(&dom).iter().map(|t| t.1).collect();
-        assert!(
-            marked[selected] && marked.iter().filter(|m| **m).count() == 1,
-            "{case}: {dom}"
-        );
-        assert!(dom.contains(">Sessions</h1>"), "{case}: {dom}");
-        assert!(dom.contains("aria-label=\"New session\""), "{case}: {dom}");
-    }
-    let dom = tabbed(state(), Some("stream-a"));
-    assert!(dom.contains("stopped"), "{dom}");
-}
-
-#[test]
-fn an_older_versions_session_says_how_to_stop_it() {
-    if !present() {
-        return;
-    }
-    covers!("F-UI-02", "F-WEB-07");
-    let mut state = two();
-    let mut foreign = state["sessions"][0].clone();
-    foreign["foreign"] = json!(true);
-    foreign["sandbox"] = json!(null);
-    foreign["container"] = json!("podstage-runtime");
-    state["sessions"]
-        .as_array_mut()
-        .expect("array")
-        .push(foreign);
-    let dom = tabbed(state, None);
-    assert_eq!(names(&dom), ["stream-b", "stream-c", "+"], "{dom}");
-    assert!(dom.contains("podman stop podstage-runtime"), "{dom}");
-}
-
-#[test]
-fn plus_is_disabled_at_the_session_limit_with_the_reason() {
-    if !present() {
-        return;
-    }
-    covers!("F-UI-02", "F-WEB-07");
-    let reason = "title=\"The limit of sessions at once is reached. Stop one first.\"";
-    let mut full = two();
-    full["limits"] = json!({"max_sessions": 2, "running": 2});
-    let dom = tabbed(full, None);
-    assert!(tabs(&dom).last().expect("plus").2, "{dom}");
-    assert!(
-        element(&dom, "aria-label=\"New session\"", "</button>").contains(reason),
-        "{dom}"
-    );
-    let dom = tabbed(two(), None);
-    assert!(!tabs(&dom).last().expect("plus").2, "{dom}");
-    assert!(!dom.contains(reason), "{dom}");
-}
-
-#[test]
-fn plus_starts_another_sandbox_and_keeps_the_standard_tab() {
-    let Some(browser) = browser::open() else {
-        return;
-    };
-    covers!("F-UI-02", "R-UI-06");
-    let s = site();
-    s.answer(
-        "POST",
-        "/api/v1/session/check",
-        200,
-        json!({"blockers": []}),
-    );
-    let page = browser.page();
-    page.goto(&s.url("/#session"));
-    page.wait_for("[data-action=\"session.new\"]");
-    let texts = "[...document.querySelectorAll('[role=tab]')].map((n) => n.textContent).join()";
-    let options = "[...document.querySelector('[data-action=\"session.pick\"]').options].map((o) => o.value).join()";
-    let focused = "document.activeElement.dataset.key";
-    let picked = "document.querySelector('[data-action=\"session.pick\"]').value";
-
-    page.click("session.new");
-    page.wait_until(&format!("{options} === 'stream-a,stream-c'"));
-    assert_eq!(page.eval(texts), "stream-b,+");
-    assert_eq!(page.eval(focused), "tab:+");
-    page.fill("[data-action=\"session.pick\"]", "stream-c");
-    assert_eq!(page.eval(picked), "stream-c");
-    assert_eq!(page.eval(texts), "stream-b,+");
-
-    page.click_on("[data-key=\"tab:stream-b\"]");
-    assert_eq!(page.eval(focused), "tab:stream-b");
-    assert_eq!(page.eval(picked), "stream-b");
-    // The first tab's sandbox list is today's: choosing there moves the tab.
-    page.fill("[data-action=\"session.pick\"]", "stream-a");
-    page.wait_until(&format!("{texts} === 'stream-a,stream-b,+'"));
-    assert_eq!(
-        page.eval("localStorage.getItem('podstage.manage.sandbox')"),
-        "stream-a"
-    );
-}
-
-/// The tray opens `#session:<sandbox>`: that session's tab is shown, once,
-/// and the stored standard sandbox stays.
-#[test]
-fn a_session_link_shows_that_tab_and_keeps_the_standard() {
-    let Some(browser) = browser::open() else {
-        return;
-    };
-    covers!("F-UI-02", "F-WEB-07");
-    let s = site();
-    s.answer("GET", "/api/v1/state", 200, two());
-    s.script("localStorage.setItem('podstage.manage.sandbox', 'stream-b');");
-    let page = browser.page();
-    page.goto(&s.url("/#session:stream-c"));
-    page.wait_for("[data-key=\"tab:stream-c\"][aria-selected=\"true\"]");
-    assert_eq!(
-        page.eval("localStorage.getItem('podstage.manage.sandbox')"),
-        "stream-b"
-    );
-    assert_eq!(
-        page.eval("[...document.querySelectorAll('[role=tab]')].map((n) => n.textContent).join()"),
-        "stream-b,stream-c,+"
-    );
-    // Consumed: the next load shows the standard tab again.
-    assert_eq!(
-        page.eval("String(sessionStorage.getItem('podstage.manage.show'))"),
-        "null"
-    );
 }

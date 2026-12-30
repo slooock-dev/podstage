@@ -31,6 +31,7 @@ use sha2::{Digest, Sha256};
 
 pub use super::prune::{KeptImage, KeptWhy, Pruned, prune};
 pub use facts::{Cache, FACTS_AGE, Facts, facts, id, labels};
+pub(crate) use facts::{ImageRow, images, images_cmd};
 
 mod bundle;
 mod facts;
@@ -364,7 +365,7 @@ fn hash_of<P: AsRef<Path>, B: AsRef<[u8]>>(inputs: &[(P, B)]) -> String {
         h.update((bytes.len() as u64).to_le_bytes());
         h.update(bytes);
     }
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    fsx::hex(&h.finalize())
 }
 
 /// Writes the image inputs to `data_dir/setup/image/` and removes every

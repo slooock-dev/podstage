@@ -22,7 +22,7 @@ use podstage_testkit::fake_streamer::{End, Options, Records, serve};
 use podstage_testkit::{covers, wait};
 use serde_json::{Value, json};
 
-use crate::scene::*;
+use super::scene::*;
 
 pub fn blocker_codes(e: &podstage_core::error::Error) -> Vec<Code> {
     assert_eq!(e.code, Code::Blocked, "{e}");
@@ -108,7 +108,7 @@ fn test_full_start_and_stop_against_the_fake_streamer() {
             let child = Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    "start::fake_streamer_process",
+                    "hostlink::start::fake_streamer_process",
                     "--include-ignored",
                 ])
                 .env(SHARE_VAR, &share)
@@ -491,7 +491,7 @@ fn test_login_kind_skips_provisioning() {
          target = \"{}\"\nprefix_mode = \"none\"\n",
         s.root().join("games/example/run.sh").display()
     );
-    put(&s.root().join("games/example/run.sh"), b"#!/bin/sh\n");
+    put(s.root().join("games/example/run.sh"), b"#!/bin/sh\n");
     s.config_with(
         "steam = true\nautostart_game = \"example-game\"",
         "steam = true",

@@ -9,12 +9,12 @@ use std::path::{Path, PathBuf};
 use podstage_core::config::PrefixMode;
 use podstage_core::prefix::backups;
 use podstage_proto::Code;
-use podstage_testkit::covers;
+use podstage_testkit::{covers, golden};
 use serde_json::{Value, json};
 
-use crate::support::*;
+use super::support::*;
 
-use crate::backups::recordings;
+use crate::recordings;
 
 /// The recorded stamp and time, and the fixture clock's.
 const STAMP: &str = "20010203T040506Z";
@@ -142,8 +142,8 @@ fn list(f: &Fix, game: &str, entries: &[(PathBuf, String, String)]) {
         })
         .collect();
     put(
-        &f.game_dir(game).join("backups.json"),
-        &serde_json::to_string_pretty(&rows).unwrap(),
+        f.game_dir(game).join("backups.json"),
+        serde_json::to_string_pretty(&rows).unwrap(),
     );
 }
 
@@ -206,7 +206,7 @@ fn finish_recording(case: &Path) {
                 make_prefix(&s, "from stream-a");
             } else if let Some(partial) = &copier {
                 // A copy killed half way; its copier is long gone.
-                put(&partial.join("pfx/system.reg"), "half");
+                put(partial.join("pfx/system.reg"), "half");
             }
             vec![
                 row(p("stream-b"), "stream-b", "not chosen"),
@@ -217,8 +217,8 @@ fn finish_recording(case: &Path) {
             let why = planted["kept_why"]["stream-a"].as_str().unwrap();
             for sid in ["stream-a", "stream-b"] {
                 put(
-                    &umu_default(&f, sid).join("drive_c/marker.txt"),
-                    &format!("umu-run's of {sid}"),
+                    umu_default(&f, sid).join("drive_c/marker.txt"),
+                    format!("umu-run's of {sid}"),
                 );
             }
             vec![
@@ -231,7 +231,7 @@ fn finish_recording(case: &Path) {
             if after_move {
                 make_prefix(&s, "the desktop's");
             } else if let Some(partial) = &copier {
-                put(&partial.join("pfx/system.reg"), "half");
+                put(partial.join("pfx/system.reg"), "half");
             }
             Vec::new()
         }
@@ -354,7 +354,7 @@ fn finish_recording(case: &Path) {
 #[test]
 fn test_recorded_journals_of_0_10_are_finished_not_restarted() {
     covers!("R-PFX-02", "F-SAV-10", "R-PFX-07", "T-SAV-26");
-    let cases: Vec<PathBuf> = recordings::dirs(&recordings::golden().join("data_files"))
+    let cases: Vec<PathBuf> = recordings::dirs(&golden::path("data_files"))
         .into_iter()
         .filter(|d| {
             d.file_name()
@@ -380,8 +380,7 @@ fn carry(f: &Fix) -> String {
     respell(
         f,
         &String::from_utf8(recordings::read(
-            &recordings::golden()
-                .join("data_files/history-carry_prefixes-carry/expected")
+            &golden::path("data_files/history-carry_prefixes-carry/expected")
                 .join(format!("0000-{STAMP}-carry.json")),
         ))
         .unwrap(),
@@ -397,12 +396,12 @@ fn test_recorded_carry_is_history_and_proves_a_deletion() {
     make_prefix(&set, "carried aside");
     let recorded = respell(
         &f,
-        &String::from_utf8(recordings::read(
-            &recordings::golden().join("data_files/backups-carry-not-chosen/expected/backups.json"),
-        ))
+        &String::from_utf8(recordings::read(&golden::path(
+            "data_files/backups-carry-not-chosen/expected/backups.json",
+        )))
         .unwrap(),
     );
-    put(&f.game_dir("example-game").join("backups.json"), &recorded);
+    put(f.game_dir("example-game").join("backups.json"), &recorded);
     let g = gid("example-game");
     // No finished change names the folder yet: it is kept.
     let e = backups::delete(&f.ctx(), &g, 0, &text(&set)).unwrap_err();
@@ -413,7 +412,7 @@ fn test_recorded_carry_is_history_and_proves_a_deletion() {
     let history = f
         .game_dir("example-game")
         .join(format!("journals/0000-{STAMP}-carry.json"));
-    put(&history, &carry(&f));
+    put(&history, carry(&f));
     let before = fs::read(&history).unwrap();
     assert_eq!(
         podstage_core::prefix::left_out(&f.ctx(), &f.game("example-game")),
@@ -446,8 +445,8 @@ fn test_set_aside_writes_the_carry_journal_0_10_wrote() {
     let fixture_stamp = "20270115T080000Z";
     let fixture_at = "2027-01-15T08:00:00+00:00";
     put(
-        &f.game_dir("example-game").join("backups.json"),
-        &json!([{"path": text(&own), "sandbox": "stream-a", "why": "not chosen",
+        f.game_dir("example-game").join("backups.json"),
+        json!([{"path": text(&own), "sandbox": "stream-a", "why": "not chosen",
                  "size": 30, "measured": AT}])
         .to_string(),
     );
@@ -462,10 +461,9 @@ fn test_set_aside_writes_the_carry_journal_0_10_wrote() {
     let recorded_list: Value = serde_json::from_str(
         &respell(
             &f,
-            &String::from_utf8(recordings::read(
-                &recordings::golden()
-                    .join("data_files/backups-carry-not-chosen/expected/backups.json"),
-            ))
+            &String::from_utf8(recordings::read(&golden::path(
+                "data_files/backups-carry-not-chosen/expected/backups.json",
+            )))
             .unwrap(),
         )
         .replace(STAMP, fixture_stamp),

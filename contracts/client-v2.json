@@ -2727,6 +2727,7 @@
     "HostSettingsPatch": {
       "emitter": "client",
       "readers": ["service"],
+      "note": "name: empty removes host.name, so the machine's name is used.",
       "fields": {
         "name": "string",
         "port_base": "integer",

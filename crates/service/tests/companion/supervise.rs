@@ -1,6 +1,7 @@
 //! Restarts of the head and the answers to its calls.
 
 use super::*;
+use crate::common::jobs::spec;
 
 #[test]
 fn test_head_restart_backoff() {
@@ -205,12 +206,25 @@ fn test_a_panic_or_a_late_handler_still_answers() {
     drop(calls);
 }
 
+/// Held by each test whose head waits for the image: the log is the
+/// process's, so two of them at once count each other's line.
+static IMAGE_WAIT: Mutex<()> = Mutex::new(());
+
+fn head_waits() -> usize {
+    logs::lines()
+        .iter()
+        .filter(|l| l.contains("the head waits"))
+        .count()
+}
+
 /// Without the session image nothing runs; the look for it is at most one
 /// in 30 s of the world's clock, and one line says why.
 #[test]
 fn test_the_supervisor_waits_for_the_image_and_starts_the_head_when_it_appears() {
     covers!("F-HST-28", "F-HST-24");
     logs::capture();
+    let _alone = IMAGE_WAIT.lock().unwrap_or_else(|e| e.into_inner());
+    let waited = head_waits();
     let rig = Rig::new(CONFIG);
     rig.pod.remove_image(IMAGE);
     let svc = rig.serve();
@@ -221,14 +235,13 @@ fn test_the_supervisor_waits_for_the_image_and_starts_the_head_when_it_appears()
     assert_eq!(looks(), before, "no look before 30 s of the clock");
     rig.world.advance(Duration::from_secs(31));
     until("a look", || looks() > before);
+    std::thread::sleep(Duration::from_millis(200));
+    let looked = looks();
     std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(looks(), looked, "the next look is 30 s after this one");
     assert!(svc.shared().companion.image_missing());
     assert!(rig.podman_calls("run").is_empty(), "nothing runs");
-    let waits = logs::lines()
-        .iter()
-        .filter(|l| l.contains("the head waits"))
-        .count();
-    assert_eq!(waits, 1);
+    assert_eq!(head_waits() - waited, 1);
 
     rig.pod
         .image(IMAGE)
@@ -238,5 +251,39 @@ fn test_the_supervisor_waits_for_the_image_and_starts_the_head_when_it_appears()
     until("a head", || rig.head_runs.load(Ordering::SeqCst) == 1);
     rig.serving(&svc);
     assert!(!svc.shared().companion.image_missing());
+    svc.stop().unwrap();
+}
+
+/// A build through podstage ends a job: the keeper looks at once, without
+/// the clock moving, and the image is no longer told as missing while the
+/// head of it starts.
+#[test]
+fn test_a_job_wakes_the_wait_for_the_image() {
+    covers!("F-HST-28", "F-HST-24", "F-TRY-01");
+    let _alone = IMAGE_WAIT.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = Rig::new(CONFIG);
+    rig.pod.remove_image(IMAGE);
+    let svc = rig.serve();
+    until("the wait", || svc.shared().companion.image_missing());
+    let gate = rig.caps_gate.lock().unwrap();
+    rig.pod
+        .image(IMAGE)
+        .name(&rig.world.paths().session_image())
+        .add();
+    svc.shared()
+        .jobs
+        .start(
+            spec("play.stop", Some("stream-a")),
+            || Ok(()),
+            |_| Ok(json!({})),
+        )
+        .unwrap();
+    until("the caps probe", || {
+        rig.caps_runs.load(Ordering::SeqCst) == 1
+    });
+    assert!(!svc.shared().companion.image_missing());
+    assert_eq!(rig.head_runs.load(Ordering::SeqCst), 0);
+    drop(gate);
+    rig.serving(&svc);
     svc.stop().unwrap();
 }

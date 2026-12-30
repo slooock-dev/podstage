@@ -117,7 +117,7 @@ settings_table! {
         /// message.
         pub name: Option<String> = None,
         /// The head's first port (TCP `port_base` and `port_base - 5`).
-        pub port_base: u16 = 47989,
+        pub port_base: u16 = validate::PORT_BASE_DEFAULT,
         /// Sessions that may run at once; at least 1.
         pub max_sessions: u32 = 3,
         /// Two sessions may run Steam logged into the same account.
@@ -274,6 +274,12 @@ impl SandboxConfig {
             keyboard_variant: String::new(),
             disconnect_grace_min: ten(),
         }
+    }
+
+    /// Whether the sandbox shows game `id`: its `hidden_games` does not
+    /// name it.
+    pub fn shows(&self, id: &GameId) -> bool {
+        !self.hidden_games.contains(id)
     }
 }
 

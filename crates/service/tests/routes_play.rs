@@ -3,21 +3,14 @@
 //! rights on them: `routes_play/rights.rs`; the stream ticket, connect and
 //! the streamed login: `routes_play/stream.rs`.
 
-mod common;
-
 #[path = "routes_play/rights.rs"]
 mod rights;
-#[path = "../../core/tests/lifecycle/scene.rs"]
-mod scene;
 #[path = "routes_play/stream.rs"]
 mod stream;
 
 use std::sync::mpsc;
 use std::time::Duration;
 
-use common::jobs::{held, route, session, wait_done};
-use common::local_session::{host_of, loopback, origin, session as page_cookie};
-use common::{Answer, Request, local, opts, send, tcp, token};
 use podstage_core::config::{self, Surface};
 use podstage_core::locks;
 use podstage_core::run::{Caller, Outcome};
@@ -25,18 +18,18 @@ use podstage_core::session::Kind;
 use podstage_core::session::state::{self, Record};
 use podstage_proto::Code;
 use podstage_proto::api::{JobState, Origin};
-use podstage_proto::contract::{Contract, check_sample};
+use podstage_proto::contract::check_sample;
 use podstage_service::Running;
 use podstage_service::tray::model::{self, Action, Extras};
-use podstage_testkit::covers;
+use podstage_testkit::{contract, covers, session_scene as scene};
 use scene::{Scene, bare, container_id, put, scene, sid};
 use serde_json::{Value, json};
 
-const STARTED: u64 = 1_000_000;
+use crate::common::jobs::{held, route, session, wait_done};
+use crate::common::local_session::{host_of, loopback, origin, session as page_cookie};
+use crate::common::{Answer, Request, local, opts, post, sample, send, tcp, token};
 
-fn contract() -> Contract {
-    Contract::load(include_str!("../../../contracts/client-v2.json")).unwrap()
-}
+const STARTED: u64 = 1_000_000;
 
 /// A service on the scene's machine with LAN access on.
 fn serve(s: &Scene) -> Running {
@@ -45,22 +38,11 @@ fn serve(s: &Scene) -> Running {
     podstage_service::start(s.ctx.clone(), opts()).expect("start the service")
 }
 
-fn sample(object: &str, answer: &Answer) -> Value {
-    assert_eq!(answer.status, 200, "{answer:?}");
-    let value = answer.json();
-    check_sample(&contract(), object, &value).unwrap_or_else(|e| panic!("{e}: {value}"));
-    value
-}
-
-fn post(target: &str, body: Value) -> Request {
-    Request::post(target, &body.to_string())
-}
-
 /// The id of a job a route started.
 fn job_id(answer: &Answer) -> String {
     assert_eq!(answer.status, 202, "{answer:?}");
     let value = answer.json();
-    check_sample(&contract(), "JobStarted", &value).unwrap();
+    check_sample(contract::client(), "JobStarted", &value).unwrap();
     value["job"].as_str().unwrap().to_owned()
 }
 
@@ -114,7 +96,7 @@ fn test_state_shows_what_the_monitor_reads() {
     let thumb = s.home("stream-a").join(".cache/podstage/thumb.png");
     put(&thumb, b"png");
     let svc = serve(&s);
-    let state = sample("State", &local(&svc, &Request::get("/api/v1/state")));
+    let state = sample(&local(&svc, &Request::get("/api/v1/state")), "State");
     let session = &state["sessions"][0];
     assert_eq!(session["sandbox"], "stream-a");
     assert_eq!(session["status"], "running");
@@ -126,8 +108,8 @@ fn test_state_shows_what_the_monitor_reads() {
     let asked = s.w.run().calls().len();
     let device = token(&s.w);
     let again = sample(
-        "State",
         &send(&svc, &Request::get("/api/v1/state").bearer(&device)),
+        "State",
     );
     assert_eq!(again["sessions"], state["sessions"]);
     assert_eq!(s.w.run().calls().len(), asked, "no second build");
@@ -183,10 +165,10 @@ fn test_the_cookie_page_is_not_asked_about_the_desktop_steam() {
     let cookie = page_cookie(&svc);
     let body = json!({"sandbox": "stream-a"});
     let check = from_page(&svc, post("/api/v1/session/check", body.clone()), &cookie);
-    let check = sample("StartCheck", &check);
+    let check = sample(&check, "StartCheck");
     assert!(!blockers(&check).contains(&"desktop_steam"), "{check}");
     let state = from_page(&svc, Request::get("/api/v1/state"), &cookie);
-    let state = sample("State", &state);
+    let state = sample(&state, "State");
     assert!(!desktop_steam_asked(&state), "{state}");
     assert_eq!(state["sandboxes"][0]["status"], "ready", "{state}");
     let answer = from_page(&svc, post("/api/v1/session/start", body), &cookie);
@@ -209,10 +191,10 @@ fn test_a_token_device_is_asked_and_always_close_stores_the_remote_setting() {
         &svc,
         &post("/api/v1/session/check", body.clone()).bearer(&device),
     );
-    let check = sample("StartCheck", &check);
+    let check = sample(&check, "StartCheck");
     assert!(blockers(&check).contains(&"desktop_steam"), "{check}");
     let state = send(&svc, &Request::get("/api/v1/state").bearer(&device));
-    let state = sample("State", &state);
+    let state = sample(&state, "State");
     assert!(desktop_steam_asked(&state), "{state}");
     assert_eq!(state["sandboxes"][0]["status"], "blocked", "{state}");
     let answer = start(body.clone());
@@ -273,7 +255,7 @@ fn test_check_refuses_what_it_cannot_judge() {
     let check = |body| local(&svc, &post("/api/v1/session/check", body));
     check(json!({"sandbox": "_runtime"})).refused(400, "invalid");
     check(json!({"sandbox": "stream-z"})).refused(404, "not_found");
-    let ok = sample("StartCheck", &check(json!({"sandbox": "stream-a"})));
+    let ok = sample(&check(json!({"sandbox": "stream-a"})), "StartCheck");
     assert_eq!(blockers(&ok), Vec::<&str>::new());
     send(
         &svc,
@@ -324,11 +306,11 @@ fn test_a_second_start_is_busy_and_blockers_answer_before_a_job() {
     drop(tx);
     let job = wait_done(svc.jobs(), &id);
     let read = sample(
-        "Job",
         &local(&svc, &Request::get(&format!("/api/v1/jobs/{id}"))),
+        "Job",
     );
     assert_eq!(read["state"], "done", "{read} {job:?}");
-    check_sample(&contract(), "Started", &read["result"]).unwrap();
+    check_sample(contract::client(), "Started", &read["result"]).unwrap();
     assert_eq!(read["result"]["sandbox"], "stream-a");
     // Gates that hold refuse on the request, no job remains.
     let answer = start(json!({"sandbox": "stream-b", "surface": "bigpicture"}));
@@ -348,7 +330,7 @@ fn test_a_second_start_is_busy_and_blockers_answer_before_a_job() {
     wait_done(svc.jobs(), &id);
     let read = local(&svc, &Request::get(&format!("/api/v1/jobs/{id}"))).json();
     assert_eq!(read["state"], "done", "{read}");
-    check_sample(&contract(), "Stopped", &read["result"]).unwrap();
+    check_sample(contract::client(), "Stopped", &read["result"]).unwrap();
     assert_eq!(read["result"]["stopped"], true);
     svc.stop().unwrap();
 }
@@ -443,7 +425,7 @@ fn test_a_start_is_refused_while_a_host_login_holds_the_sandbox() {
     let svc = serve(&s);
     let body = json!({"sandbox": "stream-a"});
     let check = local(&svc, &post("/api/v1/session/check", body.clone()));
-    assert_eq!(blockers(&sample("StartCheck", &check)), Vec::<&str>::new());
+    assert_eq!(blockers(&sample(&check, "StartCheck")), Vec::<&str>::new());
     let prepare = "/api/v1/sandboxes/stream-a/host-login/prepare";
     let id = job_id(&local(&svc, &post(prepare, json!({}))));
     assert_eq!(wait_done(svc.jobs(), &id).state, JobState::Done);
@@ -532,11 +514,11 @@ fn test_logs_read_the_named_session() {
         .ok(&format!("{line}\n"));
     let svc = serve(&s);
     let get = |q: &str| local(&svc, &Request::get(&format!("/api/v1/logs{q}")));
-    let page = sample("LogPage", &get("?sandbox=stream-a&limit=5"));
+    let page = sample(&get("?sandbox=stream-a&limit=5"), "LogPage");
     assert_eq!(page["lines"][0]["msg"], "Example Game started");
     assert_eq!(page["cursor"], "c-1");
-    sample("LogPage", &get("?cursor=c-1"));
-    sample("LogPage", &get("?sandbox=_runtime"));
+    sample(&get("?cursor=c-1"), "LogPage");
+    sample(&get("?sandbox=_runtime"), "LogPage");
     get("?sandbox=stream-z").refused(400, "invalid");
     get("?sandbox=no%2Fname").refused(400, "invalid");
     get("?limit=many").refused(400, "invalid");

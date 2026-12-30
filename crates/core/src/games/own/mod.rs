@@ -108,7 +108,7 @@ pub struct AddedLine {
 /// The hash keeps two files of one name apart.
 pub fn copy_name(host: &Path) -> OsString {
     let digest = Sha1::digest(host.as_os_str().as_bytes());
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let hex = fsx::hex(&digest);
     let mut name = hex[..12].to_owned().into_bytes();
     name.push(b'-');
     name.extend_from_slice(host.file_name().unwrap_or_default().as_bytes());

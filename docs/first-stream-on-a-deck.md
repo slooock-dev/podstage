@@ -32,9 +32,9 @@ reaches it.
 
 ### 3. Pass the setup checks
 
-*Preflight checks* lists every check with a mark. Press *Fix all*: the root
-fixes (the udev rules for client input, the firewall ports) run behind one
-password prompt, the rest without one.
+*Preflight checks* lists what needs attention first and folds the passed checks
+into one line. Press *Fix all*: the root fixes (the udev rules for client input,
+the firewall ports) run behind one password prompt, the rest without one.
 
 <p align="center">
   <img src="images/web-manage-setup-fix.png" width="70%" alt="Setup page: a failed check, two warnings and Fix all">

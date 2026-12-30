@@ -182,8 +182,6 @@ async fn guarded(
         ));
     }
     let query = query_for(&route, parts.uri.query())?;
-    let handler =
-        handler.ok_or_else(|| Refusal::new(Code::NotFound, "not served by this version"))?;
     let req_body = match route.body {
         BodyKind::None => ReqBody::None,
         kind => read_body(&shared.limits, headers, &host, kind, *cap, body).await?,

@@ -3,13 +3,15 @@
 //! [`World`] is one test's private root with a fake runner, a fake process
 //! table and a fixed clock; [`SandboxFix`] and [`HostSteamFix`] fill it
 //! with Steam-shaped files; [`Tree`] compares folders; [`covers!`] ties a
-//! test to the feature inventory; `fixture-service` answers like the API
-//! from recorded JSON; `fake-streamer` speaks the streamer's side of the
-//! host contract, `fake-head` the head's; [`browser`] drives headless
-//! Chromium; `enet-probe` connects to a running session's control port the
-//! way a host that is not the client would ([`enet_probe`]); [`wait`]
-//! bounds every condition wait; [`script`] writes an executable stand-in
-//! and [`Chmod`] closes a folder for one test.
+//! test to the feature inventory; `fake-streamer` speaks the streamer's
+//! side of the host contract, [`fake_head`] the head's; [`browser`]
+//! drives headless Chromium; `enet-probe` connects to a running session's
+//! control port the way a host that is not the client would
+//! ([`enet_probe`]); [`wait`] bounds every condition wait; [`put`] plants
+//! a file, [`script`] an executable stand-in, and [`Chmod`] closes a
+//! folder for one test; [`golden`] finds the recordings; [`values`] holds
+//! the small values core calls take ([`sid`], [`ctx`], [`device`]);
+//! [`layout`] checks that every test file of a one-binary crate runs.
 //!
 //! This crate is test support: a helper that cannot do its job (a fixture
 //! file that cannot be written, a call nobody declared) panics with a
@@ -30,20 +32,26 @@ pub mod fake_procs;
 pub mod fake_run;
 pub mod fake_streamer;
 pub mod files;
-pub mod fixture_service;
+pub mod golden;
+pub mod layout;
 pub mod logs;
+pub mod net;
 pub(crate) mod safe;
+pub mod session_scene;
 pub mod steam_fix;
 pub mod tree;
+pub mod values;
 pub mod wait;
 pub mod world;
 
 pub use fake_podman::PodmanFake;
 pub use fake_procs::{Facet, FakeProcs, ProcBuilder, fake_pid};
 pub use fake_run::{Declare, FakeRun};
-pub use files::{Chmod, script};
+pub use files::{Chmod, put, script};
+pub use net::lan_ip;
 pub use steam_fix::{ACCOUNTS, Account, HostSteamFix, SandboxFix};
 pub use tree::Tree;
+pub use values::{Lines, Quiet, ctx, device, fields, sid, write_config};
 pub use world::{FixedClock, World};
 
 /// Fails the running test with `message`.

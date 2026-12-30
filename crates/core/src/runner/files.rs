@@ -24,8 +24,9 @@ use podstage_proto::{GameId, Sid};
 use serde::Serialize;
 
 use crate::fsx::Folder;
+use crate::pyjson::{json_compact, json_indent1};
 use crate::run::Ctx;
-use crate::saves::text::{iso_utc, json_compact, json_indent1, unix_secs};
+use crate::saves::text::{iso_utc, unix_secs_i64};
 use crate::sources::proton::read_build;
 use crate::sys::ProcRead;
 
@@ -54,12 +55,12 @@ pub(super) fn manifest(home: &Path) -> Result<GamesFile, String> {
 /// time with its offset as `+hhmm`. The session gets no time zone, so its
 /// local time is UTC.
 pub(super) fn local_now(ctx: &Ctx) -> String {
-    iso_utc(unix_secs(ctx.clock.now()), "+0000")
+    iso_utc(unix_secs_i64(ctx.clock.now()), "+0000")
 }
 
 /// Now as `playing.json` and `played.json` spell it: UTC, `+00:00`.
 fn utc_now(ctx: &Ctx) -> String {
-    iso_utc(unix_secs(ctx.clock.now()), "+00:00")
+    iso_utc(unix_secs_i64(ctx.clock.now()), "+00:00")
 }
 
 /// `refused.json` for game `id`: the runner exits 75, the service shows the
@@ -67,7 +68,7 @@ fn utc_now(ctx: &Ctx) -> String {
 pub(super) fn refused(ctx: &Ctx, home: &Path, id: &GameId) {
     let file = RefusedFile {
         game: id.clone(),
-        since: u64::try_from(unix_secs(ctx.clock.now())).unwrap_or(0),
+        since: ctx.unix_secs(),
     };
     write(home, REFUSED, &file, Form::Compact);
 }
@@ -218,7 +219,7 @@ pub(super) fn saves_elsewhere(ctx: &Ctx, home: &Path, list: &GamesFile, id: &Gam
         map.insert(
             id.clone(),
             SavesElsewhereRecord {
-                since: u64::try_from(unix_secs(ctx.clock.now())).unwrap_or(0),
+                since: ctx.unix_secs(),
                 started: list.started,
             },
         );

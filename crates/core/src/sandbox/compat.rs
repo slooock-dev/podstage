@@ -37,7 +37,7 @@ use std::path::Path;
 use podstage_proto::Code;
 
 use crate::error::{Error, Result};
-use crate::fsx;
+use crate::fsx::{self, absent};
 use crate::run::Ctx;
 use crate::steam::libraries::find_steam_root;
 use crate::steam::vdf::Doc;
@@ -46,13 +46,14 @@ mod tools;
 pub use tools::{official, tool_usable, usable_tools};
 
 /// The sandbox's Steam settings, below its HOME.
-pub const CONFIG: &str = ".local/share/Steam/config/config.vdf";
+pub use crate::paths::steam_home::CONFIG;
 /// The host block as last mirrored, below the HOME.
-pub const BASELINE: &str = ".cache/podstage/compat-baseline.vdf";
+pub const BASELINE: &str = podstage_proto::session_files::paths::COMPAT_BASELINE;
 /// The sandbox's custom tools, below the HOME.
-pub const TOOLS: &str = ".local/share/Steam/compatibilitytools.d";
+pub use crate::paths::steam_home::TOOLS;
 /// The global default a sandbox gets when its file has no mapping:
-/// without one, Steam Play is off and Windows games refuse to start.
+/// without one, Steam Play is off and Windows games refuse to start. Also
+/// the pin of a new shared game when the host Steam names no default.
 pub const DEFAULT_TOOL: &str = "proton_experimental";
 /// What Steam writes for the global default and for a per-game choice.
 const DEFAULT_PRIORITY: &str = "75";
@@ -542,11 +543,4 @@ fn write_baseline(home: &Path, bytes: &[u8]) -> io::Result<()> {
         return Ok(());
     }
     fsx::beneath::write(home, rel, 0o644, bytes)
-}
-
-fn absent(e: &io::Error) -> bool {
-    matches!(
-        e.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-    )
 }

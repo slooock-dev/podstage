@@ -12,13 +12,13 @@ use std::time::Duration;
 
 use podstage_core::error::Result;
 use podstage_core::sandbox::provision;
-use podstage_testkit::covers;
+use podstage_testkit::{Lines, covers, golden};
 
-use super::scene::{HOST_STEAM, Lines, SANDBOX_CFG, STEAMAPPS, Scene, sid};
+use super::scene::{HOST_STEAM, SANDBOX_CFG, STEAMAPPS, Scene, sid};
 
 /// The `fresh` case, configured and idle.
 fn fresh() -> Scene {
-    let s = Scene::planted(&super::scene::golden("provision").join("fresh"));
+    let s = Scene::planted(&golden::path("provision").join("fresh"));
     s.config(&[], "");
     s.idle();
     s
@@ -213,7 +213,7 @@ fn test_fifo_at_the_sandbox_config_holds_no_mirror() {
 #[test]
 fn test_link_at_an_upper_common_removes_nothing_outside() {
     covers!("F-PRV-02", "F-PRV-04");
-    let s = Scene::planted(&super::scene::golden("provision").join("shared-earlier"));
+    let s = Scene::planted(&golden::path("provision").join("shared-earlier"));
     s.config(&[], "");
     let common = s.place("/fix/data/overlays/fd32c05bbb65/lib-a-f6136cc4af/upper/common");
     let elsewhere = s.home().join("elsewhere");

@@ -126,7 +126,7 @@ impl std::fmt::Debug for LocalOpen {
 
 str_enum! {
     /// A page of the web UI, as `contracts/surface.toml` names it; `quit` is the quit
-    /// dialog over the Session page (stop the sessions and quit, or cancel), which the
+    /// dialog over the Sessions page (stop the sessions and quit, or cancel), which the
     /// tray opens for a Quit while a session or a job runs.
     WebPage {
         Session = "session",

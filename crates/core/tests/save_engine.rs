@@ -3,9 +3,9 @@
 //! to R-SAV-16, T-SAV).
 
 #[path = "saves/bench.rs"]
-mod bench;
+pub(crate) mod bench;
 #[path = "saves/golden.rs"]
-mod golden;
+pub(crate) mod golden;
 #[path = "saves/hold_rules.rs"]
 mod hold_rules;
 #[path = "saves/link_rules.rs"]
@@ -52,7 +52,8 @@ const NOT_REPLAYED: [&str; 11] = [
 /// the file not written, the sandbox's `save.dat` rewritten with the
 /// host's mtime, `d/x.dat` in the state); the port finds nothing changed.
 /// `symlinks-skipped` answers as recorded: its links name no agreed file.
-const DEVIATIONS: [golden::Deviation; 2] = [
+/// `pre-host-unavailable` records no `last_sync`: nothing was synced.
+const DEVIATIONS: [golden::Deviation; 3] = [
     golden::Deviation {
         case: "behind-symlink",
         outside: &["d"],
@@ -72,6 +73,7 @@ const DEVIATIONS: [golden::Deviation; 2] = [
             "/fix/data/saves/stream-a/example-game/snapshots/20010203T040506Z-sandbox-sync/0/save.dat",
         ],
         as_input: &["/fix/sandbox/saves-0/save.dat"],
+        never_synced: false,
     },
     golden::Deviation {
         case: "symlinks-skipped",
@@ -79,6 +81,15 @@ const DEVIATIONS: [golden::Deviation; 2] = [
         returned: &[],
         absent: &[],
         as_input: &[],
+        never_synced: false,
+    },
+    golden::Deviation {
+        case: "pre-host-unavailable",
+        outside: &[],
+        returned: &[],
+        absent: &[],
+        as_input: &[],
+        never_synced: true,
     },
 ];
 

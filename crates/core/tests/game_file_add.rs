@@ -2,21 +2,17 @@
 //! path checked against the entry as the editor holds it. Only the shape
 //! of what it reads is judged; the load rules are the save's.
 
-mod game_support;
-
-#[path = "game_files/fix.rs"]
-mod fix;
-
 use std::path::Path;
 
 use podstage_core::error::Result;
 use podstage_core::ops::game_files as ops;
 use podstage_core::run::Caller;
-use podstage_proto::DeviceId;
 use podstage_proto::api::{GameKind, GamePatch, OwnAdd, OwnLine, PrefixMode};
-use podstage_testkit::covers;
+use podstage_testkit::{covers, device};
 
-use fix::*;
+use crate::game_files::fix::*;
+
+use crate::game_files::fix;
 
 /// The fixture with the folder above its game as the one game folder: a
 /// device names paths inside the game folders only.
@@ -24,10 +20,6 @@ fn fix() -> Fix {
     let f = fix::fix();
     game_dirs(&f, &[f.folder.parent().unwrap()]);
     f
-}
-
-fn device() -> Caller {
-    Caller::Device(DeviceId::parse("0a1b2c3d").unwrap())
 }
 
 fn add(

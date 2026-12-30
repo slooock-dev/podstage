@@ -11,8 +11,8 @@ use podstage_core::ops::games;
 use podstage_proto::api::{BatchResult, NoteCode};
 use podstage_testkit::covers;
 
-use crate::common::*;
-use crate::desk::*;
+use super::common::*;
+use super::desk::*;
 
 /// Fails the `n`-th write step after the first prefix guard of this
 /// thread: the copy's own steps, the batch's write before it untouched.

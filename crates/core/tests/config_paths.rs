@@ -4,45 +4,22 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use podstage_core::config::{self, Config, SandboxConfig};
-use podstage_core::error::Error;
 use podstage_core::games::model::slug;
 use podstage_core::paths::Paths;
-use podstage_core::run::Ctx;
 use podstage_core::sandbox::{dimensions, extra_mount};
 use podstage_core::session::RESOLUTION_PRESETS;
 use podstage_proto::{Code, Sid};
-use podstage_testkit::covers;
-
-fn ctx(root: &Path) -> Ctx {
-    Ctx::system(Paths::under(root))
-}
-
-fn sid(name: &str) -> Sid {
-    Sid::parse(name).unwrap()
-}
-
-fn write(ctx: &Ctx, text: &str) {
-    fs::create_dir_all(&ctx.paths.config_dir).unwrap();
-    fs::write(ctx.paths.config_file(), text).unwrap();
-}
-
-fn fields(e: &Error) -> Vec<String> {
-    e.extra
-        .get("fields")
-        .and_then(|f| f.as_object())
-        .map(|f| f.keys().cloned().collect())
-        .unwrap_or_default()
-}
+use podstage_testkit::{covers, ctx, fields, sid, write_config};
 
 /// The keys `text` is refused for at load; empty when it loads. The tree
 /// lies below cargo's target folder: a sandbox root in `/tmp` is refused.
 fn refused_keys(text: &str) -> Vec<String> {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let ctx = ctx(dir.path());
-    write(&ctx, text);
+    write_config(&ctx, text);
     match config::load(&ctx) {
         Ok(_) => Vec::new(),
         Err(e) => {
@@ -210,7 +187,7 @@ fn test_home_and_root_resolve_with_and_without_a_known_home() {
     assert_eq!(cfg.game_dirs(&lost).unwrap(), [PathBuf::from("/srv/games")]);
 
     // The file keeps the `~` form as it was written.
-    write(&ctx, &home("~/sandboxes/a"));
+    write_config(&ctx, &home("~/sandboxes/a"));
     config::update(&ctx, |_| Ok(())).unwrap();
     let text = fs::read_to_string(ctx.paths.config_file()).unwrap();
     assert!(text.contains("home = \"~/sandboxes/a\"\n"), "{text}");
@@ -310,7 +287,7 @@ fn test_the_folder_rules_refuse_at_load_and_name_the_key() {
     fs::create_dir_all(ctx.paths.home.as_ref().unwrap()).unwrap();
     let data = ctx.paths.data_dir.display().to_string();
     let load = |text: &str| {
-        write(&ctx, &format!("schema = 1\n{text}"));
+        write_config(&ctx, &format!("schema = 1\n{text}"));
         let e = config::load(&ctx).unwrap_err();
         assert_eq!(e.code, Code::ConfigInvalid, "{text}: {e}");
         fields(&e)
@@ -367,7 +344,7 @@ fn test_the_folder_rules_refuse_at_load_and_name_the_key() {
         );
     }
     // Written the same way: nothing reaches the file.
-    write(&ctx, "schema = 1\n");
+    write_config(&ctx, "schema = 1\n");
     let e = config::update(&ctx, |c| {
         c.app.sandbox_root = "/".to_owned();
         Ok(())
@@ -388,7 +365,7 @@ fn test_the_folder_rules_refuse_at_load_and_name_the_key() {
         "/srv/sandboxes",
         "",
     ] {
-        write(
+        write_config(
             &ctx,
             &format!("schema = 1\n[app]\nsandbox_root = {good:?}\n"),
         );

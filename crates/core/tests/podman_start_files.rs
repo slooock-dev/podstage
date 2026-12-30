@@ -3,31 +3,23 @@
 //! podman and nvidia-ctk never run here: a scripted runner (`support`)
 //! answers in their place.
 
-#[path = "support/podman.rs"]
-mod fixtures;
-mod support;
-
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use fixtures::{code, ino, scene};
 use podstage_core::error::Result;
 use podstage_core::podman::{cdi, seccomp};
 use podstage_core::run::{Cmd, Outcome};
 use podstage_proto::Code;
-use podstage_testkit::covers;
+use podstage_testkit::fake_run::{ANY, failed, ran};
+use podstage_testkit::{covers, golden};
 use serde_json::{Value, json};
-use support::{ANY, failed, ran};
+
+use crate::fixtures;
+use crate::fixtures::{code, ino, scene};
 
 // ---- seccomp and CDI -------------------------------------------------------------
-
-fn golden(area: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/golden")
-        .join(area)
-}
 
 /// The derived profile's path, derived as a session start derives it.
 fn profile(s: &fixtures::Scene) -> Result<PathBuf> {
@@ -117,7 +109,7 @@ fn no_temp_in(dir: &Path) {
 #[test]
 fn test_seccomp_matches_the_recording_and_is_rewritten_only_on_change() {
     covers!("R-RUN-17", "T-RUN-16");
-    let mut cases: Vec<PathBuf> = fs::read_dir(golden("seccomp"))
+    let mut cases: Vec<PathBuf> = fs::read_dir(golden::path("seccomp"))
         .unwrap()
         .map(|e| e.unwrap().path())
         .collect();
@@ -177,7 +169,7 @@ fn test_seccomp_matches_the_recording_and_is_rewritten_only_on_change() {
 #[test]
 fn test_seccomp_of_a_remote_service_is_read_where_podman_reads_it() {
     covers!("R-RUN-17", "F-SVC-06");
-    let case = golden("seccomp").join("default-shape");
+    let case = golden::path("seccomp").join("default-shape");
     let input = fs::read_to_string(case.join("input/tree/share/containers/seccomp.json")).unwrap();
     let want = fs::read(case.join("expected/tree/data/runtime/seccomp-kcmp.json")).unwrap();
     // A path of the service's host, absent in this file system.

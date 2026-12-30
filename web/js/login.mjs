@@ -8,6 +8,7 @@
 // poll sends cookie: true, so an allowed answer sets the HttpOnly cookie and
 // its body carries no token. The poll secret lives in this module only.
 
+import { sleep } from "./api.mjs";
 import { bindKeys } from "./focus.mjs";
 import { loadCatalog, pickLang, t } from "./i18n.mjs";
 
@@ -109,10 +110,6 @@ function post(path, body, keepalive) {
     body: JSON.stringify(body),
     keepalive: Boolean(keepalive),
   });
-}
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 // Shows the request section under form when hello announces access

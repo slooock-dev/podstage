@@ -62,7 +62,7 @@ codes! {
     SessionRunning = "session_running", 409;
     NotFound = "not_found", 404;
     Invalid = "invalid", 400;
-    // Games (inventory part 3: R-GAM-01, R-GAM-07, R-GAM-22, R-GAM-26, R-GAM-27).
+    // Games (inventory part 3: R-GAM-01, R-GAM-07, R-GAM-22, R-GAM-26).
     IdHasData = "id_has_data", 409;
     LastSandbox = "last_sandbox", 409;
     ConfirmNeeded = "confirm_needed", 409;

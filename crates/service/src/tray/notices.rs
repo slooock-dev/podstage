@@ -6,7 +6,7 @@
 //!   noted for it. While one is held, [`Notices::holding`] tells the tray
 //!   when to read once more, so the end is told even when nothing else
 //!   reads. A failed read hands out no state, so a failure is never read
-//!   as an end (R-UI-03). A click on the notice opens the Session page.
+//!   as an end (R-UI-03). A click on the notice opens the Sessions page.
 //! - A stop from any surface passes the one way into the route table, which
 //!   notes it in the [`StopLog`] with its job; the end it causes is the
 //!   person's own and stays silent. A note is dropped once its job ended
@@ -14,8 +14,9 @@
 //!   started), so a later end of the sandbox is reported.
 //! - A start job that ended is looked up in the job store once: failed is a
 //!   notice with the sentence of its code, or its error where the code has
-//!   none (that detail is English), blocked opens the Session page when the
-//!   tray started it, done says nothing. Only running sessions count for
+//!   none (that detail is English), blocked opens the Sessions page when the
+//!   tray started it, done says nothing. The failure of a start the tray
+//!   made answers the person's own choice ([`Told::Answer`]). Only running sessions count for
 //!   "ended": a reserved one that is cleared is a start that did not
 //!   happen, which its job reports.
 //!
@@ -103,6 +104,8 @@ impl Notice {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Told {
     Notice(Notice),
+    /// Told even with the notices off: what a start the tray made came to.
+    Answer(Notice),
     /// The web UI on a page: a start the tray made needs an answer.
     Open(WebPage),
 }
@@ -148,7 +151,7 @@ impl Notices {
         self.held.values().max().map(|since| (self.holds, *since))
     }
 
-    /// The tray started job `id` itself: a blocked end opens the Session
+    /// The tray started job `id` itself: a blocked end opens the Sessions
     /// page instead of passing silently.
     pub fn started(&mut self, id: String) {
         self.own_starts.insert(id);
@@ -215,7 +218,12 @@ impl Notices {
             let own = self.own_starts.remove(&id);
             match job(&id) {
                 Some(j) if j.state == JobState::Failed => {
-                    out.push(Told::Notice(failed_start(&j, lang)));
+                    let notice = failed_start(&j, lang);
+                    out.push(if own {
+                        Told::Answer(notice)
+                    } else {
+                        Told::Notice(notice)
+                    });
                 }
                 Some(j) if j.state == JobState::Blocked && own => {
                     out.push(Told::Open(WebPage::Session));

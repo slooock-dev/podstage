@@ -1,16 +1,13 @@
 //! The Games page and the game editor, loaded in headless Chromium over
 //! canned answers (`web_support`).
 
-mod web_support;
-
-#[path = "web_support/manage.rs"]
-mod manage;
-
-use manage::*;
 use podstage_testkit::browser::present;
 use podstage_testkit::covers;
 use serde_json::{Value, json};
-use web_support::{Site, fixture};
+
+use crate::manage::*;
+use crate::web_support::{Site, fixture};
+
 // -- games ----------------------------------------------------------------
 
 fn game_status() -> Value {

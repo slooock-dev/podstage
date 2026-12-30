@@ -1,17 +1,11 @@
 //! The hint that an old config exists (F-CFG-13).
 
 use std::fs;
-use std::path::Path;
 
 use podstage_core::ops::settings;
-use podstage_core::paths::Paths;
-use podstage_core::run::{Caller, Ctx};
-use podstage_testkit::covers;
+use podstage_core::run::Caller;
+use podstage_testkit::{covers, ctx};
 use serde_json::Value;
-
-fn ctx(root: &Path) -> Ctx {
-    Ctx::system(Paths::under(root))
-}
 
 #[test]
 fn test_hint_only_with_an_old_config_and_until_dismissed() {

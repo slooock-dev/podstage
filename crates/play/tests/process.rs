@@ -5,6 +5,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
+use std::os::unix::ffi::OsStrExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
@@ -183,4 +184,27 @@ fn sigterm_emits_ended_user() {
     };
     assert_eq!(ended["reason"], "user", "{ended}");
     assert_eq!(wait(&mut child), 0);
+}
+
+#[test]
+fn a_missing_ticket_is_named_whatever_its_bytes() {
+    covers!("F-PLY-01", "F-PLY-02");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing = dir
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"ticket-\xff.json"));
+    // A folder reads as unreadable for every user, root included.
+    for path in [missing.as_path(), dir.path()] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_podstage-play"))
+            .arg("--ticket")
+            .arg(path)
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start");
+        let rx = lines(&mut child);
+        let ended = next(&rx);
+        let detail = ended["detail"].as_str().unwrap_or_default();
+        assert!(detail.starts_with("cannot read the ticket "), "{detail}");
+        assert_eq!(wait(&mut child), 4, "{path:?}");
+    }
 }

@@ -3,6 +3,10 @@
 //! stream starting or dropping, a setup check that newly fails, the
 //! session image having become ready. Each once per event, decided from
 //! consecutive reads; what holds at the first read is shown, not told.
+//!
+//! A game can write its session's `stream.json`. The stream notices are
+//! therefore bounded in time as well ([`STREAM_QUIET`]): without that,
+//! a file that flips raises one notice per read.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -22,6 +26,47 @@ pub type Streams = BTreeMap<Sid, SessionStream>;
 /// The least time between two pairing notices.
 const PAIRING_QUIET: Duration = Duration::from_secs(60);
 
+/// The least time between two notices of one sandbox's stream of the same
+/// kind, start or drop; a start that answers a told drop passes anyway, so
+/// the last notice does not call a running stream disconnected. With drops
+/// bounded, a sandbox raises at most one drop and two starts in it. A real
+/// change inside it is not told; the menu shows it.
+const STREAM_QUIET: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamNotice {
+    Started,
+    Dropped,
+}
+
+/// The stream notices of one sandbox still inside [`STREAM_QUIET`].
+struct StreamTold {
+    last: StreamNotice,
+    started: Option<Instant>,
+    dropped: Option<Instant>,
+}
+
+impl StreamTold {
+    fn young(at: Option<Instant>, now: Instant) -> bool {
+        at.is_some_and(|t| now.saturating_duration_since(t) < STREAM_QUIET)
+    }
+
+    /// Records a notice of `kind` at `now` when it may be told.
+    fn tell(&mut self, kind: StreamNotice, now: Instant) -> bool {
+        let answers_drop = kind == StreamNotice::Started && self.last == StreamNotice::Dropped;
+        let at = match kind {
+            StreamNotice::Started => &mut self.started,
+            StreamNotice::Dropped => &mut self.dropped,
+        };
+        if Self::young(*at, now) && !answers_drop {
+            return false;
+        }
+        *at = Some(now);
+        self.last = kind;
+        true
+    }
+}
+
 /// The trackers. Each holds only what the last read showed, so nothing
 /// grows with the service's life.
 #[derive(Default)]
@@ -32,7 +77,14 @@ pub struct Events {
     pairing: Option<bool>,
     /// The last pairing notice.
     pairing_told: Option<Instant>,
-    streams: Option<Streams>,
+    /// The sandboxes whose stream runs, with the holding device's name,
+    /// None before the first look. A stream runs from `Streaming` until it
+    /// is idle, waits in the grace or its session is gone: a resume passes
+    /// `Starting` and stays the same stream.
+    live: Option<BTreeMap<Sid, Option<String>>>,
+    /// The stream notices per sandbox, while one is younger than
+    /// [`STREAM_QUIET`].
+    stream_told: BTreeMap<Sid, StreamTold>,
     /// The ids of the checks told or failing at the first run, until each
     /// passes; None before the first run.
     failing: Option<BTreeSet<String>>,
@@ -91,13 +143,8 @@ impl Events {
                 Notice::text(lang, model::pairing_line(first, lang)).on_click(WebPage::Devices),
             );
         }
-        if let Some(now) = &extras.streams
-            && let Some(before) = self.streams.replace(now.clone())
-        {
-            out.extend(
-                now.iter()
-                    .filter_map(|(sid, s)| stream_change(sid, before.get(sid), s, lang)),
-            );
+        if let Some(streams) = &extras.streams {
+            self.stream_changes(streams, lang, now, &mut out);
         }
         if extras.no_image {
             self.waited = true;
@@ -107,6 +154,59 @@ impl Events {
             out.push(Notice::text(lang, body).on_click(WebPage::Session));
         }
         out
+    }
+
+    /// Follows each stream of `streams` and adds the notices of the ones
+    /// that started or dropped to `out`.
+    fn stream_changes(
+        &mut self,
+        streams: &Streams,
+        lang: &str,
+        at: Instant,
+        out: &mut Vec<Notice>,
+    ) {
+        let first = self.live.is_none();
+        let live = self.live.get_or_insert_default();
+        live.retain(|sid, _| streams.contains_key(sid));
+        self.stream_told
+            .retain(|_, t| StreamTold::young(t.started, at) || StreamTold::young(t.dropped, at));
+        for (sid, s) in streams {
+            let (kind, device) = match s.state.known() {
+                Some(StreamPhase::Streaming) => {
+                    let was = live.get(sid);
+                    let other = matches!(
+                        (was, &s.device),
+                        (Some(Some(a)), Some(b)) if a != b
+                    );
+                    let started = was.is_none() || other;
+                    // A name that did not resolve leaves the known one.
+                    let device = s.device.clone().or_else(|| was.cloned().flatten());
+                    live.insert(sid.clone(), device.clone());
+                    if !started || first {
+                        continue;
+                    }
+                    (StreamNotice::Started, device)
+                }
+                Some(StreamPhase::Grace) => match live.remove(sid) {
+                    Some(device) => (StreamNotice::Dropped, device),
+                    None => continue,
+                },
+                Some(StreamPhase::Idle) => {
+                    live.remove(sid);
+                    continue;
+                }
+                // Starting, or a phase this build does not know: no news.
+                _ => continue,
+            };
+            let told = self.stream_told.entry(sid.clone()).or_insert(StreamTold {
+                last: kind,
+                started: None,
+                dropped: None,
+            });
+            if told.tell(kind, at) {
+                out.push(stream_notice(sid, kind, device, lang));
+            }
+        }
     }
 }
 
@@ -130,33 +230,16 @@ fn asks(r: &PendingDevice, lang: &str) -> Notice {
 
 /// A device starting to stream `sid`, or its stream dropping while the
 /// session waits for it in the grace.
-fn stream_change(
-    sid: &Sid,
-    before: Option<&SessionStream>,
-    now: &SessionStream,
-    lang: &str,
-) -> Option<Notice> {
-    let streaming = |s: &SessionStream| s.state.known() == Some(StreamPhase::Streaming);
-    let was = before.filter(|s| streaming(s));
-    let name =
-        |device: &Option<String>| device.clone().unwrap_or_else(|| tr(lang, "A device", &[]));
-    let body = if streaming(now) {
-        if was.is_some_and(|w| w.device == now.device) {
-            return None;
-        }
-        tr(
-            lang,
-            "{device} started streaming '{name}'.",
-            &[("device", &name(&now.device)), ("name", sid.as_str())],
-        )
-    } else if now.state.known() == Some(StreamPhase::Grace) {
-        tr(
+fn stream_notice(sid: &Sid, kind: StreamNotice, device: Option<String>, lang: &str) -> Notice {
+    let device = device.unwrap_or_else(|| tr(lang, "A device", &[]));
+    let values = [("device", device.as_str()), ("name", sid.as_str())];
+    let body = match kind {
+        StreamNotice::Started => tr(lang, "{device} started streaming '{name}'.", &values),
+        StreamNotice::Dropped => tr(
             lang,
             "{device} disconnected; the session of '{name}' keeps running.",
-            &[("device", &name(&was?.device)), ("name", sid.as_str())],
-        )
-    } else {
-        return None;
+            &values,
+        ),
     };
-    Some(Notice::text(lang, body).on_click(WebPage::Session))
+    Notice::text(lang, body).on_click(WebPage::Session)
 }

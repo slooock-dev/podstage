@@ -1,5 +1,6 @@
-//! Executable stand-ins and folders a test closes, the two file helpers
-//! whose naive form fails some runs only.
+//! Files a test plants: plain files, executable stand-ins, and folders a
+//! test closes (the last two are the helpers whose naive form fails some
+//! runs only).
 
 use std::fs;
 use std::io::Write;
@@ -10,6 +11,15 @@ use std::process::{Command, Stdio};
 use podstage_core::sys::spawn_own;
 
 use crate::{fail, must};
+
+/// Writes `bytes` to `path`, creating the parent folders.
+pub fn put(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) {
+    let path = path.as_ref();
+    if let Some(dir) = path.parent() {
+        must(fs::create_dir_all(dir), format!("create {}", dir.display()));
+    }
+    must(fs::write(path, bytes), format!("write {}", path.display()));
+}
 
 /// Writes `body` to `path` with mode 0755, creating the parent folders. A
 /// child process writes it: a write descriptor of this process is

@@ -1,21 +1,21 @@
 //! The setup routes: doctor, plan, fixes, the image, the update check and
 //! the uninstall.
 
-mod common;
-
 use std::fs;
 
-use common::jobs::{held, spec, wait_done};
-use common::manage::{
-    CONFIG, Device, ELEVATING, job_of, programs, running, sample, serve, serve_with,
-};
-use common::{Request, local, opts, send};
 use podstage_core::locks;
 use podstage_proto::Code;
-use podstage_proto::api::{JobState, ROUTES};
+use podstage_proto::api::JobState;
 use podstage_service::Running;
-use podstage_testkit::{World, covers, wait};
+use podstage_testkit::{World, contract, covers, wait};
 use serde_json::{Value, json};
+
+use crate::common;
+use crate::common::jobs::{held, spec, wait_done};
+use crate::common::manage::{
+    CONFIG, Device, ELEVATING, job_of, programs, running, sample, serve, serve_with,
+};
+use crate::common::{Request, local, opts};
 
 const DOCTOR: &str = "/api/v1/doctor";
 const PLAN: &str = "/api/v1/setup/plan";
@@ -34,27 +34,9 @@ fn run_job(svc: &Running, device: &Device, path: &str, body: &str, object: &str)
     assert_eq!(done.state, JobState::Done, "{done:?}");
     let answer = device.get(&format!("/api/v1/jobs/{id}"));
     let job = sample(&answer, "Job");
-    let contract =
-        podstage_proto::contract::Contract::load(include_str!("../../../contracts/client-v2.json"))
-            .unwrap();
-    podstage_proto::contract::check_sample(&contract, object, &job["result"])
+    podstage_proto::contract::check_sample(contract::client(), object, &job["result"])
         .unwrap_or_else(|e| panic!("{object}: {e:?} {job}"));
     job["result"].clone()
-}
-
-#[test]
-fn test_caller_classes_of_the_setup_routes() {
-    covers!("F-API-07");
-    let world = World::new();
-    programs(&world);
-    let svc = serve(&world);
-    for route in ROUTES.iter().filter(|r| r.id.starts_with("setup.")) {
-        let mut req = Request::new(route.method.as_str(), route.path);
-        if route.method.as_str() != "GET" {
-            req = req.header("Content-Type", "application/json").body(b"{}");
-        }
-        send(&svc, &req).refused(401, "unauthorized");
-    }
 }
 
 #[test]

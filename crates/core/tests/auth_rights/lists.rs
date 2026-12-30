@@ -17,10 +17,10 @@ use podstage_core::ops::sandboxes as sandbox_ops;
 use podstage_core::run::{Caller, Ctx};
 use podstage_core::sandbox;
 use podstage_proto::api::SandboxNew;
-use podstage_testkit::{covers, wait};
+use podstage_testkit::{Lines, covers, wait};
 use serde_json::{Value, json};
 
-use super::sandbox_world::{Lines, world};
+use super::sandbox_world::world;
 use super::{as_device, only, rights_of, sid, sign_in};
 
 fn store(ctx: &Ctx) -> PathBuf {

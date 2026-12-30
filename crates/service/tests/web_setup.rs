@@ -1,16 +1,13 @@
 //! The Setup page and the uninstall, loaded in headless Chromium over
 //! canned answers (`web_support`).
 
-mod web_support;
-
-#[path = "web_support/manage.rs"]
-mod manage;
-
-use manage::*;
 use podstage_testkit::browser::{self, present};
 use podstage_testkit::covers;
 use serde_json::json;
-use web_support::{Site, fixture};
+
+use crate::manage::*;
+use crate::web_support::{Site, fixture};
+
 // -- setup ----------------------------------------------------------------
 
 #[test]
@@ -499,4 +496,32 @@ fn cards_keep_a_gap_between_them() {
         page.wait_for("[data-action=\"setup.uninstall\"], [data-action=\"devices.allow\"]");
         assert_eq!(page.eval(TOUCHING), json!([]), "{name}");
     }
+}
+
+/// An emptied host name asks for the machine's, and the field shows the name
+/// in use again, also while it keeps the focus.
+#[test]
+fn an_emptied_host_name_shows_the_name_in_use_again() {
+    let Some(browser) = browser::open() else {
+        return;
+    };
+    covers!("F-UI-09");
+    let s = site();
+    s.answer("PATCH", "/api/v1/settings", 200, settings());
+    let page = browser.page();
+    page.goto(&s.url("/#setup"));
+    let field = "[data-action=\"setup.host_name\"]";
+    page.wait_until(&format!(
+        "document.querySelector('{field}')?.value === 'podstage'"
+    ));
+    page.fill(field, "");
+    page.wait_until(&format!(
+        "document.querySelector('{field}').value === 'podstage'"
+    ));
+    assert_eq!(
+        s.sent("PATCH", "/api/v1/settings"),
+        [json!({"host": {"name": ""}})]
+    );
+    let hint = "Leave the host name empty for the machine's name.";
+    assert!(page.text("body").contains(hint));
 }

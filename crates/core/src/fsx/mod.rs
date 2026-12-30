@@ -49,13 +49,14 @@ use std::collections::hash_map::RandomState;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, Permissions};
 use std::hash::BuildHasher;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use podstage_proto::Code;
 use serde::de::DeserializeOwned;
+use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
 
@@ -250,6 +251,15 @@ pub fn same_bytes(a: &mut impl io::Read, b: &mut impl io::Read) -> io::Result<bo
     }
 }
 
+/// What `f` reads to its end, at most `max` bytes; None when more came.
+/// One byte past `max` is read: a file that grew after its size was looked
+/// at is refused, never taken in part for all of it, which is silent.
+pub fn read_capped(f: impl io::Read, max: u64) -> io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    f.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+    Ok((u64::try_from(bytes.len()).unwrap_or(u64::MAX) <= max).then_some(bytes))
+}
+
 /// Reads until `buf` is full or `f` ends; the count read. A short read
 /// that is not the end is read on, so two readers compare chunk by chunk.
 pub fn read_full(f: &mut impl io::Read, buf: &mut [u8]) -> io::Result<usize> {
@@ -263,6 +273,55 @@ pub fn read_full(f: &mut impl io::Read, buf: &mut [u8]) -> io::Result<usize> {
         }
     }
     Ok(filled)
+}
+
+/// The SHA-256 of what `f` reads from where it is to its end, in 64 KiB
+/// chunks; a read a signal interrupted is read again. The one streamed
+/// file hash.
+pub fn sha256(f: &mut impl io::Read) -> io::Result<[u8; 32]> {
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        match f.read(&mut buf) {
+            Ok(0) => return Ok(h.finalize().into()),
+            Ok(n) => h.update(&buf[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// `bytes` as lowercase hex digits, two per byte.
+pub fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(char::from(DIGITS[usize::from(b >> 4)]));
+        out.push(char::from(DIGITS[usize::from(b & 0xf)]));
+    }
+    out
+}
+
+/// The `N` bytes [`hex`] wrote as `text`: exactly `2 * N` lowercase hex
+/// digits, else `None`. Uppercase stays refused: a secret compared in
+/// constant time after this has one spelling only.
+pub fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
+    let digit = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    let (pairs, []) = text.as_bytes().as_chunks::<2>() else {
+        return None;
+    };
+    if pairs.len() != N {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (byte, [high, low]) in out.iter_mut().zip(pairs) {
+        *byte = (digit(*high)? << 4) | digit(*low)?;
+    }
+    Some(out)
 }
 
 /// `path` with `.` dropped and `..` folded against the part before it, by
@@ -283,6 +342,14 @@ pub fn fold(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// The path names nothing: a missing entry, or a parent that is no folder.
+pub fn absent(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
 }
 
 /// The symbolic name of the errno of `e` (`EACCES`) for a log line, so a

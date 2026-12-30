@@ -13,21 +13,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use podstage_core::locks::{self, Mode};
-use podstage_core::paths::Paths;
 use podstage_core::run::Ctx;
-use podstage_proto::{Code, Sid};
-use podstage_testkit::covers;
+use podstage_proto::Code;
+use podstage_testkit::{covers, ctx, sid};
 
 const ZERO: Duration = Duration::ZERO;
 const HELPER_ENV: &str = "PODSTAGE_TEST_LOCK_HELPER";
-
-fn ctx(root: &Path) -> Ctx {
-    Ctx::system(Paths::under(root))
-}
-
-fn sid(name: &str) -> Sid {
-    Sid::parse(name).unwrap()
-}
 
 fn runtime_dir(ctx: &Ctx) -> PathBuf {
     ctx.paths.data_dir.join("runtime")
@@ -83,7 +74,7 @@ fn helper(root: &Path, action: &str, lock: &str, ready: &Path) -> Command {
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.args([
         "--exact",
-        "lock_helper_process",
+        "locks::lock_helper_process",
         "--include-ignored",
         "--nocapture",
         "--test-threads",
@@ -148,8 +139,8 @@ fn test_two_sids_lock_in_parallel() {
     thread::scope(|s| {
         s.spawn(|| {
             let _guard_c = locks::sandbox(&ctx, &c, ZERO).expect("stream-c in a second thread");
-            assert!(locks::held_here(Some(&c)));
-            assert!(!locks::held_here(Some(&a)));
+            assert!(locks::held_here(&c));
+            assert!(!locks::held_here(&a));
             assert!(locks::sandbox_busy(&ctx, &c));
         });
     });
@@ -172,12 +163,12 @@ fn test_second_lock_of_a_sid_in_one_thread_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
     let (a, b) = (sid("stream-a"), sid("stream-b"));
-    assert!(!locks::held_here(None));
+    assert!(locks::global_held_here().is_none());
 
     let guard = locks::sandbox(&ctx, &a, locks::SESSION_WAIT).unwrap();
-    assert!(locks::held_here(Some(&a)));
-    assert!(locks::held_here(None));
-    assert!(!locks::held_here(Some(&b)));
+    assert!(locks::held_here(&a));
+    assert!(locks::global_held_here().is_some());
+    assert!(!locks::held_here(&b));
 
     assert_eq!(locks::global_held_here(), Some(Mode::Shared));
 
@@ -205,11 +196,10 @@ fn test_second_lock_of_a_sid_in_one_thread_is_refused() {
     let shared = locks::global(&ctx, Mode::Shared, ZERO).unwrap();
     drop(shared);
     drop(guard_b);
-    assert!(!locks::held_here(Some(&b)));
-    assert!(locks::held_here(Some(&a)));
+    assert!(!locks::held_here(&b));
+    assert!(locks::held_here(&a));
     drop(guard);
-    assert!(!locks::held_here(Some(&a)));
-    assert!(!locks::held_here(None));
+    assert!(!locks::held_here(&a));
     assert_eq!(locks::global_held_here(), None);
 
     let _again = locks::sandbox(&ctx, &a, ZERO).expect("free again after the drop");
@@ -247,7 +237,6 @@ fn test_global_exclusive_waits_for_shared_holders_and_blocks_new_ones() {
         t.elapsed()
     );
     releaser.join().unwrap();
-    assert!(locks::held_here(None));
     assert_eq!(locks::global_held_here(), Some(Mode::Exclusive));
 
     // While it is held, no new session lock is admitted, here or elsewhere.
@@ -414,7 +403,7 @@ fn test_locks_nest_in_the_documented_order() {
     let admission = locks::admission(&ctx, locks::SESSION_WAIT).unwrap();
     let prefix = locks::file_lock(&ctx.paths.locks_dir().join("prefix.lock"), ZERO).unwrap();
     let config = locks::file_lock(&ctx.paths.config_dir.join("podstage.toml.lock"), ZERO).unwrap();
-    assert!(locks::held_here(None) && locks::held_here(Some(&a)));
+    assert!(locks::global_held_here().is_some() && locks::held_here(&a));
     drop((config, prefix, admission, session));
 
     // Global exclusive is outermost: a session lock inside it would wait
@@ -436,7 +425,7 @@ fn test_locks_nest_in_the_documented_order() {
     let admission = locks::admission(&ctx, ZERO).unwrap();
     let prefix = locks::file_lock(&ctx.paths.locks_dir().join("prefix.lock"), ZERO).unwrap();
     drop((prefix, admission, global));
-    assert!(!locks::held_here(None));
+    assert!(locks::global_held_here().is_none());
 }
 
 #[test]

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use podstage_core::sys::{Port, Proto};
-use podstage_testkit::FakeProcs;
+use podstage_testkit::{FakeProcs, fake_run};
 
 use super::*;
 
@@ -20,9 +20,8 @@ const HEAD_PS: &[&str] = &[
 
 /// A world whose ports are those of the returned table.
 fn ports_world(config: &str) -> (World, Arc<FakeProcs>) {
-    let mut w = world();
-    let procs = Arc::new(FakeProcs::new());
-    w.ctx.procs = procs.clone();
+    let w = world();
+    let procs = w.procs.clone();
     w.config(config);
     (w, procs)
 }
@@ -67,7 +66,7 @@ fn test_port_choice_skips_a_head_on_the_own_base_that_is_not_its_own() {
     covers!("F-SBX-10", "R-SBX-05");
     let (w, procs) = ports_world("");
     procs.hold_port(tcp(47989));
-    w.fake.expect(HEAD_PS, support::ran(0, "[]"));
+    w.fake.expect(HEAD_PS, fake_run::ran(0, "[]"));
     assert_eq!(chosen(&w), 48289);
     w.fake.finish();
 }
@@ -79,7 +78,7 @@ fn test_port_choice_keeps_the_block_the_own_running_head_shares() {
     procs.hold_port(tcp(47984));
     procs.hold_port(tcp(47989));
     w.fake
-        .expect(HEAD_PS, support::ran(0, &head_row("running")));
+        .expect(HEAD_PS, fake_run::ran(0, &head_row("running")));
     assert_eq!(chosen(&w), 47989);
     w.fake.finish();
 }
@@ -131,7 +130,10 @@ fn test_port_choice_skips_a_block_that_publishes_an_own_head_port() {
 fn test_port_choice_counts_the_head_ports_without_a_running_own_head() {
     covers!("F-SBX-10", "R-SBX-05");
     // podman does not answer; the own head has exited.
-    let answers = [support::ran(125, ""), support::ran(0, &head_row("exited"))];
+    let answers = [
+        fake_run::ran(125, ""),
+        fake_run::ran(0, &head_row("exited")),
+    ];
     for answer in answers {
         let (w, procs) = ports_world("");
         procs.hold_port(tcp(47989));

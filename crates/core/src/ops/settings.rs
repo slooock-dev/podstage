@@ -476,8 +476,9 @@ fn apply(paths: &Paths, cfg: &mut Config, patch: SettingsPatch) -> Result<()> {
             .collect();
     }
     let h = &mut cfg.host;
+    // Empty asks for the machine's name: the key leaves the file.
     if let Some(name) = host.name {
-        h.name = Some(name);
+        h.name = Some(name).filter(|n| !n.is_empty());
     }
     set(&mut h.port_base, host.port_base);
     set(&mut h.max_sessions, host.max_sessions);

@@ -38,6 +38,8 @@ fn bodies(n: &[Notice]) -> Vec<&str> {
 fn test_a_stream_start_and_drop_are_told_once() {
     covers!("F-TRY-01");
     let mut e = Events::new();
+    let start = std::time::Instant::now();
+    let later = |secs| start + std::time::Duration::from_secs(secs);
     // What runs at the start is shown, not told.
     let first = streams(&[("stream-b", StreamPhase::Streaming, Some("tablet"))]);
     assert!(e.observe(&first, "en").is_empty());
@@ -62,7 +64,8 @@ fn test_a_stream_start_and_drop_are_told_once() {
     assert_eq!(n[0].page, Some(WebPage::Session));
     assert!(e.observe(&both(StreamPhase::Grace), "en").is_empty());
     // It comes back: a start again.
-    assert_eq!(e.observe(&both(StreamPhase::Streaming), "en").len(), 1);
+    let n = e.observe_at(&both(StreamPhase::Streaming), "en", later(120));
+    assert_eq!(n.len(), 1);
     // A stream a person ends goes idle: no drop.
     assert!(e.observe(&both(StreamPhase::Idle), "en").is_empty());
     // No look yet (None) changes nothing, and nothing is told after it.
@@ -77,6 +80,138 @@ fn test_a_stream_start_and_drop_are_told_once() {
         "de",
     );
     assert_eq!(bodies(&n), ["Ein Gerät streamt jetzt „stream-a“."]);
+}
+
+/// The bodies of the notices `list` brings, each read one second apart from
+/// `from` on.
+fn told(e: &mut Events, from: std::time::Instant, list: &[Extras]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, x) in (0u64..).zip(list) {
+        let at = from + std::time::Duration::from_secs(i);
+        out.extend(e.observe_at(x, "en", at).into_iter().map(|n| n.body));
+    }
+    out
+}
+
+fn one(phase: StreamPhase, device: Option<&str>) -> Extras {
+    streams(&[("stream-a", phase, device)])
+}
+
+#[test]
+fn test_a_resume_or_a_lost_name_is_no_new_start() {
+    covers!("F-TRY-01");
+    use StreamPhase::{Grace, Starting, Streaming};
+    let deck = Some("steamdeck");
+    let start = std::time::Instant::now();
+    let mut e = Events::new();
+    let first = told(
+        &mut e,
+        start,
+        &[
+            streams(&[]),
+            one(Starting, deck),
+            one(Streaming, deck),
+            one(Starting, deck),
+            one(Streaming, deck),
+            // The device's name is not resolved for a read, then is again.
+            one(Streaming, None),
+            one(Streaming, deck),
+            one(Starting, None),
+            one(Streaming, None),
+        ],
+    );
+    assert_eq!(first, ["steamdeck started streaming 'stream-a'."]);
+    // The drop of a resumed stream names the device it was told with.
+    let later = start + std::time::Duration::from_secs(20);
+    let drop = told(&mut e, later, &[one(Starting, None), one(Grace, None)]);
+    assert_eq!(
+        drop,
+        ["steamdeck disconnected; the session of 'stream-a' keeps running."]
+    );
+
+    // A stream first seen without a name is not told again with one, and
+    // another device taking over is a start.
+    let mut e = Events::new();
+    let n = told(
+        &mut e,
+        start,
+        &[streams(&[]), one(Streaming, None), one(Streaming, deck)],
+    );
+    assert_eq!(n, ["A device started streaming 'stream-a'."]);
+    let later = start + std::time::Duration::from_secs(120);
+    let n = told(&mut e, later, &[one(Streaming, Some("tablet"))]);
+    assert_eq!(n, ["tablet started streaming 'stream-a'."]);
+}
+
+/// The last word matches the truth: a stream that comes back after a told
+/// drop is told, however soon.
+#[test]
+fn test_a_reconnect_after_a_told_drop_is_told() {
+    covers!("F-TRY-01");
+    use StreamPhase::{Grace, Streaming};
+    let deck = Some("steamdeck");
+    let start = std::time::Instant::now();
+    let mut e = Events::new();
+    e.observe_at(&streams(&[]), "en", start);
+    let n = told(
+        &mut e,
+        start,
+        &[
+            one(Streaming, deck),
+            one(Grace, deck),
+            one(Streaming, deck),
+            // A second drop inside the minute stays untold, and so does the
+            // start that would answer it.
+            one(Grace, deck),
+            one(Streaming, deck),
+        ],
+    );
+    assert_eq!(
+        n,
+        [
+            "steamdeck started streaming 'stream-a'.",
+            "steamdeck disconnected; the session of 'stream-a' keeps running.",
+            "steamdeck started streaming 'stream-a'.",
+        ]
+    );
+}
+
+/// A game can write `stream.json`: whatever it writes, a sandbox raises at
+/// most one drop and two start notices a minute.
+#[test]
+fn test_a_flipping_stream_file_does_not_flood_the_notices() {
+    covers!("F-TRY-01");
+    use StreamPhase::{Grace, Idle, Streaming};
+    let start = std::time::Instant::now();
+    let flips: Vec<Extras> = (0..110)
+        .map(|i| {
+            let phase = [Streaming, Grace, Idle][i % 3];
+            let device = [Some("steamdeck"), Some("tablet"), None][i % 5 % 3];
+            streams(&[
+                ("stream-a", phase, device),
+                ("stream-b", StreamPhase::Streaming, device),
+            ])
+        })
+        .collect();
+    let mut e = Events::new();
+    e.observe_at(&streams(&[]), "en", start);
+    let count = |n: &[String], name: &str, what: &str| {
+        n.iter()
+            .filter(|b| b.contains(name) && b.contains(what))
+            .count()
+    };
+    // One minute: a start, its drop and the start that answers the drop.
+    let mut n = told(&mut e, start, &flips[..60]);
+    assert_eq!(count(&n, "stream-a", "started"), 2, "{n:?}");
+    assert_eq!(count(&n, "stream-a", "disconnected"), 1, "{n:?}");
+    // Another sandbox has its own minute: devices taking over in turn.
+    assert_eq!(count(&n, "stream-b", "started"), 1, "{n:?}");
+    // The next minute raises one more of each.
+    let later = start + std::time::Duration::from_secs(60);
+    n.extend(told(&mut e, later, &flips[60..]));
+    assert_eq!(count(&n, "stream-a", "started"), 3, "{n:?}");
+    assert_eq!(count(&n, "stream-a", "disconnected"), 2, "{n:?}");
+    assert_eq!(count(&n, "stream-b", "started"), 2, "{n:?}");
 }
 
 #[test]

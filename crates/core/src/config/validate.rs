@@ -41,6 +41,11 @@ pub const PORT_BLOCK_UDP: [i32; 5] = [9, 10, 11, 111, 211];
 /// port of a block then lies within 1019 to 64211.
 pub const PORT_BASES: RangeInclusive<u16> = 1024..=64000;
 
+/// Moonlight's default base: `host.port_base`'s default, the seed
+/// sandbox's base and the first automatic sandbox base (the head and the
+/// first sandbox share it by design).
+pub const PORT_BASE_DEFAULT: u16 = 47989;
+
 const GUIDE_HOLD_MAX: u32 = 10_000;
 const WEB_PORT_MIN: u16 = 1024;
 /// A DNS label: the host name is published over mDNS.

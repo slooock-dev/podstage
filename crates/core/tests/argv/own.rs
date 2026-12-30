@@ -12,7 +12,7 @@ use podstage_core::podman::argv::{self, Bind, Parts};
 use podstage_proto::Code;
 use podstage_testkit::covers;
 
-use crate::scene::{Scene, dir, kind_of, left, mounts, put, rw, scene, sid, two};
+use super::scene::{Scene, dir, kind_of, left, mounts, put, rw, scene, sid, two};
 
 fn own(folder: &Path) -> Cause {
     Cause::OwnFolder(folder.to_path_buf())

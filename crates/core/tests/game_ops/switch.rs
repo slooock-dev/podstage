@@ -8,8 +8,8 @@ use podstage_proto::api::{self, MoveHow, PrefixChange};
 use podstage_testkit::covers;
 use serde_json::json;
 
-use crate::common::*;
-use crate::world::{RENAMED, at, record, renamed_world, run};
+use super::common::*;
+use super::world::{RENAMED, at, record, renamed_world, run};
 
 fn change(mode: api::PrefixMode, from: Option<&str>, keep_sync: Option<bool>) -> PrefixChange {
     PrefixChange {
@@ -138,7 +138,7 @@ fn test_the_carry_waits_for_the_guard_and_the_refusals() {
     // A vault a sync has not settled: refused, nothing carried.
     let (f, old) = renamed_world(EXAMPLE, RENAMED);
     put(
-        &f.data().join("saves/stream-b/example-game/state.json"),
+        f.data().join("saves/stream-b/example-game/state.json"),
         "{\"pairs\": {}, \"running\": {\"game\": \"example-game\", \"pid\": 7, \"since\": 1.0}}\n",
     );
     let req = change(api::PrefixMode::Shared, None, None);

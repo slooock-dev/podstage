@@ -9,8 +9,7 @@ use podstage_core::games::model::{self, Game, GameFacts, Kind, Reason};
 use podstage_core::games::mounts;
 use podstage_testkit::covers;
 
-mod game_support;
-use game_support::*;
+use crate::game_support::*;
 
 fn parse(raw: &RawGame) -> Game {
     Game::parse(raw, &roots()).unwrap_or_else(|e| panic!("{}: {e}", raw.id))

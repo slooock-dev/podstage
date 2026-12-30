@@ -23,12 +23,9 @@ use podstage_testkit::{Chmod, World, covers};
 use rusqlite::Connection;
 use serde_json::json;
 
-mod game_support;
+use crate::game_support;
 
-pub(crate) fn write(path: &Path, content: &str) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, content).unwrap();
-}
+pub(crate) use podstage_testkit::put as write;
 
 pub(crate) fn script(path: &Path) {
     podstage_testkit::script(path, "#!/bin/sh\nexit 0\n");

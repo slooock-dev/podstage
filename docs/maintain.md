@@ -35,7 +35,10 @@ once per event: a device asking for access with its number, a pairing waiting,
 a device starting to stream, a stream dropping while its session keeps
 running, a session that ended on its own, a start that failed, a setup check
 that newly fails and the image being ready. A click on a notice opens its
-page in the web UI, where the desktop passes clicks on.
+page in the web UI, where the desktop passes clicks on. Per sandbox, stream
+starts and drops are each told once a minute; a start after a told drop is
+told anyway. A failed start from the tray is reported with notifications off
+too.
 
 ## Start podstage at login
 

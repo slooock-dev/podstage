@@ -27,7 +27,7 @@ use std::io;
 use podstage_proto::Code;
 
 use super::{Env, Finding, Host, Lan};
-use crate::config::{Config, PORT_BLOCK_TCP, PORT_BLOCK_UDP};
+use crate::config::{Config, PORT_BASE_DEFAULT, PORT_BLOCK_TCP, PORT_BLOCK_UDP};
 use crate::error::{Error, Result};
 use crate::run::{Ctx, Outcome};
 
@@ -40,8 +40,9 @@ pub(crate) use state::{
 /// mDNS.
 const MDNS_PORT: u16 = 5353;
 
-/// The base the detail leaves unmentioned.
-const DEFAULT_BASE: u16 = 47989;
+/// The ufw rule of [`MDNS_PORT`], as setup opens it and the uninstall
+/// removes it.
+pub(crate) const MDNS_RULE: &str = "5353/udp";
 
 /// The places `ufw` may be, below the system root: a regular user's PATH
 /// misses the sbin folders.
@@ -256,7 +257,7 @@ impl Words {
         match scope {
             Scope::Stream => {
                 let mut open = "Moonlight stream ports open".to_owned();
-                if bases != [DEFAULT_BASE] {
+                if bases != [PORT_BASE_DEFAULT] {
                     let list: Vec<String> = bases.iter().map(u16::to_string).collect();
                     open.push_str(&format!(" (base {})", list.join(", ")));
                 }

@@ -26,7 +26,7 @@ mod journal;
 #[path = "monitor/launch.rs"]
 mod launch;
 #[path = "monitor/scene.rs"]
-mod scene;
+pub(crate) mod scene;
 
 use scene::*;
 
@@ -403,7 +403,7 @@ fn test_snapshot_shows_the_desktop_beside_a_session() {
     s.w.procs()
         .add_complete(2000, "steamwebhelper")
         .cmdline(["/x/steamwebhelper"])
-        .environ([("HOME", "/h")]);
+        .home("/h");
     assert!(s.one("stream-a").desktop_steam);
     // No Steam account runs in a podstage session to clash with.
     s.plant("stream-a", Kind::Play, Surface::Podstage, 1);
@@ -425,7 +425,7 @@ fn test_login_session_says_when_the_login_landed() {
     assert!(!s.one("stream-a").logged_in);
     let mine = s.home("stream-a").join(".local/share/Steam/config");
     put(
-        &mine.join("loginusers.vdf"),
+        mine.join("loginusers.vdf"),
         b"\"users\"\n{\n\"76561198000000001\"\n{\n\"AccountName\" \"player_one\"\n}\n}\n",
     );
     assert!(s.one("stream-a").logged_in);

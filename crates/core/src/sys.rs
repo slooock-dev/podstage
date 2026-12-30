@@ -15,7 +15,7 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
 
@@ -29,10 +29,9 @@ pub use procs::{
     become_child_subreaper, spawn_own,
 };
 
-/// Whether `port` is held on this host, by a real bind
-/// ([`SystemProcs`]'s answer to [`Procs::port_held`]).
-pub fn port_held(port: Port) -> crate::error::Result<bool> {
-    ports::held(port)
+/// Whole seconds since the Unix epoch of `t`; a time before it is 0.
+pub fn unix_secs(t: SystemTime) -> u64 {
+    t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// Time, behind a trait so a test can run a wait without waiting.

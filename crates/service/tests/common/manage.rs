@@ -3,11 +3,11 @@
 
 use std::fs;
 
-use podstage_proto::contract::{Contract, check_sample};
 use podstage_service::{Running, ServeOpts};
 use podstage_testkit::World;
-use serde_json::Value;
 
+#[allow(unused_imports)]
+pub use super::sample;
 use super::{Answer, LAN_ON, Request, local, opts, send, token};
 
 /// A config with LAN access on and one sandbox.
@@ -126,15 +126,6 @@ pub fn patch(target: &str, body: &str) -> Request {
 
 pub fn patch_local(svc: &Running, body: &str) -> Answer {
     local(svc, &patch("/api/v1/settings", body))
-}
-
-/// The JSON of a 200, checked against the contract's `object`.
-pub fn sample(answer: &Answer, object: &str) -> Value {
-    assert_eq!(answer.status, 200, "{}", answer.json());
-    let contract = Contract::load(include_str!("../../../../contracts/client-v2.json")).unwrap();
-    let value = answer.json();
-    check_sample(&contract, object, &value).unwrap_or_else(|e| panic!("{object}: {e:?} {value}"));
-    value
 }
 
 /// The id of the job a 202 started.

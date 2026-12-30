@@ -10,7 +10,7 @@ use podstage_core::fsx::failpoint;
 use podstage_testkit::covers;
 use serde_json::json;
 
-use crate::world::*;
+use super::world::*;
 
 /// The renamed world with a backup of example-game (marker `backup`)
 /// listed at the new appid of stream-a; returns it, the old and the new
@@ -33,8 +33,8 @@ fn list(f: &Fix, paths: &[&Path]) {
         })
         .collect();
     put(
-        &f.game_dir("example-game").join("backups.json"),
-        &serde_json::to_string_pretty(&entries).unwrap(),
+        f.game_dir("example-game").join("backups.json"),
+        serde_json::to_string_pretty(&entries).unwrap(),
     );
 }
 
@@ -192,10 +192,7 @@ fn test_unreadable_backup_list_holds_the_carry() {
     // A backup at the target: unread, it would read as Steam's folder and
     // keep the move.
     let (f, old, new) = with_backup_at_target();
-    put(
-        &f.game_dir("example-game").join("backups.json"),
-        "{not json",
-    );
+    put(f.game_dir("example-game").join("backups.json"), "{not json");
     let report = run(&f, "stream-a", &["example-game"]).unwrap();
     assert_eq!(marker(&at(&f, "stream-a", old)).as_deref(), Some("own"));
     assert_eq!(marker(&at(&f, "stream-a", new)).as_deref(), Some("backup"));
@@ -212,10 +209,7 @@ fn test_unreadable_backup_list_holds_the_carry() {
     // A backup at the old appid: unread, it would move into the live slot.
     let (f, old) = renamed_world(EXAMPLE, RENAMED);
     let new = f.game("example-game").appid();
-    put(
-        &f.game_dir("example-game").join("backups.json"),
-        "{not json",
-    );
+    put(f.game_dir("example-game").join("backups.json"), "{not json");
     let report = run(&f, "stream-a", &["example-game"]).unwrap();
     assert!(exists(&at(&f, "stream-a", old)));
     assert!(!exists(&at(&f, "stream-a", new)));

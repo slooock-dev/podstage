@@ -10,7 +10,7 @@ use std::net::Ipv4Addr;
 use std::rc::Rc;
 use std::sync::mpsc;
 
-use podstage_proto::{Code, Sid};
+use podstage_proto::Code;
 use podstage_remote::args::{Missing, StartMode};
 use podstage_remote::discover::Found;
 use podstage_remote::flow::Question;
@@ -21,12 +21,9 @@ use podstage_remote::screens::{
 use podstage_remote::state::ClientState;
 use podstage_sdlui::widgets::{Frame, Image};
 use podstage_sdlui::{Action, Cache, Dir, Hints, Next, Options, Screen, Ui};
+use podstage_testkit::sid;
 use serde_json::json;
 use support::*;
-
-fn sid(name: &str) -> Sid {
-    Sid::parse(name).expect("sid")
-}
 
 /// A made-up picture for a preview: sky, ground and a sun.
 fn preview() -> Image {

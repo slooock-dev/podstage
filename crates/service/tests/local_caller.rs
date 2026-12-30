@@ -1,22 +1,22 @@
 //! The local caller rule of four parts: every way a caller must never
 //! become local is tried here and refused.
 
-mod common;
-
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
 
-use common::local_session::*;
-use common::{Request, echo, local, start_with, tcp, token};
 use hyper::Method;
 use hyper::header::{COOKIE, HOST, HeaderMap, HeaderValue, ORIGIN};
 use podstage_proto::api::{Method as RouteMethod, ROUTES};
 use podstage_service::ServeOpts;
 use podstage_service::guards::{self, Authority, Peer, Verdict};
 use podstage_service::local::{LOCAL_COOKIE, Tickets};
-use podstage_testkit::{World, covers};
+use podstage_testkit::{World, covers, lan_ip};
 use serde_json::Value;
+
+use crate::common;
+use crate::common::local_session::*;
+use crate::common::{Request, echo, local, start_with, tcp, token};
 
 #[test]
 fn test_local_cookie_passes_the_local_routes() {
@@ -69,7 +69,7 @@ fn test_each_part_of_the_rule_fails_alone() {
         local: Some(lo(47900)),
         owner: Some(me),
     };
-    let t = tickets.issue(&ctx, None).unwrap();
+    let t = tickets.issue(&ctx, None, None).unwrap();
     let headers = HeaderMap::new();
     let host = Authority {
         name: "127.0.0.1".to_owned(),
@@ -228,7 +228,7 @@ fn test_the_cookie_is_not_read_for_a_foreign_peer() {
         name: "127.0.0.1".to_owned(),
         port: Some(47900),
     };
-    let t = tickets.issue(&ctx, None).unwrap();
+    let t = tickets.issue(&ctx, None, None).unwrap();
     let value = tickets
         .trade(&ctx, t.as_str(), Some(&peer), me, &HeaderMap::new(), &host)
         .unwrap()

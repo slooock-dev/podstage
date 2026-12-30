@@ -13,10 +13,6 @@ mod data;
 mod devices;
 #[path = "argv/exec.rs"]
 mod exec;
-#[path = "support/fake_procs.rs"]
-mod fake_procs;
-#[path = "support/podman.rs"]
-mod fixtures;
 #[path = "argv/head.rs"]
 mod head;
 #[path = "argv/links.rs"]
@@ -25,19 +21,13 @@ mod links;
 mod own;
 #[path = "argv/recorded.rs"]
 mod recorded;
-#[allow(dead_code)]
-#[path = "support/recordings.rs"]
-mod recordings;
 #[path = "argv/resolved.rs"]
 mod resolved;
 #[path = "argv/rows.rs"]
 mod rows;
-#[path = "support/sandbox_world.rs"]
-mod sandbox_world;
 #[path = "argv/scene.rs"]
-mod scene;
+pub(crate) mod scene;
 #[path = "argv/session.rs"]
 mod session;
-mod support;
 #[path = "argv/vaults.rs"]
 mod vaults;

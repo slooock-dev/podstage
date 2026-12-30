@@ -26,10 +26,10 @@ fn test_a_root_move_cut_short_is_undone_by_the_next_one() {
     covers!("R-CFG-15", "R-SBX-06", "R-SBX-02", "R-SBX-11");
     let w = world();
     w.sandboxes(&[("stream-a", 47989, ""), ("stream-b", 48289, "")]);
-    put(&w.homes().join("stream-a/f"), "a");
-    put(&w.homes().join("stream-b/f"), "b");
+    put(w.homes().join("stream-a/f"), "a");
+    put(w.homes().join("stream-b/f"), "b");
     let storage = |home: &Path| overlay::root(&w.ctx, home).join("slot/upper/u");
-    put(&storage(&w.homes().join("stream-a")), "u");
+    put(storage(&w.homes().join("stream-a")), "u");
     let target = target_of(&w);
     let file = w.file_text();
     // Killed once stream-a moved: its HOME and overlay storage stand at the

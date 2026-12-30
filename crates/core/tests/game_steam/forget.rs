@@ -8,7 +8,7 @@ use podstage_core::locks;
 use podstage_testkit::{Chmod, covers};
 use serde_json::json;
 
-use crate::world::*;
+use super::world::*;
 
 const NATIVE_ONLY: &str = r#"
 [[game]]
@@ -155,6 +155,6 @@ fn test_rename_leaves_a_home_without_steam_alone_and_waits_for_a_busy_one() {
     f.w.procs()
         .add_complete(2002, "steam")
         .cmdline(["/usr/lib/steam/steam"])
-        .environ([("HOME", home.to_str().unwrap())]);
+        .home(home.to_str().unwrap());
     next_start(&carry::after_rename(&f.ctx(), old, new, &game));
 }

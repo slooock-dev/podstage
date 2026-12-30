@@ -12,8 +12,8 @@ use podstage_proto::api::{
 use podstage_testkit::covers;
 use serde_json::json;
 
-use crate::common::*;
-use crate::desk::*;
+use super::common::*;
+use super::desk::*;
 
 #[test]
 fn test_detach_keeps_desktop_appid() {

@@ -16,9 +16,12 @@
 //! byte: `\\`, `\"`, `\n` and `\t` decode, any other escape reads as
 //! written. Keys match without regard to ASCII case, as Steam's own
 //! lookup does; of two matching keys in one block the first counts, and
-//! a removal takes all of them.
+//! a removal takes all of them. [`Doc::pairs`] lists every pair of a
+//! block, duplicates included, with the byte span of its value.
 
 mod read;
+
+use std::ops::Range;
 
 use podstage_proto::Code;
 
@@ -88,6 +91,37 @@ impl Node {
     }
 }
 
+/// One pair of a [`Doc`] as read: duplicate keys are separate pairs.
+#[derive(Debug, Clone, Copy)]
+pub struct Pair<'a>(&'a Node);
+
+impl<'a> Pair<'a> {
+    /// The key, unescaped.
+    pub fn key(&self) -> &'a str {
+        &self.0.key
+    }
+
+    /// The value, unescaped; None for a block. Bytes that are no UTF-8
+    /// read as U+FFFD.
+    pub fn text(&self) -> Option<&'a str> {
+        match &self.0.value {
+            Value::Leaf { text, .. } => Some(text),
+            Value::Block { .. } => None,
+        }
+    }
+
+    /// The pairs of the block in file order; None for a value.
+    pub fn pairs(&self) -> Option<Vec<Pair<'a>>> {
+        Some(self.0.children()?.iter().map(Pair).collect())
+    }
+
+    /// The value's bytes in the document: the quoted string, or the block
+    /// from `{` to `}`, both ends included.
+    pub fn span(&self) -> Range<usize> {
+        self.0.open()..self.0.end()
+    }
+}
+
 /// What follows an offset on its line, past blanks and a comment.
 enum Rest<'a> {
     /// The line break at `at`; `eol` is empty at the end of the file.
@@ -121,11 +155,26 @@ impl Doc {
     /// The keys of the block at `path` (of the top level for an empty
     /// path) in file order, unescaped. None when `path` names no block.
     pub fn keys(&self, path: &[&str]) -> Option<Vec<&str>> {
-        let children = match path {
-            [] => &self.root[..],
-            _ => self.lookup(path)?.children()?,
+        Some(self.block(path)?.iter().map(|n| n.key.as_str()).collect())
+    }
+
+    /// The pairs of the block at `path` (of the top level for an empty
+    /// path) in file order, every key that repeats included. None when
+    /// `path` names no block.
+    pub fn pairs(&self, path: &[&str]) -> Option<Vec<Pair<'_>>> {
+        Some(self.block(path)?.iter().map(Pair).collect())
+    }
+
+    /// The document with `text` inserted right before the closing brace
+    /// of the block at `path`. None when `path` is empty or names no
+    /// block. `text` goes in as given: whole pairs and their line breaks,
+    /// else the result does not parse.
+    pub fn insert_before_close(&self, path: &[&str], text: &[u8]) -> Option<Vec<u8>> {
+        let close = match self.lookup(path)?.value {
+            Value::Block { close, .. } => close,
+            Value::Leaf { .. } => return None,
         };
-        Some(children.iter().map(|n| n.key.as_str()).collect())
+        Some(splice(&self.bytes, close, close, text))
     }
 
     /// The document with the value at `path` set to `value`, escaped.
@@ -213,6 +262,15 @@ impl Doc {
             out = splice(&out, from, to, &[]);
         }
         out
+    }
+
+    /// The children of the block at `path`, the top level for an empty
+    /// path.
+    fn block(&self, path: &[&str]) -> Option<&[Node]> {
+        match path {
+            [] => Some(&self.root),
+            _ => self.lookup(path)?.children(),
+        }
     }
 
     fn lookup(&self, path: &[&str]) -> Option<&Node> {

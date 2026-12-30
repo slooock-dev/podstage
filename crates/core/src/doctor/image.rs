@@ -1,15 +1,10 @@
 //! The session image, what it encodes, and the superseded builds of it.
 
-use std::time::Duration;
-
 use super::{Env, Finding, podman_trouble};
 use crate::ops;
 use crate::podman::{calls, image, prune};
 use crate::run::{Cmd, Outcome};
 use crate::runner::{self, Status};
-
-/// What the existence question waits for podman, as the image calls do.
-const ASK: Duration = Duration::from_secs(15);
 
 /// Built from the sources of this binary, or not: `image::is_stale` reads
 /// the source-hash label, and a plain `podman build` has none. Missing and
@@ -24,7 +19,7 @@ pub(super) fn image(env: &Env) -> Finding {
         Ok(true) => {
             let exists = Cmd::new("podman")
                 .args(["image", "exists", &name])
-                .timeout(ASK);
+                .timeout(calls::ASK_TIMEOUT);
             match env.ctx.run.run(&exists) {
                 Outcome::Ran { status: 0, .. } => Finding::warn(format!(
                     "{name} is stale, containers/session changed since it was built"

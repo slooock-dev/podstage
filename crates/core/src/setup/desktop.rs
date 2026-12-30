@@ -39,6 +39,8 @@ pub use super::appimage::{appimage_state, applications_dir, movable, move_appima
 const ICON: &[u8] = include_bytes!("../../../../packaging/podstage.svg");
 /// The tray's mark, which the panel loads by name and recolours.
 const SYMBOLIC: &[u8] = include_bytes!("../../../../packaging/podstage-symbolic.svg");
+/// The mark cut back around the tray's state badge.
+const BADGED: &[u8] = include_bytes!("../../../../packaging/podstage-badged-symbolic.svg");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -79,13 +81,30 @@ pub fn icon_path(paths: &Paths) -> Option<PathBuf> {
 
 /// `$XDG_DATA_HOME/icons/hicolor/symbolic/apps/<icon>-symbolic.svg`.
 pub fn symbolic_icon_path(paths: &Paths) -> Option<PathBuf> {
+    mark_path(paths, &paths.symbolic_icon_name())
+}
+
+/// `$XDG_DATA_HOME/icons/hicolor/symbolic/apps/<icon>-badged-symbolic.svg`.
+pub fn badged_icon_path(paths: &Paths) -> Option<PathBuf> {
+    mark_path(paths, &paths.badged_icon_name())
+}
+
+fn mark_path(paths: &Paths, name: &str) -> Option<PathBuf> {
     Some(
         paths
             .data_dir
             .parent()?
             .join("icons/hicolor/symbolic/apps")
-            .join(format!("{}.svg", paths.symbolic_icon_name())),
+            .join(format!("{name}.svg")),
     )
+}
+
+/// The tray's marks with their content.
+fn marks(paths: &Paths) -> [(Option<PathBuf>, &'static [u8]); 2] {
+    [
+        (symbolic_icon_path(paths), SYMBOLIC),
+        (badged_icon_path(paths), BADGED),
+    ]
 }
 
 fn no_folder() -> Error {
@@ -170,9 +189,32 @@ fn write(paths: &Paths, path: &Path, launcher: &Path, kind: Kind, tray: bool) ->
     let text = text(paths, launcher, kind, tray)?;
     let icon = icon_path(paths).ok_or_else(no_folder)?;
     fsx::write_if_changed(&icon, ICON)?;
-    let mark = symbolic_icon_path(paths).ok_or_else(no_folder)?;
-    fsx::write_if_changed(&mark, SYMBOLIC)?;
+    write_marks(paths)?;
     fsx::write_if_changed(path, text.as_bytes())?;
+    Ok(())
+}
+
+/// This build's tray marks, beside a menu entry that is this install's to
+/// change ([`changeable`]): a service start calls it, so a replaced install's
+/// marks are there without `open`. Without one, a panel misses the themed
+/// name of a new mark, silently. Reads and writes under
+/// `setup::files_lock`: beside it, an uninstall's removed marks come back.
+pub fn refresh_marks(ctx: &Ctx) -> Result<()> {
+    let Some(path) = menu_path(&ctx.paths) else {
+        return Ok(());
+    };
+    let _lock = super::files_lock(ctx)?;
+    let named = entry(&path)?.and_then(|(named, _)| named);
+    if !changeable(&Install::of(&ctx.paths), named.as_deref()) {
+        return Ok(());
+    }
+    write_marks(&ctx.paths)
+}
+
+fn write_marks(paths: &Paths) -> Result<()> {
+    for (mark, content) in marks(paths) {
+        fsx::write_if_changed(&mark.ok_or_else(no_folder)?, content)?;
+    }
     Ok(())
 }
 
@@ -355,7 +397,7 @@ pub fn take_over(ctx: &Ctx) -> Result<Vec<PathBuf>> {
 
 /// Rewrites the menu entry to start `launcher` (`install`'s) with `open`,
 /// `--tray` kept, when it starts a file that is gone or starts `install`
-/// with a text this build does not write or without the tray's mark
+/// with a text this build does not write or without this build's tray marks
 /// installed; tells the desktop. The path when it was rewritten. An absent
 /// entry stays absent.
 fn menu_refresh(ctx: &Ctx, install: &Install, launcher: &Path) -> Result<Option<PathBuf>> {
@@ -375,7 +417,9 @@ fn menu_refresh(ctx: &Ctx, install: &Install, launcher: &Path) -> Result<Option<
         Starts::Gone => true,
         Starts::This => {
             have != text(&ctx.paths, launcher, Kind::Menu, tray)?
-                || symbolic_icon_path(&ctx.paths).is_some_and(|p| !p.exists())
+                || marks(&ctx.paths).into_iter().any(|(path, content)| {
+                    path.is_some_and(|p| fs::read(p).ok().as_deref() != Some(content))
+                })
         }
         Starts::Other | Starts::Unsure => false,
     };
@@ -419,10 +463,14 @@ pub(crate) fn sweep(paths: &Paths) -> Sweep {
         }
     }
     let keep = !plan.kept.is_empty();
-    for icon in [icon_path(paths), symbolic_icon_path(paths)]
-        .into_iter()
-        .flatten()
-        .filter(|p| p.exists())
+    for icon in [
+        icon_path(paths),
+        symbolic_icon_path(paths),
+        badged_icon_path(paths),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|p| p.exists())
     {
         if keep {
             plan.kept.push((icon, UninstallWhy::ShowsKeptEntry));

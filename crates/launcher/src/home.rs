@@ -36,8 +36,12 @@ pub struct Tile {
 /// The two rows and where the focus is in them.
 #[derive(Debug, Clone, Default)]
 pub struct Rows {
-    pub recent: Vec<GameId>,
-    pub all: Vec<GameId>,
+    recent: Vec<GameId>,
+    all: Vec<GameId>,
+    /// Every game ever listed. A tile's pointer id is its game's place here,
+    /// so a list that changes under a press never turns it into another
+    /// game's.
+    seen: Vec<GameId>,
     row: usize,
     col: [usize; 2],
     /// The first column of each row drawn last. It moves only when the focus
@@ -56,9 +60,11 @@ impl Rows {
         if self.recent.is_empty() { 1 } else { self.row }
     }
 
-    /// The pointer's id of tile `col` of `row`.
-    fn id(row: usize, col: usize) -> usize {
-        row * 1000 + col
+    /// The pointer's id of `game`'s tile in `row`.
+    fn id(&self, row: usize, game: &GameId) -> usize {
+        // `set` lists every game it takes, the only way into a row.
+        let at = self.seen.iter().position(|g| g == game).unwrap_or_default();
+        at * 2 + row
     }
 
     /// The first column to draw of `row` when `fit` tiles show: the one drawn
@@ -85,34 +91,41 @@ impl Rows {
         let row = self.row();
         self.recent = recent;
         self.all = all;
+        for game in self.recent.iter().chain(&self.all) {
+            if !self.seen.contains(game) {
+                self.seen.push(game.clone());
+            }
+        }
         self.row = 0;
         self.col = [0, 0];
         if let Some(id) = before {
-            let at = |r: usize| self.ids(r).iter().position(|g| *g == id);
-            if let Some((r, c)) = [row, 1 - row].into_iter().find_map(|r| Some((r, at(r)?))) {
-                self.row = r;
-                self.col[r] = c;
-            }
+            self.focus_in([row, 1 - row], &id);
         }
     }
 
     /// Focus on `id`, in "Recently played" if it is there.
     pub fn focus_game(&mut self, id: &GameId) {
-        for row in 0..2 {
-            if let Some(col) = self.ids(row).iter().position(|g| g == id) {
-                self.row = row;
-                self.col[row] = col;
-                return;
-            }
-        }
+        self.focus_in([0, 1], id);
     }
 
-    pub fn point(&mut self, id: usize) {
-        let (row, col) = (id / 1000, id % 1000);
-        if row < 2 && col < self.ids(row).len() {
-            self.row = row;
-            self.col[row] = col;
-        }
+    /// Focus on `id` in the first of `rows` that lists it; false when none
+    /// does.
+    fn focus_in(&mut self, rows: [usize; 2], id: &GameId) -> bool {
+        let at = |r: usize| Some((r, self.ids(r).iter().position(|g| g == id)?));
+        let Some((row, col)) = rows.into_iter().find_map(at) else {
+            return false;
+        };
+        self.row = row;
+        self.col[row] = col;
+        true
+    }
+
+    /// Focus on the tile of pointer id `id`, in the other row if its game
+    /// left that one; false when the game is listed no more.
+    pub fn point(&mut self, id: usize) -> bool {
+        let row = id % 2;
+        let game = self.seen.get(id / 2).cloned();
+        game.is_some_and(|game| self.focus_in([row, 1 - row], &game))
     }
 
     pub fn go(&mut self, dir: Dir) -> bool {
@@ -177,7 +190,7 @@ fn row(f: &mut Frame, v: &View, row: usize, title: &str, y: f32) {
             dimmed: tile.mark == Mark::Off,
             dot,
         };
-        f.art_tile(cell, Rows::id(row, i), focused && i == col, &art);
+        f.art_tile(cell, v.rows.id(row, id), focused && i == col, &art);
     }
 }
 
@@ -294,10 +307,9 @@ mod tests {
         let games = (0..20).map(|i| {
             serde_json::from_value(serde_json::json!(format!("game-{i:02}"))).expect("id")
         });
-        let rows = Rc::new(RefCell::new(Rows {
-            all: games.collect(),
-            ..Rows::default()
-        }));
+        let mut rows = Rows::default();
+        rows.set(Vec::new(), games.collect());
+        let rows = Rc::new(RefCell::new(rows));
         let mut router = Router::new(Box::new(Home(rows.clone())));
         router.frame(1152.0, 0);
         for _ in 0..19 {

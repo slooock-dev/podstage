@@ -132,17 +132,13 @@ impl SteamDir {
         path
     }
 
-    fn app(&mut self, library: Option<&Path>, appid: u32, name: &str) {
+    /// Installs the app in the main library, the first one.
+    fn app(&mut self, appid: u32, name: &str) {
         let name = component("app name", name);
-        let path = library.unwrap_or(&self.root).to_path_buf();
-        let Some(lib) = self.libraries.iter_mut().find(|l| l.path == path) else {
-            fail(format!(
-                "no library {}; add it with library() first",
-                path.display()
-            ));
-        };
-        if !lib.apps.contains(&appid) {
-            lib.apps.push(appid);
+        let path = self.root.clone();
+        let main = &mut self.libraries[0];
+        if !main.apps.contains(&appid) {
+            main.apps.push(appid);
         }
         write_manifest(&self.jail, &path, appid, name, name);
         self.jail.write(
@@ -266,7 +262,7 @@ macro_rules! steam_methods {
         /// Installs the app in the Steam root's library: its manifest and a
         /// folder named `name` under `steamapps/common`.
         pub fn app(mut self, appid: u32, name: &str) -> Self {
-            self.steam.app(None, appid, name);
+            self.steam.app(appid, name);
             self
         }
 
@@ -325,13 +321,6 @@ impl HostSteamFix {
             .library_base
             .as_deref()
             .map_or_else(PathBuf::new, |b| b.join(component("library name", name)))
-    }
-
-    /// Installs the app in the library `library` (added before).
-    pub fn app_in(mut self, library: &str, appid: u32, name: &str) -> Self {
-        let path = self.library_path(library);
-        self.steam.app(Some(&path), appid, name);
-        self
     }
 
     /// A custom compatibility tool folder `name` in `compatibilitytools.d`

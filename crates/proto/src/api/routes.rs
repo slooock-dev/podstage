@@ -1,511 +1,116 @@
-//! The route table, in the order of `contracts/client-v2.json`: open,
-//! sign-in, devices, jobs, play and sandboxes here, the rest of management
-//! in `routes_manage.rs`.
+//! The route table: every route of `contracts/client-v2.json`, in the
+//! file's order. Generated from the contract by `cargo xtask routes
+//! --write`; do not edit. The `contracts` gate step fails while this file
+//! is not what the contract gives.
 
 use crate::codes::Code::*;
 
-use super::routes_manage::MANAGE;
 use super::{Lane, Media, Method, Route};
 
 /// Every route of `contracts/client-v2.json`, in the file's order.
-pub static ROUTES: &[Route] = &ALL;
-
-static ALL: [Route; BASE.len() + MANAGE.len()] = concat(BASE, MANAGE);
-
-/// `a` then `b` as one array; `N` is their summed length.
-const fn concat<const N: usize>(a: &[Route], b: &[Route]) -> [Route; N] {
-    let mut out = [a[0]; N];
-    let mut i = 0;
-    while i < a.len() {
-        out[i] = a[i];
-        i += 1;
-    }
-    let mut j = 0;
-    while j < b.len() {
-        out[a.len() + j] = b[j];
-        j += 1;
-    }
-    out
-}
-
-const BASE: &[Route] = &[
-    Route::new("open.hello", Method::Get, "/api/v1/hello")
-        .open()
-        .res("Hello")
-        .codes(&[Invalid]),
+#[rustfmt::skip]
+pub static ROUTES: &[Route] = &[
+    Route::new("open.hello", Method::Get, "/api/v1/hello").open().res("Hello").codes(&[Invalid]),
     Route::new("open.index", Method::Get, "/").media(Media::Html),
-    Route::new("open.login", Method::Get, "/login")
-        .open()
-        .media(Media::Html),
-    Route::new("open.invite_page", Method::Get, "/i/{code}")
-        .open()
-        .media(Media::Html),
-    Route::new("open.static", Method::Get, "/static/{name}")
-        .open()
-        .media(Media::File),
-    Route::new("open.static_dir", Method::Get, "/static/{dir}/{name}")
-        .open()
-        .media(Media::File),
-    Route::new("open.static_sub", Method::Get, "/static/{dir}/{sub}/{name}")
-        .open()
-        .media(Media::File),
-    Route::new(
-        "open.client_package",
-        Method::Get,
-        "/client/podstage.AppImage",
-    )
-    .open()
-    .media(Media::File)
-    .codes(&[NoClientPackage, TooMany]),
-    Route::new(
-        "open.client_download",
-        Method::Get,
-        "/client/podstage-client.AppImage",
-    )
-    .open()
-    .media(Media::File)
-    .codes(&[NoClientPackage, TooMany]),
-    Route::new("open.client", Method::Get, "/client")
-        .open()
-        .media(Media::File)
-        .codes(&[NoClientPackage, TooMany]),
-    Route::new("open.install_script", Method::Get, "/i/{code}/install.sh")
-        .open()
-        .media(Media::File)
-        .codes(&[WrongHost]),
-    Route::new("open.invite_client", Method::Get, "/i/{code}/client")
-        .open()
-        .media(Media::File)
-        .codes(&[NoClientPackage, NotFound, TooMany]),
-    Route::new("auth.pair", Method::Post, "/api/v1/auth/pair")
-        .open()
-        .req("PairRequest")
-        .res("Token")
-        .codes(&[Invalid, BadCode, NoInvite, BadDevice, Busy]),
-    Route::new("auth.request", Method::Post, "/api/v1/auth/request")
-        .open()
-        .req("AccessAsk")
-        .res("AccessTicket")
-        .codes(&[
-            Invalid,
-            RequestsOff,
-            BadDevice,
-            RequestPending,
-            TooMany,
-            Busy,
-        ]),
-    Route::new(
-        "auth.request_poll",
-        Method::Post,
-        "/api/v1/auth/request/poll",
-    )
-    .open()
-    .req("AccessPoll")
-    .res("AccessPollState")
-    .codes(&[Invalid, BadDevice, Busy]),
-    Route::new(
-        "auth.request_cancel",
-        Method::Post,
-        "/api/v1/auth/request/cancel",
-    )
-    .open()
-    .req("AccessCancel")
-    .res("Empty")
-    .codes(&[Invalid, Busy]),
-    Route::new("auth.invite", Method::Post, "/api/v1/auth/invite")
-        .req("InviteRequest")
-        .res("Invite")
-        .codes(&[Invalid, Busy]),
-    Route::new("auth.logout", Method::Post, "/api/v1/auth/logout")
-        .req("Empty")
-        .res("Empty")
-        .codes(&[Invalid, Busy]),
-    Route::new(
-        "auth.local_ticket",
-        Method::Post,
-        "/api/v1/auth/local-ticket",
-    )
-    .socket()
-    .req("LocalTicketRequest")
-    .res("LocalTicket")
-    .codes(&[Invalid]),
-    Route::new("auth.local_open", Method::Get, "/local")
-        .open()
-        .req("LocalOpen")
-        .media(Media::Html),
-    Route::new("devices.list", Method::Get, "/api/v1/auth/devices")
-        .res("DeviceList")
-        .codes(&[Invalid]),
-    Route::new(
-        "devices.rename",
-        Method::Patch,
-        "/api/v1/auth/devices/{device}",
-    )
-    .req("DevicePatch")
-    .res("Device")
-    .codes(&[Invalid, BadDevice, Busy]),
-    Route::new(
-        "devices.revoke",
-        Method::Delete,
-        "/api/v1/auth/devices/{device}",
-    )
-    .req("Empty")
-    .res("Empty")
-    .codes(&[Invalid, Busy]),
-    Route::new("devices.requests", Method::Get, "/api/v1/auth/requests")
-        .res("AccessRequestList")
-        .codes(&[Invalid]),
-    Route::new(
-        "devices.allow",
-        Method::Post,
-        "/api/v1/auth/requests/{request}/allow",
-    )
-    .req("Empty")
-    .res("Empty")
-    .codes(&[Invalid, RequestsOff, Busy]),
-    Route::new(
-        "devices.deny",
-        Method::Post,
-        "/api/v1/auth/requests/{request}/deny",
-    )
-    .req("Empty")
-    .res("Empty")
-    .codes(&[Invalid, Busy]),
-    Route::new("devices.pair", Method::Post, "/api/v1/auth/devices/pair")
-        .req("PinRequest")
-        .res("Device")
-        .codes(&[
-            Invalid,
-            HostOffline,
-            ImageMissing,
-            NoPending,
-            PairFailed,
-            TooMany,
-            Busy,
-        ]),
-    Route::new(
-        "devices.pending",
-        Method::Get,
-        "/api/v1/auth/devices/pending",
-    )
-    .res("PendingList")
-    .codes(&[Invalid, HostOffline, ImageMissing]),
-    Route::new("jobs.get", Method::Get, "/api/v1/jobs/{job}")
-        .res("Job")
-        .codes(&[Invalid]),
-    Route::new("play.state", Method::Get, "/api/v1/state")
-        .res("State")
-        .codes(&[Invalid]),
-    Route::new("play.check", Method::Post, "/api/v1/session/check")
-        .req("StartRequest")
-        .res("StartCheck")
-        .codes(&[Invalid, Forbidden]),
-    Route::new("play.start", Method::Post, "/api/v1/session/start")
-        .req("StartRequest")
-        .job(Lane::Session, "Started")
-        .codes(&[Invalid, Forbidden, Blocked, Busy])
-        .job_codes(&[
-            Forbidden,
-            Blocked,
-            Busy,
-            PortBusy,
-            SessionDied,
-            ImageMissing,
-            GpuUnknown,
-            NoAnswer,
-            DesktopSteamCloseFailed,
-            SandboxSteamCloseFailed,
-            SandboxSteamOpen,
-            Invalid,
-            TargetExists,
-            OtherSession,
-        ]),
-    Route::new("play.stop", Method::Post, "/api/v1/session/stop")
-        .req("StopRequest")
-        .job(Lane::Session, "Stopped")
-        .codes(&[Invalid, Forbidden, Busy])
-        .job_codes(&[Forbidden, NoAnswer, Busy]),
-    Route::new("play.login", Method::Post, "/api/v1/session/login")
-        .req("LoginRequest")
-        .job(Lane::Session, "Started")
-        .codes(&[Invalid, Forbidden, Blocked, Busy])
-        .job_codes(&[
-            Forbidden,
-            Blocked,
-            Busy,
-            PortBusy,
-            SessionDied,
-            ImageMissing,
-            GpuUnknown,
-            NoAnswer,
-            DesktopSteamCloseFailed,
-            SandboxSteamCloseFailed,
-            SandboxSteamOpen,
-            Invalid,
-            OtherSession,
-        ]),
-    Route::new(
-        "play.finish_login",
-        Method::Post,
-        "/api/v1/session/finish-login",
-    )
-    .req("FinishLogin")
-    .job(Lane::Session, "Started")
-    .codes(&[Invalid, Forbidden, Blocked, Busy, NotRunning])
-    .job_codes(&[
-        Forbidden,
-        Blocked,
-        Busy,
-        NotRunning,
-        PortBusy,
-        SessionDied,
-        ImageMissing,
-        GpuUnknown,
-        NoAnswer,
-        DesktopSteamCloseFailed,
-        SandboxSteamCloseFailed,
-        SandboxSteamOpen,
-        Invalid,
-        OtherSession,
-    ]),
-    Route::new("play.preview", Method::Get, "/api/v1/session/preview.png")
-        .req("PreviewQuery")
-        .media(Media::Png)
-        .codes(&[Invalid, Forbidden, NoPreview]),
-    Route::new("play.logs", Method::Get, "/api/v1/logs")
-        .req("LogQuery")
-        .res("LogPage")
-        .codes(&[Invalid, Forbidden]),
-    Route::new("play.stream", Method::Post, "/api/v1/session/stream")
-        .req("StreamRequest")
-        .res("NativeTicket|BrowserTicket")
-        .codes(&[
-            Invalid,
-            Forbidden,
-            NotRunning,
-            Busy,
-            NoAnswer,
-            SessionDied,
-            ImageMissing,
-            GpuUnknown,
-        ]),
-    Route::new("play.connect", Method::Post, "/api/v1/session/connect")
-        .req("ConnectRequest")
-        .res("ConnectInfo")
-        .codes(&[Invalid, Forbidden]),
-    Route::new("sandboxes.list", Method::Get, "/api/v1/sandboxes")
-        .res("SandboxList")
-        .codes(&[Invalid]),
-    Route::new("sandboxes.add", Method::Post, "/api/v1/sandboxes")
-        .req("SandboxNew")
-        .res("Sandbox")
-        .created()
-        .codes(&[Invalid, Forbidden]),
-    Route::new(
-        "sandboxes.adoptable",
-        Method::Get,
-        "/api/v1/sandboxes/adoptable",
-    )
-    .res("AdoptableList")
-    .codes(&[Invalid]),
-    Route::new(
-        "sandboxes.adopt_check",
-        Method::Post,
-        "/api/v1/sandboxes/adopt-check",
-    )
-    .req("AdoptCheck")
-    .res("Adoptable")
-    .codes(&[Invalid, Forbidden]),
-    Route::new("sandboxes.patch", Method::Patch, "/api/v1/sandboxes/{sid}")
-        .req("SandboxPatch")
-        .res("Sandbox")
-        .codes(&[Invalid, SessionRunning, OtherSession, NoAnswer, Busy]),
-    Route::new(
-        "sandboxes.rename",
-        Method::Post,
-        "/api/v1/sandboxes/{sid}/rename",
-    )
-    .req("SandboxRename")
-    .res("Sandbox")
-    .codes(&[
-        Invalid,
-        SandboxSteamOpen,
-        SavePending,
-        MoveFailed,
-        SessionRunning,
-        OtherSession,
-        NoAnswer,
-        Busy,
-    ]),
-    Route::new(
-        "sandboxes.delete",
-        Method::Delete,
-        "/api/v1/sandboxes/{sid}",
-    )
-    .req("SandboxDelete")
-    .job(Lane::Maintenance, "SandboxDeleted")
-    .codes(&[
-        Invalid,
-        SandboxSteamOpen,
-        SavePending,
-        SessionRunning,
-        OtherSession,
-        NoAnswer,
-        Busy,
-    ])
-    .job_codes(&[
-        DeleteFailed,
-        SandboxSteamOpen,
-        SavePending,
-        SessionRunning,
-        OtherSession,
-        NoAnswer,
-        Busy,
-        Invalid,
-    ]),
-    Route::new(
-        "sandboxes.clear_overlay",
-        Method::Post,
-        "/api/v1/sandboxes/{sid}/clear-overlay",
-    )
-    .req("Empty")
-    .job(Lane::Maintenance, "Empty")
-    .codes(&[
-        Invalid,
-        SandboxSteamOpen,
-        SessionRunning,
-        OtherSession,
-        NoAnswer,
-        Busy,
-    ])
-    .job_codes(&[
-        DeleteFailed,
-        SandboxSteamOpen,
-        SessionRunning,
-        OtherSession,
-        NoAnswer,
-        Busy,
-        Invalid,
-    ]),
-    Route::new(
-        "sandboxes.sizes_run",
-        Method::Post,
-        "/api/v1/sandboxes/{sid}/sizes",
-    )
-    .req("Empty")
-    .job(Lane::Maintenance, "Sizes")
-    .read("sandboxes.sizes")
-    .codes(&[Invalid, Busy]),
-    Route::new(
-        "sandboxes.sizes",
-        Method::Get,
-        "/api/v1/sandboxes/{sid}/sizes",
-    )
-    .res("Sizes")
-    .codes(&[Invalid]),
-    Route::new(
-        "sandboxes.host_login_prepare",
-        Method::Post,
-        "/api/v1/sandboxes/{sid}/host-login/prepare",
-    )
-    .local()
-    .req("HostLoginPrepare")
-    .job(Lane::Session, "HostLoginLaunch")
-    .codes(&[
-        Invalid,
-        Blocked,
-        Busy,
-        SessionRunning,
-        OtherSession,
-        NoAnswer,
-    ])
-    .job_codes(&[
-        Blocked,
-        DesktopSteamCloseFailed,
-        SessionRunning,
-        OtherSession,
-        NoAnswer,
-        Busy,
-        Invalid,
-    ]),
-    Route::new(
-        "sandboxes.host_login_finish",
-        Method::Post,
-        "/api/v1/sandboxes/{sid}/host-login/finish",
-    )
-    .local()
-    .req("HostLoginFinish")
-    .job(Lane::Session, "HostLoginDone")
-    .codes(&[Invalid, Busy, LeaseEnded])
-    .job_codes(&[
-        SandboxSteamOpen,
-        SessionRunning,
-        OtherSession,
-        NoAnswer,
-        Busy,
-        LeaseEnded,
-        Invalid,
-    ]),
-    Route::new(
-        "sandboxes.host_login_run",
-        Method::Post,
-        "/api/v1/sandboxes/{sid}/host-login/run",
-    )
-    .local()
-    .req("Empty")
-    .job(Lane::Session, "HostLoginDone")
-    .codes(&[
-        Invalid,
-        Blocked,
-        Busy,
-        SessionRunning,
-        OtherSession,
-        NoAnswer,
-        NoDisplay,
-    ])
-    .job_codes(&[
-        Blocked,
-        DesktopSteamCloseFailed,
-        SessionRunning,
-        OtherSession,
-        NoAnswer,
-        Busy,
-        Invalid,
-        NoDisplay,
-        UnitFailed,
-        SandboxSteamOpen,
-        LeaseEnded,
-    ]),
-    Route::new(
-        "sandboxes.move_root",
-        Method::Post,
-        "/api/v1/settings/home-root",
-    )
-    .local()
-    .req("HomeRootMove")
-    .job(Lane::Maintenance, "HomeRoot")
-    .codes(&[
-        Invalid,
-        SandboxSteamOpen,
-        SessionRunning,
-        OtherSession,
-        NoAnswer,
-        Busy,
-    ])
-    .job_codes(&[
-        MoveFailed,
-        Invalid,
-        SandboxSteamOpen,
-        SessionRunning,
-        OtherSession,
-        NoAnswer,
-        Busy,
-    ]),
-    Route::new(
-        "sandboxes.steam_library",
-        Method::Get,
-        "/api/v1/steam/library",
-    )
-    .res("SteamLibrary")
-    .codes(&[Invalid]),
+    Route::new("open.login", Method::Get, "/login").open().media(Media::Html),
+    Route::new("open.invite_page", Method::Get, "/i/{code}").open().media(Media::Html),
+    Route::new("open.static", Method::Get, "/static/{name}").open().media(Media::File),
+    Route::new("open.static_dir", Method::Get, "/static/{dir}/{name}").open().media(Media::File),
+    Route::new("open.static_sub", Method::Get, "/static/{dir}/{sub}/{name}").open().media(Media::File),
+    Route::new("open.client_package", Method::Get, "/client/podstage.AppImage").open().media(Media::File).codes(&[NoClientPackage, TooMany]),
+    Route::new("open.client_download", Method::Get, "/client/podstage-client.AppImage").open().media(Media::File).codes(&[NoClientPackage, TooMany]),
+    Route::new("open.client", Method::Get, "/client").open().media(Media::File).codes(&[NoClientPackage, TooMany]),
+    Route::new("open.install_script", Method::Get, "/i/{code}/install.sh").open().media(Media::File).codes(&[WrongHost]),
+    Route::new("open.invite_client", Method::Get, "/i/{code}/client").open().media(Media::File).codes(&[NoClientPackage, NotFound, TooMany]),
+    Route::new("auth.pair", Method::Post, "/api/v1/auth/pair").open().req("PairRequest").res("Token").codes(&[Invalid, BadCode, NoInvite, BadDevice, Busy]),
+    Route::new("auth.request", Method::Post, "/api/v1/auth/request").open().req("AccessAsk").res("AccessTicket").codes(&[Invalid, RequestsOff, BadDevice, RequestPending, TooMany, Busy]),
+    Route::new("auth.request_poll", Method::Post, "/api/v1/auth/request/poll").open().req("AccessPoll").res("AccessPollState").codes(&[Invalid, BadDevice, Busy]),
+    Route::new("auth.request_cancel", Method::Post, "/api/v1/auth/request/cancel").open().req("AccessCancel").res("Empty").codes(&[Invalid, Busy]),
+    Route::new("auth.invite", Method::Post, "/api/v1/auth/invite").req("InviteRequest").res("Invite").codes(&[Invalid, Busy]),
+    Route::new("auth.logout", Method::Post, "/api/v1/auth/logout").req("Empty").res("Empty").codes(&[Invalid, Busy]),
+    Route::new("auth.local_ticket", Method::Post, "/api/v1/auth/local-ticket").socket().req("LocalTicketRequest").res("LocalTicket").codes(&[Invalid]),
+    Route::new("auth.local_open", Method::Get, "/local").open().req("LocalOpen").media(Media::Html),
+    Route::new("devices.list", Method::Get, "/api/v1/auth/devices").res("DeviceList").codes(&[Invalid]),
+    Route::new("devices.rename", Method::Patch, "/api/v1/auth/devices/{device}").req("DevicePatch").res("Device").codes(&[Invalid, BadDevice, Busy]),
+    Route::new("devices.revoke", Method::Delete, "/api/v1/auth/devices/{device}").req("Empty").res("Empty").codes(&[Invalid, Busy]),
+    Route::new("devices.requests", Method::Get, "/api/v1/auth/requests").res("AccessRequestList").codes(&[Invalid]),
+    Route::new("devices.allow", Method::Post, "/api/v1/auth/requests/{request}/allow").req("Empty").res("Empty").codes(&[Invalid, RequestsOff, Busy]),
+    Route::new("devices.deny", Method::Post, "/api/v1/auth/requests/{request}/deny").req("Empty").res("Empty").codes(&[Invalid, Busy]),
+    Route::new("devices.pair", Method::Post, "/api/v1/auth/devices/pair").req("PinRequest").res("Device").codes(&[Invalid, HostOffline, ImageMissing, NoPending, PairFailed, TooMany, Busy]),
+    Route::new("devices.pending", Method::Get, "/api/v1/auth/devices/pending").res("PendingList").codes(&[Invalid, HostOffline, ImageMissing]),
+    Route::new("jobs.get", Method::Get, "/api/v1/jobs/{job}").res("Job").codes(&[Invalid]),
+    Route::new("play.state", Method::Get, "/api/v1/state").res("State").codes(&[Invalid]),
+    Route::new("play.check", Method::Post, "/api/v1/session/check").req("StartRequest").res("StartCheck").codes(&[Invalid, Forbidden]),
+    Route::new("play.start", Method::Post, "/api/v1/session/start").req("StartRequest").job(Lane::Session, "Started").codes(&[Invalid, Forbidden, Blocked, Busy]).job_codes(&[Forbidden, Blocked, Busy, PortBusy, SessionDied, ImageMissing, GpuUnknown, NoAnswer, DesktopSteamCloseFailed, SandboxSteamCloseFailed, SandboxSteamOpen, Invalid, TargetExists, OtherSession]),
+    Route::new("play.stop", Method::Post, "/api/v1/session/stop").req("StopRequest").job(Lane::Session, "Stopped").codes(&[Invalid, Forbidden, Busy]).job_codes(&[Forbidden, NoAnswer, Busy]),
+    Route::new("play.login", Method::Post, "/api/v1/session/login").req("LoginRequest").job(Lane::Session, "Started").codes(&[Invalid, Forbidden, Blocked, Busy]).job_codes(&[Forbidden, Blocked, Busy, PortBusy, SessionDied, ImageMissing, GpuUnknown, NoAnswer, DesktopSteamCloseFailed, SandboxSteamCloseFailed, SandboxSteamOpen, Invalid, OtherSession]),
+    Route::new("play.finish_login", Method::Post, "/api/v1/session/finish-login").req("FinishLogin").job(Lane::Session, "Started").codes(&[Invalid, Forbidden, Blocked, Busy, NotRunning]).job_codes(&[Forbidden, Blocked, Busy, NotRunning, PortBusy, SessionDied, ImageMissing, GpuUnknown, NoAnswer, DesktopSteamCloseFailed, SandboxSteamCloseFailed, SandboxSteamOpen, Invalid, OtherSession]),
+    Route::new("play.preview", Method::Get, "/api/v1/session/preview.png").req("PreviewQuery").media(Media::Png).codes(&[Invalid, Forbidden, NoPreview]),
+    Route::new("play.logs", Method::Get, "/api/v1/logs").req("LogQuery").res("LogPage").codes(&[Invalid, Forbidden]),
+    Route::new("play.stream", Method::Post, "/api/v1/session/stream").req("StreamRequest").res("NativeTicket|BrowserTicket").codes(&[Invalid, Forbidden, NotRunning, Busy, NoAnswer, SessionDied, ImageMissing, GpuUnknown]),
+    Route::new("play.connect", Method::Post, "/api/v1/session/connect").req("ConnectRequest").res("ConnectInfo").codes(&[Invalid, Forbidden]),
+    Route::new("sandboxes.list", Method::Get, "/api/v1/sandboxes").res("SandboxList").codes(&[Invalid]),
+    Route::new("sandboxes.add", Method::Post, "/api/v1/sandboxes").req("SandboxNew").res("Sandbox").created().codes(&[Invalid, Forbidden]),
+    Route::new("sandboxes.adoptable", Method::Get, "/api/v1/sandboxes/adoptable").res("AdoptableList").codes(&[Invalid]),
+    Route::new("sandboxes.adopt_check", Method::Post, "/api/v1/sandboxes/adopt-check").req("AdoptCheck").res("Adoptable").codes(&[Invalid, Forbidden]),
+    Route::new("sandboxes.patch", Method::Patch, "/api/v1/sandboxes/{sid}").req("SandboxPatch").res("Sandbox").codes(&[Invalid, SessionRunning, OtherSession, NoAnswer, Busy]),
+    Route::new("sandboxes.rename", Method::Post, "/api/v1/sandboxes/{sid}/rename").req("SandboxRename").res("Sandbox").codes(&[Invalid, SandboxSteamOpen, SavePending, MoveFailed, SessionRunning, OtherSession, NoAnswer, Busy]),
+    Route::new("sandboxes.delete", Method::Delete, "/api/v1/sandboxes/{sid}").req("SandboxDelete").job(Lane::Maintenance, "SandboxDeleted").codes(&[Invalid, SandboxSteamOpen, SavePending, SessionRunning, OtherSession, NoAnswer, Busy]).job_codes(&[DeleteFailed, SandboxSteamOpen, SavePending, SessionRunning, OtherSession, NoAnswer, Busy, Invalid]),
+    Route::new("sandboxes.clear_overlay", Method::Post, "/api/v1/sandboxes/{sid}/clear-overlay").req("Empty").job(Lane::Maintenance, "Empty").codes(&[Invalid, SandboxSteamOpen, SessionRunning, OtherSession, NoAnswer, Busy]).job_codes(&[DeleteFailed, SandboxSteamOpen, SessionRunning, OtherSession, NoAnswer, Busy, Invalid]),
+    Route::new("sandboxes.sizes_run", Method::Post, "/api/v1/sandboxes/{sid}/sizes").req("Empty").job(Lane::Maintenance, "Sizes").read("sandboxes.sizes").codes(&[Invalid, Busy]),
+    Route::new("sandboxes.sizes", Method::Get, "/api/v1/sandboxes/{sid}/sizes").res("Sizes").codes(&[Invalid]),
+    Route::new("sandboxes.host_login_prepare", Method::Post, "/api/v1/sandboxes/{sid}/host-login/prepare").local().req("HostLoginPrepare").job(Lane::Session, "HostLoginLaunch").codes(&[Invalid, Blocked, Busy, SessionRunning, OtherSession, NoAnswer]).job_codes(&[Blocked, DesktopSteamCloseFailed, SessionRunning, OtherSession, NoAnswer, Busy, Invalid]),
+    Route::new("sandboxes.host_login_finish", Method::Post, "/api/v1/sandboxes/{sid}/host-login/finish").local().req("HostLoginFinish").job(Lane::Session, "HostLoginDone").codes(&[Invalid, Busy, LeaseEnded]).job_codes(&[SandboxSteamOpen, SessionRunning, OtherSession, NoAnswer, Busy, LeaseEnded, Invalid]),
+    Route::new("sandboxes.host_login_run", Method::Post, "/api/v1/sandboxes/{sid}/host-login/run").local().req("Empty").job(Lane::Session, "HostLoginDone").codes(&[Invalid, Blocked, Busy, SessionRunning, OtherSession, NoAnswer, NoDisplay]).job_codes(&[Blocked, DesktopSteamCloseFailed, SessionRunning, OtherSession, NoAnswer, Busy, Invalid, NoDisplay, UnitFailed, SandboxSteamOpen, LeaseEnded]),
+    Route::new("sandboxes.move_root", Method::Post, "/api/v1/settings/home-root").local().req("HomeRootMove").job(Lane::Maintenance, "HomeRoot").codes(&[Invalid, SandboxSteamOpen, SessionRunning, OtherSession, NoAnswer, Busy]).job_codes(&[MoveFailed, Invalid, SandboxSteamOpen, SessionRunning, OtherSession, NoAnswer, Busy]),
+    Route::new("sandboxes.steam_library", Method::Get, "/api/v1/steam/library").res("SteamLibrary").codes(&[Invalid]),
+    Route::new("games.list", Method::Get, "/api/v1/games").res("GameList").codes(&[Invalid]),
+    Route::new("games.add", Method::Post, "/api/v1/games").req("GameNew").res("GameSaved").created().codes(&[Invalid, IdHasData, ConfirmNeeded, Busy]),
+    Route::new("games.leftover", Method::Get, "/api/v1/games/leftover").res("LeftoverList").codes(&[Invalid]),
+    Route::new("games.save", Method::Patch, "/api/v1/games/{game}").req("GamePatch").res("GameSaved").codes(&[Invalid, ConfirmNeeded, MoveUnfinished, Busy]),
+    Route::new("games.delete", Method::Delete, "/api/v1/games/{game}").req("GameDelete").res("GameDeleted").codes(&[Invalid, LockBusy, MoveUnfinished, SessionRunning, OtherSession, NoAnswer, Busy]),
+    Route::new("games.status", Method::Get, "/api/v1/games/{game}/status").res("GameStatus").codes(&[Invalid]),
+    Route::new("games.proton_change_clear", Method::Delete, "/api/v1/games/{game}/proton-change").req("Empty").res("Empty").codes(&[Invalid, Busy]),
+    Route::new("games.membership", Method::Patch, "/api/v1/sandboxes/{sid}/games/{game}").req("GameMembership").res("MembershipSaved").codes(&[Invalid, LastSandbox, ConfirmNeeded, Busy]),
+    Route::new("games.sources", Method::Post, "/api/v1/game-sources/{source}").req("SourceScan").job(Lane::Checks, "SourceRows").codes(&[Invalid, Forbidden, Busy]).job_codes(&[SourceUnreadable, Forbidden]),
+    Route::new("games.batch", Method::Post, "/api/v1/games/batch").req("BatchAdd").job(Lane::Maintenance, "BatchResult").codes(&[Invalid, ConfirmNeeded, Busy]).job_codes(&[ConfirmNeeded]),
+    Route::new("games.prefix", Method::Post, "/api/v1/games/{game}/prefix").req("PrefixChange").job(Lane::Maintenance, "PrefixReport").codes(&[Invalid, KeepSyncNeeded, Busy]).job_codes(&[SessionRunning, OtherSession, NoAnswer, Busy, LockBusy, SaveConflict, SavePending, PairOutsidePrefix, DesktopUsesPrefix, MoveUnfinished, GamesDir, NotSwitchable, KeepSyncNeeded, PrefixChangeFailed]),
+    Route::new("games.detach", Method::Post, "/api/v1/games/{game}/detach").req("Empty").job(Lane::Maintenance, "PrefixReport").codes(&[Invalid, NotInPlace, Busy]).job_codes(&[NotInPlace, SessionRunning, OtherSession, NoAnswer, Busy, LockBusy, SaveConflict, SavePending, PairOutsidePrefix, DesktopUsesPrefix, MoveUnfinished, GamesDir, NotSwitchable, KeepSyncNeeded, PrefixChangeFailed]),
+    Route::new("games.source_check", Method::Post, "/api/v1/games/{game}/update-from-source").req("Empty").job(Lane::Checks, "SourceUpdate").codes(&[Invalid, NoSource, Busy]).job_codes(&[NoSource, SourceGone, SourceUnreadable]),
+    Route::new("games.source_apply", Method::Post, "/api/v1/games/{game}/update-from-source/apply").req("SourceApply").job(Lane::Maintenance, "SourceUpdate").codes(&[Invalid, NoSource, Busy]).job_codes(&[NoSource, SourceGone, SourceUnreadable, MoveUnfinished, ConfirmNeeded]),
+    Route::new("games.backups", Method::Get, "/api/v1/games/{game}/backups").req("BackupQuery").res("BackupList").codes(&[Invalid]),
+    Route::new("games.backup_delete", Method::Delete, "/api/v1/games/{game}/backups/{index}").req("BackupDelete").job(Lane::Maintenance, "Backup").codes(&[Invalid, Busy]).job_codes(&[BackupKept, BackupChanged, NotFound, MoveUnfinished]),
+    Route::new("games.art", Method::Get, "/api/v1/games/{game}/art/{slot}").req("ArtQuery").media(Media::Image).codes(&[Invalid]),
+    Route::new("games.art_store", Method::Post, "/api/v1/games/{game}/art/{slot}").image_body().res("ArtStored").codes(&[Invalid]),
+    Route::new("games.art_discard", Method::Delete, "/api/v1/games/{game}/art").req("Empty").res("Empty").codes(&[Invalid]),
+    Route::new("games.mo2", Method::Get, "/api/v1/sandboxes/{sid}/mo2").req("Mo2Query").res("Mo2Starts").codes(&[Invalid, Forbidden]),
+    Route::new("games.own_add", Method::Post, "/api/v1/sandboxes/{sid}/games/own-add").req("OwnAdd").res("OwnLine").codes(&[Invalid]),
+    Route::new("games.own_reset", Method::Post, "/api/v1/sandboxes/{sid}/games/{game}/own-reset").req("OwnPath").res("OwnFile").codes(&[Invalid, OwnRefused, OwnFailed, Forbidden, TooLarge, NotText]),
+    Route::new("games.own_read", Method::Get, "/api/v1/sandboxes/{sid}/games/{game}/own-file").req("OwnPath").res("OwnText").codes(&[Invalid, OwnRefused, OwnFailed, Forbidden, TooLarge, NotText]),
+    Route::new("games.own_write", Method::Post, "/api/v1/sandboxes/{sid}/games/{game}/own-file").req("OwnWrite").res("OwnFile").codes(&[Invalid, OwnRefused, OwnFailed, Forbidden, TooLarge, NotText]),
+    Route::new("games.fs", Method::Get, "/api/v1/fs").req("FsQuery").res("FsListing").codes(&[Invalid, Forbidden]),
+    Route::new("saves.status", Method::Get, "/api/v1/sandboxes/{sid}/games/{game}/saves").res("SaveStatus").codes(&[Invalid]),
+    Route::new("saves.command", Method::Post, "/api/v1/sandboxes/{sid}/games/{game}/saves").req("SaveCommand").res("SaveMessage").codes(&[Invalid, NoSaves, SaveSyncOff, NotShown, SaveRefused, LockBusy, Busy, NoAnswer, SessionRunning, OtherSession]),
+    Route::new("saves.candidates", Method::Post, "/api/v1/sandboxes/{sid}/games/{game}/save-candidates").req("SaveCandidatesRequest").job(Lane::Checks, "SaveCandidates").codes(&[Invalid, Forbidden, Busy]).job_codes(&[Forbidden, NotFound]),
+    Route::new("setup.doctor_run", Method::Post, "/api/v1/doctor").req("Empty").job(Lane::Checks, "DoctorReport").read("setup.doctor").codes(&[Invalid, Busy]),
+    Route::new("setup.doctor", Method::Get, "/api/v1/doctor").res("DoctorReport").codes(&[Invalid]),
+    Route::new("setup.plan_run", Method::Post, "/api/v1/setup/plan").req("Empty").job(Lane::Checks, "SetupPlan").read("setup.plan").codes(&[Invalid, Busy]),
+    Route::new("setup.plan", Method::Get, "/api/v1/setup/plan").res("SetupPlan").codes(&[Invalid]),
+    Route::new("setup.fix_plan", Method::Get, "/api/v1/doctor/fix").req("FixQuery").res("FixPlan").codes(&[Invalid, NothingToFix]),
+    Route::new("setup.fix", Method::Post, "/api/v1/doctor/fix").req("FixRequest").job(Lane::Maintenance, "FixResult").codes(&[Invalid, NothingToFix, OwnUnit, Busy]).job_codes(&[FixFailed, BuildFailed, NothingToFix, Busy]),
+    Route::new("setup.fix_all", Method::Post, "/api/v1/doctor/fix-all").req("Empty").job(Lane::Maintenance, "FixAll").codes(&[Invalid, Busy]),
+    Route::new("setup.fix_run", Method::Post, "/api/v1/doctor/fix-run").local().req("FixRun").job(Lane::Maintenance, "RootRun").codes(&[Invalid, NothingToFix, Busy]).job_codes(&[NoAgent, Dismissed, NoAnswer, FixFailed, NothingToFix, Invalid]),
+    Route::new("setup.applied", Method::Post, "/api/v1/doctor/applied").req("AppliedRequest").res("Applied").codes(&[Invalid]),
+    Route::new("setup.image_build", Method::Post, "/api/v1/image/build").req("Empty").job(Lane::Maintenance, "ImageBuilt").codes(&[Invalid, Busy]).job_codes(&[BuildFailed, Busy]),
+    Route::new("setup.image_prune", Method::Post, "/api/v1/image/prune").req("Empty").job(Lane::Maintenance, "Pruned").codes(&[Invalid, SessionRunning, NoAnswer, Busy]).job_codes(&[SessionRunning, NoAnswer, Busy]),
+    Route::new("setup.update", Method::Post, "/api/v1/update").req("Empty").res("UpdateInfo").codes(&[Invalid, UpdateFailed]),
+    Route::new("setup.uninstall_inventory", Method::Get, "/api/v1/uninstall").req("UninstallRequest").res("UninstallInventory").codes(&[Invalid, NoAnswer]),
+    Route::new("setup.uninstall", Method::Post, "/api/v1/uninstall").req("UninstallRequest").res("UninstallHandoff").codes(&[Invalid, UninstallScheduled, HandoffFailed, SessionRunning, OtherSession, NoAnswer, SandboxSteamOpen, SavePending, Busy]),
+    Route::new("setup.uninstall_run", Method::Post, "/api/v1/uninstall/run").local().req("UninstallRequest").job(Lane::Maintenance, "RootRun").codes(&[Invalid, UninstallScheduled, SessionRunning, OtherSession, NoAnswer, SandboxSteamOpen, SavePending, Busy]).job_codes(&[NoAgent, Dismissed, NoAnswer, FixFailed, NothingToFix, Invalid, UninstallScheduled, SessionRunning, SavePending, OtherSession, SandboxSteamOpen]),
+    Route::new("settings.get", Method::Get, "/api/v1/settings").res("Settings").codes(&[Invalid]),
+    Route::new("settings.patch", Method::Patch, "/api/v1/settings").req("SettingsPatch").res("Settings").codes(&[Invalid, UnitFailed, Busy, PortBusy]),
+    Route::new("settings.hint_dismiss", Method::Post, "/api/v1/hint/dismiss").req("Empty").res("Empty").codes(&[Invalid]),
+    Route::new("settings.service", Method::Get, "/api/v1/service").res("ServiceStatus").codes(&[Invalid]),
+    Route::new("settings.quit", Method::Post, "/api/v1/service/quit").local().req("ServiceQuit").res("Empty").codes(&[Invalid, SessionRunning, NoAnswer, Busy]),
+    Route::new("settings.appimage_place", Method::Post, "/api/v1/appimage/place").local().req("Empty").job(Lane::Maintenance, "AppImagePlaced").codes(&[Invalid, NotFound, NothingToFix, Busy]).job_codes(&[NotFound, NothingToFix, TargetExists, MoveFailed]),
 ];

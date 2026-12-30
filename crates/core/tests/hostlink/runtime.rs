@@ -12,11 +12,11 @@ use podstage_core::podman::argv::{HEALTHCHECK_LIMIT, Mode};
 use podstage_core::run::{Caller, Cmd, Outcome};
 use podstage_core::session::lifecycle::{self, RuntimeStart};
 use podstage_core::session::state;
-use podstage_proto::{Code, DeviceId, Sid};
+use podstage_proto::{Code, Sid};
 use podstage_testkit::covers;
 
-use crate::scene::*;
-use crate::start::{blocker_codes, calls_of, image_with};
+use super::scene::*;
+use super::start::{blocker_codes, calls_of, image_with};
 
 /// A HOME for the runtime session, outside every folder of the program.
 pub fn runtime_home(s: &Scene) -> PathBuf {
@@ -219,7 +219,7 @@ fn test_runtime_mode_refused_while_anything_runs() {
     assert_eq!(calls_of(&s, "run").len(), 2);
 
     // Only the local caller, and only healthcheck or shell.
-    let device = Caller::Device(DeviceId::parse("0a1b2c3d").unwrap());
+    let device = podstage_testkit::device();
     let e = lifecycle::runtime_on(&s.ctx, device, &start, &Lines::default(), &s.host).unwrap_err();
     assert_eq!(e.code, Code::Forbidden);
     let stream = runtime_start(home, Mode::Stream);

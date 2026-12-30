@@ -50,8 +50,9 @@ const APP_VERSION: &CStr = c"7.1.431.-1";
 const GFE_VERSION: &CStr = c"3.23.0.74";
 
 /// The video decoder capabilities of the connection. Without the bit of the
-/// stream's codec the library answers every loss with a key frame request,
-/// which the host's loss figure does not count.
+/// stream's codec the library answers every loss with a key frame request and
+/// drops every frame until the key frame, and the host's loss figure can only
+/// estimate what was lost.
 fn video_capabilities() -> c_int {
     crate::video::invalidation_codecs().fold(0, |bits, codec| {
         bits | match codec {

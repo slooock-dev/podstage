@@ -47,7 +47,7 @@ pub(super) fn read(
             return Default::default();
         }
     };
-    let now = super::unix_now(ctx);
+    let now = ctx.unix_secs();
     let find = |id: &GameId| shown.iter().find(|g| &g.id == id);
     let refused = refused
         .filter(|r| now.saturating_sub(r.since) < REFUSED_S)

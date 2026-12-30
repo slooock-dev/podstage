@@ -3,12 +3,10 @@
 //! request calls, a log capture and the check that an error carries no
 //! secret.
 
-#![allow(dead_code)]
-
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::Duration;
 
 use podstage_core::auth::requests::{self, AccessState, AccessTicket};
 use podstage_core::auth::{devices, invite};
@@ -17,8 +15,8 @@ use podstage_core::error::Error;
 use podstage_core::ops::settings::{self, SettingsPatch, WebPatch};
 use podstage_core::paths::Paths;
 use podstage_core::run::{Caller, Ctx};
-use podstage_core::sys::Clock;
 use podstage_proto::Code;
+use podstage_testkit::FixedClock;
 use sha2::{Digest, Sha256};
 
 /// The fake clock's start, in Unix seconds.
@@ -65,52 +63,17 @@ pub fn switch(w: &World, on: bool) {
     assert_eq!(now.web.access_requests, on);
 }
 
-/// Wall and monotonic time that move only through [`FakeClock::advance`]
-/// and `sleep`, and the wall clock alone through [`FakeClock::set_wall`].
-pub struct FakeClock {
-    wall: Mutex<SystemTime>,
-    mono: Mutex<Instant>,
-}
-
-impl FakeClock {
-    pub fn advance(&self, d: Duration) {
-        *self.wall.lock().unwrap() += d;
-        *self.mono.lock().unwrap() += d;
-    }
-
-    pub fn set_wall(&self, secs: u64) {
-        *self.wall.lock().unwrap() = UNIX_EPOCH + Duration::from_secs(secs);
-    }
-}
-
-impl Clock for FakeClock {
-    fn now(&self) -> SystemTime {
-        *self.wall.lock().unwrap()
-    }
-
-    fn monotonic(&self) -> Instant {
-        *self.mono.lock().unwrap()
-    }
-
-    fn sleep(&self, d: Duration) {
-        self.advance(d);
-    }
-}
-
 /// A store under a temp folder with the fake clock at [`T0`].
 pub struct World {
     pub dir: tempfile::TempDir,
     pub ctx: Ctx,
-    pub clock: Arc<FakeClock>,
+    pub clock: Arc<FixedClock>,
 }
 
 impl World {
     pub fn new() -> World {
         let dir = tempfile::tempdir().unwrap();
-        let clock = Arc::new(FakeClock {
-            wall: Mutex::new(UNIX_EPOCH + Duration::from_secs(T0)),
-            mono: Mutex::new(Instant::now()),
-        });
+        let clock = Arc::new(FixedClock::at(T0));
         let mut ctx = Ctx::system(Paths::under(dir.path()));
         ctx.clock = clock.clone();
         World { dir, ctx, clock }

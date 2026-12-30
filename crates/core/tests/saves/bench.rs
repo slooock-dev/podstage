@@ -2,24 +2,21 @@
 //! with its pairs and its lock (made as the service makes them before a
 //! start), a clock that stands still and a scripted process table.
 
-#![allow(dead_code)] // each test crate uses a part of it
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
 
 use podstage_core::error::Result;
 use podstage_core::paths::Paths;
 use podstage_core::run::Ctx;
 use podstage_core::saves::engine::{self, Ending, Outcome};
 use podstage_core::saves::vault::Vault;
-use podstage_core::sys::Clock;
 use podstage_proto::api::Side;
 use podstage_proto::session_files::{VaultPair, VaultStateFile};
-use podstage_testkit::{FakeProcs, FakeRun, fake_pid};
+use podstage_testkit::{FakeProcs, FakeRun, FixedClock, fake_pid};
 use tempfile::TempDir;
 
 /// The runner's pid, recorded in the marker.
@@ -28,46 +25,11 @@ pub const GAME: &str = "example-game";
 /// The pid namespace inode of the engine and the runner.
 pub const NS: u64 = 4_026_531_836;
 
-/// A clock that stands still at `secs`; `sleep` moves it.
-pub struct FixClock {
-    base: Instant,
-    secs: u64,
-    offset: Mutex<Duration>,
-}
-
-impl FixClock {
-    pub fn at(secs: u64) -> FixClock {
-        FixClock {
-            base: Instant::now(),
-            secs,
-            offset: Mutex::new(Duration::ZERO),
-        }
-    }
-
-    pub fn advance(&self, d: Duration) {
-        *self.offset.lock().unwrap() += d;
-    }
-}
-
-impl Clock for FixClock {
-    fn now(&self) -> SystemTime {
-        UNIX_EPOCH + Duration::from_secs(self.secs) + *self.offset.lock().unwrap()
-    }
-
-    fn monotonic(&self) -> Instant {
-        self.base + *self.offset.lock().unwrap()
-    }
-
-    fn sleep(&self, d: Duration) {
-        self.advance(d);
-    }
-}
-
 pub struct Bench {
     _dir: TempDir,
     pub root: PathBuf,
     pub procs: Arc<FakeProcs>,
-    pub clock: Arc<FixClock>,
+    pub clock: Arc<FixedClock>,
     pub ctx: Ctx,
 }
 
@@ -87,7 +49,7 @@ impl Bench {
         procs
             .add_complete(RUNNER, "podstage")
             .cmdline(["podstage", "game-run"]);
-        let clock = Arc::new(FixClock::at(1_800_000_000));
+        let clock = Arc::new(FixedClock::at(1_800_000_000));
         let ctx = Ctx {
             paths: Paths::under(&root),
             run: Arc::new(FakeRun::new()),

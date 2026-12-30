@@ -7,7 +7,7 @@
 //! other people's or generated text. The gate runs it with the `names` step.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::tracked;
 
@@ -35,14 +35,7 @@ const ALLOW: &[(&str, &str)] = &[
 
 /// `cargo xtask lines [--root PATH]`.
 pub fn run(args: &[String]) -> Result<(), String> {
-    let mut root = PathBuf::from(".");
-    let mut it = args.iter();
-    while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "--root" => root = PathBuf::from(it.next().ok_or("--root needs a path")?),
-            other => return Err(format!("unknown option {other}")),
-        }
-    }
+    let root = super::root_arg(args)?;
     let findings = check(&root, &tracked::files(&root, true)?, ALLOW)?;
     for finding in &findings {
         eprintln!("{finding}");

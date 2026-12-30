@@ -5,8 +5,6 @@
 
 #[path = "support/properties.rs"]
 mod properties;
-#[path = "support/recordings.rs"]
-mod recordings;
 #[path = "support/vdf_gen.rs"]
 mod vdf_gen;
 
@@ -18,12 +16,14 @@ use podstage_core::error::Result;
 use podstage_core::steam::binvdf::{self, BinDoc, Field, Value};
 use podstage_core::steam::{acf, vdf};
 use podstage_proto::Code;
-use podstage_testkit::covers;
+use podstage_testkit::{covers, golden};
 use serde_json::Value as Json;
 
-use recordings::{
-    HOST_CFG, SANDBOX_CFG, dirs, doc, files, golden, json, read, replay_mirror, replay_set, text,
+use crate::recordings::{
+    HOST_CFG, SANDBOX_CFG, dirs, doc, files, json, read, replay_mirror, replay_set, text,
 };
+
+use crate::recordings;
 
 fn crlf_only(bytes: &[u8]) -> bool {
     (0..bytes.len()).all(|i| bytes[i] != b'\n' || (i > 0 && bytes[i - 1] == b'\r'))
@@ -33,7 +33,7 @@ fn crlf_only(bytes: &[u8]) -> bool {
 fn test_splices_match_the_recordings() {
     covers!("R-PRV-08", "F-GAM-08");
     let mut cases = 0;
-    for case in dirs(&golden().join("vdf_splice")) {
+    for case in dirs(&golden::path("vdf_splice")) {
         let name = case.file_name().unwrap().to_string_lossy().into_owned();
         // Every recorded file parses; the cut host file is the refusal case.
         for file in files(&case, ".vdf") {
@@ -96,6 +96,43 @@ fn test_duplicate_keys_set_the_first_and_remove_all() {
     assert_eq!(after.remove(&["Mapping", "1001"]), out);
 }
 
+#[test]
+fn test_pairs_keep_every_duplicate_with_its_span_and_insert_before_the_brace() {
+    let bytes = b"\"root\"\n{\n\t\"group\"\t\t\"a\"\n\t\"Group\"\n\t{\n\t\t\"id\"\t\t\"7\"\n\t}\n\t\"group\"\t\t\"b\\\"c\"\n}\n";
+    let doc = doc(bytes);
+    let at = |p: &vdf::Pair| text(&bytes[p.span()]);
+    assert_eq!(doc.pairs(&[]).unwrap().len(), 1);
+    // Every pair of the block in file order, duplicates in any spelling.
+    let pairs = doc.pairs(&["ROOT"]).unwrap();
+    let keys: Vec<&str> = pairs.iter().map(|p| p.key()).collect();
+    assert_eq!(keys, ["group", "Group", "group"]);
+    // A value spans its quotes and reads unescaped; a block spans its braces.
+    assert_eq!(pairs[0].text(), Some("a"));
+    assert_eq!(at(&pairs[0]), "\"a\"");
+    assert_eq!(pairs[2].text(), Some("b\"c"));
+    assert_eq!(at(&pairs[2]), "\"b\\\"c\"");
+    assert!(pairs[0].pairs().is_none());
+    assert_eq!(pairs[1].text(), None);
+    assert_eq!(at(&pairs[1]), "{\n\t\t\"id\"\t\t\"7\"\n\t}");
+    let inner = pairs[1].pairs().unwrap();
+    assert_eq!(inner[0].key(), "id");
+    assert_eq!(at(&inner[0]), "\"7\"");
+    // A path resolves to the first match, here a value: no block.
+    assert!(doc.pairs(&["root", "group"]).is_none());
+
+    // The text goes in as given, right before the block's closing brace.
+    let out = doc
+        .insert_before_close(&["Root"], b"\t\"new\"\t\t\"x\"\n")
+        .unwrap();
+    let want = text(bytes).replace("\"b\\\"c\"\n}", "\"b\\\"c\"\n\t\"new\"\t\t\"x\"\n}");
+    assert_eq!(text(&out), want);
+    assert_eq!(recordings::doc(&out).get(&["root", "new"]), Some("x"));
+    let out = doc.insert_before_close(&["root", "group "], b"x");
+    assert!(out.is_none(), "no such block");
+    assert!(doc.insert_before_close(&["root", "group"], b"x").is_none());
+    assert!(doc.insert_before_close(&[], b"x").is_none());
+}
+
 #[track_caller]
 fn assert_invalid<T: Debug>(result: Result<T>, offset: usize) {
     let err = result.unwrap_err();
@@ -141,7 +178,7 @@ fn test_set_refuses_what_it_cannot_write() {
 #[test]
 fn test_unparsable_input_is_an_error_and_never_rewritten() {
     covers!("T-GAM-10", "R-GAM-20");
-    let golden = golden();
+    let golden = golden::root();
     // Recorded: a host config.vdf cut inside its blocks.
     let host = read(&golden.join("vdf_splice/unparsable/input").join(HOST_CFG));
     assert_invalid(vdf::Doc::parse(&host), host.len());
@@ -252,7 +289,7 @@ fn test_binvdf_round_trip_is_byte_identical() {
     covers!("R-GAM-20");
     let mut seen = BTreeSet::new();
     let mut parsed = 0;
-    for file in files(&golden(), "shortcuts.vdf") {
+    for file in files(&golden::root(), "shortcuts.vdf") {
         let bytes = read(&file);
         if file.to_string_lossy().contains("/shortcuts/unreadable/") {
             assert!(binvdf::parse(&bytes).is_err(), "{}", file.display());
@@ -322,6 +359,33 @@ fn test_binvdf_writer_refuses_what_parse_cannot_read() {
         deepest
     );
     assert_refused(nested(33).to_bytes(), &["k"; 33].join("/"), "Sample");
+}
+
+#[test]
+fn test_binvdf_reads_the_last_duplicate_and_sets_the_first() {
+    covers!("R-GAM-20");
+    let field = |key: &str, value: &str| Field {
+        key: key.as_bytes().to_vec(),
+        value: Value::Str(value.as_bytes().to_vec()),
+    };
+    let mut fields = vec![
+        field("appname", "a"),
+        field("Exe", "b"),
+        field("appname", "c"),
+    ];
+    let str_of = |v: &str| Value::Str(v.as_bytes().to_vec());
+    // Keys match byte for byte; a dict read from the file keeps the last.
+    assert_eq!(binvdf::last(&fields, "appname"), Some(&str_of("c")));
+    assert_eq!(binvdf::last(&fields, "exe"), None);
+    binvdf::set(&mut fields, "appname", str_of("z"));
+    binvdf::set(&mut fields, "icon", str_of("i"));
+    let want = vec![
+        field("appname", "z"),
+        field("Exe", "b"),
+        field("appname", "c"),
+        field("icon", "i"),
+    ];
+    assert_eq!(fields, want);
 }
 
 /// The reference reading of `key`: the first `"key"\s+"([^"]+)"` in the
@@ -414,7 +478,7 @@ fn test_acf_fields() {
     );
 
     // Every recorded manifest reads as the reference reads it.
-    let recorded = files(&golden(), ".acf");
+    let recorded = files(&golden::root(), ".acf");
     assert!(recorded.len() > 10);
     for file in recorded {
         let bytes = read(&file);

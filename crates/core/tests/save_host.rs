@@ -3,14 +3,6 @@
 //! start, the watcher and the final reconcile, the status, the save
 //! commands and the save folder candidates.
 
-#[path = "saves/bench.rs"]
-mod bench;
-#[allow(dead_code)] // the replay with the service calls is the part used here
-#[path = "saves/golden.rs"]
-mod golden;
-#[path = "prefix/support.rs"]
-mod support;
-
 #[path = "save_host/command_rules.rs"]
 mod command_rules;
 #[path = "save_host/golden_rules.rs"]
@@ -31,3 +23,7 @@ mod reconcile_rules;
 mod scope_rules;
 #[path = "save_host/signals.rs"]
 mod signals;
+
+use crate::prefix::support;
+use crate::save_engine::bench;
+use crate::save_engine::golden;

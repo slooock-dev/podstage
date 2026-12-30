@@ -6,16 +6,6 @@
 //! podman never runs: a scripted runner or the testkit's table answers;
 //! `/proc` is a scripted process table.
 
-#[path = "support/fake_procs.rs"]
-mod fake_procs;
-#[path = "support/podman.rs"]
-mod fixtures;
-#[path = "prefix/support.rs"]
-mod pfx;
-#[path = "provision/scene.rs"]
-mod scene;
-mod support;
-
 #[path = "game_steam/aside.rs"]
 mod aside;
 #[path = "game_steam/carry.rs"]
@@ -28,9 +18,14 @@ mod mapping;
 mod settle;
 #[path = "game_steam/shortcuts.rs"]
 mod shortcuts;
+#[path = "game_steam/stamps_art.rs"]
+mod stamps_art;
 #[path = "game_steam/switch.rs"]
 mod switch;
 #[path = "game_steam/userdata.rs"]
 mod userdata;
 #[path = "game_steam/world.rs"]
-mod world;
+pub(crate) mod world;
+
+use crate::prefix::support as pfx;
+use crate::provision::scene;

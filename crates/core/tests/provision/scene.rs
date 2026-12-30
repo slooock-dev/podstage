@@ -8,26 +8,23 @@
 //! podman never runs and `/proc` is never read: a scripted runner and a
 //! scripted process table answer.
 
-#![allow(dead_code)] // each test module uses a part of it
-
-use std::fs::{self, File, Permissions};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
 
 use podstage_core::paths::Paths;
-use podstage_core::run::{Ctx, Progress};
+use podstage_core::run::Ctx;
 use podstage_core::sandbox::overlay;
-use podstage_core::sys::Clock;
 use podstage_proto::Sid;
-use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
-use crate::fake_procs::{FakeProcs, Proc};
 use crate::fixtures::{PS, ps_json, ps_row, session_row};
-use crate::support::{FakeRunner, ran};
+use podstage_testkit::fake_run::{FakeRun, ran};
+use podstage_testkit::golden::{self, Found, Spelling};
+use podstage_testkit::{FakeProcs, FixedClock};
+
+pub use podstage_testkit::put;
 
 pub const FIX: &str = "/fix";
 pub const HOME: &str = "sessions/stream-a";
@@ -36,51 +33,12 @@ pub const STEAMAPPS: &str = "sessions/stream-a/.local/share/Steam/steamapps";
 pub const SANDBOX_CFG: &str = "sessions/stream-a/.local/share/Steam/config/config.vdf";
 pub const BASELINE: &str = "sessions/stream-a/.cache/podstage/compat-baseline.vdf";
 
-pub fn golden(area: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/golden")
-        .join(area)
-}
-
-/// The case folders of `area`, sorted.
-pub fn cases(area: &str) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = fs::read_dir(golden(area))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.is_dir())
-        .collect();
-    out.sort();
-    out
-}
-
-pub fn json(path: &Path) -> Json {
-    serde_json::from_slice(&fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
-        .unwrap()
-}
-
-/// A wall clock that moves only by `sleep`.
-pub struct StillClock(Mutex<SystemTime>);
-
-impl Clock for StillClock {
-    fn now(&self) -> SystemTime {
-        *self.0.lock().unwrap()
-    }
-
-    fn monotonic(&self) -> Instant {
-        Instant::now()
-    }
-
-    fn sleep(&self, d: Duration) {
-        *self.0.lock().unwrap() += d;
-    }
-}
-
 pub struct Scene {
     _dir: TempDir,
     pub root: PathBuf,
     pub paths: Paths,
-    pub fake: Arc<FakeRunner>,
-    pub clock: Arc<StillClock>,
+    pub fake: Arc<FakeRun>,
+    pub clock: Arc<FixedClock>,
 }
 
 impl Scene {
@@ -108,34 +66,29 @@ impl Scene {
             _dir: dir,
             root,
             paths,
-            fake: FakeRunner::new(),
-            clock: Arc::new(StillClock(Mutex::new(
-                UNIX_EPOCH + Duration::from_secs(981_173_106),
-            ))),
+            fake: Arc::new(FakeRun::new()),
+            clock: Arc::new(FixedClock::at(981_173_106)),
         }
     }
 
     /// A world holding the input tree of a recorded case.
     pub fn planted(case: &Path) -> Scene {
         let s = Scene::new();
-        s.plant(&case.join("input"));
+        golden::plant(&case.join("input"), &s);
         s
     }
 
     /// A context whose `/proc` holds nothing.
     pub fn ctx(&self) -> Ctx {
-        self.ctx_with(Vec::new(), false)
+        self.ctx_with(FakeProcs::new())
     }
 
-    /// A context whose `/proc` holds `procs`, or cannot be listed.
-    pub fn ctx_with(&self, procs: Vec<Proc>, listing_fails: bool) -> Ctx {
+    /// A context over the process table `procs`.
+    pub fn ctx_with(&self, procs: FakeProcs) -> Ctx {
         Ctx {
             paths: self.paths.clone(),
             run: self.fake.clone(),
-            procs: Arc::new(FakeProcs {
-                procs,
-                listing_fails,
-            }),
+            procs: Arc::new(procs),
             clock: self.clock.clone(),
         }
     }
@@ -157,7 +110,7 @@ impl Scene {
             self.home().to_str().unwrap(),
             apps.join(", ")
         );
-        put(&self.paths.config_file(), text.as_bytes());
+        put(self.paths.config_file(), text.as_bytes());
     }
 
     /// podman: no session runs and no 0.10 container exists.
@@ -225,89 +178,29 @@ impl Scene {
         out
     }
 
-    /// Writes `input/tree` as `input/tree.json` lists it.
-    pub fn plant(&self, input: &Path) {
-        let root = self.root.to_str().unwrap().as_bytes().to_vec();
-        for entry in json(&input.join("tree.json")).as_array().unwrap() {
-            let fix_path = entry["path"].as_str().unwrap();
-            let path = self.place(fix_path);
-            match entry["type"].as_str().unwrap() {
-                "dir" => {
-                    fs::create_dir_all(&path).unwrap();
-                    set_mode(&path, entry);
-                }
-                "file" => {
-                    let rel = fix_path.strip_prefix("/fix/").unwrap();
-                    let bytes = fs::read(input.join("tree").join(rel)).unwrap();
-                    put(&path, &replace(&bytes, FIX.as_bytes(), &root));
-                    set_mode(&path, entry);
-                    // The splice recordings carry no times.
-                    if let Some(ns) = entry["mtime_ns"].as_u64() {
-                        File::options()
-                            .write(true)
-                            .open(&path)
-                            .unwrap()
-                            .set_modified(UNIX_EPOCH + Duration::from_nanos(ns))
-                            .unwrap();
-                    }
-                }
-                "link" => {
-                    let target = entry["target"].as_str().unwrap();
-                    symlink(self.respell(target), &path).unwrap();
-                }
-                other => panic!("unknown entry type {other}"),
-            }
-        }
-    }
-
-    /// A link target as planted: `/fix/...` below the root.
-    fn respell(&self, target: &str) -> PathBuf {
-        match target.strip_prefix("/fix/") {
-            Some(rel) => self.root.join(rel),
-            None => PathBuf::from(target),
-        }
-    }
-
     /// The tree below `R/<rel>` for each of `rels` in the recording's
     /// spelling: one line per entry, sorted. Left out: the lock files of
     /// the call (`data/runtime`), a host login lease (`data/state`) and
     /// the data folder itself, which those create.
     pub fn listing(&self, rels: &[&str]) -> Vec<String> {
+        let root = self.root.to_str().unwrap().as_bytes();
         let mut out = Vec::new();
         for rel in rels {
-            let top = self.at(rel);
-            if fs::symlink_metadata(&top).is_ok() {
-                self.walk(&top, &mut out);
-            }
+            golden::walk(&self.at(rel), &mut |path, found| {
+                let fix_path = self.unspell(path);
+                out.push(match found {
+                    Found::Link(target) => format!("{fix_path} link -> {}", self.unspell(&target)),
+                    Found::Dir(mode) => format!("{fix_path} dir {mode}"),
+                    Found::File(mode, _) => {
+                        let bytes = golden::replace(&fs::read(path).unwrap(), root, FIX.as_bytes());
+                        file_line(&fix_path, &mode, &bytes)
+                    }
+                });
+            });
         }
         out.retain(|l| !excluded(l));
         out.sort();
         out
-    }
-
-    fn walk(&self, path: &Path, out: &mut Vec<String>) {
-        let meta = fs::symlink_metadata(path).unwrap();
-        let fix_path = self.unspell(path);
-        let mode = format!("{:04o}", meta.permissions().mode() & 0o7777);
-        if meta.file_type().is_symlink() {
-            let target = fs::read_link(path).unwrap();
-            let target = self.unspell(&target);
-            out.push(format!("{fix_path} link -> {target}"));
-        } else if meta.is_dir() {
-            out.push(format!("{fix_path} dir {mode}"));
-            let mut children: Vec<PathBuf> = fs::read_dir(path)
-                .unwrap()
-                .map(|e| e.unwrap().path())
-                .collect();
-            children.sort();
-            for child in children {
-                self.walk(&child, out);
-            }
-        } else {
-            let root = self.root.to_str().unwrap().as_bytes();
-            let bytes = replace(&fs::read(path).unwrap(), root, FIX.as_bytes());
-            out.push(file_line(&fix_path, &mode, &bytes));
-        }
     }
 
     /// A path below the root in the `/fix` spelling, overlay names renamed
@@ -331,11 +224,38 @@ impl Scene {
     }
 }
 
+/// The recorded tree as this scene plants it: `/fix` is the root, overlay
+/// names follow its spelling.
+impl Spelling for Scene {
+    fn path(&self, fix: &str) -> PathBuf {
+        self.place(fix)
+    }
+
+    fn content(&self, bytes: Vec<u8>) -> Vec<u8> {
+        golden::replace(
+            &bytes,
+            FIX.as_bytes(),
+            self.root.to_str().unwrap().as_bytes(),
+        )
+    }
+
+    /// `/fix/...` below the root, any other target as it is.
+    fn target(&self, fix: &str) -> PathBuf {
+        match fix.strip_prefix("/fix/") {
+            Some(rel) => self.root.join(rel),
+            None => PathBuf::from(fix),
+        }
+    }
+}
+
 /// The lines `expected/tree.json` of `case` gives for the entries below
 /// `/fix/<rel>` of each of `rels`, in the form of [`Scene::listing`].
 pub fn recorded(case: &Path, rels: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
-    for entry in json(&case.join("expected/tree.json")).as_array().unwrap() {
+    for entry in golden::json(case.join("expected/tree.json"))
+        .as_array()
+        .unwrap()
+    {
         let path = entry["path"].as_str().unwrap();
         if !rels
             .iter()
@@ -373,57 +293,18 @@ fn file_line(path: &str, mode: &str, bytes: &[u8]) -> String {
     format!("{path} file {mode} {} {hash}", bytes.len())
 }
 
-fn set_mode(path: &Path, entry: &Json) {
-    let mode = u32::from_str_radix(entry["mode"].as_str().unwrap(), 8).unwrap();
-    fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
-}
-
-pub fn put(path: &Path, bytes: &[u8]) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, bytes).unwrap();
-}
-
-pub fn replace(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i..].starts_with(from) {
-            out.extend_from_slice(to);
-            i += from.len();
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    out
-}
-
 pub fn sid() -> Sid {
     Sid::parse("stream-a").unwrap()
 }
 
 /// The Steam client of `home`, running on the host.
-pub fn steam_of(home: &Path) -> Proc {
-    Proc::new(40, &[b"/usr/lib/steam/steam"]).home(home.as_os_str().as_encoded_bytes())
+pub fn steam_of(procs: &FakeProcs, home: &Path) {
+    procs
+        .add_argv(40, &[b"/usr/lib/steam/steam"])
+        .home(home.as_os_str().as_encoded_bytes());
 }
 
 /// The desktop's Steam helper.
-pub fn desktop_steam() -> Proc {
-    Proc::new(41, &[b"steamwebhelper"])
-}
-
-/// Collects the progress lines of a call.
-#[derive(Default)]
-pub struct Lines(pub Mutex<Vec<String>>);
-
-impl Lines {
-    pub fn take(&self) -> Vec<String> {
-        std::mem::take(&mut *self.0.lock().unwrap())
-    }
-}
-
-impl Progress for Lines {
-    fn step(&self, line: &str) {
-        self.0.lock().unwrap().push(line.to_owned());
-    }
+pub fn desktop_steam(procs: &FakeProcs) {
+    procs.add_argv(41, &[b"steamwebhelper"]);
 }

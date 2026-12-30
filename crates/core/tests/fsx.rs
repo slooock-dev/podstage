@@ -158,7 +158,7 @@ fn test_private_files_are_0600_under_any_umask() {
         let status = Command::new("sh")
             .args(["-c", "umask \"$1\" && shift && exec \"$@\"", "sh", umask])
             .arg(&exe)
-            .args(["--exact", "private_write_helper", "--include-ignored"])
+            .args(["--exact", "fsx::private_write_helper", "--include-ignored"])
             .args(["--test-threads", "1", "--nocapture"])
             .env(PRIVATE_ENV, dir.path())
             .status()
@@ -440,4 +440,62 @@ fn test_folder_never_writes_or_removes_through_a_link() {
     symlink(&out, own.join("tree/inner")).unwrap();
     folder.remove_all(OsStr::new("tree")).unwrap();
     assert!(!own.join("tree").exists() && out.join("secret").exists());
+}
+
+/// Reads `bytes` after failing its first read with `first`.
+struct FailsOnce<'a> {
+    first: Option<io::ErrorKind>,
+    bytes: &'a [u8],
+}
+
+impl io::Read for FailsOnce<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self.first.take() {
+            Some(kind) => Err(kind.into()),
+            None => self.bytes.read(buf),
+        }
+    }
+}
+
+#[test]
+fn test_sha256_reads_on_after_a_signal_and_hex_is_lowercase() {
+    let mut once = FailsOnce {
+        first: Some(io::ErrorKind::Interrupted),
+        bytes: b"abc",
+    };
+    let digest = fsx::sha256(&mut once).unwrap();
+    assert_eq!(
+        fsx::hex(&digest),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(fsx::hex(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
+    // Any other read error is the answer.
+    let mut broken = FailsOnce {
+        first: Some(io::ErrorKind::PermissionDenied),
+        bytes: b"abc",
+    };
+    let e = fsx::sha256(&mut broken).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+}
+
+#[test]
+fn test_read_capped_takes_a_file_of_max_bytes_and_refuses_one_more() {
+    const MAX: u64 = 4096;
+    let dir = tempfile::tempdir().unwrap();
+    let (exact, over) = (dir.path().join("exact"), dir.path().join("over"));
+    fs::write(&exact, vec![b'x'; 4096]).unwrap();
+    fs::write(&over, vec![b'x'; 4097]).unwrap();
+    let got = fsx::read_capped(File::open(&exact).unwrap(), MAX).unwrap();
+    assert_eq!(got.map(|b| b.len()), Some(4096));
+    // One byte more is no file of MAX bytes: refused, never cut.
+    assert_eq!(
+        fsx::read_capped(File::open(&over).unwrap(), MAX).unwrap(),
+        None
+    );
+    assert_eq!(fsx::read_capped(&b""[..], 0).unwrap(), Some(Vec::new()));
+    assert_eq!(fsx::read_capped(&b"x"[..], 0).unwrap(), None);
+    assert_eq!(
+        fsx::read_capped(&b"x"[..], u64::MAX).unwrap(),
+        Some(b"x".to_vec())
+    );
 }

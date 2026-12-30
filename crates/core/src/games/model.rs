@@ -468,7 +468,7 @@ pub fn shown(cfg: &Config, roots: &Roots, sid: &Sid) -> Result<Vec<Game>> {
         })?;
     Ok(all(cfg, roots)?
         .into_iter()
-        .filter(|g| !sandbox.hidden_games.contains(&g.id))
+        .filter(|g| sandbox.shows(&g.id))
         .collect())
 }
 

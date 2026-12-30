@@ -86,7 +86,7 @@ fn test_a_root_respelled_by_hand_still_finishes_the_move() {
 fn test_a_commit_cut_short_never_removes_the_copy() {
     covers!("R-CFG-15", "T-CFG-09");
     let (w, target) = crowded();
-    put(&w.homes().join("folder-b/g"), "b2");
+    put(w.homes().join("folder-b/g"), "b2");
     copied(&w, &target, AfterCp::Then(0, io::ErrorKind::Other));
     // Killed while the commit removes folder-b's source: half of it gone.
     let source = w.homes().join("folder-b");
@@ -155,11 +155,11 @@ fn test_an_old_copy_left_blocks_delete_and_rename_until_the_root_move_finishes()
 fn test_a_foreign_file_in_the_moves_folder_blocks_nothing() {
     covers!("R-SBX-02", "R-SBX-06");
     let (w, _) = crowded();
-    put(&w.ctx.paths.moves_dir().join("notes.json"), "{}");
+    put(w.ctx.paths.moves_dir().join("notes.json"), "{}");
     w.idle();
     assert_ne!(login(&w).err().map(|e| e.code), Some(Code::MoveUnfinished));
     // A record under a record's name that does not read still blocks.
-    put(&w.ctx.paths.moves_dir().join("root.json"), "{}");
+    put(w.ctx.paths.moves_dir().join("root.json"), "{}");
     let e = login(&w).unwrap_err();
     assert_eq!(e.code, Code::MoveUnfinished, "{e}");
 }

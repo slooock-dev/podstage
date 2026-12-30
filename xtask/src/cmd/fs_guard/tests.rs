@@ -1,21 +1,18 @@
 use super::*;
+use crate::cmd::tree::Root;
 
 /// A repository root in a temp dir, removed on drop.
-struct Tree(PathBuf);
+struct Tree(Root);
 
 impl Tree {
     fn new(name: &str) -> Tree {
-        let dir =
-            std::env::temp_dir().join(format!("podstage-fs-guard-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join(SRC)).unwrap();
-        Tree(dir)
+        let root = Root::new(&format!("fs-guard-{name}"));
+        fs::create_dir_all(root.join(SRC)).unwrap();
+        Tree(root)
     }
 
     fn put(&self, rel: &str, text: &str) -> &Tree {
-        let path = self.0.join(rel);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
+        self.0.put(rel, text);
         self
     }
 
@@ -25,12 +22,6 @@ impl Tree {
 
     fn check(&self) -> Result<(), String> {
         check(&self.0)
-    }
-}
-
-impl Drop for Tree {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -126,6 +117,23 @@ fn test_fs_guard_finds_every_spelling() {
          }\n",
     );
     t.check().unwrap();
+}
+
+/// Every folder below a guarded module is read, whatever its name.
+#[test]
+fn test_fs_guard_reads_every_folder_of_a_guarded_module() {
+    for dir in ["target", "node_modules", ".hidden"] {
+        let t = Tree::new("folders");
+        t.src(
+            &format!("saves/{dir}/x.rs"),
+            "fn f() { let _ = std::fs::read(p); }\n",
+        );
+        let err = t.check().unwrap_err();
+        assert!(
+            err.contains(&format!("crates/core/src/saves/{dir}/x.rs:1")),
+            "{err}"
+        );
+    }
 }
 
 #[test]

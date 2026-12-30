@@ -28,8 +28,8 @@ use podstage_proto::Code;
 
 use crate::{fail, lock};
 
-/// One readable part of a process. `Stat` stands for name, state, ppid and
-/// start time together: they are one file.
+/// One readable part of a process. `Stat` stands for name, state, ppid,
+/// process group, session and start time together: they are one file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Facet {
     Stat,
@@ -82,6 +82,7 @@ struct StatFacts {
     name: Option<Vec<u8>>,
     state: Option<u8>,
     ppid: Option<u32>,
+    group: Option<(i32, i32)>,
     start_time: Option<u64>,
 }
 
@@ -93,18 +94,29 @@ impl StatFacts {
             ("name", self.name.is_none()),
             ("state", self.state.is_none()),
             ("ppid", self.ppid.is_none()),
+            ("group and session", self.group.is_none()),
             ("start time", self.start_time.is_none()),
         ]
         .into_iter()
         .filter_map(|(n, unset)| unset.then_some(n))
         .collect();
-        match (&self.name, self.state, self.ppid, self.start_time) {
-            (Some(name), Some(state), Some(ppid), Some(start_time)) => Ok(ProcStat {
-                name: name.clone(),
-                state,
-                ppid,
-                start_time,
-            }),
+        match (
+            &self.name,
+            self.state,
+            self.ppid,
+            self.group,
+            self.start_time,
+        ) {
+            (Some(name), Some(state), Some(ppid), Some((group, session)), Some(start_time)) => {
+                Ok(ProcStat {
+                    name: name.clone(),
+                    state,
+                    ppid,
+                    group,
+                    session,
+                    start_time,
+                })
+            }
             _ => Err(format!(
                 "pid {pid}: stat {} never set; set it on the builder or use add_complete",
                 missing.join(", ")
@@ -129,13 +141,12 @@ struct Proc {
 struct Table {
     procs: BTreeMap<u32, Proc>,
     listing_fails: bool,
-    own_uid: u32,
     reaped: Vec<u32>,
     held: BTreeSet<Port>,
     hostname: String,
 }
 
-/// The uid [`FakeProcs::own_uid`] answers until the test sets another.
+/// The uid [`FakeProcs::own_uid`] answers.
 pub const DEFAULT_UID: u32 = 1000;
 
 /// The kernel's `PID_MAX_LIMIT`: no process of the machine has a pid above
@@ -163,12 +174,17 @@ impl Default for FakeProcs {
 impl FakeProcs {
     pub fn new() -> FakeProcs {
         FakeProcs {
-            table: Mutex::new(Table {
-                own_uid: DEFAULT_UID,
-                ..Table::default()
-            }),
+            table: Mutex::new(Table::default()),
             unset_reads: Mutex::new(Vec::new()),
         }
+    }
+
+    /// A new table with what `fill` adds: for a test that hands a whole
+    /// table to a context.
+    pub fn of(fill: impl FnOnce(&FakeProcs)) -> FakeProcs {
+        let procs = FakeProcs::new();
+        fill(&procs);
+        procs
     }
 
     /// Adds (or resets) the process `pid`: nothing is set but the owner,
@@ -181,29 +197,41 @@ impl FakeProcs {
             environ: Fact::Unset,
             pid_ns: Fact::Unset,
             inner_pid: Fact::Unset,
-            uid: Fact::Value(table.own_uid),
+            uid: Fact::Value(DEFAULT_UID),
         };
         table.procs.insert(pid, proc);
         drop(table);
         ProcBuilder { procs: self, pid }
     }
 
-    /// A desktop-shaped process of the own user: state `S`, parent 1, start
-    /// time `pid + 1000`, `name` as its only argument, no environment, the
-    /// host's pid namespace, an inner pid equal to `pid`, owned by
-    /// [`FakeProcs::own_uid`]. For a test that needs the process to exist;
-    /// a guard test sets every fact its guard reads instead, so that a fact
-    /// the guard reads cannot hide behind this default.
+    /// A desktop-shaped process of the own user: state `S`, parent 1, group
+    /// and session 1, start time `pid + 1000`, `name` as its only argument,
+    /// no environment, the host's pid namespace, an inner pid equal to
+    /// `pid`, owned by [`FakeProcs::own_uid`]. For a test that needs the
+    /// process to exist; a guard test sets every fact its guard reads
+    /// instead, so that a fact the guard reads cannot hide behind this
+    /// default.
     pub fn add_complete(&self, pid: u32, name: &str) -> ProcBuilder<'_> {
         self.add(pid)
             .name(name)
             .state(b'S')
             .ppid(1)
+            .group(1, 1)
             .start(u64::from(pid) + 1000)
             .cmdline([name])
             .environ(Vec::<(&str, &str)>::new())
             .ns(4_026_531_836)
             .inner_pid(pid)
+    }
+
+    /// [`FakeProcs::add_complete`] for a process that runs `argv`, named
+    /// like the last part of its first argument.
+    pub fn add_argv(&self, pid: u32, argv: &[&[u8]]) -> ProcBuilder<'_> {
+        let name = argv
+            .first()
+            .and_then(|a| a.rsplit(|b| *b == b'/').next())
+            .unwrap_or_default();
+        self.add_complete(pid, "").name(name).cmdline(argv)
     }
 
     /// [`FakeProcs::add_complete`] with the parent `ppid`; the child starts
@@ -236,11 +264,6 @@ impl FakeProcs {
     /// The machine's name ([`Procs::hostname`]); "" until set.
     pub fn set_hostname(&self, name: &str) {
         lock(&self.table).hostname = name.to_owned();
-    }
-
-    /// The user the program itself runs as; new processes belong to it.
-    pub fn set_own_uid(&self, uid: u32) {
-        lock(&self.table).own_uid = uid;
     }
 
     /// Some program holds `port` from now on: [`Procs::port_held`] says so.
@@ -330,6 +353,11 @@ impl ProcBuilder<'_> {
         self.stat(|s| s.ppid = Some(ppid))
     }
 
+    /// Process group and session, fields 5 and 6 of `stat`.
+    pub fn group(self, group: i32, session: i32) -> Self {
+        self.stat(|s| s.group = Some((group, session)))
+    }
+
     /// Clock ticks since boot, field 22 of `stat`.
     pub fn start(self, start_time: u64) -> Self {
         self.stat(|s| s.start_time = Some(start_time))
@@ -362,6 +390,11 @@ impl ProcBuilder<'_> {
             .collect();
         self.procs.edit(self.pid, |p| p.environ = Fact::Value(vars));
         self
+    }
+
+    /// The environment `HOME=home` alone.
+    pub fn home(self, home: impl AsRef<[u8]>) -> Self {
+        self.environ([("HOME", home)])
     }
 
     /// The inode of the pid namespace.
@@ -454,7 +487,7 @@ impl Procs for FakeProcs {
     }
 
     fn own_uid(&self) -> u32 {
-        lock(&self.table).own_uid
+        DEFAULT_UID
     }
 
     fn hostname(&self) -> String {

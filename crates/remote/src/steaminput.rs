@@ -13,9 +13,10 @@
 //!
 //! Steam keeps the layouts in memory and may write them back on exit, so
 //! [`write`] refuses while Steam runs, as the shortcut write does. Only the
-//! client's entry changes; the rest of the file stays byte-identical. A
-//! layout the user made in Steam (an entry with more than a `template`) is
-//! kept.
+//! client's entry changes; the rest of the file stays byte-identical. Both
+//! files go through `podstage-core`'s `steam::vdf`, which keeps the byte
+//! span of every token; a byte order mark at the start stays. A layout the
+//! user made in Steam (an entry with more than a `template`) is kept.
 
 use std::fs;
 use std::io;
@@ -23,6 +24,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use podstage_core::run::Runner;
+use podstage_core::steam::vdf::{Doc, Pair};
 
 use crate::setup::{install_bytes, steam_running};
 use crate::shortcut::BACKUP_SUFFIX;
@@ -33,9 +35,6 @@ pub const CONFIGSET: &str = "configset_controller_neptune.vdf";
 
 const R3: &str = "\"xinput_button JOYSTICK_RIGHT\"";
 const LEFT_CLICK: &str = "\"mouse_button LEFT\"";
-/// Deepest object nesting read: a hostile file stays off the end of the
-/// stack.
-const MAX_DEPTH: usize = 32;
 
 /// What [`write`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,139 +46,28 @@ pub enum Layout {
     Kept,
 }
 
-struct Token {
-    /// Without the quotes, escapes as written.
-    text: String,
-    start: usize,
-    end: usize,
-    quoted: bool,
-}
-
-/// One key of an object; `start..end` spans its value: the quoted string,
-/// or the object from `{` to `}` inclusive.
-struct Entry {
-    key: String,
-    start: usize,
-    end: usize,
-    children: Option<Vec<Entry>>,
-    value: String,
-}
-
-/// KeyValues text: quoted strings, braces, `//` comments and whitespace; a
-/// byte order mark only at the start. Any other byte (unquoted tokens,
-/// conditionals) fails.
-fn tokens(text: &str) -> Result<Vec<Token>, String> {
-    let bytes = text.as_bytes();
-    let mut pos = if text.starts_with('\u{feff}') { 3 } else { 0 };
-    let mut out = Vec::new();
-    while let Some(&b) = bytes.get(pos) {
-        match b {
-            b' ' | b'\t' | b'\r' | b'\n' => pos += 1,
-            b'/' if bytes.get(pos + 1) == Some(&b'/') => {
-                while bytes.get(pos).is_some_and(|&c| c != b'\n') {
-                    pos += 1;
-                }
-            }
-            b'{' | b'}' => {
-                out.push(Token {
-                    text: (b as char).to_string(),
-                    start: pos,
-                    end: pos + 1,
-                    quoted: false,
-                });
-                pos += 1;
-            }
-            b'"' => {
-                let start = pos;
-                pos += 1;
-                loop {
-                    match bytes.get(pos) {
-                        None => return Err(format!("unterminated string at offset {start}")),
-                        Some(b'\\') => pos += 2,
-                        Some(b'"') => break,
-                        Some(_) => pos += 1,
-                    }
-                }
-                let inner = text.get(start + 1..pos).unwrap_or_default();
-                out.push(Token {
-                    text: inner.to_owned(),
-                    start,
-                    end: pos + 1,
-                    quoted: true,
-                });
-                pos += 1;
-            }
-            _ => return Err(format!("unexpected text at offset {pos}")),
-        }
-    }
-    Ok(out)
-}
-
-/// The entries of the top object `root_key` and the offset of its closing
-/// brace.
-fn parse(text: &str, root_key: &str) -> Result<(Vec<Entry>, usize), String> {
-    let toks = tokens(text)?;
-    match toks.first() {
-        Some(t) if t.quoted && t.text.eq_ignore_ascii_case(root_key) => {}
-        _ => return Err(format!("no \"{root_key}\" at the top")),
-    }
-    let (entries, next, closing) = object(&toks, 1, 0)?;
-    if next != toks.len() {
-        return Err("data after the top object".to_owned());
-    }
-    Ok((entries, closing))
-}
-
-/// `(entries, next token, offset of the closing brace)` of the object that
-/// opens at `toks[pos]`.
-fn object(
-    toks: &[Token],
-    mut pos: usize,
-    depth: usize,
-) -> Result<(Vec<Entry>, usize, usize), String> {
-    let opens = toks.get(pos).is_some_and(|t| !t.quoted && t.text == "{");
-    if depth > MAX_DEPTH || !opens {
-        return Err("object expected".to_owned());
-    }
-    pos += 1;
-    let mut entries = Vec::new();
-    loop {
-        let Some(key) = toks.get(pos) else {
-            return Err("truncated".to_owned());
-        };
-        if !key.quoted && key.text == "}" {
-            return Ok((entries, pos + 1, key.start));
-        }
-        let Some(value) = toks.get(pos + 1).filter(|_| key.quoted) else {
-            return Err("key expected".to_owned());
-        };
-        if value.quoted {
-            entries.push(Entry {
-                key: key.text.clone(),
-                start: value.start,
-                end: value.end,
-                children: None,
-                value: value.text.clone(),
-            });
-            pos += 2;
-        } else if value.text == "{" {
-            let (children, next, closing) = object(toks, pos + 1, depth + 1)?;
-            entries.push(Entry {
-                key: key.text.clone(),
-                start: value.start,
-                end: closing + 1,
-                children: Some(children),
-                value: String::new(),
-            });
-            pos = next;
-        } else {
-            return Err("value expected".to_owned());
-        }
+/// `text` without a leading byte order mark, and the mark ("" without).
+fn split_bom(text: &str) -> (&str, &str) {
+    match text.strip_prefix('\u{feff}') {
+        Some(body) => ("\u{feff}", body),
+        None => ("", text),
     }
 }
 
-fn is(entry: &Entry, key: &str) -> bool {
-    entry.key.eq_ignore_ascii_case(key)
+/// `body` as a document of exactly one top block `root_key`, and the
+/// offset of that block's closing brace; anything else at the top fails.
+/// Spans count from the start of `body`.
+fn parse(body: &str, root_key: &str) -> Result<(Doc, usize), String> {
+    let doc = Doc::parse(body.as_bytes()).map_err(|e| e.detail)?;
+    let close = match doc.pairs(&[]).unwrap_or_default().as_slice() {
+        [top] if is(top, root_key) && top.pairs().is_some() => top.span().end - 1,
+        _ => return Err(format!("no single \"{root_key}\" block at the top")),
+    };
+    Ok((doc, close))
+}
+
+fn is(pair: &Pair, key: &str) -> bool {
+    pair.key().eq_ignore_ascii_case(key)
 }
 
 /// The layout file of `account` (the `userdata` folder name) in the Steam
@@ -196,49 +84,52 @@ pub fn configset(root: &Path, account: &str) -> PathBuf {
 /// binds it to the right trackpad, and its one click binding is R3: a
 /// changed template is not guessed at.
 pub fn derive(text: &str) -> Result<String, String> {
-    let (entries, _) = parse(text, "controller_mappings")?;
-    let mouse: Vec<&Entry> = entries
+    let (bom, body) = split_bom(text);
+    let root = "controller_mappings";
+    let (doc, _) = parse(body, root)?;
+    let entries = doc.pairs(&[root]).unwrap_or_default();
+    let mouse: Vec<&Pair> = entries
         .iter()
         .filter(|e| is(e, "group"))
         .filter(|e| {
-            e.children.as_ref().is_some_and(|c| {
+            e.pairs().is_some_and(|c| {
                 c.iter()
-                    .any(|m| is(m, "mode") && m.value == "absolute_mouse")
+                    .any(|m| is(m, "mode") && m.text() == Some("absolute_mouse"))
             })
         })
         .collect();
     let [group] = mouse.as_slice() else {
         return Err(format!("{} absolute_mouse groups, expected 1", mouse.len()));
     };
-    let children = group.children.as_deref().unwrap_or_default();
+    let children = group.pairs().unwrap_or_default();
     let gid = children
         .iter()
         .find(|c| is(c, "id"))
-        .map(|c| c.value.as_str())
+        .and_then(Pair::text)
         .unwrap_or_default();
     let on_right = entries
         .iter()
         .filter(|p| is(p, "preset"))
-        .flat_map(|p| p.children.iter().flatten())
+        .flat_map(|p| p.pairs().unwrap_or_default())
         .filter(|s| is(s, "group_source_bindings"))
-        .flat_map(|s| s.children.iter().flatten())
-        .any(|b| b.key == gid && b.value == "right_trackpad active");
+        .flat_map(|s| s.pairs().unwrap_or_default())
+        .any(|b| b.key() == gid && b.text() == Some("right_trackpad active"));
     if gid.is_empty() || !on_right {
         return Err("the absolute_mouse group is not the right trackpad's".to_owned());
     }
-    let span = text.get(group.start..group.end).unwrap_or_default();
-    let found = r3_bindings(span);
+    let span = group.span();
+    let found = r3_bindings(body.get(span.clone()).unwrap_or_default());
     let [at] = found.as_slice() else {
         return Err(format!(
             "{} R3 bindings in the trackpad group, expected 1",
             found.len()
         ));
     };
-    let from = group.start + at;
-    let rest = text.get(from..).unwrap_or_default();
+    let from = span.start + at;
+    let rest = body.get(from..).unwrap_or_default();
     Ok(format!(
-        "{}{LEFT_CLICK}{}",
-        text.get(..from).unwrap_or_default(),
+        "{bom}{}{LEFT_CLICK}{}",
+        body.get(..from).unwrap_or_default(),
         rest.get(R3.len()..).unwrap_or_default()
     ))
 }
@@ -288,40 +179,41 @@ fn entry_text(name: &str, nl: &str) -> String {
 }
 
 /// `(result, new text)`: the entry `name` in `text` set to [`TEMPLATE`].
-fn updated(text: &str, name: &str) -> Result<(Layout, String), String> {
-    let (entries, closing) = parse(text, "controller_config")?;
-    let ours: Vec<&Entry> = entries.iter().filter(|e| is(e, name)).collect();
-    let head = text.get(..closing).unwrap_or_default();
-    let tail = text.get(closing..).unwrap_or_default();
+fn updated(text: &str, name: &str) -> Result<(Layout, Vec<u8>), String> {
+    let (bom, body) = split_bom(text);
+    let root = "controller_config";
+    let (doc, close) = parse(body, root)?;
+    let with_bom = |out: Vec<u8>| [bom.as_bytes(), out.as_slice()].concat();
+    let entries = doc.pairs(&[root]).unwrap_or_default();
+    let ours: Vec<&Pair> = entries.iter().filter(|e| is(e, name)).collect();
     let entry = match ours.as_slice() {
         [] => {
             // The file's own line ends.
             let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+            let head = body.get(..close).unwrap_or_default();
             let lead = if head.ends_with('\n') { "" } else { nl };
-            let added = format!("{head}{lead}\t{}{nl}{tail}", entry_text(name, nl));
-            return Ok((Layout::Added, added));
+            let line = format!("{lead}\t{}{nl}", entry_text(name, nl));
+            let added = doc.insert_before_close(&[root], line.as_bytes());
+            let added = added.ok_or_else(|| format!("no \"{root}\" block"))?;
+            return Ok((Layout::Added, with_bom(added)));
         }
         [one] => *one,
         more => return Err(format!("{} entries \"{name}\"", more.len())),
     };
-    let Some(children) = &entry.children else {
+    let Some(children) = entry.pairs() else {
         return Err(format!("\"{name}\" is not an object"));
     };
     let [template] = children.as_slice() else {
-        return Ok((Layout::Kept, text.to_owned()));
+        return Ok((Layout::Kept, text.into()));
     };
-    if !is(template, "template") || template.children.is_some() {
-        return Ok((Layout::Kept, text.to_owned()));
+    if !is(template, "template") || template.text().is_none() {
+        return Ok((Layout::Kept, text.into()));
     }
-    if template.value == TEMPLATE {
-        return Ok((Layout::Unchanged, text.to_owned()));
+    if template.text() == Some(TEMPLATE) {
+        return Ok((Layout::Unchanged, text.into()));
     }
-    let new = format!(
-        "{}\"{TEMPLATE}\"{}",
-        text.get(..template.start).unwrap_or_default(),
-        text.get(template.end..).unwrap_or_default()
-    );
-    Ok((Layout::Updated, new))
+    let set = doc.set(&[root, name, "template"], TEMPLATE);
+    Ok((Layout::Updated, with_bom(set.map_err(|e| e.detail)?)))
 }
 
 /// Points the layout of the shortcut `name` of `account` in the Steam
@@ -365,7 +257,8 @@ pub fn write(
             format!(
                 "\"controller_config\"\n{{\n\t{}\n}}\n",
                 entry_text(&name, "\n")
-            ),
+            )
+            .into_bytes(),
         ),
     };
     match result {
@@ -384,6 +277,32 @@ pub fn write(
     {
         install_bytes(&backup, raw, mode).map_err(|e| format!("{}: {e}", backup.display()))?;
     }
-    install_bytes(&path, text.as_bytes(), mode).map_err(|e| format!("{shown}: {e}"))?;
+    install_bytes(&path, &text, mode).map_err(|e| format!("{shown}: {e}"))?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MOUSE: &str = "\"controller_mappings\"\n{\n\t\"group\"\n\t{\n\t\t\"id\"\t\t\"7\"\n\t\t\"mode\"\t\t\"absolute_mouse\"\n\t\t\"binding\"\t\t\"xinput_button JOYSTICK_RIGHT\"\n\t}\n\t\"preset\"\n\t{\n\t\t\"group_source_bindings\"\n\t\t{\n\t\t\t\"7\"\t\t\"right_trackpad active\"\n\t\t}\n\t}\n}\n";
+
+    #[test]
+    fn test_a_byte_order_mark_stays_in_both_files() {
+        podstage_testkit::covers!("F-CLT-10");
+        let bom = format!("\u{feff}{MOUSE}");
+        assert_eq!(derive(&bom), Ok(bom.replace(R3, LEFT_CLICK)));
+
+        let set = "\u{feff}\"controller_config\"\r\n{\r\n\t\"podstage\"\r\n\t{\r\n\t\t\"template\"\t\t\"x.vdf\"\r\n\t}\r\n}\r\n";
+        let want = set.replace("x.vdf", TEMPLATE).into_bytes();
+        assert_eq!(updated(set, "podstage"), Ok((Layout::Updated, want)));
+
+        let empty = "\u{feff}\"controller_config\"\r\n{\r\n}\r\n";
+        let entry = entry_text("podstage", "\r\n");
+        let want = format!("\u{feff}\"controller_config\"\r\n{{\r\n\t{entry}\r\n}}\r\n");
+        assert_eq!(
+            updated(empty, "podstage"),
+            Ok((Layout::Added, want.into_bytes()))
+        );
+    }
 }

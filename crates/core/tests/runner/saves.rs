@@ -187,7 +187,7 @@ fn test_engine_failure_never_fails_the_game() {
     assert!(elsewhere.get("example-game").is_some(), "{elsewhere}");
 
     // The engine role itself: an error exits 1 and is printed.
-    let mut engine = helper("engine_helper");
+    let mut engine = helper("runner::engine_helper");
     let missing = scene.root.join("no-vault");
     engine
         .env(

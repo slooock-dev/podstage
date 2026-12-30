@@ -15,12 +15,12 @@ use podstage_proto::Code;
 use super::{Env, Finding, podman_trouble};
 use crate::auth;
 use crate::config::HEAD_PORTS;
+use crate::paths::IDENTITY_CERT as CERT;
 use crate::podman::calls;
 use crate::podman::ports::{self, Port, Proto};
 use crate::run::Outcome;
 
 /// The identity's files, as `podstage-host identity new` writes them.
-const CERT: &str = "cert.pem";
 const KEY: &str = "key.pem";
 const UNIQUE_ID: &str = "unique_id";
 

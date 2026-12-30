@@ -14,9 +14,9 @@ use crate::error::{Error, Result};
 use crate::games::mounts::{Cause, HomeLink};
 use crate::paths;
 
-use super::gather::absent;
 use super::rows::unaliased;
 use super::{Bind, Folder, LeftOut, SHARE_TARGET, Storage};
+use crate::fsx::absent;
 
 #[cfg(test)]
 mod tests;

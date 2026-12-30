@@ -80,6 +80,27 @@ impl BinDoc {
     }
 }
 
+/// The value of the last field `key` of `fields`: the one a dict read
+/// from the file keeps.
+pub fn last<'a>(fields: &'a [Field], key: &str) -> Option<&'a Value> {
+    fields
+        .iter()
+        .rev()
+        .find(|f| f.key == key.as_bytes())
+        .map(|f| &f.value)
+}
+
+/// Sets the first field `key` of `fields` in place, or appends it.
+pub fn set(fields: &mut Vec<Field>, key: &str, value: Value) {
+    match fields.iter_mut().find(|f| f.key == key.as_bytes()) {
+        Some(f) => f.value = value,
+        None => fields.push(Field {
+            key: key.as_bytes().to_vec(),
+            value,
+        }),
+    }
+}
+
 struct Reader<'a> {
     b: &'a [u8],
     pos: usize,

@@ -6,7 +6,7 @@
 # highest child.
 
 [[layer]]
-modules = ["error", "paths", "run", "fsx", "sys", "locks", "i18n", "served"]
+modules = ["error", "paths", "run", "fsx", "sys", "locks", "i18n", "served", "pyjson"]
 
 [[layer]]
 modules = ["steam::vdf", "steam::binvdf", "steam::acf", "config"]

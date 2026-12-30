@@ -8,7 +8,7 @@ use podstage_core::fsx::failpoint;
 use podstage_testkit::covers;
 use serde_json::{Value, json};
 
-use crate::world::*;
+use super::world::*;
 
 const QUEST_PARALLEL: &str = r#"
 [[game]]
@@ -102,8 +102,8 @@ fn test_carry_table() {
             setup: |f, old| {
                 let path = at(f, "stream-a", old);
                 put(
-                    &f.game_dir("example-game").join("backups.json"),
-                    &json!([{"path": path.to_str().unwrap(), "sandbox": "stream-a",
+                    f.game_dir("example-game").join("backups.json"),
+                    json!([{"path": path.to_str().unwrap(), "sandbox": "stream-a",
                              "why": "not chosen", "size": 0, "measured": ""}])
                     .to_string(),
                 );
@@ -117,7 +117,7 @@ fn test_carry_table() {
             after: RENAMED.to_owned(),
             setup: |f, _| {
                 let new = f.p("stream-a", "example-game");
-                put(&new.join("pfx/system.reg"), "steam made one");
+                put(new.join("pfx/system.reg"), "steam made one");
             },
             moved: false,
             recorded_new: true,
@@ -224,7 +224,7 @@ fn test_unfinished_prefix_change_keeps_the_old_appid() {
     covers!("R-GAM-21", "R-PFX-02");
     let (f, old) = renamed_world(EXAMPLE, RENAMED);
     put(
-        &f.game_dir("example-game").join("switch.json"),
+        f.game_dir("example-game").join("switch.json"),
         "{\"op\": \"to_shared\", \"game\": \"example-game\", \"step\": \"move\"}",
     );
     let report = run(&f, "stream-a", &["example-game"]).unwrap();

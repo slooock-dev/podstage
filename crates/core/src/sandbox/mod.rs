@@ -47,8 +47,8 @@ pub use remove::{
 pub use rename::rename;
 pub use root::{check_move_root, move_root};
 pub use settings::{
-    ASK, PORT_BASE_FIRST, PORT_BASE_STEP, PRESETS, dimensions, extra_mount, free_port_base,
-    surface_in, surface_out,
+    ASK, PORT_BASE_STEP, PRESETS, dimensions, extra_mount, free_port_base_beside, surface_in,
+    surface_out,
 };
 
 /// What a sandbox name must be.
@@ -157,7 +157,7 @@ pub fn login_state(home: &Path) -> LoginState {
 /// hold as a start of the runtime session.
 pub fn require_stopped(ctx: &Ctx, sid: &Sid) -> Result<()> {
     runtime_idle(ctx)?;
-    require_stopped_in(ctx, sid, &running(ctx)?)
+    require_stopped_in(ctx, sid, &calls::running_or_no_answer(ctx)?)
 }
 
 /// [`require_stopped`] judged on `now`, a listing the caller took under
@@ -182,15 +182,11 @@ pub(crate) fn require_stopped_in(ctx: &Ctx, sid: &Sid, now: &Running) -> Result<
 /// that holds the runtime session's lock itself is refused, as there.
 pub fn require_no_session(ctx: &Ctx) -> Result<()> {
     runtime_idle(ctx)?;
-    let now = running(ctx)?;
+    let now = calls::running_or_no_answer(ctx)?;
     refuse_unknown_owner(ctx, &now)?;
     if !now.sessions.is_empty() {
-        let sids: Vec<&str> = now.sessions.iter().map(|r| r.sid.as_str()).collect();
-        return Err(Error::new(
-            Code::SessionRunning,
-            format!("a session runs ({}); stop it first", sids.join(", ")),
-        )
-        .with("sandboxes", sids));
+        let sids = now.sessions.iter().map(|r| &r.sid);
+        return Err(calls::session_running(sids, "stop it first"));
     }
     Ok(())
 }
@@ -208,17 +204,6 @@ pub(crate) fn runtime_idle(ctx: &Ctx) -> Result<()> {
         .with("container", ctx.paths.container_name(&Sid::RUNTIME)));
     }
     Ok(())
-}
-
-/// podman's answer; a missing podman reads as no answer.
-fn running(ctx: &Ctx) -> Result<Running> {
-    calls::running(ctx).map_err(|e| match e.code {
-        Code::NotFound => Error::new(
-            Code::NoAnswer,
-            "podman is not installed; whether a session runs cannot be told",
-        ),
-        _ => e,
-    })
 }
 
 fn refuse_unknown_owner(ctx: &Ctx, now: &Running) -> Result<()> {
@@ -345,8 +330,8 @@ fn link_problem(sid: &Sid, folder: &Path) -> Option<String> {
 /// any other keeps its path. Without `home` the sandbox lives in
 /// `<sandbox root>/<name>`, refused when that is, lies in or holds
 /// another sandbox's HOME. Without `port_base` the lowest free base of
-/// [`free_port_base`]. Name, folder and port rules run on the file under
-/// its lock. A folder `<sandbox root>/<name>` that exists already is
+/// [`free_port_base_beside`]. Name, folder and port rules run on the file
+/// under its lock. A folder `<sandbox root>/<name>` that exists already is
 /// taken over as an adoption of it would be: [`adopt::check`]'s rules
 /// apply to it (field `name`). The HOME never is, lies in or holds the
 /// desktop Steam's folder or one of its library folders
@@ -430,7 +415,7 @@ pub fn add(ctx: &Ctx, new: &NewSandbox) -> Result<SandboxConfig> {
             Err(e) => bad.add(home_key, e.detail),
         }
         if wanted.port_base.is_none() {
-            match settings::free_port_base_beside(ctx, cfg, &own_head) {
+            match free_port_base_beside(ctx, cfg, &own_head) {
                 Some(base) => entry.port_base = base,
                 None => bad.add("port_base", "no free port block left"),
             }

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use podstage_core::ops::play;
 use podstage_core::run::Ctx;
+use podstage_proto::Sid;
 use podstage_service::tray::events::{Events, Streams};
 use podstage_service::tray::model::Extras;
 
@@ -131,6 +132,7 @@ fn test_the_tick_brings_a_stream_to_the_tray() {
         .id(CONTAINER)
         .state("running")
         .image(IMAGE)
+        .session("stream-a")
         .add();
     write(&ctx, &a, StreamPhase::Idle);
     let svc = rig.serve();
@@ -144,7 +146,13 @@ fn test_the_tick_brings_a_stream_to_the_tray() {
     let tray = Tray::start(&svc);
     write(&ctx, &a, StreamPhase::Streaming);
     until("the start's notice", || !tray.told().is_empty());
+    // The menu's line and the tooltip follow without the menu opening, the
+    // world's clock standing still.
+    until("the session line", || tray.tooltip().contains("steamdeck"));
     write(&ctx, &a, StreamPhase::Grace);
+    until("the line without it", || {
+        tray.tooltip().contains("no device")
+    });
     until("the drop's notice", || tray.told().len() == 2);
     assert_eq!(
         tray.told(),

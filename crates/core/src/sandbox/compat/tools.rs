@@ -96,12 +96,7 @@ fn declared(folder: &fsx::Folder, dir: &Path, name: &OsStr, kind: Kind) -> Optio
     let bytes = match read {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return None,
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
+        Err(e) if crate::fsx::absent(&e) => {
             return None;
         }
         Err(e) => {

@@ -171,6 +171,14 @@ export function field(caption, ...controls) {
   return el("label", { class: "m-field" }, el("span", { class: "m-caption" }, caption), ...controls);
 }
 
+export function info(caption, node) {
+  return el("div", { class: "m-field" }, el("span", { class: "m-caption" }, caption), node);
+}
+
+export function card(title, ...children) {
+  return el("section", { class: "card m-card" }, el("h2", {}, title), ...children);
+}
+
 export function textInput(value, attrs) {
   const node = el("input", { type: "text", autocomplete: "off", spellcheck: "false", "data-focus": true,
     ...attrs });

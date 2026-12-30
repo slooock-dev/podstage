@@ -15,7 +15,9 @@ use podstage_core::podman::ports::{Port, Proto};
 use podstage_proto::{GameId, Sid};
 
 use crate::sandbox_world::{World, world};
-use crate::support::{ANY, FakeRunner, ran};
+use podstage_testkit::fake_run::{ANY, FakeRun, ran};
+
+pub use podstage_testkit::{put, sid};
 
 pub const INFO: &[&str] = &["podman", "info", "--format", "json"];
 pub const CTK: &[&str] = &[
@@ -32,15 +34,6 @@ pub const CTK: &[&str] = &[
 pub const ELF32: &[u8] = b"\x7fELF\x01\x01\x01\0\0\0\0\0\0\0\0\0";
 pub const ELF64: &[u8] = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0";
 
-pub fn sid(name: &str) -> Sid {
-    Sid::parse(name).unwrap()
-}
-
-pub fn put(path: &Path, bytes: &[u8]) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, bytes).unwrap();
-}
-
 pub fn dir(path: &Path) -> PathBuf {
     fs::create_dir_all(path).unwrap();
     path.to_path_buf()
@@ -50,7 +43,7 @@ pub fn dir(path: &Path) -> PathBuf {
 /// marker `libraryfolder.vdf`. Without the marker an empty `steamapps`
 /// reads as a disk that is not mounted, and the library is no row.
 pub fn library(root: &Path) -> PathBuf {
-    put(&root.join("libraryfolder.vdf"), b"");
+    put(root.join("libraryfolder.vdf"), b"");
     dir(&root.join("steamapps"))
 }
 
@@ -80,18 +73,18 @@ pub fn scene_with(vendor: &str, rest: &str) -> Scene {
         "uinput",
         "uhid",
     ] {
-        put(&host.join("dev").join(node), b"");
+        put(host.join("dev").join(node), b"");
     }
     let ntsync = host.join("dev/ntsync");
     put(&ntsync, b"");
     fs::set_permissions(&ntsync, fs::Permissions::from_mode(0o666)).unwrap();
-    put(&host.join("usr/lib32/libGLX_nvidia.so.0"), ELF32);
-    put(&host.join("usr/lib/libnvidia-glcore.so.555.1"), ELF32);
+    put(host.join("usr/lib32/libGLX_nvidia.so.0"), ELF32);
+    put(host.join("usr/lib/libnvidia-glcore.so.555.1"), ELF32);
     put(
-        &host.join("usr/lib/xorg/modules/extensions/libglxserver_nvidia.so"),
+        host.join("usr/lib/xorg/modules/extensions/libglxserver_nvidia.so"),
         ELF64,
     );
-    put(&host.join("usr/lib/nvidia/wine/nvngx.dll"), b"MZ");
+    put(host.join("usr/lib/nvidia/wine/nvngx.dll"), b"MZ");
 
     let lib = library(&root.join("lib-a"));
     w.desktop_steam(&[lib.parent().unwrap()]);
@@ -127,12 +120,12 @@ pub fn shares(w: &World, names: &[&str]) {
 
 /// podman's seccomp profile and, for NVIDIA, the CDI spec: what `gather`
 /// asks for once every check passed.
-pub fn script(fake: &FakeRunner, root: &Path, nvidia: bool) {
+pub fn script(fake: &FakeRun, root: &Path, nvidia: bool) {
     script_managed(fake, root, nvidia, Some("systemd"));
 }
 
 /// [`script`] with podman naming the cgroup manager `manager`.
-pub fn script_managed(fake: &FakeRunner, root: &Path, nvidia: bool, manager: Option<&str>) {
+pub fn script_managed(fake: &FakeRun, root: &Path, nvidia: bool, manager: Option<&str>) {
     let profile = root.join("seccomp.json");
     put(
         &profile,
@@ -203,7 +196,7 @@ impl Scene {
         let own = root.join("data/own/demo-racer/settings.ini");
         put(&own, b"[video]\n");
         let saves = dir(&root.join("home/.config/demo-racer/saves"));
-        put(&root.join("data/saves/stream-a/demo-racer/lock"), b"");
+        put(root.join("data/saves/stream-a/demo-racer/lock"), b"");
         let mut parts = Parts::syncing(Vaults {
             sandbox: vec![GameId::parse("demo-racer").unwrap()],
             shared: Vec::new(),

@@ -6,6 +6,7 @@
 //! no invite: a redeem answers `no_invite` and removes it, a new invite
 //! replaces it. Nobody is let in by a file that cannot be read.
 
+use podstage_proto::api::limits;
 use podstage_proto::{Code, DeviceId};
 use serde::{Deserialize, Serialize};
 
@@ -15,11 +16,11 @@ use crate::run::Ctx;
 
 const FILE: &str = "invite.json";
 
-/// Life of an invite, seconds.
-const TTL: u64 = 900;
+/// Life of an invite, seconds: the contract's `invite_ttl_s`.
+const TTL: u64 = limits::INVITE_TTL_S;
 
-/// Wrong tries that delete the live invite.
-const MAX_TRIES: u32 = 5;
+/// Wrong tries that delete the live invite: the contract's `invite_tries`.
+const MAX_TRIES: u64 = limits::INVITE_TRIES;
 
 /// The characters of a code: no `I`, `L`, `O`, `0`, `1`, which read alike.
 const ALPHABET: &[u8; 31] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -79,7 +80,7 @@ fn normalise(code: &str) -> String {
 /// read refuses a link invite.
 pub fn create(ctx: &Ctx, link: Option<&DeviceId>) -> Result<Invite> {
     let code = new_code()?;
-    let expires = super::now(ctx) + TTL;
+    let expires = ctx.unix_secs() + TTL;
     let _lock = super::lock(ctx)?;
     let device = match link {
         Some(id) => Some(
@@ -116,7 +117,7 @@ pub fn create(ctx: &Ctx, link: Option<&DeviceId>) -> Result<Invite> {
 pub fn redeem(ctx: &Ctx, code: &str, device: &str) -> Result<Secret> {
     let name = devices::valid_name(device)?;
     let _lock = super::lock(ctx)?;
-    let now = super::now(ctx);
+    let now = ctx.unix_secs();
     let mut store = devices::load(ctx)?;
     let invite = take(ctx, code, now)?;
     let token = super::new_secret()?;
@@ -140,7 +141,7 @@ pub fn redeem(ctx: &Ctx, code: &str, device: &str) -> Result<Secret> {
 /// sign-in; the live code spends nothing.
 pub fn is_live(ctx: &Ctx, code: &str) -> Result<bool> {
     let _lock = super::lock(ctx)?;
-    match take(ctx, code, super::now(ctx)) {
+    match take(ctx, code, ctx.unix_secs()) {
         Ok(_) => Ok(true),
         Err(e) if matches!(e.code, Code::BadCode | Code::NoInvite) => Ok(false),
         Err(e) => Err(e),
@@ -162,7 +163,7 @@ fn take(ctx: &Ctx, code: &str, now: u64) -> Result<Record> {
     };
     if !Hash::of(&normalise(code)).matches(&invite.hash) {
         invite.tries = invite.tries.saturating_add(1);
-        if invite.tries >= MAX_TRIES {
+        if u64::from(invite.tries) >= MAX_TRIES {
             super::remove(ctx, FILE)?;
         } else {
             super::write(ctx, FILE, &invite)?;

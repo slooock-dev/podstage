@@ -1,57 +1,53 @@
 //! A temp tree in the `Paths::under` layout with a config, a scripted
-//! runner for podman and a scripted `/proc`, for the sandbox tests.
-
-#![allow(dead_code)] // each test crate uses part of it
+//! runner for podman and a fake process table, for the sandbox tests.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use podstage_core::config::{self, Config};
 use podstage_core::paths::Paths;
-use podstage_core::run::{Ctx, Outcome, Progress};
+use podstage_core::run::{Ctx, Outcome};
 use podstage_core::sys::SystemClock;
 use tempfile::TempDir;
 
-use crate::fake_procs::{FakeProcs, Proc};
 use crate::fixtures::{PS, ps_json, ps_row, session_row};
-use crate::support::{FakeRunner, ran};
+use podstage_testkit::fake_run::ran;
+use podstage_testkit::{FakeProcs, FakeRun};
+
+pub use podstage_testkit::put;
 
 pub struct World {
-    pub dir: TempDir,
+    _dir: TempDir,
     pub root: PathBuf,
-    pub fake: Arc<FakeRunner>,
+    pub fake: Arc<FakeRun>,
+    /// The process table of `ctx`; empty until a test adds a process.
+    pub procs: Arc<FakeProcs>,
     pub ctx: Ctx,
 }
 
-/// A world without Steam processes.
+/// A world without processes. The tree lies below cargo's target folder,
+/// not in `/tmp`: a sandbox root in a folder the system empties is refused.
 pub fn world() -> World {
-    world_with(Vec::new())
-}
-
-/// The tree lies below cargo's target folder, not in `/tmp`: a sandbox
-/// root in a folder the system empties is refused.
-pub fn world_with(procs: Vec<Proc>) -> World {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let root = dir.path().canonicalize().unwrap();
     let paths = Paths::under(&root);
     fs::create_dir_all(paths.home.as_ref().unwrap()).unwrap();
-    let fake = FakeRunner::new();
+    let fake = Arc::new(FakeRun::new());
+    let procs = Arc::new(FakeProcs::new());
     let ctx = Ctx {
         paths,
         run: fake.clone(),
-        procs: Arc::new(FakeProcs {
-            procs,
-            listing_fails: false,
-        }),
+        procs: procs.clone(),
         clock: Arc::new(SystemClock),
     };
     World {
-        dir,
+        _dir: dir,
         root,
         fake,
+        procs,
         ctx,
     }
 }
@@ -106,10 +102,9 @@ impl World {
             ));
         }
         put(
-            &self
-                .user()
+            self.user()
                 .join(".local/share/Steam/steamapps/libraryfolders.vdf"),
-            &format!("\"libraryfolders\"\n{{\n{entries}}}\n"),
+            format!("\"libraryfolders\"\n{{\n{entries}}}\n"),
         );
     }
 
@@ -183,19 +178,4 @@ pub fn tree(dir: &Path) -> BTreeMap<PathBuf, String> {
         }
     }
     out
-}
-
-/// Collects the progress lines of a call.
-#[derive(Default)]
-pub struct Lines(pub Mutex<Vec<String>>);
-
-impl Progress for Lines {
-    fn step(&self, line: &str) {
-        self.0.lock().unwrap().push(line.to_owned());
-    }
-}
-
-pub fn put(path: &Path, text: &str) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
 }

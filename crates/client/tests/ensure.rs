@@ -4,6 +4,8 @@
 //! behaviour; the restart's own rules (R-SVC-02) are covered by the core's
 //! tests, so no id is named here.
 
+mod support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -15,17 +17,17 @@ use podstage_client::{ClientError, ensure_service_within};
 use podstage_core::error::Result as CoreResult;
 use podstage_core::run::{Cmd, Outcome, Runner, Stream};
 use podstage_core::served;
-use podstage_testkit::fixture_service::Running;
 use podstage_testkit::{FakeRun, World};
+use support::Answering;
 
-/// A runner that records calls through a `FakeRun` and starts the fixture
-/// service when the call named by `on` is made, as a started unit or a
-/// spawned `podstage serve` would bind the socket.
+/// A runner that records calls through a `FakeRun` and makes the socket
+/// answer when the call named by `on` is made, as a started unit or a
+/// spawned `podstage serve` would bind it.
 struct StartsService {
     fake: FakeRun,
     socket: PathBuf,
     on: &'static str,
-    started: Mutex<Option<Running>>,
+    started: Mutex<Option<Answering>>,
     stay_down: AtomicBool,
 }
 
@@ -42,8 +44,7 @@ impl StartsService {
 
     fn bind(&self) {
         if !self.stay_down.load(Ordering::SeqCst) {
-            let running = Running::start(&self.socket, "one-sandbox").unwrap();
-            *self.started.lock().unwrap() = Some(running);
+            *self.started.lock().unwrap() = Some(Answering::start(&self.socket));
         }
     }
 }
@@ -88,7 +89,7 @@ fn test_ensure_service_tries_unit_then_spawn() {
     // Already answering: nothing is started.
     let world = World::new();
     let paths = world.paths();
-    let up = Running::start(&paths.api_socket(), "one-sandbox").unwrap();
+    let up = Answering::start(&paths.api_socket());
     let run = StartsService::new(paths.api_socket(), "unit");
     ensure_service_within(&paths, &run, binary, &fresh, wait).unwrap();
     assert!(run.fake.calls().is_empty());
@@ -156,7 +157,7 @@ fn test_ensure_service_tries_unit_then_spawn() {
     let socket = paths.api_socket();
     let late = thread::spawn(move || {
         thread::sleep(Duration::from_millis(150));
-        Running::start(&socket, "one-sandbox").unwrap()
+        Answering::start(&socket)
     });
     ensure_service_within(&paths, &run, binary, &fresh, Duration::from_secs(5)).unwrap();
     let _up = late.join().unwrap();
@@ -259,7 +260,7 @@ fn test_ensure_service_restarts_a_stale_one_once() {
         .on("systemctl", ["--user", "show"])
         .ok(&shows(&binary, 4343));
     world.run().on("systemctl", ["--user", "restart"]).ok("");
-    let up = Running::start(&paths.api_socket(), "one-sandbox").unwrap();
+    let up = Answering::start(&paths.api_socket());
     let ctx = world.ctx();
     let restart = || served::restarted_for_client(&ctx, &binary);
     let restarts = || {

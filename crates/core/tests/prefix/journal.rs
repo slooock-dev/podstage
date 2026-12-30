@@ -1,7 +1,8 @@
 //! The journal rule (R-PFX-07): a journal that fails a row is refused
 //! with nothing moved and leaves its game out naming the field; a
 //! finished journal proves nothing through a stale entry and leaves no
-//! game out; a change that fails keeps its reason.
+//! game out; a change that fails keeps its reason; a folder another game's
+//! list or journal names stays where it is, a refused journal's too.
 
 use podstage_core::locks;
 use podstage_core::prefix;
@@ -9,7 +10,7 @@ use podstage_proto::Code;
 use podstage_testkit::{Tree, covers};
 use serde_json::{Value, json};
 
-use crate::support::*;
+use super::support::*;
 
 fn s(p: &std::path::Path) -> String {
     p.to_str().unwrap().to_owned()
@@ -184,7 +185,7 @@ fn test_finished_journal_with_a_stale_entry_keeps_the_game() {
     // A finished journal in the history that does not read proves nothing
     // and leaves nobody out either.
     put(
-        &f.game_dir("example-game")
+        f.game_dir("example-game")
             .join("journals/0000-bad-to_shared.json"),
         "{not json",
     );
@@ -308,8 +309,8 @@ fn test_a_sandbox_rename_rewrites_the_keys_of_aside() {
         }),
     );
     put(
-        &f.game_dir("example-game").join("backups.json"),
-        &json!([{"path": s(&a), "sandbox": "stream-a", "why": "not chosen",
+        f.game_dir("example-game").join("backups.json"),
+        json!([{"path": s(&a), "sandbox": "stream-a", "why": "not chosen",
                  "size": 64, "measured": "2027-01-15T08:00:00+00:00"}])
         .to_string(),
     );
@@ -379,4 +380,41 @@ fn test_a_delete_waits_for_a_stopped_change_that_names_the_sandbox() {
     }
     homes.assert_same(&Tree::of(&f.data().join("homes")));
     assert_eq!(f.switch_json("example-game"), j);
+}
+
+#[test]
+fn test_another_games_backups_list_keeps_the_folder_in_place() {
+    covers!("R-PFX-07");
+    let f = fix(&format!("{EXAMPLE}{QUEST}"));
+    let a = f.p("stream-a", "example-game");
+    make_prefix(&a, "from stream-a");
+    put(
+        f.game_dir("sample-quest").join("backups.json"),
+        json!([{"path": s(&a), "sandbox": "stream-a", "why": "not chosen",
+                 "size": 64, "measured": "2027-01-15T08:00:00+00:00"}])
+        .to_string(),
+    );
+    let report = to_shared_of(&f, "example-game");
+    assert_eq!(marker(&a).as_deref(), Some("from stream-a"), "{report:?}");
+    assert_eq!(marker(&f.s("example-game")), None, "{report:?}");
+}
+
+#[test]
+fn test_another_games_refused_journal_stops_the_move() {
+    covers!("R-PFX-07");
+    let f = fix(&format!("{EXAMPLE}{QUEST}"));
+    let a = f.p("stream-a", "example-game");
+    make_prefix(&a, "from stream-a");
+    make_prefix(&f.p("stream-b", "example-game"), "from stream-b");
+    f.plant("example-game", &shared_plan(&f));
+    // Finished, and refused by its rows (no such game, no such sandbox): it
+    // still names stream-a's folder.
+    f.plant(
+        "sample-quest",
+        &json!({"step": "done", "sandbox": "stream-x", "others": {"stream-x": s(&a)}}),
+    );
+    let e = to_shared_of(&f, "example-game").unwrap_err();
+    assert!(e.detail.contains("is another game's"), "{}", e.detail);
+    assert_eq!(marker(&a).as_deref(), Some("from stream-a"));
+    assert_eq!(marker(&f.s("example-game")), None);
 }

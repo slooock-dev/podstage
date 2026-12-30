@@ -1,16 +1,15 @@
 //! What the service log holds of an `internal` end: the detail a caller
-//! does not get. This binary installs its own logger to read the lines.
+//! does not get, read through the testkit's logger.
 
-mod common;
-
-use common::jobs::{session, wait_done};
-use common::{Request, local, opts, start_with};
 use podstage_core::error::Error;
 use podstage_proto::Code;
 use podstage_service::ServeOpts;
 use podstage_service::routes::{Answer as Reply, Refusal, Req};
 use podstage_service::{Shared, jobs::Jobs};
 use podstage_testkit::{World, logs};
+
+use crate::common::jobs::{session, wait_done};
+use crate::common::{Request, local, opts, start_with};
 
 fn logged(needle: &str) -> Vec<String> {
     logs::lines()

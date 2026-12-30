@@ -10,7 +10,7 @@ use podstage_proto::api::PrefixReport;
 use podstage_testkit::{Chmod, Tree, covers};
 use serde_json::{Value, json};
 
-use crate::support::*;
+use super::support::*;
 
 const SAVES: &str = r#"
 [[game.saves]]
@@ -56,23 +56,21 @@ fn world(running_b: Value, status_b: &str) -> Fix {
             "running": running
         });
         put(
-            &v.join("state.json"),
-            &serde_json::to_string_pretty(&state).unwrap(),
+            v.join("state.json"),
+            serde_json::to_string_pretty(&state).unwrap(),
         );
         put(
-            &v.join("pairs.json"),
-            &format!(
-                "[{{\"host\": \"/srv/saves/example\", \"sandbox\": \"{root}/{SAVE_DIR}\"}}]\n"
-            ),
+            v.join("pairs.json"),
+            format!("[{{\"host\": \"/srv/saves/example\", \"sandbox\": \"{root}/{SAVE_DIR}\"}}]\n"),
         );
         let snap = v.join(format!(
             "snapshots/2000010{}T000000Z-host-sync",
             if sid == "stream-a" { 1 } else { 2 }
         ));
-        put(&snap.join("0/save.dat"), sid);
+        put(snap.join("0/save.dat"), sid);
         put(
-            &snap.join("0.json"),
-            &json!({"identity": ["/srv/saves/example", format!("{root}/{SAVE_DIR}")]}).to_string(),
+            snap.join("0.json"),
+            json!({"identity": ["/srv/saves/example", format!("{root}/{SAVE_DIR}")]}).to_string(),
         );
     }
     f
@@ -117,7 +115,7 @@ fn test_switch_refused_while_a_vault_is_unsettled() {
     ));
     make_prefix(&d, "the desktop's");
     put(
-        &vault(&f, "stream-a").join("state.json"),
+        vault(&f, "stream-a").join("state.json"),
         "{\"pairs\": {}, \"running\": {\"game\": \"example-game\", \"pid\": 7, \"since\": 1.0}}\n",
     );
     let e = detach_of(&f, "example-game").unwrap_err();

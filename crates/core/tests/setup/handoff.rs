@@ -12,7 +12,7 @@ use podstage_proto::api::UninstallRequest;
 use podstage_proto::{Code, Sid};
 use podstage_testkit::{World, covers};
 
-use crate::{confirmed, ctx, host, lines, system_file};
+use super::{confirmed, ctx, host, lines, system_file};
 
 const CONFIG: &str = "schema = 1\n\n[[sandbox]]\nname = \"stream-a\"\nport_base = 47989\n\n\
                       [[sandbox]]\nname = \"stream-b\"\nport_base = 48289\n";
@@ -177,7 +177,7 @@ fn test_a_session_of_another_version_blocks_only_what_it_may_use() {
     no_firewall(&w);
     w.run().podman();
     w.run().on("podman", ["container", "inspect"]).no_answer();
-    let mut ctx = crate::ctx(&w);
+    let mut ctx = super::ctx(&w);
     ctx.paths.instance = "dev".into();
     let err = ops::setup::uninstall(&ctx, Caller::Local, shared).unwrap_err();
     assert_eq!(err.code, Code::NoAnswer, "{err}");
@@ -277,7 +277,7 @@ fn test_the_owner_rule_alone_makes_another_versions_session_matter() {
     no_firewall(&w);
     w.run().podman();
     w.run().on("podman", ["container", "inspect"]).no_answer();
-    let ctx = crate::ctx(&w);
+    let ctx = super::ctx(&w);
     system_file(&w, udev::OWNER_RULE, "rule");
     let err = uninstall::hand_off(&ctx, &host(&w), &keep()).unwrap_err();
     assert_eq!(err.code, Code::NoAnswer, "{err}");

@@ -1,8 +1,10 @@
 //! Full and minimal samples of the `api::open` objects (neutral test data).
 
 use podstage_proto::api::*;
+use podstage_testkit::covers;
 
 use super::common::Sample;
+use super::contract;
 
 pub fn f_hello() -> Hello {
     Hello {
@@ -53,4 +55,46 @@ pub fn samples(out: &mut Vec<Sample>) {
         f_client_package(),
         m_client_package()
     ));
+}
+
+/// The fields an older client reads before it updates, without a token, keep
+/// their names and types: a change locks such a client out with no message.
+#[test]
+fn test_the_bootstrap_objects_keep_their_fields() {
+    covers!("T-API-01");
+    let c = contract();
+    let hello = &c.objects["Hello"];
+    for (field, ty) in [
+        ("product", "string"),
+        ("version", "string"),
+        ("api", "integer"),
+        ("auth", "string"),
+        ("host", "string"),
+        ("client", "ClientPackage"),
+        ("lang", "string"),
+        ("access_requests", "boolean"),
+    ] {
+        assert_eq!(
+            hello.fields.get(field).map(String::as_str),
+            Some(ty),
+            "hello.{field}"
+        );
+        assert!(
+            hello.required.iter().any(|f| f == field),
+            "hello.{field} required"
+        );
+    }
+    assert_eq!(hello.nullable, ["client", "lang"]);
+    let package = &c.objects["ClientPackage"];
+    for (field, ty) in [
+        ("version", "string"),
+        ("sha256", "string"),
+        ("size", "integer"),
+    ] {
+        assert_eq!(
+            package.fields.get(field).map(String::as_str),
+            Some(ty),
+            "client.{field}"
+        );
+    }
 }

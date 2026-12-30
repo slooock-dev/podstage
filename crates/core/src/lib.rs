@@ -20,6 +20,7 @@ pub mod ops;
 pub mod paths;
 pub mod podman;
 pub mod prefix;
+mod pyjson;
 pub mod quality;
 pub mod run;
 pub mod runner;

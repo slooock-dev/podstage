@@ -8,13 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Codec {
-    H264,
-    Hevc,
-    Av1,
-}
+pub use podstage_proto::stream::PlayCodec as Codec;
 
 /// A final entry of the overlay. `end_session`: the client stops the
 /// session; this process disconnects either way.

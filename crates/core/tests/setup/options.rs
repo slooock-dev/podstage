@@ -12,7 +12,7 @@ use podstage_proto::api::{
 };
 use podstage_testkit::{PodmanFake, World, covers};
 
-use crate::{Quiet, confirmed, ctx, host, lines, system_file};
+use super::{Quiet, confirmed, ctx, host, lines, system_file};
 
 const CONFIG: &str = "schema = 1\n\n[[sandbox]]\nname = \"stream-a\"\nport_base = 47989\n\n\
                       [[sandbox]]\nname = \"stream-b\"\nport_base = 48289\n";
@@ -67,7 +67,7 @@ fn installed(w: &World) -> (Ctx, PodmanFake) {
     fs::create_dir_all(ctx.paths.identity_dir()).unwrap();
     fs::create_dir_all(ctx.paths.head_socket().parent().unwrap()).unwrap();
     podstage_core::setup::install_unit(&ctx).unwrap();
-    crate::old_window_entry(&ctx);
+    super::old_window_entry(&ctx);
     desktop::menu_entry(&ctx, true).unwrap();
     (ctx, p)
 }

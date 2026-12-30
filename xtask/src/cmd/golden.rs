@@ -1,10 +1,8 @@
-//! The reference recordings under `tests/golden` (written by
-//! `tools/golden/record.py`). A Rust test rebuilds a case from its `input/`
-//! and compares with its `expected/`, so a case without either folder or
-//! `case.toml` tests nothing and passes silently. `MANIFEST` holds the
-//! sha256 of every recorded file: an expected value edited to make a test
-//! pass, a file dropped or added, or a case removed fails here and nowhere
-//! else.
+//! The golden files under `tests/golden`. A Rust test rebuilds a case from
+//! its `input/` and compares with its `expected/`, so a case without either
+//! folder or `case.toml` tests nothing and passes silently. `MANIFEST` holds
+//! the sha256 of every file: a file edited, dropped or added without it
+//! fails here and nowhere else.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -13,15 +11,16 @@ use std::path::Path;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-/// The reference commit the recordings were taken from.
-pub const REF: &str = "f3d965a";
-
 /// Names that never appear below `tests/golden`, in any letter case. Built
 /// from parts so that a search of the repository for them finds nothing here.
 const BANNED: [&str; 2] = [concat!("sun", "shine"), concat!("moon", "shine")];
 
 /// Files at the top of `tests/golden` that `MANIFEST` does not list.
 const UNLISTED: [&str; 2] = ["README.md", "MANIFEST"];
+
+/// The path by which a `data_files` case without an `input/` of its own names
+/// the shared world (`tests/golden/world.json`) in its `case.toml`.
+const WORLD: &str = "tests/golden/world.json";
 
 /// The fixture root as the recordings spell it.
 const FIX: &str = "/fix/";
@@ -37,17 +36,12 @@ pub fn run() -> Result<(), String> {
     check(Path::new("tests/golden"))
 }
 
-/// `root/SOURCE` names [`REF`]; every `root/<area>/<case>` has `case.toml`,
-/// `input/` and `expected/`, and an area folder holds case folders only;
+/// Every `root/<area>/<case>` has `case.toml`, `input/` (or the shared world,
+/// see [`WORLD`]) and `expected/`, and an area folder holds case folders only;
 /// `MANIFEST` lists every file with its sha256 and nothing else; every
 /// `tree.json` agrees with its `tree/` folder; no file or file name below
 /// `root` names a stream implementation. Each problem names its file.
 pub fn check(root: &Path) -> Result<(), String> {
-    let source = fs::read_to_string(root.join("SOURCE"))
-        .map_err(|e| format!("{}: {e}", root.join("SOURCE").display()))?;
-    if !source.trim().starts_with(REF) {
-        return Err(format!("SOURCE names {:?}, not {REF}", source.trim()));
-    }
     let mut files = BTreeMap::new();
     walk(root, root, &mut files)?;
     let mut problems = layout(root)?;
@@ -119,7 +113,8 @@ fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Seen>) -> Result<(),
 }
 
 /// Case folders with `case.toml`, `input/` and `expected/`; nothing else
-/// in an area folder.
+/// in an area folder. A `data_files` case may leave `input/` out for
+/// [`WORLD`].
 fn layout(root: &Path) -> Result<Vec<String>, String> {
     let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
     let mut problems = Vec::new();
@@ -136,10 +131,14 @@ fn layout(root: &Path) -> Result<Vec<String>, String> {
             if !case.join("case.toml").is_file() {
                 problems.push(format!("{name}: no case.toml"));
             }
-            for side in ["input", "expected"] {
-                if !case.join(side).is_dir() {
-                    problems.push(format!("{name}: no {side}/"));
-                }
+            let shared = area.ends_with("data_files")
+                && root.join("world.json").is_file()
+                && fs::read_to_string(case.join("case.toml")).is_ok_and(|t| t.contains(WORLD));
+            if !shared && !case.join("input").is_dir() {
+                problems.push(format!("{name}: no input/"));
+            }
+            if !case.join("expected").is_dir() {
+                problems.push(format!("{name}: no expected/"));
             }
         }
     }
@@ -239,7 +238,7 @@ mod tests {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     const BLOB: [u8; 4] = [0, 159, 146, 150];
 
-    /// `MANIFEST` for the files below `root`, as record.py writes it.
+    /// `MANIFEST` for the files below `root`, as the README's command writes it.
     fn seal(root: &Path) {
         let _ = fs::remove_file(root.join("MANIFEST"));
         let mut files = BTreeMap::new();
@@ -267,11 +266,6 @@ mod tests {
         let case = root.join("slugs/table");
         fs::create_dir_all(case.join("input")).unwrap();
         fs::create_dir_all(case.join("expected/tree/data")).unwrap();
-        fs::write(
-            root.join("SOURCE"),
-            format!("{REF}49a14e7be81d387074829ec7c25e7a544\n"),
-        )
-        .unwrap();
         fs::write(root.join("README.md"), "layout\n").unwrap();
         fs::write(case.join("case.toml"), "area = \"slugs\"\n").unwrap();
         fs::write(case.join("input/args.json"), "[]\n").unwrap();
@@ -301,14 +295,6 @@ mod tests {
         assert_eq!(check(&root), Ok(()), "README.md is not sealed");
         fs::remove_dir_all(&root).unwrap();
 
-        let root = valid();
-        fs::remove_file(root.join("SOURCE")).unwrap();
-        fails(&root, "SOURCE");
-
-        let root = valid();
-        fs::write(root.join("SOURCE"), "0123456\n").unwrap();
-        fails(&root, REF);
-
         // Layout, each sealed so that only the layout rule fires.
         let root = valid();
         fs::remove_file(root.join("slugs/table/case.toml")).unwrap();
@@ -329,6 +315,28 @@ mod tests {
         fs::write(root.join("slugs/stray.json"), "{}\n").unwrap();
         seal(&root);
         fails(&root, "slugs/stray.json: not a case folder");
+
+        // A data_files case may name the shared world instead of an input/.
+        let root = valid();
+        let case = root.join("data_files/sample");
+        fs::create_dir_all(case.join("expected")).unwrap();
+        fs::write(case.join("expected/played.json"), "{}\n").unwrap();
+        fs::write(root.join("world.json"), "{}\n").unwrap();
+        fs::write(case.join("case.toml"), format!("inputs = \"{WORLD}\"\n")).unwrap();
+        seal(&root);
+        assert_eq!(check(&root), Ok(()));
+        fs::remove_file(root.join("world.json")).unwrap();
+        seal(&root);
+        fails(&root, "data_files/sample: no input/");
+
+        let root = valid();
+        let case = root.join("data_files/sample");
+        fs::create_dir_all(case.join("expected")).unwrap();
+        fs::write(case.join("expected/played.json"), "{}\n").unwrap();
+        fs::write(root.join("world.json"), "{}\n").unwrap();
+        fs::write(case.join("case.toml"), "area = \"data_files\"\n").unwrap();
+        seal(&root);
+        fails(&root, "data_files/sample: no input/");
 
         // Stream implementation names, in content and in a file name.
         let root = valid();

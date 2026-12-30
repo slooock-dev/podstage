@@ -14,7 +14,7 @@
 //! Every wait has its bound, also against a head that takes no
 //! connection or trickles its answer a byte at a time.
 
-use std::io::{BufReader, Write};
+use std::io::BufReader;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -29,9 +29,8 @@ use podstage_proto::host::{
 use podstage_proto::{Code, Sid};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
 
-use super::hostlink::{Line, connect, listener_proof, mismatch, read_line, visible};
+use super::hostlink::{Conn, Line, listener_proof, mismatch, read_line, visible, write_line};
 use crate::error::{Error, Result};
 use crate::podman::calls;
 use crate::run::Ctx;
@@ -52,12 +51,7 @@ const PEER: &str = "service";
 
 /// One connection to the head, proven ([`Head::connect`]).
 pub struct Head {
-    path: PathBuf,
-    stream: UnixStream,
-    reader: BufReader<UnixStream>,
-    wire: host::Link,
-    peer: u32,
-    timeout: Duration,
+    conn: Conn,
     capabilities: Capabilities,
 }
 
@@ -77,15 +71,9 @@ impl Head {
 
     /// The connection with `hello` answered, not proven.
     fn greeted(ctx: &Ctx, wait: Duration, answer: Duration) -> Result<Head> {
-        let path = ctx.paths.head_socket();
-        let (stream, reader, peer) = connect(&path, wait, "head")?;
+        let conn = Conn::open(ctx.paths.head_socket(), wait, "head", answer)?;
         let mut head = Head {
-            path,
-            stream,
-            reader,
-            wire: host::Link::new(),
-            peer,
-            timeout: answer,
+            conn,
             capabilities: Capabilities {
                 codecs: 0,
                 hdr: false,
@@ -105,7 +93,7 @@ impl Head {
                 Code::Forbidden,
                 format!(
                     "the listener on {} names the session {}, not the head",
-                    head.path.display(),
+                    head.conn.path.display(),
                     hello.session
                 ),
             ));
@@ -121,7 +109,7 @@ impl Head {
 
     /// What each later request waits for its answer.
     pub fn set_timeout(&mut self, timeout: Duration) {
-        self.timeout = timeout;
+        self.conn.timeout = timeout;
     }
 
     /// The listener's creator lives in the pid namespace of the init of
@@ -129,7 +117,7 @@ impl Head {
     /// `State.Pid` by id). `Code::Forbidden` when that does not hold or
     /// cannot be read.
     fn prove(&mut self, ctx: &Ctx) -> Result<()> {
-        let path = self.path.display().to_string();
+        let path = self.conn.path.display().to_string();
         let not = |why: String| {
             Error::new(
                 Code::Forbidden,
@@ -137,13 +125,13 @@ impl Head {
             )
             .with("path", path.clone())
         };
-        visible(self.peer).map_err(not)?;
+        visible(self.conn.peer).map_err(not)?;
         let row = calls::head(ctx)?.filter(calls::HeadRow::live);
         let Some(row) = row else {
             return Err(not("no head container of this instance runs".to_owned()));
         };
-        listener_proof(ctx, self.peer, &row.id).map_err(not)?;
-        self.wire.prove();
+        listener_proof(ctx, self.conn.peer, &row.id).map_err(not)?;
+        self.conn.wire.prove();
         Ok(())
     }
 
@@ -170,8 +158,8 @@ impl Head {
     /// `wait` for the handshake. `Code::NoPending` when that request is
     /// gone, `Code::PairFailed` when the handshake failed.
     pub fn pair_pin(&mut self, request: &str, pin: &str, wait: Duration) -> Result<PairDone> {
-        let before = self.timeout;
-        self.timeout = wait;
+        let before = self.conn.timeout;
+        self.conn.timeout = wait;
         let done = self.call(MessageType::PairPin, |id| {
             HeadRequest::PairPin(PairPinRequest {
                 id,
@@ -179,7 +167,7 @@ impl Head {
                 pin: pin.to_owned(),
             })
         });
-        self.timeout = before;
+        self.conn.timeout = before;
         done
     }
 
@@ -197,13 +185,13 @@ impl Head {
         self.call::<DoneAnswer>(MessageType::Subscribe, |id| {
             HeadRequest::Subscribe(PlainRequest { id })
         })?;
-        let Head {
+        let Conn {
             path,
             stream,
             reader,
             wire,
             ..
-        } = self;
+        } = self.conn;
         Ok(Calls {
             path,
             reader,
@@ -224,63 +212,60 @@ impl Head {
         build: impl FnOnce(u64) -> HeadRequest,
     ) -> Result<T> {
         let id = self
+            .conn
             .wire
             .send(message)
             .map_err(|why| Error::new(Code::Internal, why))?;
         let line = encode(&build(id), message)?;
-        let deadline = Instant::now().checked_add(self.timeout);
-        write_line(&self.stream, &line, self.timeout)
-            .map_err(|e| self.broken(message, &e.to_string()))?;
+        let deadline = Instant::now().checked_add(self.conn.timeout);
+        self.conn
+            .write(&line)
+            .map_err(|e| self.conn.broken(message, e))?;
         loop {
             let mut buf = Vec::new();
-            let text = match read_line(&mut self.reader, &mut buf, deadline) {
+            let text = match read_line(&mut self.conn.reader, &mut buf, deadline) {
                 Ok(Line::Text(text)) => text,
-                Ok(Line::Late) => {
-                    return Err(Error::new(
-                        Code::NoAnswer,
-                        format!(
-                            "the head on {} gave no answer to {} within {} s",
-                            self.path.display(),
-                            message.as_str(),
-                            self.timeout.as_secs_f32()
-                        ),
-                    ));
-                }
+                Ok(Line::Late) => return Err(self.conn.silent(message)),
                 Ok(Line::Closed | Line::Cut) => {
-                    return Err(self.broken(message, "the head closed the connection"));
+                    return Err(self.conn.broken(message, "the head closed the connection"));
                 }
-                Err(e) => return Err(self.broken(message, &e.to_string())),
+                Err(e) => return Err(self.conn.broken(message, e)),
             };
-            match read_from_head(&self.wire, &text) {
+            match read_from_head(&self.conn.wire, &text) {
                 FromHead::Line(HeadLine::Answer { id: got, body }) if got == id => {
-                    self.wire.answered(id);
-                    return self.decode(message, body);
+                    self.conn.wire.answered(id);
+                    return self.conn.decode(message, body);
                 }
                 FromHead::Line(HeadLine::Failed(e)) if e.id == id || e.id == 0 => {
-                    self.wire.answered(id);
+                    self.conn.wire.answered(id);
                     return Err(refused(message, &e));
                 }
-                FromHead::Line(HeadLine::Answer { id: other, .. }) => self.late(other),
-                FromHead::Line(HeadLine::Failed(e)) => self.late(e.id),
+                FromHead::Line(HeadLine::Answer { id: other, .. }) => self.conn.late(other),
+                FromHead::Line(HeadLine::Failed(e)) => self.conn.late(e.id),
                 FromHead::Line(HeadLine::UnknownEvent(_)) => {}
                 FromHead::Line(HeadLine::Unread(why)) => {
-                    log::warn!("{}: a line that does not read: {why}", self.path.display());
+                    log::warn!(
+                        "{}: a line that does not read: {why}",
+                        self.conn.path.display()
+                    );
                 }
                 // A call reaches only a subscribed connection: here it is
                 // answered `not_subscribed` by the rule below.
                 FromHead::Line(HeadLine::Request(call)) => {
                     log::warn!(
                         "{}: {} on a connection that did not subscribe",
-                        self.path.display(),
+                        self.conn.path.display(),
                         call.call().as_str()
                     );
                 }
                 FromHead::Answer(refusal) => {
                     let closes = refusal.closes();
                     let answer = encode(&refusal.into_answer(), message)?;
-                    let _ = write_line(&self.stream, &answer, self.timeout);
+                    let _ = self.conn.write(&answer);
                     if closes {
-                        return Err(self.broken(message, "the head sent a line past the limit"));
+                        return Err(self
+                            .conn
+                            .broken(message, "the head sent a line past the limit"));
                     }
                 }
                 // Before the proof: a request line from a listener that
@@ -290,44 +275,12 @@ impl Head {
                         Code::Forbidden,
                         format!(
                             "the listener on {} sent a request before it was proven to be the head",
-                            self.path.display()
+                            self.conn.path.display()
                         ),
                     ));
                 }
             }
         }
-    }
-
-    fn decode<T: DeserializeOwned>(&self, message: MessageType, body: Value) -> Result<T> {
-        serde_json::from_value(body).map_err(|e| {
-            Error::new(
-                Code::Internal,
-                format!(
-                    "the head on {} answered {} with what does not read: {e}",
-                    self.path.display(),
-                    message.as_str()
-                ),
-            )
-        })
-    }
-
-    fn late(&mut self, id: u64) {
-        let what = match self.wire.answered(id) {
-            Some(m) => format!("a late answer to {}", m.as_str()),
-            None => "an answer no request waits on".to_owned(),
-        };
-        log::info!("{}: {what} (id {id}), skipped", self.path.display());
-    }
-
-    fn broken(&self, message: MessageType, why: &str) -> Error {
-        Error::new(
-            Code::NoAnswer,
-            format!(
-                "the connection to the head on {} broke at {}: {why}",
-                self.path.display(),
-                message.as_str()
-            ),
-        )
     }
 }
 
@@ -510,11 +463,6 @@ fn encode(value: &impl Serialize, message: MessageType) -> Result<Vec<u8>> {
     }
     line.push(b'\n');
     Ok(line)
-}
-
-fn write_line(mut stream: &UnixStream, line: &[u8], wait: Duration) -> std::io::Result<()> {
-    stream.set_write_timeout(Some(wait).filter(|t| !t.is_zero()))?;
-    stream.write_all(line)
 }
 
 /// The head refused `message`. `contract_mismatch` is

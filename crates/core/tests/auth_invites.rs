@@ -1,14 +1,13 @@
 //! Invites: the code, its tries and its life, the device name rules,
 //! and link invites, which add a token to the caller's device.
 
-mod auth_support;
-
-use auth_support::{T0, World, other_code, sha256_hex};
 use podstage_core::auth::{devices, invite};
 use podstage_core::ops::devices as ops;
 use podstage_core::run::Caller;
 use podstage_proto::{Code, DeviceId};
 use podstage_testkit::covers;
+
+use crate::auth_support::{T0, World, other_code, sha256_hex};
 
 const ALPHABET: &str = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 

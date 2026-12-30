@@ -10,20 +10,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use podstage_core::lease;
-use podstage_core::run::{Cmd, Ctx, Outcome, Progress};
+use podstage_core::run::{Cmd, Ctx, Outcome};
 use podstage_core::sandbox::hostlogin_run;
 use podstage_core::steam::Fact;
 use podstage_proto::api::LoginState;
 use podstage_proto::{Code, Sid};
-use podstage_testkit::{FakeProcs, FixedClock, World, covers};
+use podstage_testkit::{FakeProcs, FixedClock, Quiet, World, covers};
 
 const CONFIG: &str = "schema = 1\n\n[[sandbox]]\nname = \"stream-a\"\nport_base = 52000\n";
-
-struct Quiet;
-
-impl Progress for Quiet {
-    fn step(&self, _line: &str) {}
-}
 
 fn sid() -> Sid {
     Sid::parse("stream-a").unwrap()
@@ -240,7 +234,7 @@ fn test_host_login_keeps_its_lease_while_steam_runs() {
         procs
             .add_complete(40, "steam")
             .cmdline(["/usr/lib/steam/steam"])
-            .environ([("HOME", home.to_str().unwrap())]);
+            .home(home.to_str().unwrap());
         let seen = until_seen(&lease);
         procs.remove(40);
         clock.advance(Duration::from_secs(600));
@@ -300,7 +294,7 @@ fn test_host_login_refused_while_the_sandbox_runs() {
     w.procs()
         .add_complete(40, "steam")
         .cmdline(["/usr/lib/steam/steam"])
-        .environ([("HOME", home(&w).to_str().unwrap())]);
+        .home(home(&w).to_str().unwrap());
     let blockers = hostlogin_run::check(&w.ctx(), &sid()).unwrap();
     assert_eq!(blockers[0].code, Code::SandboxSteamOpen, "{blockers:?}");
     let e = hostlogin_run::run(&w.ctx(), &sid(), &Quiet).unwrap_err();

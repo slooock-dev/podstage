@@ -13,10 +13,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
 
 use podstage_core::error::{Error, Result as CoreResult};
 use podstage_core::paths::Paths;
@@ -25,34 +24,24 @@ use podstage_core::saves::engine::{self, Ending};
 use podstage_core::saves::vault::Vault;
 use podstage_core::sys::{ProcRead, ProcStat, Procs, SystemProcs};
 use podstage_proto::Code;
-use podstage_testkit::FakeRun;
+use podstage_testkit::golden::{self, Found, Spelling};
+use podstage_testkit::{FakeRun, FixedClock};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-
-use super::bench::FixClock;
 
 /// The recording's clock: `2001-02-03T04:05:06Z`.
 const CLOCK: u64 = 981_173_106;
 
 pub fn cases() -> Vec<PathBuf> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden/saves");
-    let mut out: Vec<PathBuf> = fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
+    golden::cases("saves")
+        .into_iter()
         .filter(|p| p.join("case.toml").is_file())
-        .collect();
-    out.sort();
-    out
-}
-
-fn json_at(path: &Path) -> Value {
-    serde_json::from_slice(&fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
-        .unwrap()
+        .collect()
 }
 
 /// The calls of a case.
 pub fn calls(case: &Path) -> Vec<String> {
-    json_at(&case.join("input/steps.json"))["calls"]
+    golden::json(case.join("input/steps.json"))["calls"]
         .as_array()
         .unwrap()
         .iter()
@@ -121,43 +110,26 @@ impl Spell {
     }
 }
 
-/// Builds `input/tree` below `root`.
-fn build(case: &Path, spell: &Spell) {
-    let entries = json_at(&case.join("input/tree.json"));
-    let mut links = Vec::new();
-    for e in entries.as_array().unwrap() {
-        let path = PathBuf::from(spell.to_r(e["path"].as_str().unwrap()));
-        let mode = |e: &Value| u32::from_str_radix(e["mode"].as_str().unwrap(), 8).unwrap();
-        match e["type"].as_str().unwrap() {
-            "dir" => {
-                fs::create_dir_all(&path).unwrap();
-                fs::set_permissions(&path, fs::Permissions::from_mode(mode(e))).unwrap();
-            }
-            "file" => {
-                let rel = e["path"].as_str().unwrap().strip_prefix("/fix/").unwrap();
-                let bytes = fs::read(case.join("input/tree").join(rel)).unwrap();
-                let bytes = match String::from_utf8(bytes) {
-                    Ok(t) => spell.to_r(&t).into_bytes(),
-                    Err(e) => e.into_bytes(),
-                };
-                fs::create_dir_all(path.parent().unwrap()).unwrap();
-                fs::write(&path, bytes).unwrap();
-                fs::set_permissions(&path, fs::Permissions::from_mode(mode(e))).unwrap();
-                let ns = e["mtime_ns"].as_u64().unwrap();
-                File::options()
-                    .write(true)
-                    .open(&path)
-                    .unwrap()
-                    .set_modified(UNIX_EPOCH + Duration::from_nanos(ns))
-                    .unwrap();
-            }
-            "link" => links.push((path, spell.to_r(e["target"].as_str().unwrap()))),
-            other => panic!("unknown entry type {other}"),
+/// The recorded tree below the root: `/fix` spelled as the root in paths,
+/// link targets and the text of files that are UTF-8.
+impl Spelling for Spell {
+    fn path(&self, fix: &str) -> PathBuf {
+        PathBuf::from(self.to_r(fix))
+    }
+
+    fn content(&self, bytes: Vec<u8>) -> Vec<u8> {
+        match String::from_utf8(bytes) {
+            Ok(t) => self.to_r(&t).into_bytes(),
+            Err(e) => e.into_bytes(),
         }
     }
-    for (path, target) in links {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        symlink(target, &path).unwrap();
+
+    fn target(&self, fix: &str) -> PathBuf {
+        PathBuf::from(self.to_r(fix))
+    }
+
+    fn timed(&self) -> bool {
+        true
     }
 }
 
@@ -166,47 +138,33 @@ fn build(case: &Path, spell: &Spell) {
 fn listing(root: &Path, tops: &[String], spell: &Spell) -> BTreeMap<String, Value> {
     let mut out = BTreeMap::new();
     for top in tops {
-        walk(root, &root.join(top), spell, &mut out);
+        golden::walk(&root.join(top), &mut |path, found| {
+            let name = format!("/fix/{}", path.strip_prefix(root).unwrap().display());
+            let entry = match found {
+                Found::Link(target) => {
+                    let target = spell.to_fix(&target.to_string_lossy());
+                    json!({"path": name, "type": "link", "target": target})
+                }
+                Found::Dir(mode) => json!({"path": name, "type": "dir", "mode": mode}),
+                Found::File(mode, meta) => {
+                    let bytes = spell.bytes_to_fix(&fs::read(path).unwrap());
+                    let sha: String = Sha256::digest(&bytes)
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect();
+                    let mut mtime =
+                        meta.mtime() as i128 * 1_000_000_000 + meta.mtime_nsec() as i128;
+                    if mtime > 1_577_836_800 * 1_000_000_000 {
+                        mtime = i128::from(CLOCK) * 1_000_000_000; // written during the replay
+                    }
+                    json!({"path": name, "type": "file", "mode": mode, "size": bytes.len(),
+                           "sha256": sha, "mtime_ns": mtime as u64})
+                }
+            };
+            out.insert(name, entry);
+        });
     }
     out
-}
-
-fn walk(root: &Path, path: &Path, spell: &Spell, out: &mut BTreeMap<String, Value>) {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return;
-    };
-    let name = format!("/fix/{}", path.strip_prefix(root).unwrap().display());
-    let mode = format!("{:04o}", meta.permissions().mode() & 0o7777);
-    if meta.file_type().is_symlink() {
-        let target = spell.to_fix(&fs::read_link(path).unwrap().to_string_lossy());
-        out.insert(
-            name.clone(),
-            json!({"path": name, "type": "link", "target": target}),
-        );
-    } else if meta.is_dir() {
-        out.insert(
-            name.clone(),
-            json!({"path": name, "type": "dir", "mode": mode}),
-        );
-        for entry in fs::read_dir(path).unwrap() {
-            walk(root, &entry.unwrap().path(), spell, out);
-        }
-    } else {
-        let bytes = spell.bytes_to_fix(&fs::read(path).unwrap());
-        let sha: String = Sha256::digest(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        let mut mtime = meta.mtime() as i128 * 1_000_000_000 + meta.mtime_nsec() as i128;
-        if mtime > 1_577_836_800 * 1_000_000_000 {
-            mtime = i128::from(CLOCK) * 1_000_000_000; // written during the replay
-        }
-        out.insert(
-            name.clone(),
-            json!({"path": name, "type": "file", "mode": mode, "size": bytes.len(),
-                   "sha256": sha, "mtime_ns": mtime as u64}),
-        );
-    }
 }
 
 /// The exception class 0.10 raised for an engine error.
@@ -229,7 +187,7 @@ fn deviating_files(
     root: &Path,
     spell: &Spell,
 ) -> Vec<String> {
-    let results = json_at(&case.join("expected/result.json"));
+    let results = golden::json(case.join("expected/result.json"));
     let rel = vault_fix.strip_prefix("/fix/").unwrap();
     let recorded = |name: &str| fs::read(case.join("expected/tree").join(rel).join(name)).unwrap();
     let got = |name: &str| spell.bytes_to_fix(&fs::read(root.join(rel).join(name)).unwrap());
@@ -260,7 +218,7 @@ fn deviating_files(
 
 /// The entries of tree file `rel` of `case`, by path.
 fn entries(case: &Path, rel: &str) -> BTreeMap<String, Value> {
-    json_at(&case.join(rel))
+    golden::json(case.join(rel))
         .as_array()
         .unwrap()
         .iter()
@@ -282,7 +240,8 @@ fn tops(tree: &BTreeMap<String, Value>) -> BTreeSet<String> {
 
 /// A recording the port answers differently by a rule of its own: a name
 /// that is not a regular file or a folder on either side is outside the
-/// sync and outside the stored agreed state. Named per recording, with
+/// sync and outside the stored agreed state, and a run that reaches no
+/// host side records no `last_sync`. Named per recording, with
 /// what the port does instead; everything else is compared as recorded.
 pub struct Deviation {
     pub case: &'static str,
@@ -296,6 +255,8 @@ pub struct Deviation {
     pub absent: &'static [&'static str],
     /// Paths the port leaves as the input had them.
     pub as_input: &'static [&'static str],
+    /// The port's `state.json` has no `last_sync`.
+    pub never_synced: bool,
 }
 
 /// Whether `rel` is `name` or lies below it.
@@ -309,9 +270,12 @@ impl Deviation {
     /// at or below an outside name dropped.
     fn state(&self, recorded: &[u8]) -> Value {
         let mut state: Value = serde_json::from_slice(recorded).unwrap();
+        if self.never_synced {
+            state.as_object_mut().unwrap().remove("last_sync");
+        }
         if let Some(pairs) = state["pairs"].as_object_mut() {
             for entry in pairs.values_mut() {
-                if let Some(m) = entry["manifest"].as_object_mut() {
+                if let Some(m) = entry.get_mut("manifest").and_then(Value::as_object_mut) {
                     m.retain(|rel, _| !self.outside.iter().any(|n| at_or_below(rel, n)));
                 }
             }
@@ -393,8 +357,8 @@ pub fn replay_with(
     let spell = Spell {
         root: root.to_string_lossy().into_owned(),
     };
-    build(case, &spell);
-    let steps = json_at(&case.join("input/steps.json"));
+    golden::plant(&case.join("input"), &spell);
+    let steps = golden::json(case.join("input/steps.json"));
     let vault_dir = PathBuf::from(spell.to_r(steps["vault"].as_str().unwrap()));
     let made_lock = vault_dir.is_dir() && !vault_dir.join("lock").exists();
     if made_lock {
@@ -408,7 +372,7 @@ pub fn replay_with(
             inner: SystemProcs::at(&proc_root),
             root: proc_root,
         }),
-        clock: Arc::new(FixClock::at(CLOCK)),
+        clock: Arc::new(FixedClock::at(CLOCK)),
     };
     let held: Vec<File> = steps["held"]
         .as_array()
@@ -422,7 +386,7 @@ pub fn replay_with(
         .collect();
     let pid = u32::try_from(steps["pid"].as_u64().unwrap()).unwrap();
     let game = steps["game"].as_str().unwrap();
-    let expected = json_at(&case.join("expected/result.json"));
+    let expected = golden::json(case.join("expected/result.json"));
     let mut diffs = Vec::new();
     let calls = steps["calls"].as_array().unwrap();
     let calls = &calls[..first.unwrap_or(calls.len())];
@@ -444,7 +408,10 @@ pub fn replay_with(
                 &[(PathBuf::from(arg("old")), PathBuf::from(arg("new")))],
             )
             .map(|()| Value::Null),
-            "names_root" => Ok(json!(engine::names_root(&vault_dir, &arg("root")))),
+            // The recorded call reads a state that cannot be read as false.
+            "names_root" => Ok(json!(
+                engine::names_root_read(&vault_dir, &arg("root")).unwrap_or(false)
+            )),
             other if skip.contains(&other) => continue,
             other => match service.and_then(|s| s.call(&ctx, &vault_dir, other, &call["args"])) {
                 Some(got) => got,

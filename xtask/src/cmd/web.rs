@@ -11,14 +11,16 @@
 //!   an inline script, an event attribute or an external resource: names
 //!   from the host reach the page as text, and the CSP refuses the rest.
 //!
+//! A placeholder of a template literal (`${..}`) is code to every rule.
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use podstage_proto::contract::Contract;
 
-use super::surface::scan::{Js, js_tokens};
+use super::walk::{self, Skip};
+use crate::jslex::{self, Tok, Token};
 
 #[cfg(test)]
 mod tests;
@@ -39,11 +41,7 @@ const FORBIDDEN: &[&str] = &[
 
 /// `cargo xtask web [--root PATH]`.
 pub fn run(args: &[String]) -> Result<(), String> {
-    let root = match args {
-        [] => PathBuf::from("."),
-        [a, path] if a == "--root" => PathBuf::from(path),
-        _ => return Err("usage: web [--root PATH]".into()),
-    };
+    let root = super::root_arg(args)?;
     let report = check(&root)?;
     for line in &report.failures {
         println!("web: {line}");
@@ -59,11 +57,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
     } else {
         Err(format!("web/: {} failures", report.failures.len()))
     }
-}
-
-/// The gate step.
-pub fn run_gate() -> Result<(), String> {
-    run(&[])
 }
 
 #[derive(Debug, Default)]
@@ -91,8 +84,18 @@ pub fn check(root: &Path) -> Result<Report, String> {
         .collect();
     let ids = action_ids(&read(&root.join(SURFACE))?)?;
 
+    let web = root.join("web");
+    if !web.is_dir() {
+        return Err(format!("cannot list {}: no folder", web.display()));
+    }
     let mut report = Report::default();
-    for path in files(&root.join("web"))? {
+    // A symlinked folder or file is not read; the service serves neither.
+    let links = Skip {
+        linked_folders: true,
+        linked_files: true,
+        ..Skip::NOTHING
+    };
+    for path in walk::files(&web, &["mjs", "js", "html", "css"], links)? {
         let rel = path
             .strip_prefix(root)
             .unwrap_or(&path)
@@ -130,28 +133,6 @@ fn read(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
-/// The files under `dir`, sorted. A symlinked folder is not entered.
-fn files(dir: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut out = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        let entries = fs::read_dir(&d).map_err(|e| format!("cannot list {}: {e}", d.display()))?;
-        for entry in entries {
-            let entry = entry.map_err(|e| format!("cannot list {}: {e}", d.display()))?;
-            let kind = entry
-                .file_type()
-                .map_err(|e| format!("cannot read {}: {e}", entry.path().display()))?;
-            if kind.is_dir() {
-                stack.push(entry.path());
-            } else if kind.is_file() {
-                out.push(entry.path());
-            }
-        }
-    }
-    out.sort();
-    Ok(out)
-}
-
 fn action_ids(surface: &str) -> Result<BTreeSet<String>, String> {
     let table: toml::Table = surface.parse().map_err(|e| format!("{SURFACE}: {e}"))?;
     Ok(table
@@ -165,47 +146,71 @@ fn action_ids(surface: &str) -> Result<BTreeSet<String>, String> {
 }
 
 /// The literal or template text of a token.
-fn text_of(tok: &Js) -> Option<&str> {
+fn text_of(tok: &Tok) -> Option<&str> {
     match tok {
-        Js::Lit(s) | Js::Template(s) => Some(s),
+        Tok::Str(s) | Tok::Template(s, _) => Some(s),
         _ => None,
     }
 }
 
-/// True when the `Other` chars just before `at` spell `word`.
-fn follows(toks: &[Js], at: usize, word: &str) -> bool {
-    let n = word.chars().count();
-    at >= n
-        && toks[at - n..at]
-            .iter()
-            .zip(word.chars())
-            .all(|(t, c)| *t == Js::Other(c))
+/// The code of a token, as the forbidden words are matched against it:
+/// names and chars, a blank for a literal, `:` and `,`.
+fn code_of(tok: &Tok) -> String {
+    match tok {
+        Tok::Ident(name) => name.clone(),
+        Tok::Punct(':' | ',') => " ".to_owned(),
+        Tok::Punct(c) => c.to_string(),
+        _ => " ".to_owned(),
+    }
+}
+
+/// True when the names and chars just before `at`, whitespace dropped, end
+/// in `word`.
+fn follows(toks: &[Token], at: usize, word: &str) -> bool {
+    let mut tail = String::new();
+    for t in toks[..at].iter().rev() {
+        if tail.len() >= word.len() || !matches!(t.tok, Tok::Ident(_) | Tok::Punct(_)) {
+            break;
+        }
+        tail.insert_str(0, &code_of(&t.tok));
+    }
+    tail.ends_with(word)
+}
+
+/// A regex literal with a quote or `//`. The web check refuses it: read
+/// as a division, its quote would open a string that hides the code after
+/// it from the scans.
+fn hides_code(tok: &Tok) -> bool {
+    matches!(tok, Tok::Regex(body) if body.contains(['"', '\'', '`']) || body.contains("//"))
 }
 
 fn script(rel: &str, src: &str, routes: &[Route], ids: &BTreeSet<String>, report: &mut Report) {
-    let toks = js_tokens(&src.chars().collect::<Vec<_>>());
-    let code: String = toks
-        .iter()
-        .map(|t| match t {
-            Js::Other(c) => *c,
-            _ => ' ',
-        })
-        .collect();
+    let toks = jslex::lex(&src.chars().collect::<Vec<_>>());
+    scan(rel, &toks, routes, ids, report);
+}
+
+/// The checks of [`script`] over `toks`, then over the tokens of each
+/// template placeholder, which are code as well.
+fn scan(rel: &str, toks: &[Token], routes: &[Route], ids: &BTreeSet<String>, report: &mut Report) {
+    let code: String = toks.iter().map(|t| code_of(&t.tok)).collect();
     for bad in FORBIDDEN {
-        if code.contains(bad) || toks.iter().any(|t| *t == Js::Lit((*bad).to_owned())) {
+        if code.contains(bad) || toks.iter().any(|t| t.tok == Tok::Str((*bad).to_owned())) {
             report.failures.push(format!("{rel}: {bad}"));
         }
     }
-    if toks.contains(&Js::Regex) {
+    if toks.iter().any(|t| hides_code(&t.tok)) {
         report.failures.push(format!(
             "{rel}: a regex literal with a quote or //, which hides the code after it from this check"
         ));
     }
-    for (i, tok) in toks.iter().enumerate() {
-        if *tok == Js::Lit("data-action".to_owned()) && toks.get(i + 1) == Some(&Js::Sep) {
-            match toks.get(i + 2) {
-                Some(Js::Lit(id)) if ids.contains(id) => {}
-                Some(Js::Lit(id)) => report.failures.push(format!(
+    let tok = |at: usize| toks.get(at).map(|t| &t.tok);
+    for (i, t) in toks.iter().enumerate() {
+        if t.tok == Tok::Str("data-action".to_owned())
+            && matches!(tok(i + 1), Some(Tok::Punct(':' | ',')))
+        {
+            match tok(i + 2) {
+                Some(Tok::Str(id)) if ids.contains(id) => {}
+                Some(Tok::Str(id)) => report.failures.push(format!(
                     "{rel}: data-action {id:?} is no action of {SURFACE}"
                 )),
                 _ => report
@@ -221,10 +226,10 @@ fn script(rel: &str, src: &str, routes: &[Route], ids: &BTreeSet<String>, report
         ("api.del(", "DELETE"),
         ("api.upload(", "POST"),
     ];
-    for (i, tok) in toks.iter().enumerate() {
+    for (i, t) in toks.iter().enumerate() {
         for (word, method) in verbs {
-            if follows(&toks, i, word) {
-                match text_of(tok) {
+            if follows(toks, i, word) {
+                match text_of(&t.tok) {
                     Some(p) => api_path(rel, Some(method), &format!("{BASE}{p}"), routes, report),
                     None => report
                         .failures
@@ -232,14 +237,23 @@ fn script(rel: &str, src: &str, routes: &[Route], ids: &BTreeSet<String>, report
                 }
             }
         }
-        let Some(text) = text_of(tok) else { continue };
-        if follows(&toks, i, "request(")
+        let Some(text) = text_of(&t.tok) else {
+            continue;
+        };
+        if follows(toks, i, "request(")
             && matches!(text, "GET" | "POST" | "PATCH" | "DELETE")
-            && let Some(path) = toks.get(i + 2).and_then(text_of)
+            && let Some(path) = tok(i + 2).and_then(text_of)
         {
             api_path(rel, Some(text), &format!("{BASE}{path}"), routes, report);
         } else if text.starts_with(BASE) && text != BASE {
             api_path(rel, None, text, routes, report);
+        }
+    }
+    for t in toks {
+        if let Tok::Template(_, parts) | Tok::Broken(parts) = &t.tok {
+            for part in parts {
+                scan(rel, part, routes, ids, report);
+            }
         }
     }
 }

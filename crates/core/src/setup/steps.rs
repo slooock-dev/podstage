@@ -9,7 +9,7 @@ use std::time::Duration;
 use podstage_proto::Code;
 
 use super::pending::Opened;
-use super::{Install, desktop, install_unit, refresh_entries, systemctl, udev, unit};
+use super::{Install, desktop, install_unit, refresh_entries, systemctl, udev, unit, words};
 use crate::doctor::firewall::{self, Gaps, Tool};
 use crate::doctor::{
     self, AVAHI_ENABLE, DESKTOP_REFRESH, FIREWALL_OPEN, Fix, Host, IMAGE_BUILD, IMAGE_PRUNE,
@@ -18,13 +18,12 @@ use crate::doctor::{
 };
 use crate::error::{Error, Result};
 use crate::fsx;
+use crate::podman::calls;
 use crate::podman::image;
 use crate::podman::prune::{self, KeptWhy, Pruned};
 use crate::run::{Caller, Cmd, Ctx, Outcome, Progress};
 
-const MDNS: &str = "5353/udp";
 const NTSYNC_FILE: &str = "/etc/modules-load.d/ntsync.conf";
-const REMOVE_TIMEOUT: Duration = Duration::from_secs(300);
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The root part of one fix.
@@ -39,10 +38,6 @@ pub(crate) struct RootWork {
 /// never run for a device.
 pub(crate) fn own_unit(fix: Fix) -> bool {
     fix.id == UNIT_INSTALL.id || fix.id == DESKTOP_REFRESH.id
-}
-
-fn words(list: &[&str]) -> Vec<String> {
-    list.iter().map(|w| (*w).to_owned()).collect()
 }
 
 /// The root steps of `fix` for the check `check`, from what is true now:
@@ -122,7 +117,7 @@ fn firewall_steps(gaps: &Gaps) -> Vec<Vec<String>> {
             }
             vec![add, words(&["firewall-cmd", "--reload"])]
         }
-        Tool::Ufw if gaps.mdns => vec![words(&["ufw", "allow", MDNS])],
+        Tool::Ufw if gaps.mdns => vec![words(&["ufw", "allow", firewall::MDNS_RULE])],
         Tool::Ufw => ports().map(|p| words(&["ufw", "allow", &p])).collect(),
     }
 }
@@ -266,9 +261,7 @@ fn remove_old_images(ctx: &Ctx) -> Result<String> {
     let mut removed = 0;
     let mut refused = Vec::new();
     for old in &images {
-        let cmd = Cmd::new("podman")
-            .args(["image", "rm", "--", &old.id])
-            .timeout(REMOVE_TIMEOUT);
+        let cmd = calls::image_rm_cmd(&old.id);
         match ctx.run.run(&cmd) {
             Outcome::Ran { status: 0, .. } => removed += 1,
             Outcome::Ran { out, err, .. } => refused.push(format!(

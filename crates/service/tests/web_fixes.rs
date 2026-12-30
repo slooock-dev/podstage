@@ -1,16 +1,12 @@
 //! What the Manage pages send where the host is strict, and what they show
 //! when it cannot answer.
 
-mod web_support;
-
-#[path = "web_support/manage.rs"]
-mod manage;
-
-use manage::*;
 use podstage_testkit::browser::present;
 use podstage_testkit::covers;
 use serde_json::json;
-use web_support::{Site, fixture};
+
+use crate::manage::*;
+use crate::web_support::{Site, fixture};
 
 /// Fills a field of a dialog as typing does.
 const TYPE: &str = "const type = (s, v) => { const n = document.querySelector(s);

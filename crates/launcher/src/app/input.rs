@@ -84,6 +84,9 @@ impl Launcher {
             return;
         }
         self.dirty = true;
+        if std::mem::take(&mut self.missed) && action == Action::Confirm {
+            return;
+        }
         let Some(panel) = self.overlays.last_mut() else {
             match action {
                 Action::Move(dir) => {
@@ -147,16 +150,16 @@ impl Launcher {
 
     /// The pointer is on widget `id`.
     pub fn point(&mut self, id: usize) {
-        match self.overlays.last_mut() {
+        self.missed = match self.overlays.last_mut() {
             Some(panel) => {
-                if let Some(at) = id.checked_sub(FIRST_ID)
-                    && at < panel.buttons.len()
-                {
-                    panel.focus = at;
-                }
+                let at = id
+                    .checked_sub(FIRST_ID)
+                    .filter(|&at| at < panel.buttons.len());
+                panel.focus = at.unwrap_or(panel.focus);
+                at.is_none()
             }
-            None => self.rows.point(id),
-        }
+            None => !self.rows.point(id),
+        };
         self.dirty = true;
     }
 }

@@ -107,9 +107,9 @@ same operations. Diagram and components:
 
 ## Built on
 
-- [moonshine](https://github.com/hgaiser/moonshine) v0.24: the stream server
+- [moonshine](https://github.com/hgaiser/moonshine): the stream server
   inside `podstage-host`, with podstage's patches in `vendor/patches/moonshine/`.
-- [tokio-enet](https://github.com/hgaiser/tokio-enet) 0.3, from crates.io: its
+- [tokio-enet](https://github.com/hgaiser/tokio-enet), from crates.io: its
   control connection.
 - [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c):
   the stream protocol of the client `podstage-play`.

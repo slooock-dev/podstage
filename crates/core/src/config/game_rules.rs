@@ -11,6 +11,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use podstage_proto::api::GameSource;
 use regex::{Regex, RegexBuilder};
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
@@ -28,10 +29,6 @@ pub const SANDBOX_HOME_VAR: &str = "${SANDBOX_HOME}";
 /// The game's Wine prefix root; only in the session side of a save pair,
 /// resolved by the save plan.
 pub const PREFIX_VAR: &str = "${PREFIX}";
-
-/// Where a game entry came from: a source's name, or typed in. Empty is
-/// allowed too.
-pub const GAME_SOURCES: [&str; 5] = ["desktop-steam", "scan", "manual", "heroic", "lutris"];
 
 /// A mount over one of these folders or anything below it hides the
 /// session's own system. `/var/run` and `/var/lock` are links into `/run`
@@ -82,15 +79,13 @@ const HOST_LOCK_DFA: usize = 1 << 20;
 /// the parser's recursion is bounded by it.
 const HOST_LOCK_NEST: u32 = 32;
 
-/// The characters Python's `str.strip()` removes (`str.isspace`): Unicode
-/// White_Space plus U+001C to U+001F, which Rust's `trim` keeps. The appid
-/// hashes the stripped target: another set keys another appid, silently.
-const SPACE: [char; 29] = [
-    '\t', '\n', '\u{b}', '\u{c}', '\r', '\u{1c}', '\u{1d}', '\u{1e}', '\u{1f}', ' ', '\u{85}',
-    '\u{a0}', '\u{1680}', '\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}',
-    '\u{2006}', '\u{2007}', '\u{2008}', '\u{2009}', '\u{200a}', '\u{2028}', '\u{2029}', '\u{202f}',
-    '\u{205f}', '\u{3000}',
-];
+/// Python's `str.isspace`, the set `str.strip()` removes: Unicode
+/// White_Space (Rust's `char::is_whitespace`) plus U+001C to U+001F, which
+/// Rust's `trim` keeps. The appid hashes the stripped target: another set
+/// keys another appid, silently.
+pub fn py_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
 
 const PATH_FORM: &str = "must be an absolute path, ~, ~/..., or start with ${HOST_HOME} or \
                          ${SANDBOX_HOME}";
@@ -124,10 +119,11 @@ pub fn env_prefix_key(kind: GameKind) -> Option<&'static str> {
     }
 }
 
-/// `value` without the [`SPACE`] characters at either end: the one strip
-/// of every text field of a game entry, the shortcut identity included.
+/// `value` without the [`py_space`] characters at either end: the one
+/// strip of every text field of a game entry, the shortcut identity
+/// included.
 pub fn trim_space(value: &str) -> &str {
-    value.trim_matches(|c| SPACE.contains(&c))
+    value.trim_matches(py_space)
 }
 
 /// True when `value` holds a code point of Unicode general category C:
@@ -409,7 +405,9 @@ impl RawGame {
 
         self.own_file_problems(&mut add);
 
-        if !self.source.is_empty() && !GAME_SOURCES.contains(&self.source.as_str()) {
+        // Where the entry came from: a source's name, typed in, or empty.
+        let known = GameSource::ALL.iter().any(|s| s.as_str() == self.source);
+        if !self.source.is_empty() && !known {
             add(
                 "source".into(),
                 "must be desktop-steam, scan, manual, heroic, lutris or empty",

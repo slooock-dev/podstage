@@ -1,14 +1,14 @@
 //! The stand-in on a thread of the test.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use podstage_proto::host::{BrowserPrepareRequest, PrepareRequest, SOCKET};
 
-use super::{End, Options, POLL, Records, lock, serve};
-use crate::wait;
+use super::{End, Options, POLL, Records, serve};
+use crate::{lock, wait};
 
 /// The stand-in on a thread of the test: bound once [`Streamer::start`]
 /// returns, stopped and joined on drop.
@@ -54,29 +54,17 @@ impl Streamer {
 
     /// The type of each request so far, in arrival order.
     pub fn requests(&self) -> Vec<String> {
-        self.records
-            .log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        lock(&self.records.log).clone()
     }
 
     /// The peer pid of each connection so far.
     pub fn peers(&self) -> Vec<u32> {
-        self.records
-            .peers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        lock(&self.records.peers).clone()
     }
 
     /// Every `prepare` so far, keys included.
     pub fn prepares(&self) -> Vec<PrepareRequest> {
-        self.records
-            .prepares
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        lock(&self.records.prepares).clone()
     }
 
     /// Every `browser.prepare` so far.

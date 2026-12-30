@@ -22,7 +22,7 @@ use std::path::{Component, Path, PathBuf};
 use podstage_proto::Code;
 
 use crate::error::{Error, Result};
-use crate::fsx::{self, Folder};
+use crate::fsx::{self, Folder, absent};
 use crate::run::Ctx;
 use crate::steam::acf::Manifest;
 use crate::steam::vdf::Doc;
@@ -189,14 +189,6 @@ pub fn find_steam_root(home: &Path) -> Result<Option<PathBuf>> {
         }
     }
     Ok(None)
-}
-
-/// The path names nothing: a missing entry, or a parent that is no folder.
-fn absent(e: &io::Error) -> bool {
-    matches!(
-        e.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-    )
 }
 
 /// Reads the desktop Steam of `ctx.paths.home`. `Code::Invalid` when there

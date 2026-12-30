@@ -136,12 +136,3 @@ export function conversionUnsavedText(extra) {
   }
   return t("The converted config is not saved yet. Save any setting to write it, then try again.");
 }
-
-// The sentence for a session_running refusal: the clear command when the
-// guard counts a session as running only because podman did not answer (no
-// session is listed to stop), else stopText.
-export function sessionRunningText(err, stopText) {
-  const clear = err && err.extra && err.extra.clear;
-  if (!clear) return stopText;
-  return t("Podman does not answer whether the last session still runs. Try again, or clear it with: {command}", { command: clear });
-}

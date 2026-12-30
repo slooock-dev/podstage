@@ -20,10 +20,6 @@ pub const NAME: &str = "launch.sh";
 /// The script, byte for byte.
 pub const SCRIPT: &str = include_str!("../assets/launch.sh");
 
-/// The value the script exports as `PODSTAGE_LAUNCHER`; the client takes
-/// any non-empty value as a start through it.
-pub const LAUNCHER_VALUE: &str = "1";
-
 /// Writes [`SCRIPT`] to `dir`/[`NAME`], mode 0755, through a temp file and
 /// a rename. False when it held these bytes already.
 pub fn write(dir: &Path) -> io::Result<bool> {

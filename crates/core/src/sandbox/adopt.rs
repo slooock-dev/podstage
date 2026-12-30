@@ -16,14 +16,11 @@ use podstage_proto::{Code, Sid};
 use crate::config::{self, Config, field, folders};
 use crate::error::{Error, Result};
 use crate::fsx::{self, Folder, Kind};
-use crate::paths::Paths;
+use crate::paths::{Paths, steam_home};
 use crate::run::Ctx;
 use crate::steam::libraries;
 
 use super::{MOUNT_POINT, login_state};
-
-/// Below the HOME, Steam's folder.
-const STEAM_BELOW_HOME: &str = ".local/share/Steam";
 
 /// What the folder `dir` holds, for the dialog that adopts it: Steam
 /// login, a library folder, the number of prefixes, and the sandbox
@@ -47,9 +44,8 @@ pub fn check(ctx: &Ctx, dir: &Path) -> Result<Adoptable> {
     if let Some(problem) = steam_problem(&desktop_folders(ctx)?, dir) {
         return Err(field("path", problem));
     }
-    let steam = dir.join(STEAM_BELOW_HOME);
-    let compatdata = Path::new(STEAM_BELOW_HOME).join("steamapps/compatdata");
-    let prefixes = match fsx::beneath::find_dir(dir, &compatdata) {
+    let steam = dir.join(steam_home::ROOT);
+    let prefixes = match fsx::beneath::find_dir(dir, Path::new(steam_home::COMPATDATA)) {
         Ok(Some(folder)) => folder.entries().map_or(0, |entries| {
             entries
                 .filter_map(std::result::Result::ok)

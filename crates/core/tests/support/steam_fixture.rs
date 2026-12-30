@@ -1,8 +1,6 @@
 //! Fixture folders for the Steam facts: a temp tree in the `Paths::under`
 //! layout and the files of a Steam HOME.
 
-#![allow(dead_code)] // each test crate uses part of it
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -12,11 +10,6 @@ use tempfile::TempDir;
 
 pub const ID_A: &str = "76561190000000001";
 pub const ID_B: &str = "76561190000000002";
-
-pub fn write(path: &Path, bytes: &[u8]) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, bytes).unwrap();
-}
 
 /// A temp tree with the `Paths::under` layout; `home` exists.
 pub struct Fixture {

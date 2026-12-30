@@ -1,17 +1,17 @@
 //! The client package routes and the install script, over TCP.
 
-mod common;
-
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use common::invites::{assert_never_logged, invite_code, pair, sample};
-use common::{Answer, LAN_ON, Request, send, start};
 use podstage_testkit::{World, covers, logs, wait};
 use serde_json::Value;
+
+use crate::common;
+use crate::common::invites::{assert_never_logged, invite_code, pair, sample};
+use crate::common::{Answer, LAN_ON, Request, send, start};
 
 /// A checkout's built package below `root`, served because the service's
 /// executable lies in that checkout's `target` folder.

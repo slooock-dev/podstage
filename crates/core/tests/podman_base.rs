@@ -4,16 +4,11 @@
 //! podman never runs here: a scripted runner (`support`) answers in its
 //! place. The port probe binds real sockets on ports the kernel hands out.
 
-#[path = "support/podman.rs"]
-mod fixtures;
-mod support;
-
 use std::fs;
 use std::net::{Ipv6Addr, SocketAddrV6, TcpListener, UdpSocket};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use fixtures::{IMAGE, PS, code, ps_json, ps_row, scene, scene_of, session_row};
 use podstage_core::podman::calls::{self, Inspect, PsRow, Stopped};
 use podstage_core::podman::gpu::{self, Vendor};
 use podstage_core::podman::ports::{self, Port, Proto};
@@ -21,14 +16,12 @@ use podstage_core::podman::{self, image};
 use podstage_core::run::Outcome;
 use podstage_core::sys::SystemProcs;
 use podstage_proto::{Code, Sid};
-use podstage_testkit::covers;
+use podstage_testkit::fake_run::{failed, ran};
+use podstage_testkit::{covers, sid};
 use rustix::net::{AddressFamily, SocketFlags, SocketType, bind, listen, socket_with, sockopt};
 use serde_json::json;
-use support::{failed, ran};
 
-fn sid(name: &str) -> Sid {
-    Sid::parse(name).unwrap()
-}
+use crate::fixtures::{IMAGE, PS, code, ps_json, ps_row, scene, scene_of, session_row};
 
 fn inspect_of(name: &str) -> Vec<&str> {
     vec![

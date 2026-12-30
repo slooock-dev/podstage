@@ -1,15 +1,14 @@
 //! Who reaches which route: the socket caller, the token over TCP, the
 //! open routes, the local-only routes, and the token before the body.
 
-mod common;
-
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-use common::{Request, local, send, start, token};
 use podstage_proto::api::{Caller, Method, ROUTES};
 use podstage_testkit::{World, covers};
+
+use crate::common::{Request, local, send, start, token};
 
 /// A concrete path for a route pattern: every capture filled with a valid
 /// value of its kind.

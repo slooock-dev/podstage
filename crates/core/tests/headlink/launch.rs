@@ -19,8 +19,8 @@ use podstage_proto::host::{
 use podstage_proto::session_files::SessionFile;
 use podstage_testkit::covers;
 
-use crate::scene::*;
-use crate::support::*;
+use super::scene::*;
+use super::support::*;
 
 fn session_file(s: &Scene, name: &str) -> SessionFile {
     let path = s.ctx.paths.share_dir(&sid(name)).join("session.json");

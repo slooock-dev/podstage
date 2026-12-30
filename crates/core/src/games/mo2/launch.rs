@@ -1,6 +1,6 @@
 //! MO2's launch options: the direct start `moshortcut://<instance>:<title>`
-//! read ([`start_of`], [`default_start`]) and swapped ([`with_start`],
-//! [`desktop_start`]), all through one reading ([`shortcut`]).
+//! read ([`start_of`]) and swapped ([`with_start`], [`desktop_start`]),
+//! all through one reading ([`shortcut`]).
 
 use crate::sources;
 use podstage_proto::api::Note;
@@ -11,14 +11,9 @@ use super::shlex::{self, Word};
 const SHORTCUT: &str = "moshortcut://";
 const SCRIPT_EXTENDERS: [&str; 2] = ["se_loader.exe", "se64_loader.exe"];
 
-/// The title to start: the direct start of `shortcut_args` ([`start_of`])
-/// when the ini lists it, else the first row whose binary is a script
-/// extender, else the first row, else "" (the MO2 window).
-pub fn default_start(info: &Mo2Info, shortcut_args: &str) -> String {
-    chosen(info, &start_of(shortcut_args))
-}
-
-/// `title` when the ini lists it, else the default of [`default_start`].
+/// The title to start: `title` when the ini lists it, else the first row
+/// whose binary is a script extender, else the first row, else "" (the
+/// MO2 window).
 fn chosen(info: &Mo2Info, title: &str) -> String {
     if info.titles.iter().any(|t| t == title) {
         return title.to_owned();
@@ -52,8 +47,9 @@ pub fn start_args(title: &str, instance: &str) -> String {
 /// The take-over of a desktop entry's MO2 arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopStart {
-    /// The title the entry starts directly ([`default_start`]), "" for the
-    /// MO2 window.
+    /// The title the entry starts directly: the desktop's direct start when
+    /// the ini lists it, else the first row whose binary is a script
+    /// extender, else the first row, else "" (the MO2 window).
     pub start: String,
     /// The desktop's arguments (`-p <profile>` and `-i <instance>` keep the
     /// sandbox on the desktop's mod set) with the direct start swapped for
@@ -164,9 +160,9 @@ struct Shortcut<'a> {
 /// to the end, to the first word with a quote or a backslash, or to the
 /// first option ([`is_option`]; a swap replaces the title's words, so an
 /// option read as title is lost from the arguments):
-/// `moshortcut://:Example Game -p Default` starts "Example Game". [`start_of`],
-/// [`default_start`] and the swaps read it here, so the start the editor
-/// shows is the one a swap replaces.
+/// `moshortcut://:Example Game -p Default` starts "Example Game".
+/// [`start_of`] and the swaps read it here, so the start the editor shows
+/// is the one a swap replaces.
 fn shortcut<'a>(line: &str, words: &'a [Word]) -> Shortcut<'a> {
     let first = words
         .iter()

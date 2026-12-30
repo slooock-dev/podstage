@@ -17,6 +17,7 @@ use moonshine::session::stream::video::{VideoFormat, video_bitrate_within};
 use moonshine_ui::stream::{
     ClientEvent, ServerEvent, StreamLink, StreamParams, VideoCodec, VideoFrame,
 };
+use podstage_proto::api::{SCM_AV1_MAIN8, SCM_H264, SCM_HEVC};
 use podstage_proto::host::{BROWSER_FPS, BROWSER_HEIGHT, BROWSER_WIDTH, Capabilities};
 
 use super::BrowserStart;
@@ -93,9 +94,9 @@ fn library_request(
     .into_iter()
     .filter(|codec| page.codecs.contains(codec))
     .filter(|codec| match codec {
-        VideoCodec::H264 => caps.codecs & healthcheck::CODEC_H264 != 0,
-        VideoCodec::Hevc => caps.codecs & healthcheck::CODEC_HEVC != 0,
-        VideoCodec::Av1 => caps.codecs & healthcheck::CODEC_AV1_MAIN8 != 0,
+        VideoCodec::H264 => caps.codecs & SCM_H264 != 0,
+        VideoCodec::Hevc => caps.codecs & SCM_HEVC != 0,
+        VideoCodec::Av1 => caps.codecs & SCM_AV1_MAIN8 != 0,
         VideoCodec::Pyrowave => caps.pyrowave,
     })
     .map(video_format)
@@ -276,6 +277,19 @@ mod tests {
         hdr: false,
         pyrowave: false,
     };
+
+    #[test]
+    fn test_the_codec_bits_are_the_engine_s() {
+        podstage_testkit::covers!("F-RMT-09");
+        assert_eq!(
+            (SCM_H264, SCM_HEVC, SCM_AV1_MAIN8),
+            (
+                healthcheck::CODEC_H264,
+                healthcheck::CODEC_HEVC,
+                healthcheck::CODEC_AV1_MAIN8
+            )
+        );
+    }
 
     /// A page's extension control message reaches no session: podstage's
     /// page sends none, and forwarded it would set the encoder's bitrate or

@@ -9,6 +9,8 @@
 
 use std::collections::HashMap;
 
+use crate::config::py_space;
+
 /// Sections a file may name, `DEFAULT` not counted; one more and the file
 /// reads as one that does not parse. MO2 writes a handful.
 pub const SECTIONS_MAX: usize = 4096;
@@ -193,12 +195,6 @@ fn header(value: &str) -> Option<&str> {
     let inner = value.strip_prefix('[')?;
     let end = inner.rfind(']')?;
     (end > 0).then(|| &inner[..end])
-}
-
-/// Python's `str.isspace`: Unicode white space and the separators
-/// U+001C to U+001F.
-pub fn py_space(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
 }
 
 /// Python's `str.strip()`.

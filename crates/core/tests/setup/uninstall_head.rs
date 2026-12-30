@@ -12,8 +12,8 @@ use podstage_core::setup::unit;
 use podstage_proto::api::{UninstallItem, UninstallKey, UninstallState, UninstallWhy};
 use podstage_testkit::{PodmanFake, World, covers};
 
-use crate::uninstall::{CONFIG, installed, item, items, keep, keys, no_firewall, run};
-use crate::{ctx, lines};
+use super::uninstall::{CONFIG, installed, item, items, keep, keys, no_firewall, run};
+use super::{ctx, lines};
 
 /// The session image of `ctx`'s instance.
 fn image(ctx: &Ctx, p: &PodmanFake) {
@@ -87,7 +87,7 @@ fn test_a_failed_stop_keeps_the_unit_the_head_and_the_host_files() {
     w.config(CONFIG);
     no_firewall(&w);
     let p = w.run().podman();
-    let ctx = crate::ctx(&w);
+    let ctx = super::ctx(&w);
     image(&ctx, &p);
     let socket = head_and_host(&ctx, &p, "head0001");
     installed(&w, &ctx);
@@ -248,7 +248,7 @@ fn test_uninstall_order_and_inventory() {
     w.config(CONFIG);
     no_firewall(&w);
     let p = w.run().podman();
-    let mut dev = crate::ctx(&w);
+    let mut dev = super::ctx(&w);
     dev.paths.instance = "dev".into();
     p.image("bbbbbbbbbbbb0002")
         .name("localhost/base:latest")

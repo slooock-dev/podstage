@@ -7,8 +7,8 @@ use podstage_proto::host::ProbeCause;
 use podstage_testkit::covers;
 use podstage_testkit::fake_streamer::Options;
 
-use crate::scene::*;
-use crate::{ask, restream, running, signed_in, ticket};
+use super::scene::*;
+use super::{ask, restream, running, signed_in, ticket};
 
 #[test]
 fn test_a_ticket_of_a_streamer_without_a_codec_names_the_probe_cause() {

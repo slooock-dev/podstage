@@ -1,8 +1,5 @@
-//! Fixtures of the podman tests: a scene (temp root, scripted runner,
-//! context), podman's listings as JSON, the names this layer uses.
-
-// Each test binary uses a part of this module.
-#![allow(dead_code)]
+//! Fixtures of the podman tests: a scene (temp root, scripted runner in a
+//! system context), podman's listings as JSON, the names this layer uses.
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -13,9 +10,8 @@ use podstage_core::error::Error;
 use podstage_core::paths::Paths;
 use podstage_core::run::Ctx;
 use podstage_proto::Code;
+use podstage_testkit::FakeRun;
 use serde_json::{Value, json};
-
-use crate::support::{FakeRunner, ctx};
 
 /// The one listing of `calls::ps_sessions` and `calls::running`.
 pub const PS: &[&str] = &[
@@ -35,7 +31,7 @@ pub const IMAGE_DEV: &str = "localhost/podstage-session-dev:latest";
 
 pub struct Scene {
     pub dir: tempfile::TempDir,
-    pub fake: Arc<FakeRunner>,
+    pub fake: Arc<FakeRun>,
     pub ctx: Ctx,
 }
 
@@ -46,10 +42,13 @@ pub fn scene() -> Scene {
 
 pub fn scene_of(instance: &str) -> Scene {
     let dir = tempfile::tempdir().unwrap();
-    let fake = FakeRunner::new();
+    let fake = Arc::new(FakeRun::new());
     let mut paths = Paths::under(dir.path());
     paths.instance = instance.to_owned();
-    let ctx = ctx(paths, &fake);
+    let ctx = Ctx {
+        run: fake.clone(),
+        ..Ctx::system(paths)
+    };
     Scene { dir, fake, ctx }
 }
 

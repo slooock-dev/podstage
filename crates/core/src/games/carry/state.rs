@@ -354,10 +354,10 @@ impl State<'_> {
     ///
     /// The moved folder: the entry's inode at the new appid, and its stamp
     /// or the agreed state of the vault already on the new root
-    /// ([`names_root`]; the rebase writes the state first, only after the
-    /// rename). The inode alone could match another folder made there (a
-    /// freed inode goes to the next entry); the stamp alone changes with a
-    /// Wine run there before this call; a snapshot's identity on the new
+    /// ([`names_root_read`]; the rebase writes the state first, only after
+    /// the rename). The inode alone could match another folder made there
+    /// (a freed inode goes to the next entry); the stamp alone changes with
+    /// a Wine run there before this call; a snapshot's identity on the new
     /// root can be left from an earlier period at that appid. Left open: a
     /// kill between the rename and the state's rebase, then a Wine run
     /// there. The entry goes and the identities stay on the old root,

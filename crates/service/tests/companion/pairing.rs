@@ -116,6 +116,14 @@ impl Tray {
             .is_some_and(|(_, m)| m.find(&format!("{PAIR}:r1")).is_some())
     }
 
+    /// The tooltip of the last model.
+    pub(crate) fn tooltip(&self) -> String {
+        let seen = self.seen.0.lock().unwrap();
+        seen.models
+            .last()
+            .map_or_else(String::new, |(_, m)| m.tooltip.clone())
+    }
+
     pub(crate) fn told(&self) -> Vec<String> {
         let seen = self.seen.0.lock().unwrap();
         seen.notices.iter().map(|n| n.body.clone()).collect()

@@ -8,19 +8,14 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use podstage_core::ops::games;
-use podstage_core::run::Caller;
+use podstage_proto::GameId;
 use podstage_proto::api::{GameDelete, GameNew};
-use podstage_proto::{DeviceId, GameId};
-use podstage_testkit::covers;
+use podstage_testkit::{covers, device};
 use serde_json::json;
 
-use crate::scene::*;
+use super::scene::*;
 
 const SENTENCE: &str = "a link in a game folder leads out of the game folders: add its target as a game folder on the host";
-
-fn device() -> Caller {
-    Caller::Device(DeviceId::parse("0a1b2c3d").unwrap())
-}
 
 fn new(v: serde_json::Value) -> GameNew {
     serde_json::from_value(v).unwrap()
@@ -68,7 +63,7 @@ fn test_a_device_chain_through_a_planted_link_mounts_nothing_outside() {
     let games_dir = home.join("Games");
     let evil = games_dir.join("evil");
     fs::create_dir_all(&evil).unwrap();
-    put(&home.join(".ssh/id_ed25519"), b"key");
+    put(home.join(".ssh/id_ed25519"), b"key");
     let target = games_dir.join("racer/run.sh");
     put(&target, b"#!/bin/sh\n");
     s.config_with("", "", &game_dirs(&[&games_dir], ""));

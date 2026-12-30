@@ -2,12 +2,8 @@
 # Packaging only, no tray. It drives the host's podman through the user's
 # socket, so it is the user's account, not an isolation. Build context is the
 # repo root: podman build -f containers/control-rs/Containerfile .
-# NVIDIA: a session started from this container is degraded, silently. It
-# has no nvidia-ctk, so no hook-free CDI spec is generated (the one in the
-# data folder is removed) and the host's spec with its hook applies, which
-# breaks nested sandboxes such as Proton's runtime. The 32-bit GL, the GLX
-# module and the DLSS files are looked up in the container's own /usr, which
-# has none, so they are not mounted.
+# NVIDIA: a session started from this container is degraded, silently
+# (docs/container.md).
 FROM docker.io/library/rust@sha256:5acc77a1b13f4770295cabb9bec92ad15fea1f773af2e468a26af954b2fb31be AS build
 
 # musl-tools: the C compiler of the bundled SQLite for the static target.

@@ -20,8 +20,7 @@ pub use reply::{Answer, Body, Refusal, Reply};
 pub use request::{Req, ReqBody, client_sid, decode_body, invalid, parse_query};
 pub use router::{Captures, Found, Router};
 
-use podstage_core::error::{Error, Result};
-use podstage_proto::Code;
+use podstage_core::error::Result;
 use podstage_proto::api::ROUTES;
 
 use crate::server::Shared;
@@ -64,42 +63,28 @@ areas! {
     setup,
 }
 
-/// The handlers of every area, by route id. Fails when an area registers
-/// a route of another area (the route id's first word names its area):
-/// each area file is the one place its handlers are listed.
-pub fn handlers() -> Result<Vec<(&'static str, Handler)>> {
-    let mut out = Vec::new();
-    for &(area, table) in AREAS {
-        for &(id, handler) in table {
-            if id.split('.').next() != Some(area) {
-                return Err(Error::new(
-                    Code::Internal,
-                    format!("area {area} registers {id}, a route of another area"),
-                ));
-            }
-            out.push((id, handler));
-        }
-    }
-    Ok(out)
+/// The handlers of every area, by route id. Each area file is the one
+/// place its handlers are listed (the route id's first word names its
+/// area); a unit test holds that convention.
+pub fn handlers() -> Vec<(&'static str, Handler)> {
+    AREAS
+        .iter()
+        .flat_map(|(_, table)| table.iter().copied())
+        .collect()
 }
 
 /// The router of this version: the contract's routes and every area's
-/// handlers. A route without a handler passes the guards up to the query
-/// and answers `not_found` before its body is read.
+/// handlers. Fails when a route has no handler ([`Router::build`]).
 pub fn table() -> Result<Router> {
-    Router::build(ROUTES, &handlers()?)
+    Router::build(ROUTES, &handlers())
 }
 
 /// [`table`] with each stand-in replacing the area's handler of its route
-/// id, and the routes of `unserved` without any handler. Test feature
-/// `stand-ins` only.
+/// id. Test feature `stand-ins` only.
 #[cfg(feature = "stand-ins")]
-pub fn table_with(
-    stand_ins: &[(&'static str, Handler)],
-    unserved: &[&'static str],
-) -> Result<Router> {
-    let mut all = handlers()?;
-    all.retain(|(id, _)| !stand_ins.iter().any(|(s, _)| s == id) && !unserved.contains(id));
+pub fn table_with(stand_ins: &[(&'static str, Handler)]) -> Result<Router> {
+    let mut all = handlers();
+    all.retain(|(id, _)| !stand_ins.iter().any(|(s, _)| s == id));
     all.extend_from_slice(stand_ins);
     Router::build(ROUTES, &all)
 }

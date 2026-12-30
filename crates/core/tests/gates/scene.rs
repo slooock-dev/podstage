@@ -2,8 +2,6 @@
 //! sessions, facts with nothing in the way) and a machine (temp root,
 //! scripted podman, scripted `/proc`) for the reads.
 
-#![allow(dead_code)] // each test uses a part of it
-
 use podstage_proto::host::CONTRACT;
 use std::collections::BTreeMap;
 use std::fs;
@@ -25,16 +23,14 @@ use podstage_proto::api::{Origin, StartAnswer, StartRequest};
 use podstage_proto::{Blocker, Code, Sid};
 use tempfile::TempDir;
 
-use crate::fake_procs::{FakeProcs, Proc};
 use crate::fixtures::{IMAGE, PS};
-use crate::steam_fixture::{ID_A, ID_B, loginusers, user, write};
-use crate::support::{FakeRunner, ran};
+use crate::steam_fixture::{ID_A, ID_B, loginusers, user};
+use podstage_testkit::fake_run::{FakeRun, ran};
+use podstage_testkit::{FakeProcs, put};
+
+pub use podstage_testkit::sid;
 
 pub const ID_C: &str = "76561190000000003";
-
-pub fn sid(name: &str) -> Sid {
-    Sid::parse(name).unwrap()
-}
 
 pub fn steam_id(id: &str) -> u64 {
     id.parse().unwrap()
@@ -226,7 +222,7 @@ pub fn nothing_held(_cfg: &Config, facts: &mut Facts) -> Result<()> {
 pub struct Machine {
     pub dir: TempDir,
     pub paths: Paths,
-    pub fake: Arc<FakeRunner>,
+    pub fake: Arc<FakeRun>,
 }
 
 impl Machine {
@@ -239,7 +235,7 @@ impl Machine {
         let machine = Machine {
             dir,
             paths,
-            fake: FakeRunner::new(),
+            fake: Arc::new(FakeRun::new()),
         };
         machine.write_config("");
         for (name, id) in [("stream-a", ID_A), ("stream-b", ID_B)] {
@@ -271,7 +267,7 @@ impl Machine {
                 text.push('\n');
             }
         }
-        write(&self.paths.config_file(), text.as_bytes());
+        put(self.paths.config_file(), text.as_bytes());
     }
 
     pub fn config_bytes(&self) -> Vec<u8> {
@@ -286,20 +282,17 @@ impl Machine {
     pub fn set_up(&self, name: &str, id: &str) {
         let steam = self.home(name).join(".local/share/Steam");
         fs::create_dir_all(steam.join("steamapps")).unwrap();
-        write(
-            &steam.join("config/loginusers.vdf"),
-            &loginusers(&[user(id, &format!("player-{name}"), true)]),
+        put(
+            steam.join("config/loginusers.vdf"),
+            loginusers(&[user(id, &format!("player-{name}"), true)]),
         );
     }
 
-    pub fn ctx(&self, procs: Vec<Proc>) -> Ctx {
+    pub fn ctx(&self, procs: FakeProcs) -> Ctx {
         Ctx {
             paths: self.paths.clone(),
             run: self.fake.clone(),
-            procs: Arc::new(FakeProcs {
-                procs,
-                listing_fails: false,
-            }),
+            procs: Arc::new(procs),
             clock: Arc::new(SystemClock),
         }
     }
@@ -320,7 +313,7 @@ impl Machine {
         );
     }
 
-    /// The one listing of `gates::listing`, answered with `ps`.
+    /// The one listing of `lifecycle::listing`, answered with `ps`.
     pub fn expect_listing(&self, ps: Outcome) {
         self.fake.expect(PS, ps);
     }
@@ -335,7 +328,7 @@ impl Machine {
     /// `gates::check_with` of a play start with `req` by `caller` while
     /// `procs` run, nothing held and no game mounts, nothing of this
     /// instance running.
-    pub fn check(&self, procs: Vec<Proc>, caller: Caller, req: &StartRequest) -> Vec<Blocker> {
+    pub fn check(&self, procs: FakeProcs, caller: Caller, req: &StartRequest) -> Vec<Blocker> {
         self.expect_check();
         let ctx = self.ctx(procs);
         let blockers = gates::check_with(&ctx, caller, req, nothing_held).unwrap();
@@ -347,7 +340,7 @@ impl Machine {
     /// held, no game mounts, and a listing in which nothing foreign runs.
     pub fn facts(&self, name: &str) -> Facts {
         self.expect_image();
-        let ctx = self.ctx(Vec::new());
+        let ctx = self.ctx(FakeProcs::new());
         let cfg = podstage_core::config::load(&ctx).unwrap();
         let mut facts =
             gates::facts(&ctx, &cfg, &sid(name), &request(name), Caller::Local).unwrap();

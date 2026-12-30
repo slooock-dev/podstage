@@ -10,11 +10,10 @@ use podstage_core::games::art;
 use podstage_core::games::model::{Game, Roots};
 use podstage_core::games::own::{self, Scope};
 use podstage_core::ops::fs as host_fs;
-use podstage_core::run::Caller;
-use podstage_proto::{Code, DeviceId};
+use podstage_proto::Code;
 use podstage_testkit::covers;
 
-use crate::fix::*;
+use super::fix::*;
 use crate::game_support::{native, sid};
 
 #[test]
@@ -309,11 +308,7 @@ fn test_a_shared_folder_that_is_a_link_into_a_home_is_refused() {
     assert!(binds.is_empty() && messages.len() == 1);
     assert!(!f.ctx.paths.own_dir().exists());
     // The picture of an entry that names that link is not served.
-    let reach = host_fs::reach(
-        &f.ctx,
-        &Caller::Device(DeviceId::parse("0a1b2c3d").unwrap()),
-    )
-    .unwrap();
+    let reach = host_fs::reach(&f.ctx, &podstage_testkit::device()).unwrap();
     let held = Art {
         grid: f.folder.join("link/p.png").to_str().unwrap().to_owned(),
         ..Art::default()

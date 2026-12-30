@@ -9,10 +9,6 @@
 
 #[path = "provision/desktop.rs"]
 mod desktop;
-#[path = "support/fake_procs.rs"]
-mod fake_procs;
-#[path = "support/podman.rs"]
-mod fixtures;
 #[path = "provision/guards.rs"]
 mod guards;
 #[path = "provision/login.rs"]
@@ -24,8 +20,7 @@ mod planted;
 #[path = "provision/retraction.rs"]
 mod retraction;
 #[path = "provision/scene.rs"]
-mod scene;
-mod support;
+pub(crate) mod scene;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -35,12 +30,10 @@ use std::path::Path;
 use podstage_core::locks;
 use podstage_core::sandbox::{compat, provision};
 use podstage_proto::Code;
-use podstage_testkit::covers;
+use podstage_testkit::{Lines, covers, golden};
 use serde_json::{Value as Json, json};
 
-use scene::{
-    BASELINE, HOST_STEAM, Lines, SANDBOX_CFG, STEAMAPPS, Scene, cases, json, recorded, sid,
-};
+use scene::{BASELINE, HOST_STEAM, SANDBOX_CFG, STEAMAPPS, Scene, recorded, sid};
 
 /// The report as the recording's `result.json` spells it.
 fn report_json(r: &provision::Report) -> Json {
@@ -60,7 +53,7 @@ fn report_json(r: &provision::Report) -> Json {
 /// A recorded `provision` case through `provision::run`.
 fn provision_case(case: &Path) {
     let name = case.file_name().unwrap().to_string_lossy().into_owned();
-    let args = json(&case.join("input/args.json"));
+    let args = golden::json(case.join("input/args.json"));
     let apps: Vec<u32> = args["app_ids"]
         .as_array()
         .map(|a| a.iter().map(|v| v.as_u64().unwrap() as u32).collect())
@@ -70,11 +63,11 @@ fn provision_case(case: &Path) {
     s.idle();
     let got = provision::run(&s.ctx(), &sid(), &Lines::default());
     s.fake.finish();
-    let want = json(&case.join("expected/result.json"));
+    let want = golden::json(case.join("expected/result.json"));
     match got {
         Ok(report) => assert_eq!(report_json(&report), want, "{name}"),
         Err(e) => {
-            let detail = String::from_utf8(scene::replace(
+            let detail = String::from_utf8(golden::replace(
                 e.detail.as_bytes(),
                 s.root.to_str().unwrap().as_bytes(),
                 b"/fix",
@@ -103,7 +96,7 @@ fn text_at(s: &Scene, rel: &str, fold: bool) -> Option<String> {
 /// it, or `set_mappings`.
 fn splice_case(case: &Path) {
     let name = case.file_name().unwrap().to_string_lossy().into_owned();
-    let args = json(&case.join("input/args.json"));
+    let args = golden::json(case.join("input/args.json"));
     let s = Scene::planted(case);
     let home = s.home();
     let got = if name.starts_with("set-") {
@@ -133,7 +126,11 @@ fn splice_case(case: &Path) {
             },
         })
     };
-    assert_eq!(got, json(&case.join("expected/result.json")), "{name}");
+    assert_eq!(
+        got,
+        golden::json(case.join("expected/result.json")),
+        "{name}"
+    );
     let fold = name == "crlf";
     let expected = case.join("expected/tree");
     for rel in [SANDBOX_CFG, BASELINE] {
@@ -155,12 +152,12 @@ fn test_trees_match_the_recordings() {
         "F-PRV-09", "F-PRV-10", "R-PRV-02", "R-PRV-03", "R-PRV-04", "R-PRV-05", "R-PRV-06",
         "R-PRV-07", "R-PRV-08", "T-PRV-01", "T-PRV-02"
     );
-    let provision = cases("provision");
+    let provision = golden::cases("provision");
     assert_eq!(provision.len(), 4);
     for case in &provision {
         provision_case(case);
     }
-    let splices = cases("vdf_splice");
+    let splices = golden::cases("vdf_splice");
     assert_eq!(splices.len(), 10);
     for case in &splices {
         splice_case(case);
@@ -172,7 +169,7 @@ fn test_stale_upper_purged_once_the_host_manifest_overtakes() {
     covers!(
         "F-PRV-02", "F-PRV-04", "R-PRV-02", "R-PRV-05", "T-PRV-01", "T-PRV-02", "T-PRV-03"
     );
-    let case = scene::golden("provision").join("shared-earlier");
+    let case = golden::path("provision").join("shared-earlier");
     let s = Scene::planted(&case);
     s.config(&[], "");
     let lib_a = s.place("/fix/data/overlays/fd32c05bbb65/lib-a-f6136cc4af/upper/common");
@@ -209,13 +206,13 @@ fn test_stale_upper_purged_once_the_host_manifest_overtakes() {
         .unwrap()
         .replace("\"StateFlags\"\t\t\"4\"", "\"StateFlags\"\t\t\"1026\"");
     fs::write(manifest(1006), own).unwrap();
-    scene::put(&s.at(STEAMAPPS).join("downloading/1006/chunk.bin"), b"x");
+    scene::put(s.at(STEAMAPPS).join("downloading/1006/chunk.bin"), b"x");
     // A manifest that does not parse counts as a live download.
     scene::put(
-        &manifest(1008),
+        manifest(1008),
         b"\"AppState\"\n{\n\t\"StateFlags\"\t\t\"4\"\n",
     );
-    scene::put(&s.at(STEAMAPPS).join("downloading/1008/chunk.bin"), b"x");
+    scene::put(s.at(STEAMAPPS).join("downloading/1008/chunk.bin"), b"x");
 
     s.idle();
     let report = provision::run(&s.ctx(), &sid(), &Lines::default()).unwrap();
@@ -250,7 +247,7 @@ fn test_stale_upper_purged_once_the_host_manifest_overtakes() {
 #[test]
 fn test_host_login_and_start_run_the_same_steps() {
     covers!("F-SBX-09", "F-SBX-12", "R-SBX-12", "R-PRV-07");
-    let case = scene::golden("provision").join("shared-earlier");
+    let case = golden::path("provision").join("shared-earlier");
     // A sandbox with listed apps: every step runs on both paths.
     let start = Scene::planted(&case);
     start.config(&[1001, 1003], "");
@@ -313,7 +310,7 @@ fn test_host_login_and_start_run_the_same_steps() {
 #[test]
 fn test_alias_tool_link_is_rewritten() {
     covers!("R-PRV-06", "T-PRV-05");
-    let case = scene::golden("provision").join("fresh");
+    let case = golden::path("provision").join("fresh");
     let s = Scene::planted(&case);
     s.config(&[], "");
     let alias = s.at("home/player1/.steam/steam");

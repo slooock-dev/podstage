@@ -1,10 +1,8 @@
 //! The device store: hashes only, the token check, a corrupt store,
 //! sign-out, the rules per caller, secrets kept out of errors and logs,
 //! and two processes editing under one lock (the second one re-runs this
-//! test binary as `auth_helper_process`). Invites are in
+//! test binary as `auth::auth_helper_process`). Invites are in
 //! `auth_invites.rs`, access requests in `auth_requests.rs`.
-
-mod auth_support;
 
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
@@ -13,9 +11,6 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use auth_support::{
-    T0, World, assert_no_check, assert_no_secret, capture_logs, other_code, sha256_hex,
-};
 use podstage_core::auth::{devices, invite, requests};
 use podstage_core::error::Error;
 use podstage_core::locks;
@@ -24,6 +19,10 @@ use podstage_core::paths::Paths;
 use podstage_core::run::{Caller, Ctx};
 use podstage_proto::{Code, DeviceId};
 use podstage_testkit::covers;
+
+use crate::auth_support::{
+    T0, World, assert_no_check, assert_no_secret, capture_logs, other_code, sha256_hex,
+};
 
 const HELPER_ENV: &str = "PODSTAGE_TEST_AUTH_HELPER";
 
@@ -504,7 +503,7 @@ fn helper(root: &Path, role: &str, go: &Path, ids: &[String]) -> Child {
     Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "auth_helper_process",
+            "auth::auth_helper_process",
             "--include-ignored",
             "--nocapture",
             "--test-threads",

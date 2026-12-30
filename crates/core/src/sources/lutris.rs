@@ -30,7 +30,9 @@
 //! `-wal` file or in a hot `-journal` (Lutris is writing); a database with
 //! one is `SourceUnreadable` ("pending writes") instead of a list that
 //! misses them, silently. A `lutris.conf` or database that cannot be read
-//! makes the source unreadable; an unreadable game file blocks its row.
+//! makes the source unreadable. A row is blocked with `game config missing`
+//! (no game file), `config not readable` (a game or runner file that cannot
+//! be read) or `Proton could not be looked up` (a tools folder that cannot).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -46,9 +48,12 @@ use crate::error::{Error, Result};
 use crate::games::model::Roots;
 use crate::run::Ctx;
 use podstage_proto::Code;
+use podstage_proto::api::GameSource;
 
-const NAME: &str = "lutris";
+const NAME: &str = GameSource::Lutris.as_str();
 const RUNNER_UNSUPPORTED: &str = crate::tr_key!("runner {runner} not supported");
+const MISSING_CONFIG: &str = crate::tr_key!("game config missing");
+const PROTON_UNKNOWN: &str = crate::tr_key!("Proton could not be looked up");
 /// (data, config) below the home.
 const INSTALLS: [(&str, &str); 2] = [
     (".local/share/lutris", ".config/lutris"),
@@ -59,7 +64,6 @@ const INSTALLS: [(&str, &str); 2] = [
 ];
 /// Lutris's default `wine.version`: umu with its newest GE-Proton.
 const UMU_MANAGED: &str = "ge-proton";
-const PROTON_HOME: &str = ".local/share/Steam/compatibilitytools.d";
 const ART: [(&str, &str); 2] = [("grid", "coverart"), ("wide", "banners")];
 struct Install {
     data: PathBuf,
@@ -253,12 +257,7 @@ fn proton(version: &str, bases: &[PathBuf]) -> std::result::Result<Option<PathBu
 fn has_proton(dir: &Path) -> std::result::Result<bool, ()> {
     match std::fs::metadata(dir.join("proton")) {
         Ok(m) => Ok(m.is_file()),
-        Err(e)
-            if e.kind() == std::io::ErrorKind::NotFound
-                || e.kind() == std::io::ErrorKind::NotADirectory =>
-        {
-            Ok(false)
-        }
+        Err(e) if crate::fsx::absent(&e) => Ok(false),
         Err(_) => Err(()),
     }
 }
@@ -325,23 +324,25 @@ fn candidate(rd: &Reader, row: &Row, inst: &Install, roots: &Roots, home: &Path)
         c.art = art;
         return c;
     }
-    let cfg = if row.configpath.is_empty() || row.configpath.contains('/') {
-        None
-    } else {
-        read_yaml(
-            rd,
-            &inst
-                .conf
-                .join("games")
-                .join(format!("{}.yml", row.configpath)),
-        )
-        .ok()
-        .flatten()
+    let cfg = match row.configpath.as_str() {
+        "" => Err(MISSING_CONFIG),
+        p if p.contains('/') => Err(NO_CONFIG),
+        name => {
+            let file = inst.conf.join("games").join(format!("{name}.yml"));
+            match read_yaml(rd, &file) {
+                Ok(Some(cfg)) => Ok(cfg),
+                Ok(None) => Err(MISSING_CONFIG),
+                Err(()) => Err(NO_CONFIG),
+            }
+        }
     };
-    let Some(cfg) = cfg else {
-        let mut c = Cand::new(&key, &name, kind).blocked(NO_CONFIG);
-        c.art = art;
-        return c;
+    let cfg = match cfg {
+        Ok(cfg) => cfg,
+        Err(why) => {
+            let mut c = Cand::new(&key, &name, kind).blocked(why);
+            c.art = art;
+            return c;
+        }
     };
     let game = cfg.section("game");
     let directory = expand(roots, &row.directory);
@@ -404,13 +405,16 @@ fn candidate(rd: &Reader, row: &Row, inst: &Install, roots: &Roots, home: &Path)
     let bases = [
         inst.runners.join("wine"),
         inst.runners.join("proton"),
-        home.join(PROTON_HOME),
+        home.join(crate::paths::steam_home::TOOLS),
     ];
     // A runner file or tools folder that cannot be read leaves the Proton
     // unknown: the row is blocked, not offered with another tool.
-    let tool = version(rd, &cfg, &inst.conf).and_then(|v| proton(&v, &bases).ok());
-    let Some(tool) = tool else {
+    let Some(wanted) = version(rd, &cfg, &inst.conf) else {
         c.blocked = Some(plain(NO_CONFIG));
+        return c;
+    };
+    let Ok(tool) = proton(&wanted, &bases) else {
+        c.blocked = Some(plain(PROTON_UNKNOWN));
         return c;
     };
     c.wine_runner = tool.is_none();

@@ -27,10 +27,13 @@ fn web_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../web")
 }
 
-/// A recorded answer of the testkit, checked against the contract there.
+/// A recorded answer under `tests/fixtures`; [`Site::answer`] checks what
+/// it serves against the contract. The client's tests read three of them
+/// too (`three-sandboxes-one-running/{doctor,games,adoptable}.json`, in
+/// `crates/client/tests/support`): a rename here fails them.
 pub fn fixture(scenario: &str, name: &str) -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join(format!("../testkit/fixtures/{scenario}/{name}.json"));
+        .join(format!("tests/fixtures/{scenario}/{name}.json"));
     serde_json::from_slice(&std::fs::read(path).expect("fixture")).expect("fixture json")
 }
 
@@ -90,7 +93,6 @@ impl Site {
     }
 
     /// An answer that holds only what a test needs.
-    #[allow(dead_code)]
     pub fn answer_partial(&self, method: &str, path: &str, status: u16, body: Value) {
         lock(&self.shared)
             .routes
@@ -98,7 +100,6 @@ impl Site {
     }
 
     /// Answers in order; the last one repeats.
-    #[allow(dead_code)]
     pub fn answer_queue(&self, method: &str, path: &str, answers: Vec<(u16, Value)>) {
         for (status, body) in &answers {
             on_contract(method, path, *status, body);
@@ -116,13 +117,11 @@ impl Site {
     }
 
     /// Requests seen, as `(method, path with query, body)`.
-    #[allow(dead_code)]
     pub fn requests(&self) -> Vec<(String, String, String)> {
         lock(&self.shared).log.clone()
     }
 
     /// The bodies sent to `method path`, as JSON.
-    #[allow(dead_code)]
     pub fn sent(&self, method: &str, path: &str) -> Vec<Value> {
         self.requests()
             .into_iter()
@@ -132,7 +131,6 @@ impl Site {
     }
 
     /// The address of `path` on this site, for a live page.
-    #[allow(dead_code)]
     pub fn url(&self, path: &str) -> String {
         format!("http://127.0.0.1:{}{path}", self.port)
     }

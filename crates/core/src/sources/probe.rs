@@ -12,9 +12,11 @@ use rustix::fs::{Access, OFlags};
 use super::{MAX_SCAN_ENTRIES, MAX_SCAN_READ_BYTES, unreadable};
 use crate::config::GameKind;
 use crate::error::{Error, Result};
+use crate::fsx;
 use podstage_proto::Code;
+use podstage_proto::api::GameSource;
 
-const NAME: &str = "scan";
+const NAME: &str = GameSource::Scan.as_str();
 
 /// Never the game: uninstallers, runtimes, crash reporters.
 pub(super) const EXCLUDE: &str = r"(unins\d*|uninstall|redist|vc_?redist|vcredist|directx|dxsetup|dxwebsetup|dotnet|desktop-runtime|crashhandler|crashreport|crashpad|unitycrashhandler|ue\d?prereq|prereq|oalinst|physx|easyanticheat|eac_setup|cleanup)";
@@ -96,15 +98,6 @@ impl Budget {
     }
 }
 
-/// Whether `e` says the path names nothing (a file that is gone is not
-/// "left out").
-fn gone(e: &std::io::Error) -> bool {
-    matches!(
-        e.kind(),
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-    )
-}
-
 /// Opens a file the walk listed as a regular file, to read it: a link put
 /// there since is not followed, a fifo does not hold the call.
 fn open_listed(path: &Path) -> std::io::Result<fs::File> {
@@ -126,20 +119,20 @@ pub(super) fn desktop_target(
     folder: &Path,
     budget: &mut Budget,
 ) -> Result<Option<(PathBuf, u64)>> {
-    let mut bytes = Vec::new();
-    match open_listed(path).and_then(|f| {
+    let read = open_listed(path).and_then(|f| {
         if !f.metadata()?.is_file() {
             return Err(std::io::Error::other("not a regular file"));
         }
-        f.take(DESKTOP_BYTES + 1).read_to_end(&mut bytes)
-    }) {
-        Ok(n) if n as u64 <= DESKTOP_BYTES => {}
-        Err(e) if gone(&e) => return Ok(None),
+        fsx::read_capped(f, DESKTOP_BYTES)
+    });
+    let bytes = match read {
+        Ok(Some(bytes)) => bytes,
+        Err(e) if fsx::absent(&e) => return Ok(None),
         _ => {
             budget.left_out += 1;
             return Ok(None);
         }
-    }
+    };
     budget.read(bytes.len() as u64)?;
     let text = String::from_utf8_lossy(&bytes);
     let Some(word) = pats
@@ -161,7 +154,7 @@ pub(super) fn desktop_target(
     let (real, real_folder) = match (fs::canonicalize(&target), fs::canonicalize(folder)) {
         (Ok(real), Ok(real_folder)) => (real, real_folder),
         (Err(e), _) | (_, Err(e)) => {
-            if !gone(&e) {
+            if !fsx::absent(&e) {
                 budget.left_out += 1;
             }
             return Ok(None);
@@ -174,7 +167,7 @@ pub(super) fn desktop_target(
         Ok(m) if m.is_file() => Ok(Some((target, m.len()))),
         Ok(_) => Ok(None),
         Err(e) => {
-            if !gone(&e) {
+            if !fsx::absent(&e) {
                 budget.left_out += 1;
             }
             Ok(None)
@@ -188,7 +181,7 @@ pub(super) fn is_elf(path: &Path, budget: &mut Budget) -> Result<bool> {
     let mut f = match open_listed(path) {
         Ok(f) => f,
         Err(e) => {
-            if !gone(&e) {
+            if !fsx::absent(&e) {
                 budget.left_out += 1;
             }
             return Ok(false);
@@ -218,7 +211,7 @@ pub(super) fn start_of(
     let size = match fs::metadata(path) {
         Ok(m) => m.len(),
         Err(e) => {
-            if !gone(&e) {
+            if !fsx::absent(&e) {
                 budget.left_out += 1;
             }
             return Ok(None);

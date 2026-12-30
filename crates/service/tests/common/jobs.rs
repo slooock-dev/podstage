@@ -3,15 +3,12 @@
 use std::sync::mpsc;
 
 use podstage_core::run::Caller;
-use podstage_proto::Sid;
 use podstage_proto::api::{Job, JobState, ROUTES, Route};
 use podstage_service::jobs::{Jobs, Spec};
 use podstage_testkit::wait;
 use serde_json::json;
 
-pub fn sid(name: &str) -> Sid {
-    Sid::parse(name).unwrap()
-}
+pub use podstage_testkit::sid;
 
 pub fn route(id: &str) -> &'static Route {
     ROUTES

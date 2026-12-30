@@ -2,6 +2,7 @@
 //! V-Sync, the connection they shape, and `--decoders`.
 
 use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 use std::process::{Command as Process, Stdio};
 
 use podstage_play::args::{self, Command};
@@ -172,4 +173,15 @@ fn test_decoders_answers_one_line_without_a_ticket() {
             "{line}"
         );
     }
+}
+
+#[test]
+fn a_ticket_path_need_not_be_utf8() {
+    covers!("F-PLY-01");
+    let path = std::ffi::OsString::from_vec(b"/run/\xff/ticket.json".to_vec());
+    let args = ["--ticket".into(), path.clone()];
+    let Command::Stream(a) = podstage_play::args::parse(&args).expect("parse") else {
+        panic!("a stream");
+    };
+    assert_eq!(a.ticket.as_os_str(), path);
 }

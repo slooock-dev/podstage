@@ -14,7 +14,7 @@ use podstage_proto::Code;
 use podstage_proto::api::limits::ART_BYTES_MAX;
 use podstage_testkit::covers;
 
-use crate::fix::*;
+use super::fix::*;
 use crate::game_support::{id, native};
 
 #[test]

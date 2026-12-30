@@ -4,7 +4,7 @@
 // only one waiting (it gets the focus, not the selection). The list is asked
 // every POLL_MS while the pad is open; a line says why it is empty.
 
-import { api } from "../api.mjs";
+import { api, sleep } from "../api.mjs";
 import { el } from "../dom.mjs";
 import { focus } from "../focus.mjs";
 import { t } from "../i18n.mjs";
@@ -12,10 +12,6 @@ import { closeDialog, openDialog } from "./shell.mjs";
 import { button, refusal } from "./util.mjs";
 
 const POLL_MS = 2000;
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 // The address and the name of a waiting request, each in its own element:
 // the name is the client's choice and may look like an address.

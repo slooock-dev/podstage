@@ -1,0 +1,67 @@
+//! The integration tests of podstage-service as one binary: each file of
+//! `tests/` is a module, and the support several of them use is compiled
+//! once, below. A process has one logger, so four keep a binary of their
+//! own: `jobs.rs` installs the product's logger, which the testkit's of
+//! the others would shut out (or it theirs); `discovery_log.rs` and
+//! `tray_log.rs` count every line of the process; `poll_cost.rs` runs a
+//! companion without the session image, whose line
+//! `companion/supervise.rs` counts.
+//! `autotests = false` (Cargo.toml): a file of `tests/` that is neither
+//! declared here nor a `[[test]]` never compiles, silently;
+//! `every_test_file_runs` fails on it.
+
+mod common;
+#[path = "web_support/manage.rs"]
+mod manage;
+mod routes_support;
+mod web_support;
+
+mod auth;
+mod browser;
+mod companion;
+mod discovery;
+mod discovery_head;
+mod discovery_owner;
+mod guards;
+mod jobs_api;
+mod limits;
+mod listeners;
+mod local;
+mod local_caller;
+mod logs;
+mod requests_watch;
+mod routes_auth;
+mod routes_auth_store;
+mod routes_clientpkg;
+mod routes_desktop;
+mod routes_devices;
+mod routes_games;
+mod routes_games_files;
+mod routes_play;
+mod routes_quit;
+mod routes_sandboxes;
+mod routes_saves;
+mod routes_settings;
+mod routes_setup;
+mod stream_page;
+mod transport;
+mod tray;
+mod tray_bus;
+mod tray_parity;
+mod unit;
+mod web_destructive;
+mod web_devices;
+mod web_fixes;
+mod web_games;
+mod web_manage;
+mod web_pages;
+mod web_play;
+mod web_sandboxes;
+mod web_session;
+mod web_setup;
+mod web_setup_checks;
+
+#[test]
+fn every_test_file_runs() {
+    podstage_testkit::layout::assert_test_files_run(env!("CARGO_MANIFEST_DIR"));
+}

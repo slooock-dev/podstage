@@ -3,7 +3,8 @@
 //! Plain serde types, one module per area, each named like its contract
 //! object; field meanings are in the contract's route notes and in the
 //! inventory. Request objects refuse unknown keys. `ROUTES` is the route
-//! table. A field or route changed here without the contract file fails
+//! table, generated from the contract (`cargo xtask routes --write`). A
+//! field or route changed here without the contract file fails
 //! `tests/contract.rs`; one changed in both without the service and the
 //! surfaces breaks them silently at run time.
 
@@ -43,7 +44,6 @@ pub mod limits;
 mod open;
 mod play;
 mod routes;
-mod routes_manage;
 mod sandboxes;
 mod saves;
 mod settings;

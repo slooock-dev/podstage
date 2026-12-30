@@ -25,13 +25,13 @@ fn test_rename_rebases_no_record_through_a_planted_link() {
     let w = world();
     w.sandboxes(&[("stream-a", 47989, "")]);
     let old = w.homes().join("stream-a");
-    put(&old.join(".local/share/Steam/steamapps/x.acf"), "manifest");
+    put(old.join(".local/share/Steam/steamapps/x.acf"), "manifest");
     let in_home = old.join(".local/share/Steam/steamapps/compatdata/480");
     let text =
         json!({ in_home.to_str().unwrap(): {"path": in_home.to_str().unwrap()} }).to_string();
     let outside = w.root.join("outside");
-    put(&outside.join("backups.json"), &text);
-    put(&outside.join("journals/1.json"), &text);
+    put(outside.join("backups.json"), &text);
+    put(outside.join("journals/1.json"), &text);
     let games = w.data().join("games");
     let linked = games.join("example-game/backups.json");
     fs::create_dir_all(linked.parent().unwrap()).unwrap();
@@ -85,13 +85,13 @@ fn test_adoption_check_reads_nothing_through_a_planted_link() {
     let outside = w.root.join("outside");
     for appid in ["480", "220"] {
         put(
-            &outside.join(format!("{appid}/pfx/user.reg")),
+            outside.join(format!("{appid}/pfx/user.reg")),
             "WINE REGISTRY",
         );
     }
     put(
-        &outside.join("loginusers.vdf"),
-        &String::from_utf8(loginusers(&[user(ID_A, "player", true)])).unwrap(),
+        outside.join("loginusers.vdf"),
+        String::from_utf8(loginusers(&[user(ID_A, "player", true)])).unwrap(),
     );
     fs::create_dir_all(steam.join("steamapps")).unwrap();
     symlink(&outside, steam.join("steamapps/compatdata")).unwrap();

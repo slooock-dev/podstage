@@ -136,30 +136,26 @@ pub(super) fn cuse(env: &Env) -> Finding {
     }
 }
 
-/// The pad kinds a desktop Steam of the same user opens: its
-/// SDL reads no udev property for a pad that appears while it runs, and a
-/// DualSense's hidraw node by path, so the owner rule hides none of them
-/// from it.
-const UNHIDDEN_PADS: &str = "Xbox, Switch, DualSense and app-made pads";
-
 /// Session pads belong to the desktop user, so a desktop Steam of that
 /// user opens them and session input reaches it. The owner rule's
 /// properties keep libinput and programs that read udev off them, not the
 /// desktop Steam; `close_desktop_steam` (on by default) closes it when a
-/// session starts. Off, every kind reaches it; no fix, it is a setting.
+/// session starts. Its SDL reads no udev property for a pad that appears
+/// while it runs, and a DualSense's hidraw node by path, so off, every pad
+/// kind reaches it; no fix, it is a setting.
 pub(super) fn session_pads(env: &Env) -> Finding {
     let cfg = match env.config() {
         Ok(cfg) => cfg,
         Err(f) => return f,
     };
     if cfg.host.close_desktop_steam {
-        Finding::info(format!(
-            "close_desktop_steam is on: a session start closes the desktop Steam. Started again during a session, it opens the session's {UNHIDDEN_PADS}"
-        ))
+        Finding::info(
+            "close_desktop_steam is on: the desktop Steam closes when a session starts. Started again during a session, it also takes input from the session's controllers",
+        )
     } else {
-        Finding::warn(format!(
-            "close_desktop_steam is off: a running desktop Steam opens the session's {UNHIDDEN_PADS} (a DualSense always, the others when they appear while it runs), and their input drives it too"
-        ))
+        Finding::warn(
+            "close_desktop_steam is off: a running desktop Steam also takes input from the session's Xbox, Switch, DualSense and virtual pads",
+        )
         .without_fix()
     }
 }

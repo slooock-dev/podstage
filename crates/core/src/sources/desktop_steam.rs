@@ -46,6 +46,7 @@ use std::path::{Path, PathBuf};
 use crate::config::{self, GameKind, is_system_path};
 use crate::error::Result;
 use crate::fsx::{self, Place};
+use crate::games::art::ART_EXTS;
 use crate::games::mo2::{self, shlex};
 use crate::games::model::{self, Roots};
 use crate::games::own::Fence;
@@ -54,11 +55,11 @@ use crate::sandbox::compat;
 use crate::steam::binvdf::{self, Field, Value};
 use crate::steam::{libraries, login};
 
-use podstage_proto::api::Note;
+use podstage_proto::api::{GameSource, Note};
 
 use super::{Cand, MAX_RECORDS, Reader, clean_env, home_relative, note, plain, proton, unreadable};
 
-const NAME: &str = "desktop-steam";
+const NAME: &str = GameSource::DesktopSteam.as_str();
 
 /// Largest `shortcuts.vdf` read; Steam's runs to kilobytes.
 pub const MAX_SHORTCUTS_BYTES: u64 = 8 << 20;
@@ -71,7 +72,6 @@ const GRID: [(&str, &str); 4] = [
     ("hero", "_hero"),
     ("logo", "_logo"),
 ];
-const ART_EXTS: [&str; 3] = [".png", ".jpg", ".jpeg"];
 
 const NO_TOOL: &str = crate::tr_key!("no compat tool is set for it on the host");
 const TOOL_MISSING: &str = crate::tr_key!("compat tool {tool} is not installed on the host");

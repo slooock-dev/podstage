@@ -1,10 +1,11 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use podstage_testkit::covers;
 
 use super::scan::{html_ids, js_ids};
 use super::*;
+use crate::cmd::tree::Root;
 
 mod more;
 
@@ -68,26 +69,22 @@ id = \"sandboxes\"
 title = \"Sandboxes\"
 ";
 
-/// A repository root in a temp dir with the contract and the catalog,
-/// removed on drop.
-pub(super) struct Tree(pub(super) PathBuf);
+/// A repository root in a temp dir with the contract, the catalog and an
+/// empty tray table, removed on drop.
+pub(super) struct Tree(pub(super) Root);
 
 impl Tree {
     pub(super) fn new(name: &str) -> Tree {
-        let dir =
-            std::env::temp_dir().join(format!("podstage-surface-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let t = Tree(dir);
+        let t = Tree(Root::new(&format!("surface-{name}")));
         t.put("contracts/client-v2.json", CONTRACT)
             .put("i18n/de.toml", CATALOG)
-            .put("web/index.html", "<p>podstage</p>\n");
+            .put("web/index.html", "<p>podstage</p>\n")
+            .tray(&[]);
         t
     }
 
     pub(super) fn put(&self, rel: &str, text: &str) -> &Tree {
-        let path = self.0.join(rel);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
+        self.0.put(rel, text);
         self
     }
 
@@ -109,28 +106,14 @@ impl Tree {
         self.put("crates/service/src/tray.rs", &table("ENTRIES", ids))
     }
 
+    /// The check with a CLI that offers no command.
     pub(super) fn check(&self) -> Report {
-        self.check_in(Form::Gate)
+        self.check_cli(&[])
     }
 
-    pub(super) fn check_in(&self, form: Form) -> Report {
-        check(
-            &self.0,
-            &|_: &Path| Err("the cli is not asked here".to_owned()),
-            form,
-        )
-        .unwrap()
-    }
-
-    pub(super) fn check_cli(&self, commands: &[&str], form: Form) -> Report {
+    pub(super) fn check_cli(&self, commands: &[&str]) -> Report {
         let list: Vec<String> = commands.iter().map(|c| (*c).to_owned()).collect();
-        check(&self.0, &move |_: &Path| Ok(list.clone()), form).unwrap()
-    }
-}
-
-impl Drop for Tree {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        check(&self.0, &move |_: &Path| Ok(list.clone())).unwrap()
     }
 }
 
@@ -303,42 +286,7 @@ fn test_local_actions_name_routes_a_device_cannot_call() {
 }
 
 #[test]
-fn test_a_surface_without_its_marker_is_skipped_with_one_notice() {
-    let t = Tree::new("skipped");
-    t.surface(&format!(
-        "{}{}",
-        action(
-            "session.start",
-            "play.start",
-            "\"web\", \"cli\", \"tray\"",
-            "cli = \"session start\"",
-        ),
-        action(
-            "session.stop",
-            "play.start",
-            "\"web\", \"cli\", \"tray\"",
-            "cli = \"session stop\"",
-        ),
-    ))
-    .web(&["session.start", "session.stop"]);
-    let r = t.check();
-    assert_eq!(r.failures, Vec::<String>::new());
-    for (surface, marker) in [
-        ("cli", "crates/cli/src/cmd"),
-        ("tray", "crates/service/src/tray.rs"),
-    ] {
-        let lines: Vec<_> = r
-            .notices
-            .iter()
-            .filter(|n| n.starts_with(&format!("{surface} ")))
-            .collect();
-        assert_eq!(lines.len(), 1, "{surface}: {:#?}", r.notices);
-        assert!(lines[0].contains(marker), "{}", lines[0]);
-    }
-}
-
-#[test]
-fn test_a_surface_with_its_marker_is_required() {
+fn test_every_surface_is_required() {
     let t = Tree::new("required");
     t.surface(&action(
         "session.start",
@@ -350,11 +298,10 @@ fn test_a_surface_with_its_marker_is_required() {
     .put(
         "crates/service/src/tray.rs",
         "// \"session.start\" in a comment is no entry\nconst A: &[&str] = &[];\n",
-    )
-    .put("crates/cli/src/cmd/session.rs", "");
+    );
     // `session` is a group and `__commands` a hidden helper: no action
     // has to name them.
-    let r = t.check_cli(&["session", "session start", "__commands"], Form::Gate);
+    let r = t.check_cli(&["session", "session start", "__commands"]);
     assert_eq!(r.failures.len(), 2, "{:#?}", r.failures);
     assert!(
         r.failures.iter().any(|f| f.contains("tray.rs")),
@@ -366,10 +313,13 @@ fn test_a_surface_with_its_marker_is_required() {
         "{:#?}",
         r.failures
     );
-    assert!(r.notices.is_empty(), "{:#?}", r.notices);
 
     // A command list that cannot be read is one failure, not one per action.
-    let r = t.check();
+    let r = check(
+        &t.0,
+        &|_: &Path| Err("the cli is not asked here".to_owned()),
+    )
+    .unwrap();
     assert!(
         r.failures
             .iter()
@@ -382,40 +332,6 @@ fn test_a_surface_with_its_marker_is_required() {
         "{:#?}",
         r.failures
     );
-}
-
-#[test]
-fn test_pending_names_a_gap_and_fails_once_it_is_closed() {
-    let t = Tree::new("pending");
-    t.surface(&action(
-        "session.start",
-        "play.start",
-        "\"web\"",
-        "pending = [\"web\"]",
-    ));
-    let r = t.check();
-    assert_eq!(r.failures, Vec::<String>::new());
-    assert!(
-        r.notices
-            .iter()
-            .any(|n| n.starts_with("web ") && n.contains("1 action")),
-        "{:#?}",
-        r.notices
-    );
-
-    t.web(&["session.start"]);
-    let line = only_failure(&t.check()).to_owned();
-    assert!(line.starts_with("session.start: "), "{line}");
-    assert!(line.contains("pending"), "{line}");
-
-    t.surface(&action(
-        "session.start",
-        "play.start",
-        "\"web\"",
-        "pending = [\"tray\"]",
-    ));
-    let line = only_failure(&t.check()).to_owned();
-    assert!(line.contains("tray"), "{line}");
 }
 
 #[test]
@@ -528,7 +444,7 @@ fn test_the_file_shape_is_checked() {
         "\"web\"",
         "colour = \"red\"",
     ));
-    let err = check(&t.0, &|_: &Path| Ok(Vec::new()), Form::Gate).unwrap_err();
+    let err = check(&t.0, &|_: &Path| Ok(Vec::new())).unwrap_err();
     assert!(err.contains("colour"), "{err}");
 }
 
@@ -582,7 +498,7 @@ fn named_commands(root: &Path) -> Result<Vec<String>, String> {
 fn test_the_repository_file_passes() {
     covers!("R-UI-08");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let r = check(&root, &named_commands, Form::Gate).unwrap();
+    let r = check(&root, &named_commands).unwrap();
     assert_eq!(r.failures, Vec::<String>::new());
     assert_eq!(r.pages, 6);
 }

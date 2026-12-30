@@ -17,6 +17,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use hyper::header::{CACHE_CONTROL, ETAG, HeaderValue, IF_NONE_MATCH};
 use hyper::{HeaderMap, StatusCode};
 use podstage_core::auth::rights;
+use podstage_core::fsx;
 use podstage_core::ops::play;
 use podstage_proto::Code;
 use podstage_proto::api::{
@@ -104,12 +105,7 @@ fn stop(shared: &Shared, req: Req) -> Answer {
 fn preview(shared: &Shared, req: Req) -> Answer {
     let query: PreviewQuery = req.query_as(&["sandbox"], &[], &[])?;
     let png = play::preview(&shared.ctx, req.caller()?, query)?;
-    let etag: String = Sha256::digest(&png)
-        .iter()
-        .take(16)
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let etag = format!("\"{etag}\"");
+    let etag = format!("\"{}\"", fsx::hex(&Sha256::digest(&png)[..16]));
     let fresh = req
         .headers
         .get(IF_NONE_MATCH)

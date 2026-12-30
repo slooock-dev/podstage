@@ -5,21 +5,20 @@
 //! gives every entry group a path of its own and refuses a second live
 //! group of one name, as avahi does.
 
-mod common;
-
 use std::ffi::OsString;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::avahi::{
-    DAEMON, Script, adds, avahi, barrier, gone, group_state, lines, owner_changed, signal, started,
-    stop, until, with_discovery,
-};
-use common::bus::{PEER, pair};
-use common::{LAN_ON, Request, local, opts, start_with};
 use podstage_service::ServeOpts;
 use podstage_service::server::{Bus, DiscoveryOpts};
 use podstage_testkit::{World, covers};
+
+use crate::common::avahi::{
+    DAEMON, Script, adds, avahi, barrier, gone, group_state, lines, owner_changed, signal, started,
+    stop, until, with_discovery,
+};
+use crate::common::bus::{PEER, pair};
+use crate::common::{LAN_ON, Request, local, opts, start_with};
 
 #[tokio::test(flavor = "current_thread")]
 async fn test_discovery_publishes_the_record() {

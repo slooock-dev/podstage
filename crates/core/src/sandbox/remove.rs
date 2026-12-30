@@ -45,12 +45,13 @@ pub fn check_delete(ctx: &Ctx, sid: &Sid, data: bool) -> Result<Option<PathBuf>>
     checks(ctx, &cfg, sid, data, true).map(|found| found.map(|(home, _)| home))
 }
 
-/// [`check_delete`] that lets a session of `sid` pass: for the uninstall,
-/// which stops every session before it removes anything and checks each
-/// sandbox again with [`check_delete`] once they stopped.
-pub fn check_delete_before_stop(ctx: &Ctx, sid: &Sid, data: bool) -> Result<Option<PathBuf>> {
+/// [`check_delete`] with `data` (the folder goes too), letting a session
+/// of `sid` pass: for the uninstall, which stops every session before it
+/// removes anything and checks each sandbox again with [`check_delete`]
+/// once they stopped.
+pub fn check_delete_before_stop(ctx: &Ctx, sid: &Sid) -> Result<Option<PathBuf>> {
     let cfg = config::load(ctx)?;
-    checks(ctx, &cfg, sid, data, false).map(|found| found.map(|(home, _)| home))
+    checks(ctx, &cfg, sid, true, false).map(|found| found.map(|(home, _)| home))
 }
 
 /// The HOME of `sid` and, with `data`, the resolved folder that may be

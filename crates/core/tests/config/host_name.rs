@@ -9,7 +9,7 @@ use podstage_testkit::covers;
 use podstage_testkit::fake_procs::FakeProcs;
 use tempfile::TempDir;
 
-use super::{bytes, ctx, write};
+use super::{bytes, ctx, write_config};
 
 fn on_machine(hostname: &str) -> (TempDir, Ctx) {
     let dir = tempfile::tempdir().unwrap();
@@ -50,9 +50,9 @@ fn test_an_absent_name_is_the_machines() {
 fn test_a_set_name_wins() {
     covers!("F-CFG-01");
     let (_dir, ctx) = on_machine("example_game");
-    write(&ctx, "schema = 1\n[host]\nname = \"My Stage\"\n");
+    write_config(&ctx, "schema = 1\n[host]\nname = \"My Stage\"\n");
     assert_eq!(shown(&ctx), "My Stage");
-    write(&ctx, "schema = 1\n[host]\nname = \"podstage\"\n");
+    write_config(&ctx, "schema = 1\n[host]\nname = \"podstage\"\n");
     assert_eq!(shown(&ctx), "podstage");
 }
 
@@ -60,7 +60,7 @@ fn test_a_set_name_wins() {
 fn test_writing_the_config_keeps_an_absent_name_absent() {
     covers!("F-CFG-01");
     let (_dir, ctx) = on_machine("example_game");
-    write(&ctx, "schema = 1\n[host]\nmax_sessions = 2\n");
+    write_config(&ctx, "schema = 1\n[host]\nmax_sessions = 2\n");
     config::update(&ctx, |c| {
         c.host.max_sessions = 4;
         Ok(())

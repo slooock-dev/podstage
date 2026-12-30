@@ -5,7 +5,6 @@
 //! sessions, and stops the head with the service. The head is the
 //! testkit's fake on a real socket; podman is the fake table.
 
-mod common;
 #[path = "companion/lists.rs"]
 mod lists;
 #[path = "companion/pairing.rs"]
@@ -22,15 +21,12 @@ mod supervise;
 use std::fs;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use common::tray::Recorder;
-use common::{Request, local, opts};
 use podstage_core::auth::devices;
 use podstage_core::auth::rights::Sandboxes;
 use podstage_core::run::{Cmd, Outcome};
 use podstage_core::session::{apps, headlink::Head, state};
-use podstage_proto::Sid;
 use podstage_proto::api::Origin;
 use podstage_proto::api::PendingPairing;
 use podstage_proto::host::{
@@ -48,9 +44,13 @@ use podstage_service::{Running, ServeOpts};
 use podstage_testkit::fake_head::waiting;
 use podstage_testkit::fake_head::{FakeHead, Options, Pair};
 use podstage_testkit::fake_podman::PodmanFake;
-use podstage_testkit::{World, covers, logs};
+use podstage_testkit::wait::until;
+use podstage_testkit::{World, covers, logs, sid};
 use serde_json::json;
 use tokio::sync::mpsc;
+
+use crate::common::tray::Recorder;
+use crate::common::{Request, local, opts};
 
 const IMAGE: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const REBUILT: &str = "2222222222222222222222222222222222222222222222222222222222222222";
@@ -67,10 +67,6 @@ const CONFIG: &str = "schema = 1\n\n\
     [[sandbox]]\nname = \"stream-a\"\nsteam = false\nport_base = 52000\n";
 const WAIT: Duration = podstage_testkit::wait::LIVENESS;
 
-fn sid(name: &str) -> Sid {
-    Sid::parse(name).unwrap()
-}
-
 fn args_of(cmd: &Cmd) -> Vec<String> {
     cmd.args
         .iter()
@@ -84,14 +80,6 @@ fn ran(out: &str) -> Outcome {
         out: out.to_owned(),
         err: String::new(),
         truncated: false,
-    }
-}
-
-fn until(what: &str, cond: impl Fn() -> bool) {
-    let end = Instant::now() + WAIT;
-    while !cond() {
-        assert!(Instant::now() < end, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -119,6 +107,8 @@ struct Rig {
     head: Arc<Mutex<Option<FakeHead>>>,
     head_runs: Arc<AtomicU32>,
     caps_runs: Arc<AtomicU32>,
+    /// A test that holds it keeps the caps probe from ending.
+    caps_gate: Arc<Mutex<()>>,
     image: Arc<Mutex<String>>,
 }
 
@@ -135,9 +125,11 @@ impl Rig {
             head: Arc::default(),
             head_runs: Arc::default(),
             caps_runs: Arc::default(),
+            caps_gate: Arc::default(),
             image: Arc::new(Mutex::new(IMAGE.to_owned())),
         };
         let (paths, pod) = (rig.world.paths(), rig.pod.clone());
+        let gate = rig.caps_gate.clone();
         let (head, heads, caps, image) = (
             rig.head.clone(),
             rig.head_runs.clone(),
@@ -155,6 +147,7 @@ impl Rig {
                 }
                 if a.last().map(String::as_str) == Some("caps") {
                     caps.fetch_add(1, Ordering::SeqCst);
+                    drop(gate.lock().unwrap());
                     return ran("{\"codecs\":3,\"hdr\":false,\"pyrowave\":false}\n");
                 }
                 let mut head = head.lock().unwrap();

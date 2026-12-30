@@ -28,7 +28,7 @@ use crate::sys::Signal;
 
 use super::engine::{self, Ending};
 use super::liveness;
-use super::text::{log_stamp, py_repr, unix_f64, unix_secs};
+use super::text::{log_stamp, py_repr, unix_f64, unix_secs_i64};
 use super::tree;
 use super::vault::Vault;
 
@@ -86,7 +86,10 @@ impl Said {
         if self.0.get(&key) == Some(&msg) {
             return;
         }
-        let line = format!("{} reconcile {msg}", log_stamp(unix_secs(ctx.clock.now())));
+        let line = format!(
+            "{} reconcile {msg}",
+            log_stamp(unix_secs_i64(ctx.clock.now()))
+        );
         self.0.insert(key, msg);
         match vault {
             Some(v) => v.append_log(std::slice::from_ref(&line)),
@@ -191,19 +194,14 @@ pub fn explicit(ctx: &Ctx, roots: &[PathBuf], skip: &[PathBuf]) -> Report {
 /// recorded pid, while it still names the recorded process), an engine
 /// run, pid 1 or this process. A post killed halfway leaves both sides
 /// changed and the next post records a false conflict.
-pub fn final_pass(
-    ctx: &Ctx,
-    roots: &[PathBuf],
-    skip: &[PathBuf],
-    grace: Duration,
-) -> Result<Report> {
-    Ok(pass(
+pub fn final_pass(ctx: &Ctx, roots: &[PathBuf], skip: &[PathBuf], grace: Duration) -> Report {
+    pass(
         ctx,
         roots,
         skip,
         Pass::Final { grace },
         &mut Said::default(),
-    ))
+    )
 }
 
 /// `podstage saves reconcile` in the session: [`final_pass`] (`last`) or
@@ -242,7 +240,7 @@ pub fn inside(
     if !last {
         return Ok(explicit(ctx, roots, skip).lines);
     }
-    let report = final_pass(ctx, roots, skip, GRACE)?;
+    let report = final_pass(ctx, roots, skip, GRACE);
     let mut lines = vec![results_line(&report.results)];
     lines.extend(report.lines);
     Ok(lines)
@@ -477,5 +475,5 @@ pub fn fingerprint(pairs: &[VaultPair]) -> String {
             }
         }
     }
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    crate::fsx::hex(&h.finalize())
 }

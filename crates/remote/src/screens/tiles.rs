@@ -16,6 +16,8 @@ use super::{App, Msg, Overlay, Page, Session, bottom};
 const COLUMNS: usize = 4;
 /// The id of the Menu button.
 const MENU: Id = 10_000;
+/// The id of "New sandbox".
+const NEW: Id = MENU + 1;
 /// A sandbox name: a unit instance and a folder.
 const NAME_MAX: usize = 32;
 const NAME_ROWS: [&str; 3] = ["abcdefghijklm", "nopqrstuvwxyz", "0123456789-_"];
@@ -27,6 +29,13 @@ pub struct Tiles {
     pub entry: Option<Field>,
     pub note: String,
     names: Vec<Sid>,
+    /// Every sandbox ever listed. A tile's pointer id is its sandbox's place
+    /// here, so a list that changes under a press never turns it into another
+    /// sandbox's.
+    seen: Vec<Sid>,
+    /// The pointer was last on a sandbox that is listed no more: the confirm
+    /// of that click does nothing.
+    missed: bool,
 }
 
 impl Default for Tiles {
@@ -37,6 +46,8 @@ impl Default for Tiles {
             entry: None,
             note: String::new(),
             names: Vec::new(),
+            seen: Vec::new(),
+            missed: false,
         }
     }
 }
@@ -51,6 +62,11 @@ impl Tiles {
     pub(super) fn select(&mut self, selected: Option<&Sid>, shown: &[PlaySandbox]) {
         let was_new = !self.names.is_empty() && self.grid.focus() == self.names.len();
         self.names = shown.iter().map(|s| s.name.clone()).collect();
+        for name in &self.names {
+            if !self.seen.contains(name) {
+                self.seen.push(name.clone());
+            }
+        }
         self.grid.set_len(self.names.len() + 1);
         match selected.and_then(|s| self.names.iter().position(|n| n == s)) {
             Some(at) => self.grid.set_focus(at),
@@ -64,10 +80,26 @@ impl Tiles {
             Some(field) => field.point(id),
             None if id == MENU => self.on_menu = true,
             None => {
-                self.on_menu = false;
-                self.grid.set_focus(id);
+                let at = if id == NEW {
+                    Some(self.names.len())
+                } else {
+                    let name = self.seen.get(id);
+                    name.and_then(|name| self.names.iter().position(|n| n == name))
+                };
+                self.missed = at.is_none();
+                if let Some(at) = at {
+                    self.on_menu = false;
+                    self.grid.set_focus(at);
+                }
             }
         }
+    }
+
+    /// The pointer's id of `name`'s tile.
+    fn id(&self, name: &Sid) -> Id {
+        // `select` lists every sandbox the page shows.
+        let at = self.seen.iter().position(|n| n == name);
+        at.unwrap_or_default()
     }
 }
 
@@ -104,6 +136,9 @@ impl App {
                 }
                 Typed::Done(name) => self.create(name),
             }
+            return;
+        }
+        if std::mem::take(&mut page.missed) && *a == Action::Confirm {
             return;
         }
         match a {
@@ -224,8 +259,10 @@ impl App {
         if note > 0.0 {
             y += note + S16;
         }
-        let mut tiles: Vec<Tile> = self
-            .shown()
+        let shown = self.shown();
+        let mut ids: Vec<Id> = shown.iter().map(|s| page.id(&s.name)).collect();
+        ids.push(NEW);
+        let mut tiles: Vec<Tile> = shown
             .iter()
             .map(|s| {
                 let (pill, dim) = self.tile_pill(s);
@@ -247,10 +284,10 @@ impl App {
         // the tiles scroll away under a resting pointer.
         if page.on_menu {
             let unfocused = page.grid.unfocused();
-            f.grid(area, 0, &unfocused, &tiles);
+            f.grid(area, &ids, &unfocused, &tiles);
             page.grid.keep_scroll(&unfocused);
         } else {
-            f.grid(area, 0, &page.grid, &tiles);
+            f.grid(area, &ids, &page.grid, &tiles);
         }
     }
 }

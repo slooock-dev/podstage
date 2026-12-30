@@ -10,8 +10,7 @@ use podstage_core::games::model::{Game, PathUse};
 use podstage_core::games::mounts::{self, Origin};
 use podstage_testkit::covers;
 
-mod game_support;
-use game_support::{id, roots};
+use crate::game_support::{id, roots};
 
 const BASE: &str = "/srv/real/user1";
 

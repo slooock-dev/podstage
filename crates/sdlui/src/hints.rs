@@ -4,8 +4,8 @@
 //! That a label says what the handler does stays the screen's to keep:
 //! nothing here can check it.
 
-use crate::catalog::tr;
 use crate::input::{Action, Button};
+use crate::tr;
 
 /// An action a hint names; moves and typed text are never bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

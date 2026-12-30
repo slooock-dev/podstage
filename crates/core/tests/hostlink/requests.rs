@@ -12,8 +12,8 @@ use podstage_proto::session_files::RequestOp;
 use podstage_proto::{Code, Sid};
 use podstage_testkit::covers;
 
-use crate::scene::*;
-use crate::start::calls_of;
+use super::scene::*;
+use super::start::calls_of;
 
 const RACER: &str = r#"
 [[game]]
@@ -45,7 +45,7 @@ fn answer_path(s: &Scene, name: &str) -> PathBuf {
 }
 
 fn ask(s: &Scene, text: &str) -> Answer {
-    put(&request_path(s, "stream-a"), text.as_bytes());
+    put(request_path(s, "stream-a"), text.as_bytes());
     let answer = requests::handle(&s.ctx, &sid("stream-a")).unwrap().unwrap();
     assert!(
         !request_path(s, "stream-a").exists(),
@@ -83,7 +83,7 @@ fn test_request_with_a_foreign_stamp_is_ignored() {
     assert_eq!(s.record("stream-a").unwrap().started, 100);
     // A sandbox without a session and the runtime session read nothing.
     put(
-        &request_path(&s, "stream-b"),
+        request_path(&s, "stream-b"),
         br#"{"op": "stop", "started": 100}"#,
     );
     assert!(
@@ -147,7 +147,7 @@ fn test_only_stop_and_resolve_are_accepted() {
     assert!(s.record("stream-a").is_none());
     // No session: a later request is not read.
     put(
-        &request_path(&s, "stream-a"),
+        request_path(&s, "stream-a"),
         br#"{"op": "stop", "started": 100}"#,
     );
     assert!(
@@ -160,13 +160,13 @@ fn test_only_stop_and_resolve_are_accepted() {
 /// The vault of demo-racer in stream-a with one open conflict.
 fn conflicted(s: &Scene) -> PathBuf {
     let vault = s.ctx.paths.saves_dir().join("stream-a/demo-racer");
-    put(&vault.join("lock"), b"");
+    put(vault.join("lock"), b"");
     put(
-        &vault.join("pairs.json"),
+        vault.join("pairs.json"),
         b"[{\"host\": \"/x\", \"sandbox\": \"/y\"}]\n",
     );
     put(
-        &vault.join("state.json"),
+        vault.join("state.json"),
         b"{\"pairs\": {\"0\": {\"status\": \"conflict\"}}}",
     );
     vault
@@ -257,8 +257,8 @@ fn test_each_save_refusal_answers_the_request_and_the_command_alike() {
             conflicted(&s)
         } else {
             let vault = s.ctx.paths.saves_dir().join("stream-a/demo-racer");
-            put(&vault.join("lock"), b"");
-            put(&vault.join("state.json"), b"{\"pairs\": {}}");
+            put(vault.join("lock"), b"");
+            put(vault.join("state.json"), b"{\"pairs\": {}}");
             vault
         };
         let _held = locked.then(|| {

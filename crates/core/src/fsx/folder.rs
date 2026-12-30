@@ -212,20 +212,13 @@ impl Folder {
                 io::ErrorKind::InvalidData,
                 "not a regular file",
             )),
-            Opened::Regular(file, _) => {
-                let mut bytes = Vec::new();
-                io::Read::read_to_end(
-                    &mut io::Read::take(file, limit.saturating_add(1)),
-                    &mut bytes,
-                )?;
-                if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("larger than {limit} bytes"),
-                    ));
-                }
-                Ok(Some(bytes))
-            }
+            Opened::Regular(file, _) => match super::read_capped(file, limit)? {
+                Some(bytes) => Ok(Some(bytes)),
+                None => Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("larger than {limit} bytes"),
+                )),
+            },
         }
     }
 

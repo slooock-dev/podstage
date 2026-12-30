@@ -1,36 +1,31 @@
-# Reference recordings
+# Golden files
 
-What the Python implementation of 0.10 computes for deterministic
-functions, recorded once by `tools/golden/record.py` from the commit named in
-`SOURCE`. A Rust test rebuilds a case from its `input/` and this file's
-rules and compares its own result with `expected/`. The `data_files` cases
-are format samples instead: a test reads or writes the file under
-`expected/`, it does not replay `input/world.json`.
+What deterministic functions compute, one case per folder. A Rust test
+rebuilds a case from its `input/` and this file's rules and compares its own
+result with `expected/`. The `data_files` cases are format samples instead: a
+test reads or writes the file under `expected/`, it does not replay the world
+it came from. That world is `world.json` at the top of this folder; a case that
+came from another one holds it as `input/world.json`. The cases started as
+recordings of the Python implementation of 0.10 (commit `f3d965a`).
+
+A golden file changes in the commit that changes the behaviour.
 
 `MANIFEST` lists `<sha256>  <path>` for every file here except `README.md`
 and `MANIFEST`. `cargo xtask gate` (step `golden`) fails on a file that is
 missing, extra or changed against it, on a `tree.json` that disagrees with
-its `tree/`, on a case without `case.toml`, `input/` or `expected/`, and on
-a `SOURCE` other than the reference: an expected value is never edited by
-hand, only recorded again, against a checkout of the commit `tests/golden/SOURCE`
-names (the current tree no longer holds the reference):
+its `tree/` and on a case without `case.toml`, `expected/` or `input/` (a
+`data_files` case may name the shared `world.json` in `case.toml` instead).
+After a change, rewrite it:
 
-    git worktree add target/golden-ref "$(cat tests/golden/SOURCE)"
-    find tests/golden -mindepth 1 -maxdepth 1 ! -name README.md -exec rm -rf {} +
-    PYTHONDONTWRITEBYTECODE=1 python3 tools/golden/record.py --ref-tree target/golden-ref --out tests/golden
-    PYTHONDONTWRITEBYTECODE=1 python3 tools/golden/record.py --ref-tree target/golden-ref --self-check
-    PYTHONDONTWRITEBYTECODE=1 python3 tools/golden/record.py --ref-tree target/golden-ref --verify
-
-`--self-check` records twice (two hash seeds) and compares; `--verify`
-records once and compares with this folder. The recorder refuses a
-reference tree whose `src`, `host`, `assets`, `pyproject.toml` or reference
-folders of `containers` differ from `SOURCE`.
+    cd tests/golden
+    find . -type f ! -path ./README.md ! -path ./MANIFEST -printf '%P\n' |
+        LC_ALL=C sort | xargs -d '\n' sha256sum > MANIFEST
 
 ## Layout
 
-    SOURCE                      full hash of the reference commit
-    MANIFEST                    sha256 of every other recorded file
-    <area>/<case>/case.toml     area, case, function (Python module path),
+    MANIFEST                    sha256 of every other file
+    world.json                  world of the `data_files` cases without input/
+    <area>/<case>/case.toml     area, case, function (0.10 Python module path),
                                 inputs (one line), ids (inventory ids),
                                 notes (normalisations, optional)
     <area>/<case>/input/        what the function saw
@@ -42,7 +37,7 @@ log), plus `tree.json` and `tree/` where the function reads files.
 `expected/` holds `result.json` (return values) and, where the function
 writes files, `tree.json` and `tree/`, or one raw file (`data_files`).
 
-JSON written by the recorder (`args.json`, `result.json`, `tree.json`, ...)
+The golden JSON (`args.json`, `result.json`, `tree.json`, ...)
 is indented by 2 with sorted keys. Every other file is the exact bytes.
 
 ## Paths
@@ -124,8 +119,9 @@ the call (`shortcuts.vdf` byte for byte), `result.json` the sync result
 
 **data_files**: one sample per case. `expected/<file name>` holds the bytes
 0.10 wrote, `expected/result.json` where (`path`) and by which `operation`;
-`input/world.json` lists the game entries and the operations run in order
-with their outcomes, for orientation only. In that world no host process
+`world.json` (the shared one, or the case's `input/world.json`) lists the game
+entries and the operations run in order with their outcomes, for orientation
+only. In that world no host process
 holds a prefix (`hostlock.prefix_users` and `host_lock_hits` answer
 nothing), and the `to_shared-copy` operation runs the copy branch by force
 (`prefixmove.common._same_fs` answers False, the fixtures share one file

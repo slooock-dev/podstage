@@ -12,7 +12,7 @@ use podstage_proto::api;
 use podstage_testkit::covers;
 use serde_json::json;
 
-use crate::common::*;
+use super::common::*;
 
 /// The config text of `games` beside the two sandboxes.
 fn text_of(f: &Fix, games: &str) -> String {

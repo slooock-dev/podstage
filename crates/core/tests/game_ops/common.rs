@@ -1,18 +1,18 @@
 //! Requests and reads the game operation tests share.
 
-#![allow(dead_code)] // each test module uses a part of it
-
 use std::fs;
 use std::path::Path;
 
 use podstage_core::config::{self, Config, RawGame};
 use podstage_core::error::Error;
 use podstage_core::run::Caller;
+use podstage_proto::Code;
 use podstage_proto::api::{GameMembership, GameNew, GamePatch};
-use podstage_proto::{Code, DeviceId};
 use serde_json::{Value, json};
 
-pub use crate::pfx::*;
+pub use podstage_testkit::device;
+
+pub use super::pfx::*;
 
 /// `~/Games` as the one game folder (`app.game_dirs`), appended to the
 /// games of [`fix`]: a device names host paths inside it only.
@@ -39,10 +39,6 @@ desktop_appid = 4000
 
 pub fn local() -> Caller {
     Caller::Local
-}
-
-pub fn device() -> Caller {
-    Caller::Device(DeviceId::parse("0a1b2c3d").unwrap())
 }
 
 pub fn new(v: Value) -> GameNew {

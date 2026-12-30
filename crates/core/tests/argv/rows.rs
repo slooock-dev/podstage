@@ -13,7 +13,7 @@ use podstage_core::saves::plan;
 use podstage_proto::Code;
 use podstage_testkit::covers;
 
-use crate::scene::{
+use super::scene::{
     Scene, dests, dir, joined, left, library, mounts, put, scene, scene_with, sid, values,
 };
 
@@ -286,7 +286,7 @@ fn test_own_folders_are_never_mounted() {
         "srv/to-state/x",
     ] {
         let s = scene("amd");
-        put(&s.w.data().join("state/x"), b"");
+        put(s.w.data().join("state/x"), b"");
         dir(&s.w.data().join("setup"));
         fs::create_dir_all(s.root().join("srv")).unwrap();
         symlink(s.w.data().join("state"), s.root().join("srv/to-state")).unwrap();

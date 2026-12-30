@@ -1,12 +1,14 @@
 //! The reads behind the start gates: [`facts`] reads what a start of one
-//! sandbox depends on, [`listing`] what runs, [`check`] joins both for the
-//! cheap check every surface shows, and [`admit`] decides under the
-//! admission lock. [`remember`] stores the answers a start keeps.
+//! sandbox depends on, [`lifecycle::listing`] what runs, [`check`] joins
+//! both for the cheap check every surface shows, and [`admit`] decides
+//! under the admission lock. [`remember`] stores the answers a start keeps.
 //!
 //! Every read that fails becomes the fact "cannot tell", which
 //! `admission` treats as in the way; the desktop Steam's account alone
 //! reads "not known" as "not the same" (`Facts::desktop_account`). podman
 //! not answering is a refusal (`no_answer`), never an empty list.
+//!
+//! [`lifecycle::listing`]: super::lifecycle::listing
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -48,10 +50,12 @@ pub const ADMISSION_WAIT: Duration = Duration::from_secs(35);
 /// `admission` never consults for it.
 ///
 /// Leaves "not read", each refusing with `no_answer` until the caller sets
-/// it: [`Facts::listing`] (from [`listing`] or the caller's own),
-/// [`Facts::host_lock`] and [`Seat::games`] (from the game model).
+/// it: [`Facts::listing`] (from [`lifecycle::listing`] or the caller's
+/// own), [`Facts::host_lock`] and [`Seat::games`] (from the game model).
 /// [`Facts::busy`] is read here: the session lock of `sid` held by another
 /// thread or process; one this thread holds is not busy.
+///
+/// [`lifecycle::listing`]: super::lifecycle::listing
 pub fn facts(
     ctx: &Ctx,
     cfg: &Config,
@@ -154,7 +158,7 @@ fn assemble(
         host_lock: HostLock::NotRead,
         image: machine.image.clone(),
         gpu_known: machine.gpu_known,
-        busy: !locks::held_here(Some(sid)) && locks::sandbox_busy(ctx, sid),
+        busy: !locks::held_here(sid) && locks::sandbox_busy(ctx, sid),
         listing: Listing::NotListed,
         seats: machine.seats.clone(),
     };
@@ -342,14 +346,6 @@ fn writes(ctx: &Ctx, sandbox: &SandboxConfig, home: &Path) -> Option<Vec<PathBuf
     Some(paths::with_canonical(written))
 }
 
-/// The sessions of this instance and whether podman answered: every live
-/// container joined with its state, every reservation, and while podman is
-/// silent every state, which refuses every start (`Listing::NoAnswer`),
-/// never "nothing runs" (`lifecycle::listing`).
-pub fn listing(ctx: &Ctx) -> (Vec<SessionInfo>, Listing) {
-    super::lifecycle::listing(ctx)
-}
-
 /// The blockers a play start with `req` meets now, from the config, the
 /// facts and podman's listing. A surface shows them before it starts; the
 /// start itself decides in [`admit`]. The games held on the desktop and the
@@ -386,7 +382,7 @@ pub fn check_as(
     let sid = &req.sandbox;
     let mut facts = facts(ctx, &cfg, sid, req, caller)?;
     fill(&cfg, &mut facts)?;
-    let (mut running, listed) = listing(ctx);
+    let (mut running, listed) = super::lifecycle::listing(ctx);
     if replacing {
         running.retain(|s| &s.sid != sid);
     }
@@ -412,7 +408,7 @@ pub fn admit<T>(
     list: impl FnOnce() -> Result<(Vec<SessionInfo>, Listing)>,
     reserve: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    if !locks::held_here(Some(sid)) {
+    if !locks::held_here(sid) {
         return Err(Error::new(
             Code::Internal,
             format!("the admission of {sid} runs outside its session lock"),

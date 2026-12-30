@@ -96,6 +96,7 @@ const FILES: &[(&str, &[u8])] = &[
     checkout_file!("crates/launcher/Cargo.toml"),
     checkout_file!("packaging/podstage.svg"),
     checkout_file!("packaging/podstage-symbolic.svg"),
+    checkout_file!("packaging/podstage-badged-symbolic.svg"),
 ];
 
 /// The workspace members the image does not build. Their manifests go into

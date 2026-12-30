@@ -34,7 +34,7 @@ enum Key {
     MaxSessions { value: Option<u32> },
     /// Two sessions may run Steam logged into the same account.
     SameAccount { value: Option<Switch> },
-    /// The name clients list this host by.
+    /// The name clients list this host by; "" takes the machine's.
     HostName { value: Option<String> },
 }
 
@@ -96,7 +96,12 @@ pub fn run(env: &Env, args: Args) -> ExitCode {
             host,
             ..SettingsPatch::default()
         };
-        ops::settings::patch(&env.ctx, Caller::Local, patch)?;
+        let settings = ops::settings::patch(&env.ctx, Caller::Local, patch)?;
+        let value = if key == "host-name" {
+            settings.host_name
+        } else {
+            value
+        };
         println!("{key} {value} (applies at the next session start)");
         Ok(ExitCode::SUCCESS)
     })

@@ -4,7 +4,7 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -68,16 +68,11 @@ fn mount_table() -> io::Result<Vec<u8>> {
     if let Some(table) = failpoint::mount_table_of() {
         return table;
     }
-    let mut table = Vec::new();
-    File::open("/proc/self/mountinfo")?
-        .take(MOUNT_TABLE_MAX + 1)
-        .read_to_end(&mut table)?;
-    if !u64::try_from(table.len()).is_ok_and(|n| n <= MOUNT_TABLE_MAX) {
-        return Err(io::Error::other(format!(
+    super::read_capped(File::open("/proc/self/mountinfo")?, MOUNT_TABLE_MAX)?.ok_or_else(|| {
+        io::Error::other(format!(
             "the mount table is longer than {MOUNT_TABLE_MAX} bytes"
-        )));
-    }
-    Ok(table)
+        ))
+    })
 }
 
 /// The mount points of a `mountinfo` table: the fifth field of each line

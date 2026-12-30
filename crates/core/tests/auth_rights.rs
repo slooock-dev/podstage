@@ -4,22 +4,12 @@
 //! register, and the host paths a device reads but never changes. podman
 //! never runs: a scripted runner answers where a sandbox op asks.
 
-mod auth_support;
-#[path = "support/fake_procs.rs"]
-mod fake_procs;
-#[path = "support/podman.rs"]
-mod fixtures;
-#[path = "support/sandbox_world.rs"]
-mod sandbox_world;
-mod support;
-
 #[path = "auth_rights/lists.rs"]
 mod lists;
 
 use std::fs;
 use std::time::Duration;
 
-use auth_support::{T0, World as AuthWorld, sha256_hex};
 use podstage_core::auth::devices::{self, Device};
 use podstage_core::auth::invite;
 use podstage_core::auth::rights::{self, Sandboxes};
@@ -30,10 +20,14 @@ use podstage_core::ops::sandboxes as sandbox_ops;
 use podstage_core::ops::settings::{self, SettingsPatch};
 use podstage_core::run::{Caller, Ctx};
 use podstage_proto::api::{DeviceKind, HomeRootMove, SandboxNew, SandboxPatch};
-use podstage_proto::{Code, DeviceId, Sid};
-use podstage_testkit::covers;
-use sandbox_world::{Lines, world};
+use podstage_proto::{Code, DeviceId};
+use podstage_testkit::{Lines, covers, fake_run, sid};
 use serde_json::json;
+
+use crate::auth_support::{T0, World as AuthWorld, sha256_hex};
+use crate::fixtures;
+use crate::sandbox_world;
+use crate::sandbox_world::world;
 
 /// Two certificates: PEM text and the SHA-256 of its DER bytes, the
 /// fingerprint the head keys a client by.
@@ -45,10 +39,6 @@ const CERT_B: &str = "-----BEGIN CERTIFICATE-----\n\
                       cG9kc3RhZ2UgdGVzdCBjZXJ0aWZpY2F0ZSBiIBAgMA==\n\
                       -----END CERTIFICATE-----\n";
 const SHA_B: &str = "a7cc6292167fd5c4bf88131f7011266f2fa7fbb8294de8796fc35d1c2168af92";
-
-fn sid(name: &str) -> Sid {
-    Sid::parse(name).unwrap()
-}
 
 fn only(names: &[&str]) -> Sandboxes {
     Sandboxes::Only(names.iter().map(|n| sid(n)).collect())
@@ -97,7 +87,7 @@ fn test_may_open() {
         "a new device opens every sandbox"
     );
     devices::set_sandboxes(&w.ctx, listed.id.as_str(), only(&["stream-a", "stream-c"])).unwrap();
-    let unknown = Caller::Device(DeviceId::parse("0a1b2c3d").unwrap());
+    let unknown = podstage_testkit::device();
     let open = |caller: &Caller, name: &str| rights::may_open(&w.ctx, caller, &sid(name)).unwrap();
     for name in [
         "stream-a",
@@ -473,7 +463,7 @@ fn test_device_cannot_change_host_path_settings() {
     assert!(!added.library_rw);
 
     // A local caller switches library_rw.
-    w.fake.expect(fixtures::PS, support::ran(0, "[]"));
+    w.fake.expect(fixtures::PS, fake_run::ran(0, "[]"));
     let p = SandboxPatch {
         library_rw: Some(true),
         ..SandboxPatch::default()
@@ -496,7 +486,7 @@ fn test_device_reads_host_path_settings() {
     let read = settings::get(&w.ctx, me.clone()).unwrap();
     assert_eq!(read.app.game_dirs, ["/srv/games"]);
     assert_eq!(read.sandbox_root, w.homes());
-    w.fake.expect(fixtures::PS, support::ran(0, "[]"));
+    w.fake.expect(fixtures::PS, fake_run::ran(0, "[]"));
     let rows = sandbox_ops::list(&w.ctx, me).unwrap();
     assert_eq!(rows.sandboxes[0].extra_mounts, ["/srv/games:rw"]);
 }
@@ -514,7 +504,7 @@ fn test_local_caller_changes_host_path_settings() {
     settings::remove_game_dir(ctx, Caller::Local, "/srv/games").unwrap();
     assert_eq!(w.cfg().app.game_dirs, ["~/Games"]);
 
-    w.fake.expect(fixtures::PS, support::ran(0, "[]"));
+    w.fake.expect(fixtures::PS, fake_run::ran(0, "[]"));
     let p = SandboxPatch {
         extra_mounts: Some(vec!["/srv/games".to_owned()]),
         ..SandboxPatch::default()

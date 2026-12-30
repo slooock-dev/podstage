@@ -14,6 +14,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use hyper::body::{Body, Bytes, Frame, SizeHint};
+use podstage_core::fsx;
 use podstage_proto::api::limits::FILE_CHUNK_BYTES;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, ReadBuf};
@@ -45,7 +46,7 @@ impl Files {
             .iter()
             .map(|&(name, bytes)| {
                 let digest = Sha256::digest(bytes);
-                let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+                let hex = fsx::hex(&digest[..8]);
                 let file = WebFile {
                     bytes,
                     content_type: content_type(name),

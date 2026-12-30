@@ -14,8 +14,8 @@ use podstage_proto::api::Origin;
 use podstage_proto::host::{Mode, StreamPhase, StreamState};
 use podstage_testkit::covers;
 
-use crate::scene::*;
-use crate::support::{SHA_A, deck};
+use super::scene::*;
+use super::support::{SHA_A, deck};
 
 const RACER: &str = r#"
 [[game]]

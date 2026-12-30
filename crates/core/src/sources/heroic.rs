@@ -45,8 +45,9 @@ use crate::error::{Error, Result};
 use crate::games::model::Roots;
 use crate::run::Ctx;
 use podstage_proto::Code;
+use podstage_proto::api::GameSource;
 
-const NAME: &str = "heroic";
+const NAME: &str = GameSource::Heroic.as_str();
 const ROOTS: [&str; 2] = [
     ".config/heroic",
     ".var/app/com.heroicgameslauncher.hgl/config/heroic",
@@ -94,7 +95,7 @@ pub(super) fn candidates(ctx: &Ctx) -> Result<Vec<Cand>> {
     for store in STORES {
         let titles = titles(&rd, &root, store);
         for (app, rec) in records(&rd, &root, store)? {
-            if let Some(c) = candidate(&rd, &root, store, &app, &rec, &titles, &defaults, &roots)? {
+            if let Some(c) = candidate(&rd, &root, store, &app, &rec, &titles, &defaults, &roots) {
                 out.push(c);
             }
         }
@@ -560,11 +561,11 @@ fn candidate(
     titles: &BTreeMap<String, String>,
     defaults: &Map<String, Value>,
     roots: &Roots,
-) -> Result<Option<Cand>> {
+) -> Option<Cand> {
     let key = format!("{NAME}:{store}:{app}");
     let title = titles.get(app).map_or("", String::as_str);
     if store == "legendary" || store == "nile" {
-        return Ok(Some(foreign(&key, store, app, rec, title, roots)));
+        return Some(foreign(&key, store, app, rec, title, roots));
     }
     let home = roots
         .host_home
@@ -576,13 +577,11 @@ fn candidate(
             .into_iter()
             .find(|n| !n.is_empty())
             .unwrap_or(app);
-        return Ok(Some(
-            Cand::new(&key, name, GameKind::Umu).blocked(UNREADABLE),
-        ));
+        return Some(Cand::new(&key, name, GameKind::Umu).blocked(UNREADABLE));
     };
-    Ok(if store == "gog" {
+    if store == "gog" {
         gog(rd, &key, app, rec, title, &settings, roots, &home)
     } else {
         sideload(&key, app, rec, &settings, roots, &home)
-    })
+    }
 }

@@ -16,14 +16,12 @@ use crate::auth::{self, devices, rights::Sandboxes};
 use crate::config::{self, Language};
 use crate::error::{Error, Result};
 use crate::fsx::{self, beneath};
+use crate::paths::IDENTITY_CERT;
 use crate::podman::calls::{self, HeadRow, Stopped};
 use crate::podman::{argv, cgroup, image};
-use crate::run::{Cmd, Ctx, Outcome};
+use crate::run::{Cmd, Ctx};
 use crate::session::{apps, state};
 
-/// The certificate of the identity, as the head names it
-/// (`podstage-host identity`): its presence is the identity's.
-const CERT_FILE: &str = "cert.pem";
 /// Beside the caps file: the id of the image whose probe wrote it.
 const CAPS_IMAGE_FILE: &str = "caps.image";
 /// What `identity new` may take.
@@ -44,7 +42,7 @@ pub const HEAD_STOP_S: u32 = 3;
 /// a person may decide to drop it, every device then pairs again.
 pub fn ensure_identity(ctx: &Ctx) -> Result<()> {
     let dir = ctx.paths.identity_dir();
-    let cert = dir.join(CERT_FILE);
+    let cert = dir.join(IDENTITY_CERT);
     match fs::symlink_metadata(&cert) {
         Ok(m) if m.is_file() => return Ok(()),
         Ok(_) => return Err(broken_identity(&dir)),
@@ -63,7 +61,7 @@ pub fn ensure_identity(ctx: &Ctx) -> Result<()> {
     let cmd = Cmd::new("podman")
         .args(argv::identity_new(ctx)?)
         .timeout(IDENTITY_WAIT);
-    ran(ctx, &cmd)?;
+    calls::answer(ctx, &cmd)?;
     if !cert.is_file() {
         return Err(Error::new(
             Code::Internal,
@@ -77,7 +75,7 @@ fn broken_identity(dir: &Path) -> Error {
     Error::new(
         Code::StoreInvalid,
         format!(
-            "the host identity {} holds no {CERT_FILE}; remove the folder to make a new one, \
+            "the host identity {} holds no {IDENTITY_CERT}; remove the folder to make a new one, \
              after which every Moonlight device pairs again",
             dir.display()
         ),
@@ -92,30 +90,16 @@ fn broken_identity(dir: &Path) -> Error {
 /// so a new image probes again. A probe without a codec is kept for the
 /// doctor but never reused: another program may have held the GPU's
 /// memory, and a reused one would offer Moonlight no codec until the
-/// image is rebuilt, silently. `Code::ImageMissing` without the session
-/// image.
-pub fn ensure_caps(ctx: &Ctx) -> Result<Capabilities> {
-    let id = image::id(ctx, &ctx.paths.session_image())?;
-    caps_of(ctx, id)
-}
-
-/// [`ensure_caps`] for the session image of id `id` (None: not built).
-fn caps_of(ctx: &Ctx, id: Option<String>) -> Result<Capabilities> {
-    let Some(id) = id else {
-        let image = ctx.paths.session_image();
-        return Err(Error::new(
-            Code::ImageMissing,
-            format!("the session image {image} is not built"),
-        ));
-    };
+/// image is rebuilt, silently. `id` names the session image.
+fn ensure_caps(ctx: &Ctx, id: &str) -> Result<Capabilities> {
     let caps_file = ctx.paths.caps_file();
     let stamp = ctx.paths.host_dir().join(CAPS_IMAGE_FILE);
-    let stored = probed_caps(ctx, &id).and_then(|text| serde_json::from_str(&text).ok());
+    let stored = probed_caps(ctx, id).and_then(|text| serde_json::from_str(&text).ok());
     if let Some(caps) = stored.filter(|c: &Capabilities| c.codecs != 0) {
         return Ok(caps);
     }
     let cmd = Cmd::new("podman").args(argv::caps(ctx)?).timeout(CAPS_WAIT);
-    let out = ran(ctx, &cmd)?;
+    let out = calls::answer(ctx, &cmd)?;
     let line = out
         .lines()
         .rev()
@@ -141,7 +125,7 @@ fn caps_of(ctx: &Ctx, id: Option<String>) -> Result<Capabilities> {
 }
 
 /// The caps file's text when the probe of the image `id` wrote it (the
-/// stamp beside it names `id`), as [`ensure_caps`] reuses it; None while
+/// stamp beside it names `id`), as a head start reuses it; None while
 /// no probe of that image ran. The doctor's encoder row reads it: the
 /// probe is the image's own `encoder` line, and the doctor starts no
 /// container.
@@ -271,8 +255,8 @@ pub struct Started {
 }
 
 /// Starts the head (`podman run -d`) after [`ensure_identity`] and
-/// [`ensure_caps`]; a head container of this instance left from an
-/// earlier run is stopped first. The session image is looked up anew
+/// `ensure_caps`; a head container of this instance left from an earlier
+/// run is stopped first. The session image is looked up anew
 /// through `image`, which then holds what the head runs.
 /// `Code::ImageMissing` without the session image, before anything runs:
 /// the supervisor waits for the image on that code.
@@ -285,7 +269,7 @@ pub fn start_head(ctx: &Ctx, image: &image::Cache) -> Result<Started> {
         ));
     };
     ensure_identity(ctx)?;
-    caps_of(ctx, Some(id.clone()))?;
+    ensure_caps(ctx, &id)?;
     let cfg = config::load(ctx)?;
     let parent = cgroup::manager(ctx).as_deref() == Some(cgroup::SYSTEMD);
     let argv = argv::head(ctx, &cfg, parent)?;
@@ -296,7 +280,7 @@ pub fn start_head(ctx: &Ctx, image: &image::Cache) -> Result<Started> {
         calls::remove(ctx, &row.id)?;
     }
     let cmd = Cmd::new("podman").args(argv).timeout(RUN_WAIT);
-    let out = ran(ctx, &cmd)?;
+    let out = calls::answer(ctx, &cmd)?;
     Ok(Started {
         container: out.trim().to_owned(),
         image: id,
@@ -342,29 +326,5 @@ pub fn language(ctx: &Ctx, env: &str) -> String {
         Ok(Language::En) => "en".to_owned(),
         Ok(Language::De) => "de".to_owned(),
         _ => env.to_owned(),
-    }
-}
-
-/// The stdout of `cmd` when it exited 0; else `Code::NoAnswer` for a
-/// timeout, `Code::NotFound` without podman, `Code::Internal` with the
-/// last lines.
-fn ran(ctx: &Ctx, cmd: &Cmd) -> Result<String> {
-    match ctx.run.run(cmd) {
-        Outcome::Ran { status: 0, out, .. } => Ok(out),
-        Outcome::Ran {
-            status, out, err, ..
-        } => {
-            let lines: Vec<&str> = out.lines().chain(err.lines()).collect();
-            let tail = lines[lines.len().saturating_sub(12)..].join("\n");
-            Err(Error::new(
-                Code::Internal,
-                format!("{} failed (exit {status}):\n{tail}", cmd.display()),
-            ))
-        }
-        Outcome::NoAnswer => Err(Error::new(
-            Code::NoAnswer,
-            format!("{} gave no answer within {:?}", cmd.display(), cmd.timeout),
-        )),
-        Outcome::NotFound => Err(Error::new(Code::NotFound, "podman is not installed")),
     }
 }

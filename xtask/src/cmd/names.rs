@@ -10,7 +10,7 @@
 //! before `git add`.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::{lines, tracked};
 
@@ -41,7 +41,6 @@ const ALLOW: &[Allow] = &[
     allow("README.md", "credits the stream library it builds on"),
     allow("CHANGELOG.md", "release history"),
     allow("tools/migrate/", "reads the files of earlier versions"),
-    allow("tools/golden/", "records the behaviour of earlier versions"),
     allow(
         "docs/migrating-with-an-agent.md",
         "describes what earlier versions left behind",
@@ -67,14 +66,7 @@ const ALLOW: &[Allow] = &[
 
 /// `cargo xtask names [--root PATH]`.
 pub fn run(args: &[String]) -> Result<(), String> {
-    let mut root = PathBuf::from(".");
-    let mut it = args.iter();
-    while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "--root" => root = PathBuf::from(it.next().ok_or("--root needs a path")?),
-            other => return Err(format!("unknown option {other}")),
-        }
-    }
+    let root = super::root_arg(args)?;
     let files = tracked::files(&root, true)?;
     let mut findings = check(&root, &files)?;
     findings.extend(stale(&root, &files, ALLOW)?);
@@ -221,7 +213,7 @@ mod tests {
             ("Cargo.lock", "moonshine\n"),
             ("LICENSES/x", "moonshine\n"),
             ("crates/core/src/setup/udev.rs", "Sunshine\n"),
-            ("tools/golden/x.py", "sunshine\n"),
+            ("tools/migrate/x.py", "sunshine\n"),
             ("docs/migrating-with-an-agent.md", "Sunshine\n"),
         ]);
         assert_eq!(check(dir.path(), &files).unwrap(), Vec::<String>::new());

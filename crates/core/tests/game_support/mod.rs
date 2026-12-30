@@ -1,7 +1,5 @@
 //! Helpers of the game tests: neutral entries, folders and error keys.
 
-#![allow(dead_code)]
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,25 +8,20 @@ use podstage_core::config::{GameKind, PrefixMode, RawGame, SandboxConfig};
 use podstage_core::error::Error;
 use podstage_core::games::model::{Facts, Game, GameFacts, Roots};
 use podstage_core::games::mounts::{MountRow, Origin};
-use podstage_core::paths::Paths;
-use podstage_core::run::Ctx;
-use podstage_proto::{Code, GameId, Sid};
+use podstage_proto::{Code, GameId};
+use podstage_testkit::golden;
 use serde_json::{Value, json};
 
+pub use podstage_testkit::sid;
+
 pub fn golden(rel: &str) -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/golden")
-        .join(rel);
+    let path = golden::path(rel);
     let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     serde_json::from_str(&text).unwrap()
 }
 
 pub fn id(s: &str) -> GameId {
     GameId::parse(s).unwrap()
-}
-
-pub fn sid(s: &str) -> Sid {
-    Sid::parse(s).unwrap()
 }
 
 /// The fixture roots of the recordings: host home `/fix/home/player1`,
@@ -121,10 +114,6 @@ pub fn rows_json(rows: &[MountRow]) -> Value {
 
 pub fn paths_json(paths: &[PathBuf]) -> Value {
     Value::Array(paths.iter().map(|p| json!(p.to_str().unwrap())).collect())
-}
-
-pub fn ctx(root: &Path) -> Ctx {
-    Ctx::system(Paths::under(root))
 }
 
 pub fn sandbox(name: &str, base: u16) -> SandboxConfig {

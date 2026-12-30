@@ -53,19 +53,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use podstage_core::doctor::{Fix, Host, Report, Row};
-use podstage_core::run::{Caller, Ctx, Progress};
+use podstage_core::run::{Caller, Ctx};
+use podstage_proto::Sid;
 use podstage_proto::api::{CheckGroup, CheckStatus, SidList};
-use podstage_proto::{DeviceId, Sid};
 use podstage_testkit::World;
+
+pub use podstage_testkit::{Quiet, device};
 
 /// The login every test's `id -un` answers.
 pub const USER: &str = "player";
-
-pub struct Quiet;
-
-impl Progress for Quiet {
-    fn step(&self, _line: &str) {}
-}
 
 /// The system's files of `w`: `host/` below its root.
 pub fn host(w: &World) -> Host {
@@ -111,10 +107,6 @@ pub fn confirmed() -> Option<SidList> {
 pub fn ids(names: &[&str]) -> Option<SidList> {
     let ids = names.iter().map(|n| Sid::parse(n).unwrap()).collect();
     Some(SidList(ids))
-}
-
-pub fn device() -> Caller {
-    Caller::Device(DeviceId::parse("0a1b2c3d").unwrap())
 }
 
 pub fn row(id: &str, fix: Fix, status: CheckStatus) -> Row {

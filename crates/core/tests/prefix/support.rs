@@ -2,20 +2,19 @@
 //! Steam folder, podman's table empty, no process on the host, and the
 //! games a test names. Every path lies below the world's root.
 
-#![allow(dead_code)] // each part uses some of it
-
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use podstage_core::config::{self, PrefixMode};
 use podstage_core::error::Result;
 use podstage_core::games::model::{self, Game, Roots};
 use podstage_core::ops::games;
-use podstage_core::run::{Caller, Ctx, Progress};
+use podstage_core::run::{Caller, Ctx};
+use podstage_proto::GameId;
 use podstage_proto::api::{self, PrefixChange, PrefixReport};
-use podstage_proto::{GameId, Sid};
 use podstage_testkit::World;
+
+pub use podstage_testkit::{Quiet, put, sid};
 
 pub const EXAMPLE: &str = r#"
 [[game]]
@@ -53,16 +52,6 @@ pub fn fix(games: &str) -> Fix {
     f
 }
 
-pub struct Quiet;
-
-impl Progress for Quiet {
-    fn step(&self, _line: &str) {}
-}
-
-pub fn sid(name: &str) -> Sid {
-    Sid::parse(name).unwrap()
-}
-
 pub fn gid(id: &str) -> GameId {
     GameId::parse(id).unwrap()
 }
@@ -98,15 +87,6 @@ pub fn marker(dir: &Path) -> Option<String> {
 
 pub fn exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
-}
-
-pub fn put(path: &Path, text: &str) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
-}
-
-pub fn private(dir: &Path) {
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 impl Fix {
@@ -197,8 +177,8 @@ impl Fix {
     /// Writes `value` as `switch.json` of the game.
     pub fn plant(&self, id: &str, value: &serde_json::Value) {
         put(
-            &self.game_dir(id).join("switch.json"),
-            &format!("{}\n", serde_json::to_string_pretty(value).unwrap()),
+            self.game_dir(id).join("switch.json"),
+            format!("{}\n", serde_json::to_string_pretty(value).unwrap()),
         );
     }
 

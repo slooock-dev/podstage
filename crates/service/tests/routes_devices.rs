@@ -1,34 +1,18 @@
 //! The device routes: the list, name and rights, revoke and the answers
 //! to access requests; pairing a Moonlight in `routes_devices/pairing.rs`.
 
-mod common;
 #[path = "routes_devices/pairing.rs"]
 mod pairing;
 
 use std::fs;
 
-use common::{Answer, Request, local, send, start, token};
-use podstage_proto::contract::{Contract, check_sample};
 use podstage_testkit::{World, covers};
 use serde_json::{Value, json};
 
+use crate::common;
+use crate::common::{Request, local, sample, send, start, token};
+
 const CLEARED: &str = "podstage_token=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0";
-
-fn contract() -> Contract {
-    Contract::load(include_str!("../../../contracts/client-v2.json")).unwrap()
-}
-
-fn sample(answer: &Answer, name: &str) -> Value {
-    assert_eq!(
-        answer.status,
-        200,
-        "{}",
-        String::from_utf8_lossy(&answer.body)
-    );
-    let value = answer.json();
-    check_sample(&contract(), name, &value).unwrap();
-    value
-}
 
 fn with_body(method: &str, target: &str, body: Value) -> Request {
     Request::new(method, target)
@@ -202,27 +186,6 @@ fn test_deny_and_the_refusals_of_the_request_routes() {
         "AccessRequestList",
     );
     assert_eq!(list["enabled"], false);
-    svc.stop().unwrap();
-}
-
-#[test]
-fn test_device_routes_need_a_token() {
-    let world = World::new();
-    let svc = start(&world);
-    for req in [
-        Request::get("/api/v1/auth/devices"),
-        with_body(
-            "PATCH",
-            "/api/v1/auth/devices/00000000",
-            json!({"name": "a"}),
-        ),
-        with_body("DELETE", "/api/v1/auth/devices/00000000", json!({})),
-        Request::get("/api/v1/auth/requests"),
-        Request::post("/api/v1/auth/requests/00000000/allow", "{}"),
-        Request::post("/api/v1/auth/requests/00000000/deny", "{}"),
-    ] {
-        send(&svc, &req).refused(401, "unauthorized");
-    }
     svc.stop().unwrap();
 }
 

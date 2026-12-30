@@ -7,14 +7,14 @@
 //! streamer is the testkit's fake, on a real socket; podman is the fake
 //! table.
 
+use podstage_testkit::session_scene as scene;
+
 #[path = "hostlink/attached.rs"]
 mod attached;
 #[path = "hostlink/requests.rs"]
 mod requests;
 #[path = "hostlink/runtime.rs"]
 mod runtime;
-#[path = "lifecycle/scene.rs"]
-mod scene;
 #[path = "hostlink/start.rs"]
 mod start;
 #[path = "hostlink/wire.rs"]

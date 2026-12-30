@@ -14,8 +14,8 @@ use podstage_proto::Sid;
 use podstage_proto::host::{HeadCancel, StreamPhase, StreamState};
 use podstage_testkit::covers;
 
-use crate::scene::*;
-use crate::support::*;
+use super::scene::*;
+use super::support::*;
 
 fn stream(s: &Scene, name: &str, phase: StreamPhase, device: Option<&str>) {
     let state = StreamState {

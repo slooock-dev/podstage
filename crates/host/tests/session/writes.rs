@@ -31,7 +31,7 @@ fn no_state_is_written_while_the_tick_holds_its_look_at_the_state() {
         Point::Written(state) => {
             let _ = wrote.send(state.state.clone());
         }
-        Point::Refresh(_) | Point::Waits => {}
+        Point::Refresh(_) | Point::Waits | Point::Cancelling => {}
     });
     let h = Harness::start_probed(60, probe);
     // Armed after the greeting: the refresh before the accept loop would

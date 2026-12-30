@@ -122,5 +122,5 @@ pub(crate) fn nonce() -> crate::error::Result<String> {
             format!("no random bytes for the root line: {e}"),
         )
     })?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(crate::fsx::hex(&bytes))
 }

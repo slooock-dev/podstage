@@ -237,7 +237,7 @@ install -m755 "$remote" "$appdir/usr/bin/podstage-remote"
 cp packaging/podstage.desktop packaging/podstage.svg "$appdir/"
 ln -s podstage.svg "$appdir/.DirIcon"
 cp packaging/podstage.svg "$share/icons/hicolor/scalable/apps/"
-cp packaging/podstage-symbolic.svg "$share/icons/hicolor/symbolic/apps/"
+cp packaging/podstage-symbolic.svg packaging/podstage-badged-symbolic.svg "$share/icons/hicolor/symbolic/apps/"
 # Tracked files only: a stray file of LICENSES/ never ships.
 licenses=$(git -C "$root" ls-files -- 'LICENSES/*.txt')
 [ -n "$licenses" ] || { echo "git lists no license texts in $root/LICENSES" >&2; exit 1; }

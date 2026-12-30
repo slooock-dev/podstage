@@ -29,11 +29,6 @@ use std::path::PathBuf;
 /// at the old appid, and a switch to shared misses it, silently.
 pub type Carry<'a> = &'a dyn Fn(&Config, &Game) -> Result<Vec<String>>;
 
-/// The [`Carry`] of a caller that has none to run.
-pub fn no_carry(_: &Config, _: &Game) -> Result<Vec<String>> {
-    Ok(Vec::new())
-}
-
 /// What a to_shared or a detach made the shared prefix from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Moved {

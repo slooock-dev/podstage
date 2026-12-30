@@ -385,11 +385,7 @@ fn game_app_id(ctx: &Ctx) -> u32 {
 /// `perf.json` of `slot` at `now`, one line.
 fn write(ctx: &Ctx, share: &Folder, slot: &Slot, now: Instant) -> io::Result<()> {
     let (samples, fps) = slot.window(now);
-    let ts = ctx
-        .clock
-        .now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+    let ts = ctx.unix_secs();
     let mut line = format!(
         "{{\"schema\":1,\"source\":\"gamescope_control\",\"ts\":{ts},\"app_id\":{},\"samples\":{samples}",
         slot.app_id

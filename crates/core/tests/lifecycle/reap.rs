@@ -14,7 +14,7 @@ use podstage_core::session::{Listing, lifecycle};
 use podstage_proto::Code;
 use podstage_testkit::covers;
 
-use crate::scene::*;
+use super::scene::*;
 
 fn look_at(s: &Scene, container: &str) -> Vec<podstage_core::run::Cmd> {
     s.w.run()
@@ -96,7 +96,7 @@ fn test_reap_only_after_35_s_and_never_under_the_own_lock() {
         .add();
     s.plant("stream-b", "b-owner", 1, Some(&container_id(5)));
     s.age("stream-b", Duration::from_secs(40));
-    assert!(lifecycle::status_all(&s.ctx).unwrap().is_empty());
+    assert!(lifecycle::listing(&s.ctx).0.is_empty());
     assert!(s.record("stream-b").is_none());
     // The start of a sandbox whose last container exited clears its state
     // at once, whatever its age, and starts.

@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::io::{self, ErrorKind};
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -210,7 +210,7 @@ pub(crate) fn has_prefix(folder: &Folder) -> io::Result<bool> {
 pub(crate) fn has_pfx(data: &Path, session: &Path) -> io::Result<bool> {
     let folder = match Folder::open_beneath(data, &[], false) {
         Ok(folder) => folder,
-        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+        Err(e) if crate::fsx::absent(&e) => {
             return Ok(false);
         }
         Err(e) => return Err(e),

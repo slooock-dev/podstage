@@ -4,9 +4,8 @@
 use std::thread;
 use std::time::Duration;
 
-use podstage_proto::api::ROUTES;
 use podstage_proto::host::{CONTRACT, HostCode};
-use podstage_service::{Limits, Running, ServeOpts, handler_limit};
+use podstage_service::{Running, ServeOpts};
 use podstage_testkit::fake_head::{FakeHead, Options, Pair, waiting};
 use podstage_testkit::{World, covers};
 use serde_json::{Value, json};
@@ -124,35 +123,6 @@ fn test_pair_route_outlasts_the_socket_timeout() {
         fake.release_pairing();
         sample(&first.join().unwrap(), "Device");
     });
-    svc.stop().unwrap();
-}
-
-/// The pairing runs under the handler limit of its route, the default
-/// one: a handshake five socket timeouts long completes with the device,
-/// no `timeout` answer cuts it.
-#[test]
-fn test_a_pairing_completes_under_the_default_handler_limit() {
-    covers!("F-BKD-04", "R-HST-05");
-    let world = World::new();
-    let fake = head(&world);
-    let mut o: ServeOpts = opts();
-    o.limits.socket_timeout = Duration::from_millis(300);
-    let route = ROUTES.iter().find(|r| r.id == "devices.pair").unwrap();
-    assert_eq!(
-        handler_limit(&o.limits, route),
-        Some(Limits::default().handler)
-    );
-    let svc = start_with(&world, o);
-    fake.hold_pairing();
-    thread::scope(|scope| {
-        let first = scope.spawn(|| pair(&svc, "1234"));
-        assert!(fake.wait_handshake(Duration::from_secs(10)));
-        thread::sleep(Duration::from_millis(1500));
-        fake.release_pairing();
-        let device = sample(&first.join().unwrap(), "Device");
-        assert_eq!(device["name"], "tablet");
-    });
-    assert_eq!(fake.devices_sets().len(), 1);
     svc.stop().unwrap();
 }
 

@@ -349,8 +349,9 @@ pub fn file_lock(path: &Path, wait: Duration) -> Result<FileGuard> {
     file_lock_at(path, wait, None)
 }
 
-/// [`file_lock`] for a lock with a place in the order: the config file's
-/// `<file>.lock` ([`Rank::ConfigFile`]), the lease lock ([`Rank::Leaf`]).
+/// [`file_lock`] for a lock with a place in the order: the auth store's
+/// `auth.lock` ([`Rank::AuthStore`]), the config file's `<file>.lock`
+/// ([`Rank::ConfigFile`]), the lease lock ([`Rank::Leaf`]).
 pub fn file_lock_ranked(path: &Path, wait: Duration, rank: Rank) -> Result<FileGuard> {
     file_lock_at(path, wait, Some(rank))
 }
@@ -440,7 +441,7 @@ pub fn global(ctx: &Ctx, mode: Mode, wait: Duration) -> Result<GlobalGuard> {
 /// Start, login, stop and settle of `sid` take it, and rename, delete,
 /// clear overlay and host login of `sid`. Two sandboxes lock in parallel.
 pub fn sandbox(ctx: &Ctx, sid: &Sid, wait: Duration) -> Result<SandboxGuard> {
-    if held_here(Some(sid)) {
+    if held_here(sid) {
         return Err(held_by_this_thread("sandbox").with("sandbox", sid.as_str()));
     }
     let deadline = Instant::now().checked_add(wait);
@@ -482,15 +483,12 @@ pub fn admission(ctx: &Ctx, wait: Duration) -> Result<FileGuard> {
     .ok_or_else(|| busy("admission", "another start is being admitted".into()))
 }
 
-/// True while this thread holds the session lock of `sid` (`Some`), or the
-/// global lock, directly or through a session lock (`None`): either mode
-/// counts, [`global_held_here`] tells which. Code that may run inside a
-/// start asks before it locks: a lock this thread holds is refused to it.
-pub fn held_here(sid: Option<&Sid>) -> bool {
-    marks(|m| match sid {
-        Some(sid) => m.sids.contains(sid),
-        None => m.shared + m.exclusive > 0,
-    })
+/// True while this thread holds the session lock of `sid` (the global
+/// lock, held through it: [`global_held_here`]). Code that may run inside
+/// a start asks before it locks: a lock this thread holds is refused to
+/// it.
+pub fn held_here(sid: &Sid) -> bool {
+    marks(|m| m.sids.contains(sid))
 }
 
 /// The mode in which this thread holds the global lock, directly or

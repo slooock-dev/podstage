@@ -18,9 +18,9 @@ use podstage_proto::Code;
 use podstage_proto::api::Side;
 use podstage_testkit::covers;
 
-use crate::command_rules::{bytes_below, execs};
-use crate::plan_rules::games;
-use crate::support::*;
+use super::command_rules::{bytes_below, execs};
+use super::plan_rules::games;
+use super::support::*;
 
 const SAVES: &str = r#"
 [[game.saves]]
@@ -36,12 +36,12 @@ const CONFLICT: &str = "{\"pairs\": {\"0\": {\"status\": \"conflict\"}}}";
 fn with_vault(state: &str) -> (Fix, PathBuf) {
     let f = fix(&format!("{EXAMPLE}{SAVES}"));
     let vault = f.data().join("saves/stream-a/example-game");
-    put(&vault.join("lock"), "");
+    put(vault.join("lock"), "");
     put(
-        &vault.join("pairs.json"),
+        vault.join("pairs.json"),
         "[{\"host\": \"/x\", \"sandbox\": \"/y\"}]\n",
     );
-    put(&vault.join("state.json"), state);
+    put(vault.join("state.json"), state);
     (f, vault)
 }
 
@@ -195,7 +195,7 @@ fn test_a_shared_game_no_sandbox_shows_is_refused() {
          port_base = 48289\nhidden_games = [\"example-game\"]\n{toml}"
     ));
     let vault = f.data().join("saves/_shared/example-game");
-    put(&vault.join("state.json"), CONFLICT);
+    put(vault.join("state.json"), CONFLICT);
     let (ctx, a, game) = (f.ctx(), sid("stream-a"), gid("example-game"));
     refused(
         &vault,

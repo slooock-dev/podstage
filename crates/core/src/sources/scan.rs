@@ -41,14 +41,14 @@ use podstage_proto::api::{GameSource, SourceRef};
 use crate::config::{self, GameKind};
 use crate::error::{Error, Result};
 use crate::fsx;
+use crate::games::art::ART_EXTS;
 use crate::games::model::Roots;
 use crate::run::Ctx;
 use podstage_proto::Code;
 
-const NAME: &str = "scan";
+const NAME: &str = GameSource::Scan.as_str();
 /// Art is taken from this depth and above.
 const ART_DEPTH: usize = 2;
-const ART_EXTS: [&str; 3] = [".png", ".jpg", ".jpeg"];
 const SKIP_DIRS: [&str; 12] = [
     "drive_c",
     "dosdevices",
@@ -110,7 +110,7 @@ fn fence_of(ctx: &Ctx, cfg: &config::Config) -> Result<Vec<PathBuf>> {
 fn pin_of(ctx: &Ctx) -> String {
     super::default_pin(ctx).unwrap_or_else(|e| {
         log::warn!("scan: the default Proton pin is unknown, using the default: {e}");
-        super::proton::DEFAULT_TOOL.to_owned()
+        crate::sandbox::compat::DEFAULT_TOOL.to_owned()
     })
 }
 

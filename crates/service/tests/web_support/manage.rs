@@ -1,9 +1,6 @@
 //! The canned host of the Manage page tests and the helpers that drive a
 //! page over it.
 
-// Each test file takes its own subset.
-#![allow(dead_code)]
-
 use serde_json::{Value, json};
 
 use super::web_support::{Site, fixture};

@@ -20,7 +20,8 @@
 //! attention, warnings only show the Setup entry.
 //!
 //! With `app.notifications` off nothing is told unasked; what answers an
-//! entry the person chose still is.
+//! entry the person chose still is, the failure of a start included: the
+//! menu closed with the click, so nothing else would show it.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -326,13 +327,13 @@ impl Tray {
                 .map(Told::Notice),
         );
         // Off, the trackers still follow, so switching on replays nothing.
-        // A page the person's own start asks for is no notice.
+        // What the person's own start came to is no unasked notice.
         if extras.quiet {
-            told.retain(|t| matches!(t, Told::Open(_)));
+            told.retain(|t| !matches!(t, Told::Notice(_)));
         }
         for t in told {
             match t {
-                Told::Notice(n) => out.notice(n),
+                Told::Notice(n) | Told::Answer(n) => out.notice(n),
                 Told::Open(page) => self.open(Some(page), out).await,
             }
         }
@@ -397,7 +398,7 @@ impl Tray {
 
     /// The route as the local caller. A refusal that asks a question opens
     /// its page: Quit refused because something runs opens the quit
-    /// dialog, a blocked start the Session page. Any other refusal is a
+    /// dialog, a blocked start the Sessions page. Any other refusal is a
     /// notice and a log line.
     async fn call(&mut self, route: &'static str, body: Value, out: &mut impl Outputs) {
         let shared = self.shared.clone();

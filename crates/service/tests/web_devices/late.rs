@@ -6,6 +6,7 @@ use podstage_testkit::browser::present;
 use podstage_testkit::covers;
 use serde_json::json;
 
+use super::devices_site;
 use super::manage::{element, has_action, page, script, settings, site, state};
 use super::web_support::Site;
 
@@ -149,6 +150,93 @@ fn devices_page_shows_its_cards_without_a_settings_or_host_answer() {
     );
     let dom = page(&s, "devices", 3000);
     assert!(has_action(&dom, "devices.allow"), "{dom}");
+    assert!(dom.contains("data-key=\"d1\""), "{dom}");
+    assert!(
+        element(&dom, "card m-row m-banner", ">").contains("hidden"),
+        "{dom}"
+    );
+}
+
+/// Every place each Remove button takes is noted in `data-places`.
+const WATCH_REMOVE: &str = r#"
+const places = new Map();
+new MutationObserver(() => {
+  for (const node of document.querySelectorAll('[data-action="devices.revoke"]')) {
+    const r = node.getBoundingClientRect();
+    const seen = places.get(node.dataset.key) || new Set();
+    places.set(node.dataset.key, seen.add(`${Math.round(r.left)}/${Math.round(r.top)}`));
+  }
+  // Written only when new: the write is a mutation the observer sees itself.
+  const noted = [...places.values()].map((s) => [...s].join(" ")).join(";");
+  if (document.documentElement.dataset.places !== noted) document.documentElement.dataset.places = noted;
+}).observe(document, { subtree: true, childList: true, attributes: true });
+"#;
+
+/// The sandboxes, and the Moonlights waiting for a PIN, answer after the
+/// cards are drawn: Remove stays where it is, with and without rights to
+/// show.
+#[test]
+fn a_warning_after_late_waiting_pairings_stands_below_them() {
+    if !present() {
+        return;
+    }
+    covers!("F-WEB-12");
+    let s = devices_site();
+    let mut lan_off = settings();
+    lan_off["web"]["lan"] = json!(false);
+    s.answer("GET", "/api/v1/settings", 200, lan_off);
+    let late = "{ '/api/v1/state': 2000, '/api/v1/settings': 5000 }";
+    script(&s, &format!("const late = {late};{LATE}"));
+    let dom = page(&s, "devices", 9000);
+    let tag = element(&dom, "card m-row m-banner", ">");
+    assert!(!tag.contains("hidden"), "{tag}");
+    let pairing = dom.find("data-key=\"pair-r1\"").expect("a waiting pairing");
+    assert!(dom.find("card m-row m-banner") > Some(pairing), "{dom}");
+}
+
+#[test]
+fn a_late_host_answer_never_moves_remove() {
+    if !present() {
+        return;
+    }
+    covers!("F-WEB-12");
+    let one = json!([{"name": "stream-a"}]);
+    for (path, sandboxes) in [
+        ("/api/v1/state", None),
+        ("/api/v1/auth/devices/pending", None),
+        ("/api/v1/state", Some(one)),
+    ] {
+        let rights = sandboxes.is_none();
+        let s = devices_site();
+        if let Some(only) = sandboxes {
+            let mut up = state();
+            up["host"]["up"] = json!(true);
+            let first = up["sandboxes"][0].clone();
+            assert_eq!(first["name"], only[0]["name"]);
+            up["sandboxes"] = json!([first]);
+            s.answer("GET", "/api/v1/state", 200, up);
+            s.answer(
+                "GET",
+                "/api/v1/auth/devices",
+                200,
+                json!({"devices": [{"id": "d1", "name": "tablet", "created": 1800000000,
+                    "kind": "web", "last_seen": null, "sandboxes": null}], "current": null}),
+            );
+        }
+        let late = format!("{{ '{path}': 3000 }}");
+        script(&s, &format!("const late = {late};{LATE}{WATCH_REMOVE}"));
+        let dom = page(&s, "devices", 8000);
+        assert!(dom.contains("data-key=\"pair-r1\""), "{path}: {dom}");
+        let tag = element(&dom, "data-places=", ">");
+        let places = tag.split("data-places=\"").nth(1).expect("places");
+        let places = places.split('"').next().expect("places");
+        assert!(
+            !places.is_empty() && places.split(';').all(|p| !p.contains(' ')),
+            "{path}: Remove stood at {places}"
+        );
+        let button = element(&dom, "data-key=\"sandboxes-d1\"", ">");
+        assert_eq!(button.contains("m-unshown"), !rights, "{path}: {button}");
+    }
 }
 
 #[test]

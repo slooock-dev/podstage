@@ -31,6 +31,9 @@ use serde::de::DeserializeOwned;
 use crate::error::{Error, Result};
 use crate::run::{Cmd, Ctx, Outcome};
 
+mod head;
+pub use head::{HeadRow, head};
+
 /// The session id of a session container of this program.
 pub const SESSION_LABEL: &str = "io.podstage.session";
 
@@ -58,7 +61,11 @@ pub const SESSION_NAMES: &str = "name=^podstage-session-";
 pub const OLD_NAME: &str = "name=^podstage-runtime$";
 
 /// What a listing or a state question waits for podman.
-const ASK_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const ASK_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// What a removal of an image or a container waits for podman, which may
+/// wait for its storage lock.
+pub(crate) const REMOVE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// What a stop waits beyond the stop timeout it hands to podman, which
 /// kills the container only once that timeout has passed.
@@ -116,6 +123,24 @@ pub struct Running {
     pub dead: Vec<PsRow>,
 }
 
+impl Running {
+    /// The sandboxes of the live session containers.
+    pub(crate) fn sids(&self) -> Vec<Sid> {
+        self.sessions.iter().map(|r| r.sid.clone()).collect()
+    }
+}
+
+/// The refusal while the sessions of `sids` run: `Code::SessionRunning`,
+/// "a session runs (a, b); `then`", the sandboxes in `sandboxes`.
+pub(crate) fn session_running<'a>(sids: impl IntoIterator<Item = &'a Sid>, then: &str) -> Error {
+    let sids: Vec<&str> = sids.into_iter().map(Sid::as_str).collect();
+    Error::new(
+        Code::SessionRunning,
+        format!("a session runs ({}); {then}", sids.join(", ")),
+    )
+    .with("sandboxes", sids)
+}
+
 /// One container's state, as one `podman container inspect` tells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Inspect {
@@ -161,6 +186,26 @@ pub fn running(ctx: &Ctx) -> Result<Running> {
         sessions,
         foreign: listing.old_live,
         dead,
+    })
+}
+
+/// `podman image rm -- <id>`, without force, waiting [`REMOVE_TIMEOUT`]:
+/// podman refuses an image a container uses. Each caller maps the outcome.
+pub(crate) fn image_rm_cmd(id: &str) -> Cmd {
+    Cmd::new("podman")
+        .args(["image", "rm", "--", id])
+        .timeout(REMOVE_TIMEOUT)
+}
+
+/// [`running`] with a missing podman read as no answer (`Code::NoAnswer`):
+/// whether a session runs cannot be told then.
+pub(crate) fn running_or_no_answer(ctx: &Ctx) -> Result<Running> {
+    running(ctx).map_err(|e| match e.code {
+        Code::NotFound => Error::new(
+            Code::NoAnswer,
+            "podman is not installed; whether a session runs cannot be told",
+        ),
+        _ => e,
     })
 }
 
@@ -234,58 +279,6 @@ fn listing(ctx: &Ctx) -> Result<Listing> {
         });
     }
     Ok(Listing { sessions, old_live })
-}
-
-/// The head container of this instance as `podman ps -a` lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HeadRow {
-    pub id: String,
-    /// podman's state, lowercased.
-    pub state: String,
-    /// The image it was made from, without a `sha256:` prefix, lowercased;
-    /// empty when podman names none.
-    pub image_id: String,
-}
-
-impl HeadRow {
-    /// As [`PsRow::live`].
-    pub fn live(&self) -> bool {
-        is_live(&self.state)
-    }
-}
-
-/// This instance's head container, of any state: the row of `podman ps -a
-/// --filter label=io.podstage.head --format json` with the head's name
-/// (`Paths::head_container`) and this instance's label. None when there is
-/// none. `Code::NoAnswer` when podman is silent, `Code::NotFound` without
-/// podman.
-pub fn head(ctx: &Ctx) -> Result<Option<HeadRow>> {
-    let filter = format!("label={HEAD_LABEL}");
-    let cmd = Cmd::new("podman")
-        .args(["ps", "-a", "--filter", &filter, "--format", "json"])
-        .timeout(ASK_TIMEOUT);
-    let rows: Vec<PsJson> = decode_list(&cmd, &answer(ctx, &cmd)?)?;
-    let name = ctx.paths.head_container();
-    let found = rows.into_iter().find(|row| {
-        let labels = row.labels.as_ref();
-        let instance = labels
-            .and_then(|l| l.get(INSTANCE_LABEL))
-            .map_or("", String::as_str);
-        let named = row.names.as_ref().is_some_and(|n| n.contains(&name));
-        named
-            && labels.is_some_and(|l| l.contains_key(HEAD_LABEL))
-            && instance == ctx.paths.instance
-    });
-    Ok(found.map(|row| HeadRow {
-        image_id: row
-            .image_id
-            .as_deref()
-            .unwrap_or("")
-            .trim_start_matches("sha256:")
-            .to_ascii_lowercase(),
-        state: row.state.trim().to_ascii_lowercase(),
-        id: row.id,
-    }))
 }
 
 /// The state of `container` from one `podman container inspect`, waiting
@@ -396,7 +389,7 @@ where
 }
 
 /// The stdout of `cmd` when it exited 0, else [`failure`].
-pub(super) fn answer(ctx: &Ctx, cmd: &Cmd) -> Result<String> {
+pub(crate) fn answer(ctx: &Ctx, cmd: &Cmd) -> Result<String> {
     match ctx.run.run(cmd) {
         Outcome::Ran { status: 0, out, .. } => Ok(out),
         other => Err(failure(cmd, other)),

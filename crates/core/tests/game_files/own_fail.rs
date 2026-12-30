@@ -12,7 +12,7 @@ use podstage_core::games::own::{self, Scope};
 use podstage_proto::Code;
 use podstage_testkit::covers;
 
-use crate::fix::*;
+use super::fix::*;
 
 /// Gives a folder its mode back when the test ends, so the temp dir goes.
 struct Unlock<'a>(&'a Path);

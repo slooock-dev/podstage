@@ -9,11 +9,11 @@
 //! The look (colours, type, shape, motion) is [`theme`]; a screen's
 //! [`Hints`] feed its hint bar and gate its bound actions.
 //!
-//! The crate embeds three files at build time; the image's source bundle
-//! needs them: `i18n/de.toml` and `crates/sdlui/assets/NotoSans-Regular.ttf`
-//! and `NotoSans-SemiBold.ttf` beside it.
+//! The crate embeds two files at build time; the image's source bundle
+//! needs them: `crates/sdlui/assets/NotoSans-Regular.ttf` and
+//! `NotoSans-SemiBold.ttf` beside it. The catalog lookup [`tr`] is
+//! `podstage-proto`'s, which embeds `i18n/de.toml`.
 
-pub mod catalog;
 pub mod chrome;
 pub mod focus;
 pub mod hints;
@@ -28,12 +28,12 @@ pub mod tile;
 pub mod ui;
 pub mod widgets;
 
-pub use catalog::tr;
 pub use chrome::{Dialog, Header, Link};
 pub use focus::{CODE_ROWS, Dir, Grid, List, Picker, Rect};
 pub use hints::{Bind, Hints, Source};
 pub use input::Action;
 pub use paint::{Cache, line_height};
+pub use podstage_proto::i18n::tr;
 pub use router::{Next, Router, Screen};
 pub use scale::scale;
 pub use sdl3;

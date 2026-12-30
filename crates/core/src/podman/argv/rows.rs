@@ -12,12 +12,13 @@ use podstage_proto::Code;
 use crate::config::folders::spellings;
 use crate::config::{SANDBOX_HOME, SandboxConfig};
 use crate::error::{Error, Result};
+use crate::fsx::absent;
 use crate::games::mounts::{self, Cause, HomeLink, MountRow, Origin};
 use crate::paths;
 use crate::run::Ctx;
 use crate::sandbox::overlay;
 
-use super::gather::{absent, must_be_dir, not_found, spellable};
+use super::gather::{must_be_dir, not_found, spellable};
 use super::{Bind, Folder, LeftOut, SHARE_TARGET, Storage};
 use crate::games::places::{self, HostFolders, Own, other_home, plain_cause};
 pub(super) use crate::games::places::{extra_entry, unaliased};

@@ -9,7 +9,7 @@ use podstage_proto::api::Confirm;
 use podstage_testkit::{Chmod, covers};
 use serde_json::json;
 
-use crate::common::*;
+use super::common::*;
 
 #[test]
 fn test_confirm_needed_lists_open_codes_before_any_write() {
@@ -262,7 +262,7 @@ fn test_save_drops_the_own_copies_of_removed_own_files() {
     let copy = |s: &str, host: &std::path::Path| own::copy_path(&ctx.paths, &sid(s), &id, host);
     for s in ["stream-a", "stream-b"] {
         for host in &hosts {
-            put(&copy(s, host), "edited in the sandbox");
+            put(copy(s, host), "edited in the sandbox");
         }
     }
     let keep_a = patch(json!({"own_files": ["~/Documents/Example/a.ini"]}));

@@ -1,18 +1,17 @@
 //! The save routes: status, commands and the save folder candidates.
 
-mod common;
-mod routes_support;
-
 use std::fs;
 
-use common::jobs::{held, spec};
 use podstage_core::locks;
 use podstage_core::saves::engine;
 use podstage_core::saves::vault::Vault;
 use podstage_proto::session_files::VaultPair;
 use podstage_testkit::covers;
-use routes_support::*;
 use serde_json::json;
+
+use crate::common;
+use crate::common::jobs::{held, spec};
+use crate::routes_support::*;
 
 const BASE: &str = "/api/v1/sandboxes/stream-a/games/example-game";
 
@@ -147,7 +146,7 @@ fn test_a_resolve_is_recorded_for_a_stopped_session() {
         f.world.root().join("bound/host"),
         f.world.root().join("bound/sandbox"),
     );
-    put(&vault.join("lock"), "");
+    put(vault.join("lock"), "");
     let pair = VaultPair {
         host: host.display().to_string(),
         sandbox: sandbox.display().to_string(),
@@ -155,11 +154,11 @@ fn test_a_resolve_is_recorded_for_a_stopped_session() {
         lock: None,
     };
     put(
-        &vault.join("pairs.json"),
-        &serde_json::to_string(&[pair]).unwrap(),
+        vault.join("pairs.json"),
+        serde_json::to_string(&[pair]).unwrap(),
     );
-    put(&host.join("a.sav"), "host");
-    put(&sandbox.join("a.sav"), "sandbox");
+    put(host.join("a.sav"), "host");
+    put(sandbox.join("a.sav"), "sandbox");
     engine::pre(
         &f.world.ctx(),
         &Vault::open(&vault).unwrap(),

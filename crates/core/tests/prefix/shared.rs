@@ -16,7 +16,7 @@ use podstage_proto::Code;
 use podstage_proto::api::{GameDelete, GameDeleted};
 use podstage_testkit::{Chmod, covers};
 
-use crate::support::*;
+use super::support::*;
 
 fn shared(games: &str) -> String {
     games.replace("\"parallel\"", "\"shared\"")
@@ -37,8 +37,8 @@ fn test_delete_prefix_under_both_locks() {
     let s = f.s("example-game");
     let sv = f.data().join("saves/_shared/example-game");
     make_prefix(&s, "shared");
-    put(&sv.join("state.json"), "{}\n");
-    put(&f.game_dir("example-game").join("backups.json"), "[]\n");
+    put(sv.join("state.json"), "{}\n");
+    put(f.game_dir("example-game").join("backups.json"), "[]\n");
     let config_file = f.w.paths().config_file();
     let written = fs::read(&config_file).unwrap();
     let kept = || {
@@ -130,7 +130,7 @@ fn test_delete_prefix_removes_a_folder_without_owner_write() {
     let s = f.s("example-game");
     make_prefix(&s, "shared");
     let locked = s.join("pfx/drive_c/locked");
-    put(&locked.join("inside.txt"), "wine's");
+    put(locked.join("inside.txt"), "wine's");
     let closed = Chmod::set(&locked, 0o555);
     let got = delete(&f, "example-game");
     drop(closed);
@@ -232,7 +232,7 @@ fn test_proton_build_change_is_marked_until_dismissed() {
     // stream-b's overlay holds an older build.
     let upper = overlay::dirs(&ctx, &f.home("stream-b"), &steamapps).upper;
     put(
-        &upper.join("common/Proton - Experimental/version"),
+        upper.join("common/Proton - Experimental/version"),
         "1690000000 proton-older\n",
     );
     let said = pin::drift(&ctx, b, &f.home("stream-b"), &game)
@@ -264,7 +264,7 @@ fn test_proton_build_change_is_marked_until_dismissed() {
     // A newer build in the sandbox that ran it last is Steam's update.
     let upper_a = overlay::dirs(&ctx, &f.home("stream-a"), &steamapps).upper;
     put(
-        &upper_a.join("common/Proton - Experimental/version"),
+        upper_a.join("common/Proton - Experimental/version"),
         "1710000000 proton-newer\n",
     );
     assert_eq!(
@@ -295,7 +295,7 @@ fn test_seed_copies_the_template_only_into_a_folder_without_a_prefix() {
     // Steam made the folder empty: seeded through a temp copy.
     fs::create_dir_all(&a).unwrap();
     put(
-        &a.with_file_name(".podstage-seed-20270101T000000Z")
+        a.with_file_name(".podstage-seed-20270101T000000Z")
             .join("pfx/half"),
         "x",
     );
@@ -322,15 +322,15 @@ fn test_seed_copies_the_template_only_into_a_folder_without_a_prefix() {
     assert_eq!(marker(&a).as_deref(), Some("its own"));
     // Files but no prefix: left as they are.
     let b = f.p("stream-b", "example-game");
-    put(&b.join("notes.txt"), "mine");
+    put(b.join("notes.txt"), "mine");
     let said = seed::run(&f.ctx(), &game, &sid("stream-b")).unwrap();
     assert!(said.contains("holds files but no prefix"), "{said}");
     assert!(!exists(&b.join("pfx")));
     fs::remove_dir_all(&b).unwrap();
     // A listed backup path is never seeded.
     put(
-        &f.game_dir("example-game").join("backups.json"),
-        &format!(
+        f.game_dir("example-game").join("backups.json"),
+        format!(
             "[{{\"path\": \"{}\", \"sandbox\": \"stream-b\", \"why\": \"not chosen\", \"size\": 1, \"measured\": \"\"}}]\n",
             b.display()
         ),
@@ -366,7 +366,7 @@ fn drifted() -> Fix {
     .unwrap();
     let upper = overlay::dirs(&ctx, &f.home("stream-b"), &steamapps).upper;
     put(
-        &upper.join("common/Proton - Experimental/version"),
+        upper.join("common/Proton - Experimental/version"),
         "1690000000 proton-older\n",
     );
     f

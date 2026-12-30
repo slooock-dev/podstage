@@ -3157,7 +3157,7 @@ dependencies = [
 
 [[package]]
 name = "podstage-cli"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "clap",
  "log",
@@ -3176,10 +3176,11 @@ dependencies = [
 
 [[package]]
 name = "podstage-client"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "podstage-core",
  "podstage-proto",
+ "podstage-service",
  "podstage-testkit",
  "serde",
  "serde_json",
@@ -3189,7 +3190,7 @@ dependencies = [
 
 [[package]]
 name = "podstage-core"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "crc32fast",
  "getrandom 0.4.4",
@@ -3217,7 +3218,7 @@ dependencies = [
 
 [[package]]
 name = "podstage-host"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "aes 0.9.4",
  "async-shutdown",
@@ -3245,7 +3246,7 @@ dependencies = [
 
 [[package]]
 name = "podstage-launcher"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "libc",
  "log",
@@ -3260,7 +3261,7 @@ dependencies = [
 
 [[package]]
 name = "podstage-play"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "bindgen 0.73.2",
  "cc",
@@ -3277,17 +3278,19 @@ dependencies = [
 
 [[package]]
 name = "podstage-proto"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
+ "log",
  "podstage-testkit",
  "serde",
  "serde_json",
  "thiserror 2.0.27",
+ "toml",
 ]
 
 [[package]]
 name = "podstage-remote"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "log",
  "podstage-client",
@@ -3304,18 +3307,18 @@ dependencies = [
 
 [[package]]
 name = "podstage-sdlui"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "log",
  "png",
+ "podstage-proto",
  "podstage-testkit",
  "sdl3",
- "toml",
 ]
 
 [[package]]
 name = "podstage-service"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "futures-core",
  "getrandom 0.4.4",
@@ -3335,13 +3338,12 @@ dependencies = [
  "subtle",
  "tempfile",
  "tokio",
- "toml",
  "zbus 6.10.0",
 ]
 
 [[package]]
 name = "podstage-testkit"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "log",
  "podstage-core",
@@ -5496,7 +5498,7 @@ checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 
 [[package]]
 name = "xtask"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "podstage-proto",
  "podstage-testkit",

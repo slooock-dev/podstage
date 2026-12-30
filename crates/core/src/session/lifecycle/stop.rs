@@ -117,14 +117,7 @@ fn stop_if(
     if !wanted(record.as_ref()) {
         return Ok(None);
     }
-    let container = match record.as_ref().and_then(|r| r.container.clone()) {
-        Some(id) => Some(id),
-        None => calls::ps_sessions(ctx)?
-            .into_iter()
-            .find(|row| &row.sid == sid && row.live())
-            .map(|row| row.id),
-    };
-    let Some(container) = container else {
+    let Some(container) = state::own_container(ctx, sid, record.as_ref())? else {
         let stopped = record.is_some();
         let saves_failed = match stopped || unread {
             true => ended_unstopped(ctx, sid, record.as_ref().map(|r| r.kept.as_slice()))?,
@@ -388,8 +381,8 @@ pub fn stop_all(ctx: &Ctx) -> Result<Vec<Sid>> {
         first = Some(e);
         Vec::new()
     });
-    match calls::ps_sessions(ctx) {
-        Ok(rows) => sids.extend(rows.into_iter().filter(|r| r.live()).map(|r| r.sid)),
+    match calls::running(ctx) {
+        Ok(now) => sids.extend(now.sids()),
         Err(e) => {
             first.get_or_insert(e);
         }

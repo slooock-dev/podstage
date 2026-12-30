@@ -13,7 +13,7 @@ use podstage_core::podman::argv::{self, Mode, Mount, Parts};
 use podstage_proto::{Code, GameId, Sid};
 use podstage_testkit::covers;
 
-use crate::scene::{Scene, dests, dir, env_of, put, scene, values};
+use super::scene::{Scene, dests, dir, env_of, put, scene, values};
 
 fn game(id: &str) -> GameId {
     GameId::parse(id).unwrap()
@@ -25,8 +25,8 @@ fn folders(s: &Scene) -> (PathBuf, PathBuf, PathBuf) {
     let games = s.w.ctx.paths.games_dir();
     let racer = games.join("demo-racer");
     let quest = games.join("sample-quest");
-    put(&racer.join(".backups.lock"), b"");
-    put(&quest.join(".backups.lock"), b"");
+    put(racer.join(".backups.lock"), b"");
+    put(quest.join(".backups.lock"), b"");
     (s.w.ctx.paths.locks_dir(), racer, quest)
 }
 

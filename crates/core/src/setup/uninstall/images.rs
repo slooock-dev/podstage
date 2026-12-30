@@ -1,21 +1,17 @@
 //! This instance's session images, found by their label and name, and
 //! their removal without force.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::collections::BTreeSet;
 
 use podstage_proto::Code;
 use podstage_proto::api::{UninstallItem, UninstallWhy};
-use serde::Deserialize;
 
 use super::Removed;
 use super::items::{kept_as, unread_as};
 use crate::error::{Error, Result};
-use crate::podman::image::IMAGE_LABEL;
+use crate::podman::calls::{self, ASK_TIMEOUT};
+use crate::podman::image::{IMAGE_LABEL, ImageRow, images_cmd};
 use crate::run::{Cmd, Ctx, Outcome};
-
-const ASK_TIMEOUT: Duration = Duration::from_secs(15);
-const REMOVE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// This instance's images: by tag, and the untagged builds by id.
 #[derive(Debug, Clone, Default)]
@@ -50,16 +46,6 @@ impl Images {
     }
 }
 
-#[derive(Deserialize)]
-struct ImageRow {
-    #[serde(rename = "Id")]
-    id: String,
-    #[serde(rename = "Names")]
-    names: Option<Vec<String>>,
-    #[serde(rename = "Labels")]
-    labels: Option<BTreeMap<String, String>>,
-}
-
 /// This instance's images: every image podman lists with the image label
 /// of this instance's session image (tagged by tag, untagged by id), and
 /// an image of the session image's name without the label. Images of
@@ -67,9 +53,7 @@ struct ImageRow {
 pub(super) fn images(ctx: &Ctx) -> Result<Images> {
     let name = ctx.paths.session_image();
     let label = format!("label={IMAGE_LABEL}={name}");
-    let cmd = Cmd::new("podman")
-        .args(["images", "--filter", &label, "--format", "json"])
-        .timeout(ASK_TIMEOUT);
+    let cmd = images_cmd(&[&label], ASK_TIMEOUT);
     let out = answer(ctx, &cmd)?;
     let rows: Vec<ImageRow> = serde_json::from_str::<Option<Vec<ImageRow>>>(&out)
         .map_err(|e| {
@@ -145,9 +129,7 @@ fn podman_failure(cmd: &Cmd, outcome: Outcome) -> Error {
 pub(super) fn remove_images(ctx: &Ctx, images: &Images, row: &UninstallItem, done: &mut Removed) {
     let mut went = Vec::new();
     for (key, shown) in images.keys() {
-        let cmd = Cmd::new("podman")
-            .args(["image", "rm", "--", key])
-            .timeout(REMOVE_TIMEOUT);
+        let cmd = calls::image_rm_cmd(key);
         match ctx.run.run(&cmd) {
             Outcome::Ran { status: 0, .. } => went.push(shown),
             Outcome::NoAnswer => {

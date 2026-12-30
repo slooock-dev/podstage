@@ -9,9 +9,9 @@ use podstage_core::run::Caller;
 use podstage_core::setup::{desktop, unit};
 use podstage_proto::Code;
 use podstage_proto::api::{AppImageState, LoginStart, PlaceLeft};
-use podstage_testkit::{World, covers};
+use podstage_testkit::{World, contract, covers};
 
-use crate::{Quiet, ctx, device, lines, read};
+use super::{Quiet, ctx, device, lines, read};
 
 fn login_start(mode: LoginStart) -> SettingsPatch {
     let mut patch = SettingsPatch::default();
@@ -206,7 +206,7 @@ fn integrated(w: &World, ctx: &podstage_core::run::Ctx) {
     w.run().on("systemctl", ["--user"]).ok("");
     w.run().on("update-desktop-database", [""; 0]).ok("");
     podstage_core::setup::install_unit(ctx).unwrap();
-    crate::old_window_entry(ctx);
+    super::old_window_entry(ctx);
     let mut patch = SettingsPatch::default();
     patch.app.menu_entry = Some(true);
     patch.web.lan = Some(true);
@@ -433,10 +433,7 @@ fn test_a_patch_whose_put_back_cannot_be_read_writes_nothing() {
 #[test]
 fn test_local_fields_are_the_contracts_local_only_fields() {
     covers!("F-SET-08", "R-LOC-04");
-    let contract = podstage_proto::contract::Contract::load(include_str!(
-        "../../../../contracts/client-v2.json"
-    ))
-    .unwrap();
+    let contract = contract::client();
     let patch = &contract.objects["SettingsPatch"];
     let mut listed = Vec::new();
     for (field, ty) in &patch.fields {

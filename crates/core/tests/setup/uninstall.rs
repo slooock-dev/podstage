@@ -13,7 +13,7 @@ use podstage_proto::api::{
 };
 use podstage_testkit::{World, covers};
 
-use crate::{Quiet, confirmed, ctx, host, ids, lines, system_file};
+use super::{Quiet, confirmed, ctx, host, ids, lines, system_file};
 
 pub(crate) const CONFIG: &str = "schema = 1\n\n[[sandbox]]\nname = \"stream-a\"\nport_base = 47989\n\n\
                       [[sandbox]]\nname = \"stream-b\"\nport_base = 48289\n";
@@ -27,7 +27,7 @@ pub(crate) fn installed(w: &World, ctx: &Ctx) {
     w.run().on("systemctl", ["--user"]).ok("");
     w.run().on("update-desktop-database", [""; 0]).ok("");
     podstage_core::setup::install_unit(ctx).unwrap();
-    crate::old_window_entry(ctx);
+    super::old_window_entry(ctx);
     desktop::menu_entry(ctx, true).unwrap();
 }
 
@@ -179,6 +179,7 @@ fn test_uninstall_keeps_data_by_default() {
     assert!(!desktop::menu_path(&ctx.paths).unwrap().exists());
     assert!(!desktop::icon_path(&ctx.paths).unwrap().exists());
     assert!(!desktop::symbolic_icon_path(&ctx.paths).unwrap().exists());
+    assert!(!desktop::badged_icon_path(&ctx.paths).unwrap().exists());
     assert!(!p.has_image("aaaaaaaaaaaa0001"));
     let calls = lines(&w);
     assert!(calls.contains(&"systemctl --user disable --now podstage.service".to_owned()));
@@ -232,7 +233,7 @@ fn test_uninstall_finds_every_image_of_this_version() {
     let w = World::new();
     no_firewall(&w);
     let p = w.run().podman();
-    let ctx = crate::ctx(&w);
+    let ctx = super::ctx(&w);
     p.image("ffffffffffff0001").name(&image).add();
     p.image("aaaaaaaaaaaa0003").label(IMAGE_LABEL, &image).add();
     p.container("my-box")
@@ -497,7 +498,7 @@ fn test_a_silent_firewall_is_not_looked_at_and_keeps_its_ports() {
     w.run()
         .on("firewall-cmd", ["--query-service=mdns"])
         .ran(1, "no\n", "");
-    let ctx = crate::ctx(&w);
+    let ctx = super::ctx(&w);
     let listed = items(&ctx, &w, &all);
     let ports = item(&listed, UninstallKey::Ports);
     assert!(ports.present);

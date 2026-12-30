@@ -9,7 +9,7 @@ use podstage_core::podman::gpu::Vendor;
 use podstage_proto::Code;
 use podstage_testkit::covers;
 
-use crate::scene::{ELF32, ELF64, Scene, dests, put, scene, sid, values};
+use super::scene::{ELF32, ELF64, Scene, dests, put, scene, sid, values};
 
 #[test]
 fn test_64bit_file_in_lib32_is_not_bound() {
@@ -18,15 +18,15 @@ fn test_64bit_file_in_lib32_is_not_bound() {
     let host = tree.path();
     // /usr/lib32 holds a 64-bit file of the name; the multiarch copy is
     // 32-bit and wins. A non-ELF and a short file are no candidates.
-    put(&host.join("usr/lib32/libGLX_nvidia.so.0"), ELF64);
+    put(host.join("usr/lib32/libGLX_nvidia.so.0"), ELF64);
     put(
-        &host.join("usr/lib/i386-linux-gnu/libGLX_nvidia.so.0"),
+        host.join("usr/lib/i386-linux-gnu/libGLX_nvidia.so.0"),
         ELF32,
     );
-    put(&host.join("usr/lib32/libEGL_nvidia.so.0"), ELF32);
-    put(&host.join("usr/lib/libEGL_nvidia.so.0"), ELF32);
-    put(&host.join("usr/lib32/libnvidia-tls.so.555.1"), b"not elf");
-    put(&host.join("usr/lib32/libnvidia-glsi.so.555.1"), b"\x7fEL");
+    put(host.join("usr/lib32/libEGL_nvidia.so.0"), ELF32);
+    put(host.join("usr/lib/libEGL_nvidia.so.0"), ELF32);
+    put(host.join("usr/lib32/libnvidia-tls.so.555.1"), b"not elf");
+    put(host.join("usr/lib32/libnvidia-glsi.so.555.1"), b"\x7fEL");
     let found = argv::nvidia_files(host);
     assert_eq!(
         found.lib32,
@@ -82,7 +82,7 @@ fn test_unknown_vendor_refuses_with_gpu_unknown() {
 
     // A card is found below the host's /sys.
     put(
-        &s.host.join("sys/class/drm/card0/device/vendor"),
+        s.host.join("sys/class/drm/card0/device/vendor"),
         b"0x1002\n",
     );
     assert_eq!(s.stream(Parts::default()).vendor, Vendor::Amd);

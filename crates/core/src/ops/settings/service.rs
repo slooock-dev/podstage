@@ -3,10 +3,11 @@
 
 use std::time::Duration;
 
-use podstage_proto::Code;
 use podstage_proto::api::ServiceQuit;
+use podstage_proto::{Code, Sid};
 
 use crate::error::{Error, Result};
+use crate::podman::calls;
 use crate::run::{Caller, Cmd, Ctx, Outcome};
 use crate::session::{Listing, SessionInfo, lifecycle};
 use crate::setup::unit;
@@ -57,10 +58,10 @@ pub fn quit(ctx: &Ctx, caller: Caller, req: ServiceQuit) -> Result<()> {
         return Ok(());
     }
     let (listed, listing) = lifecycle::listing(ctx);
-    let sids: Vec<&str> = listed
+    let sids: Vec<&Sid> = listed
         .iter()
         .filter(|s: &&SessionInfo| s.counts())
-        .map(|s| s.sid.as_str())
+        .map(|s| &s.sid)
         .collect();
     if sids.is_empty() {
         return match listing {
@@ -69,9 +70,5 @@ pub fn quit(ctx: &Ctx, caller: Caller, req: ServiceQuit) -> Result<()> {
             Listing::NotListed => Err(Error::new(Code::NoAnswer, "the sessions are not listed")),
         };
     }
-    Err(Error::new(
-        Code::SessionRunning,
-        format!("a session runs ({}); stop it first", sids.join(", ")),
-    )
-    .with("sandboxes", sids))
+    Err(calls::session_running(sids, "stop it first"))
 }

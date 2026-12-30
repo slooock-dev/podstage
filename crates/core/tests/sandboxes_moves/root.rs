@@ -21,7 +21,7 @@ fn test_a_root_move_moves_only_the_derived_homes() {
     // Moved back, the old root is empty once the others are gone: it goes.
     let w = world();
     w.sandboxes(&[("stream-a", 47989, "")]);
-    put(&w.homes().join("stream-a/f"), "a");
+    put(w.homes().join("stream-a/f"), "a");
     w.idle();
     sandbox::move_root(&w.ctx, &target_of(&w), &Lines::default()).unwrap();
     assert!(!w.homes().exists());
@@ -208,7 +208,7 @@ fn test_a_root_move_refuses_homes_it_must_not_move_or_place() {
     let w = world();
     let homes = w.homes();
     let target = target_of(&w);
-    put(&homes.join("stream-a/inner/f"), "a");
+    put(homes.join("stream-a/inner/f"), "a");
     let path = |p: PathBuf| p.to_str().unwrap().to_owned();
     // stream-a's new HOME would be stream-b's HOME (not created yet), or
     // its folder holds stream-b's HOME, which a move would take along.
@@ -237,7 +237,7 @@ fn test_a_root_move_refuses_homes_it_must_not_move_or_place() {
     assert!(homes.join("stream-a/inner/f").exists() && !target.exists());
     // A HOME whose folder is a link: moved by hand, a relative one would
     // point elsewhere. Refused before stream-a's real folder moves.
-    put(&w.root.join("srv/real-e/f"), "e");
+    put(w.root.join("srv/real-e/f"), "e");
     symlink("../../srv/real-e", homes.join("stream-e")).unwrap();
     w.sandboxes(&[("stream-a", 47989, ""), ("stream-e", 48289, "")]);
     w.idle();
@@ -258,7 +258,7 @@ fn test_a_root_at_a_desktop_steam_folder_is_refused() {
     covers!("R-CFG-15", "R-SET-10");
     let w = world();
     w.sandboxes(&[("stream-a", 47989, "")]);
-    put(&w.homes().join("stream-a/f"), "a");
+    put(w.homes().join("stream-a/f"), "a");
     let drive = w.root.join("drive");
     let library = drive.join("library");
     fs::create_dir_all(&library).unwrap();
@@ -283,7 +283,7 @@ fn test_a_root_at_a_desktop_steam_folder_is_refused() {
         "[app]\nsandbox_root = {:?}\n[[sandbox]]\nname = \"stream-a\"\nport_base = 47989\n",
         drive.to_str().unwrap()
     ));
-    put(&drive.join("stream-a/f"), "a");
+    put(drive.join("stream-a/f"), "a");
     w.idle();
     let e = sandbox::move_root(&w.ctx, &target_of(&w), &Lines::default()).unwrap_err();
     assert_eq!(fields(&e), ["path"], "{e}");
@@ -292,7 +292,7 @@ fn test_a_root_at_a_desktop_steam_folder_is_refused() {
     // A list that cannot be read refuses with the read's code.
     w.sandboxes(&[("stream-a", 47989, "")]);
     put(
-        &w.user()
+        w.user()
             .join(".local/share/Steam/steamapps/libraryfolders.vdf"),
         "\"libraryfolders\" {",
     );
@@ -314,13 +314,13 @@ fn test_overlay_storage_under_the_new_key_refuses_the_move() {
     let w = world();
     let homes = w.homes();
     w.sandboxes(&[("stream-a", 47989, "")]);
-    put(&homes.join("stream-a/f"), "a");
+    put(homes.join("stream-a/f"), "a");
     put(
-        &overlay::root(&w.ctx, &homes.join("stream-a")).join("slot/upper/u"),
+        overlay::root(&w.ctx, &homes.join("stream-a")).join("slot/upper/u"),
         "mine",
     );
     put(
-        &overlay::root(&w.ctx, &homes.join("stream-c")).join("slot/upper/u"),
+        overlay::root(&w.ctx, &homes.join("stream-c")).join("slot/upper/u"),
         "nobody's",
     );
     let before = (
@@ -343,7 +343,7 @@ fn test_overlay_storage_under_the_new_key_refuses_the_move() {
     // A root move: the same, every HOME back at the old root.
     let (w, target) = crowded();
     put(
-        &overlay::root(&w.ctx, &target.join("stream-a")).join("slot/upper/u"),
+        overlay::root(&w.ctx, &target.join("stream-a")).join("slot/upper/u"),
         "nobody's",
     );
     let before = (
@@ -367,8 +367,8 @@ fn test_overlay_storage_under_the_new_key_refuses_the_move() {
 fn test_a_new_root_with_entries_keeps_them() {
     covers!("R-CFG-15");
     let (w, target) = crowded();
-    put(&target.join("theirs/file"), "t");
-    put(&target.join("notes.txt"), "n");
+    put(target.join("theirs/file"), "t");
+    put(target.join("notes.txt"), "n");
     let kept = tree(&target);
     // Undone: the new root keeps its entries, nothing of the move stays.
     failpoint::arm(3);

@@ -56,7 +56,7 @@ pub enum Action {
     /// The web UI in the browser as a local session, on the page (the
     /// first page for None).
     Open(Option<WebPage>),
-    /// The Session page on the tab of this sandbox.
+    /// The Sessions page on the tab of this sandbox.
     Session(Sid),
 }
 
@@ -420,7 +420,7 @@ pub fn quit(state: &State) -> Action {
 }
 
 /// The submenu of the sandboxes that do not run. A sandbox whose start gate
-/// holds a blocker needs an answer: its entry opens the Session page. So
+/// holds a blocker needs an answer: its entry opens the Sessions page. So
 /// does every entry while a session of an older version runs; that page says
 /// how to stop it.
 fn start_entry(state: &State, lang: &str) -> Entry {

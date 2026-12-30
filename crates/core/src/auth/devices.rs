@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use super::rights::Sandboxes;
 use super::{Hash, SCHEMA, Unreadable, cert};
-use crate::config::{self, has_category_c};
+use crate::config::{self, has_category_c, py_space};
 use crate::error::{Error, Result};
 use crate::run::Ctx;
 
@@ -156,7 +156,7 @@ impl Store {
                 .chars()
                 .take(NAME_MAX.saturating_sub(suffix.chars().count()))
                 .collect();
-            candidate = format!("{}{suffix}", keep.trim_end_matches(is_space));
+            candidate = format!("{}{suffix}", keep.trim_end_matches(py_space));
         }
         candidate
     }
@@ -237,12 +237,6 @@ pub(super) fn save(ctx: &Ctx, store: &Store) -> Result<()> {
     super::write(ctx, FILE, store)
 }
 
-/// White space a name is stripped of: Unicode white space plus the
-/// separators U+001C to U+001F, the set of Python's `str.isspace`.
-fn is_space(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
-}
-
 /// Case-blind form for the uniqueness check: upper then lower case, so
 /// `ß` and `SS` meet as `ss`, as under Python's `casefold`.
 fn fold(name: &str) -> String {
@@ -255,7 +249,7 @@ fn fold(name: &str) -> String {
 /// bidi override among them. The detail never repeats the name. A name is
 /// display text only, never part of a path: a `/` in it stays text.
 pub(super) fn valid_name(name: &str) -> Result<String> {
-    let name = name.trim_matches(is_space);
+    let name = name.trim_matches(py_space);
     let len = name.chars().count();
     if len == 0 || len > NAME_MAX {
         return Err(Error::new(
@@ -342,7 +336,7 @@ pub fn add_moonlight_if(
     if let Some(known) = store.devices.iter().find(|d| same_cert(d, &sha)) {
         return Ok(known.public());
     }
-    let mut record = store.new_record(&name, super::now(ctx))?;
+    let mut record = store.new_record(&name, ctx.unix_secs())?;
     record.kind = DeviceKind::Moonlight;
     record.cert = Some(cert_pem.to_owned());
     record.cert_sha256 = Some(sha);
@@ -363,7 +357,7 @@ fn same_cert(record: &Record, sha: &Hash) -> bool {
 /// hex digits); None for no such device and for text of another form.
 /// Takes no lock.
 pub fn by_cert(ctx: &Ctx, sha256: &str) -> Result<Option<Device>> {
-    let Some(want) = super::unhex(&sha256.to_ascii_lowercase()).map(Hash) else {
+    let Some(want) = crate::fsx::unhex(&sha256.to_ascii_lowercase()).map(Hash) else {
         return Ok(None);
     };
     let store = load(ctx)?;
@@ -379,7 +373,7 @@ pub fn by_cert(ctx: &Ctx, sha256: &str) -> Result<Option<Device>> {
 /// without the key, for no such certificate and for text of another form.
 /// Takes no lock.
 pub fn paired_by(ctx: &Ctx, sha256: &str) -> Result<Option<DeviceId>> {
-    let Some(want) = super::unhex(&sha256.to_ascii_lowercase()).map(Hash) else {
+    let Some(want) = crate::fsx::unhex(&sha256.to_ascii_lowercase()).map(Hash) else {
         return Ok(None);
     };
     let store = load(ctx)?;
@@ -402,7 +396,7 @@ fn paired(store: &Store) -> Vec<(Device, String, String)> {
         .devices
         .iter()
         .filter_map(|d| match (&d.cert, &d.cert_sha256) {
-            (Some(cert), Some(sha)) => Some((d.public(), cert.clone(), super::hex(&sha.0))),
+            (Some(cert), Some(sha)) => Some((d.public(), cert.clone(), crate::fsx::hex(&sha.0))),
             _ => None,
         })
         .collect()
@@ -414,7 +408,7 @@ fn paired(store: &Store) -> Vec<(Device, String, String)> {
 /// id writes nothing, and so does a store lock another writer holds (the
 /// next call writes): a call never waits for the lock here.
 pub fn touch(ctx: &Ctx, id: &DeviceId) -> Result<()> {
-    let now = super::now(ctx);
+    let now = ctx.unix_secs();
     let fresh = |store: &Store| match store.find(id) {
         None => true,
         Some(d) => d

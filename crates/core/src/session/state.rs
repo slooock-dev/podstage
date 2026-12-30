@@ -11,7 +11,7 @@
 //! next start would put a second one beside it, silently.
 
 use std::ffi::OsStr;
-use std::io::{ErrorKind, Write};
+use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -22,6 +22,8 @@ use serde::{Deserialize, Serialize};
 use crate::config::Surface;
 use crate::error::{Error, Result};
 use crate::fsx::{Folder, Kind as FileKind};
+use crate::paths::Paths;
+use crate::podman::calls::{self, Inspect};
 use crate::run::Ctx;
 
 use super::{Kind, StartedWith};
@@ -94,6 +96,56 @@ impl Record {
             prefixes: self.prefixes.clone(),
         }
     }
+
+    /// The container id `podman run` printed, else the session's container
+    /// name (`Paths::container_name`). The name can be another instance's:
+    /// a stop or an exec takes [`own_container`].
+    pub(crate) fn container_or_name(&self, paths: &Paths, sid: &Sid) -> String {
+        self.container
+            .clone()
+            .unwrap_or_else(|| paths.container_name(sid))
+    }
+}
+
+/// The container of the session of `sid`: the id its state names, else
+/// this instance's own live row (never a bare name, which can be another
+/// instance's); None when neither exists.
+pub(crate) fn own_container(
+    ctx: &Ctx,
+    sid: &Sid,
+    record: Option<&Record>,
+) -> Result<Option<String>> {
+    if let Some(id) = record.and_then(|r| r.container.clone()) {
+        return Ok(Some(id));
+    }
+    Ok(calls::ps_sessions(ctx)?
+        .into_iter()
+        .find(|row| &row.sid == sid && row.live())
+        .map(|row| row.id))
+}
+
+/// [`Record::container_or_name`], or the session's container name without
+/// a record (a state that does not read).
+pub(crate) fn container_of(paths: &Paths, sid: &Sid, record: Option<&Record>) -> String {
+    match record {
+        Some(record) => record.container_or_name(paths, sid),
+        None => paths.container_name(sid),
+    }
+}
+
+/// Whether the container of `record` ([`container_of`]) lives, or podman
+/// does not say within `wait`.
+pub(crate) fn container_lives(
+    ctx: &Ctx,
+    sid: &Sid,
+    record: Option<&Record>,
+    wait: Duration,
+) -> bool {
+    let container = container_of(&ctx.paths, sid, record);
+    matches!(
+        calls::inspect(ctx, &container, wait),
+        Inspect::Running | Inspect::NoAnswer
+    )
 }
 
 /// The state folder of `sid`, None when it does not exist.
@@ -101,7 +153,7 @@ fn folder(ctx: &Ctx, sid: &Sid) -> Result<Option<Folder>> {
     let dir = ctx.paths.session_dir(sid);
     match Folder::open_beneath(&dir, &[], false) {
         Ok(folder) => Ok(Some(folder)),
-        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
+        Err(e) if crate::fsx::absent(&e) => Ok(None),
         Err(e) => Err(Error::io("open", &dir, &e)),
     }
 }
@@ -217,7 +269,7 @@ pub fn sids(ctx: &Ctx) -> Result<Vec<Sid>> {
     let dir = ctx.paths.state_dir().join("sessions");
     let folder = match Folder::open_beneath(&dir, &[], false) {
         Ok(folder) => folder,
-        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+        Err(e) if crate::fsx::absent(&e) => {
             return Ok(Vec::new());
         }
         Err(e) => return Err(Error::io("open", &dir, &e)),

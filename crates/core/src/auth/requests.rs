@@ -37,6 +37,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 use podstage_proto::Code;
+use podstage_proto::api::limits;
 use serde::{Deserialize, Serialize};
 
 use super::{Hash, SCHEMA, Secret, Unreadable, devices};
@@ -47,8 +48,9 @@ use crate::run::Ctx;
 
 const FILE: &str = "requests.json";
 
-/// Life of a request, and the wait of an address after a deny, seconds.
-const TTL: u64 = 300;
+/// Life of a request, and the wait of an address after a deny, seconds:
+/// the contract's `request_ttl_s`, which a client counts down with.
+const TTL: u64 = limits::REQUEST_TTL_S;
 
 /// Wait of an address after an accepted ask, seconds.
 const INTERVAL: u64 = 30;
@@ -302,7 +304,7 @@ pub fn ask(ctx: &Ctx, device: &str, address: &str) -> Result<AccessTicket> {
     }
     let name = devices::valid_name(device)?;
     let address = cut(address);
-    if let Some(e) = load(ctx, super::now(ctx)).refusal(address) {
+    if let Some(e) = load(ctx, ctx.unix_secs()).refusal(address) {
         return Err(e);
     }
     let poll = super::new_secret()?;
@@ -317,7 +319,7 @@ pub fn ask(ctx: &Ctx, device: &str, address: &str) -> Result<AccessTicket> {
     if !switched_on(ctx)? {
         return Err(requests_off());
     }
-    let now = super::now(ctx);
+    let now = ctx.unix_secs();
     let mut store = load(ctx, now);
     if let Some(e) = store.refusal(address) {
         save_changed(ctx, &store, false)?;
@@ -351,7 +353,7 @@ pub fn poll(ctx: &Ctx, id: &str, poll: &str) -> Result<AccessState> {
     if poll.is_empty() || !super::is_id(id) {
         return Ok(AccessState::Unknown);
     }
-    let now = super::now(ctx);
+    let now = ctx.unix_secs();
     match load_raw(ctx).find(id, poll) {
         None => return Ok(AccessState::Unknown),
         Some(r) if r.state == State::Pending && super::live(r.expires, now, TTL) => {
@@ -360,7 +362,7 @@ pub fn poll(ctx: &Ctx, id: &str, poll: &str) -> Result<AccessState> {
         Some(_) => {}
     }
     let _lock = super::lock(ctx)?;
-    let now = super::now(ctx);
+    let now = ctx.unix_secs();
     let raw = load_raw(ctx);
     let hit = raw.find(id, poll).cloned();
     let mut store = raw.live(now);
@@ -404,7 +406,7 @@ fn answer(ctx: &Ctx, id: &str, state: State) -> Result<()> {
     if state == State::Allowed && !switched_on(ctx)? {
         return Err(requests_off());
     }
-    let now = super::now(ctx);
+    let now = ctx.unix_secs();
     let mut store = load(ctx, now);
     let Some(i) = store
         .requests
@@ -474,7 +476,7 @@ impl Held {
     /// deny at the switch-off failed. A waiting device ends at its next
     /// poll. Unlike [`deny`] it blocks no address.
     pub fn deny_all(&self, ctx: &Ctx) -> Result<usize> {
-        let mut store = load_for_deny(ctx)?.live(super::now(ctx));
+        let mut store = load_for_deny(ctx)?.live(ctx.unix_secs());
         let mut denied = 0;
         for r in store
             .requests
@@ -499,7 +501,7 @@ pub fn cancel(ctx: &Ctx, id: &str, poll: &str) -> Result<()> {
     let _lock = super::lock(ctx)?;
     let raw = load_raw(ctx);
     let found = raw.find(id, poll).is_some();
-    let mut store = raw.live(super::now(ctx));
+    let mut store = raw.live(ctx.unix_secs());
     if found {
         store.requests.retain(|r| r.id != id);
     }
@@ -510,7 +512,7 @@ pub fn cancel(ctx: &Ctx, id: &str, poll: &str) -> Result<()> {
 /// nothing (it runs on every poll of a host page): an expired request is
 /// left out here and dropped by the next change.
 pub fn pending(ctx: &Ctx) -> Vec<AccessRequest> {
-    load(ctx, super::now(ctx))
+    load(ctx, ctx.unix_secs())
         .requests
         .into_iter()
         .filter(|r| r.state == State::Pending)

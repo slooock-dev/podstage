@@ -3,21 +3,22 @@
 //! opened on the desktop. A local caller reaches them through three local
 //! routes; no route a device may call reaches any of them.
 
-mod common;
-
 use std::path::Path;
 
-use common::jobs::wait_done;
-use common::manage::{CONFIG, Device, ELEVATING, job_of, programs, sample, serve, serve_with};
-use common::{Answer, Request, local, opts, send};
 use podstage_core::ops;
-use podstage_core::run::{Caller, Cmd, Outcome, Progress};
+use podstage_core::run::{Cmd, Outcome};
 use podstage_proto::api::{FixRun, ROUTES, UninstallRequest};
-use podstage_proto::contract::{Contract, check_sample};
-use podstage_proto::{Code, DeviceId, Sid};
+use podstage_proto::contract::check_sample;
+use podstage_proto::{Code, Sid};
 use podstage_service::Running;
-use podstage_testkit::{World, covers};
+use podstage_testkit::{Quiet, World, contract, covers};
 use serde_json::{Value, json};
+
+use crate::common::jobs::wait_done;
+use crate::common::manage::{
+    CONFIG, Device, ELEVATING, job_of, programs, sample, serve, serve_with,
+};
+use crate::common::{Answer, Request, local, opts, send};
 
 const FIX: &str = "/api/v1/doctor/fix";
 const FIX_RUN: &str = "/api/v1/doctor/fix-run";
@@ -25,19 +26,15 @@ const UNINSTALL: &str = "/api/v1/uninstall";
 const UNINSTALL_RUN: &str = "/api/v1/uninstall/run";
 const HOST_LOGIN_RUN: &str = "/api/v1/sandboxes/stream-a/host-login/run";
 
-fn contract() -> Contract {
-    Contract::load(include_str!("../../../contracts/client-v2.json")).unwrap()
-}
-
 /// The job a local caller started, waited for, as the socket caller reads
 /// it; a done job's result is checked against `object`.
 fn local_job(svc: &Running, answer: &Answer, object: &str) -> Value {
     let id = job_of(answer);
     wait_done(svc.jobs(), &id);
     let job = local(svc, &Request::get(&format!("/api/v1/jobs/{id}"))).json();
-    check_sample(&contract(), "Job", &job).unwrap();
+    check_sample(contract::client(), "Job", &job).unwrap();
     if job["state"] == "done" {
-        check_sample(&contract(), object, &job["result"])
+        check_sample(contract::client(), object, &job["result"])
             .unwrap_or_else(|e| panic!("{object}: {e:?} {job}"));
     }
     job
@@ -74,12 +71,6 @@ fn pkexec_lines(world: &World) -> Vec<String> {
         .collect()
 }
 
-struct Quiet;
-
-impl Progress for Quiet {
-    fn step(&self, _line: &str) {}
-}
-
 #[test]
 fn test_device_caller_is_forbidden() {
     covers!("F-SET-06", "F-API-07");
@@ -97,7 +88,7 @@ fn test_device_caller_is_forbidden() {
     }
     // The core refuses a device as well, before it asks anything.
     let ctx = world.ctx();
-    let dev = || Caller::Device(DeviceId::parse("0a1b2c3d").unwrap());
+    let dev = podstage_testkit::device;
     let sid = Sid::parse("stream-a").unwrap();
     let (fix, keep) = (FixRun::default(), UninstallRequest::default());
     let refusals = [

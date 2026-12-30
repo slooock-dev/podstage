@@ -7,16 +7,12 @@ use std::path::PathBuf;
 use podstage_core::config::{self, Config};
 use podstage_core::ops::fs as host_fs;
 use podstage_core::run::Caller;
+use podstage_proto::Code;
 use podstage_proto::api::limits::FS_ENTRIES_MAX;
 use podstage_proto::api::{FsKind, FsQuery};
-use podstage_proto::{Code, DeviceId};
-use podstage_testkit::covers;
+use podstage_testkit::{covers, device};
 
-use crate::fix::*;
-
-fn device() -> Caller {
-    Caller::Device(DeviceId::parse("0a1b2c3d").unwrap())
-}
+use super::fix::*;
 
 fn query(path: &str, kind: Option<FsKind>) -> FsQuery {
     FsQuery {

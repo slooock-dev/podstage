@@ -11,25 +11,31 @@ use std::thread;
 use std::time::Duration;
 
 mod login;
+mod ticket;
 
 use podstage_client::{Client, ClientError};
 use podstage_proto::api::{
-    LoginRequest, NativeTicket, SessionKind, SessionStatus, StartAnswer, StartRequest, State,
-    StopRequest, StreamKind, StreamMode, StreamRequest,
+    LoginRequest, SessionKind, SessionStatus, SessionStream, StartAnswer, StartRequest, State,
+    StopRequest, StreamMode,
 };
-use podstage_proto::{ApiError, Blocker, Code, Sid};
+use podstage_proto::host::{self, StreamPhase};
+use podstage_proto::{Blocker, Code, Sid};
 
 use crate::play::{End, Event, Player};
 use crate::state::Pointer;
-use crate::stream::{StreamSettings, no_common_codec};
+use crate::stream::{Codec, StreamSettings, no_common_codec};
 use login::{Finished, finish_login, login_session, stream_held, stream_until_signed_in};
-
-/// Extra tries of a ticket request the host does not answer.
-pub const STREAM_RETRIES: u32 = 5;
-/// The pause between two of them.
-pub const RETRY_PAUSE: Duration = Duration::from_secs(2);
+use ticket::{failed_job, refusal, ticket};
 
 pub use login::{LOGIN_POLL, LOGIN_SETTLE};
+pub use ticket::{RETRY_PAUSE, STREAM_RETRIES};
+/// How long the line about another codec shows before the stream covers
+/// the screen.
+pub const NOTICE: Duration = Duration::from_secs(2);
+/// `podstage-play`'s detail when the host answers the handshake with 500:
+/// on a resume, the running stream's format is one this client does not ask
+/// (an HDR stream, say).
+const RESUME_REFUSED: &str = "stage RTSP handshake failed (500)";
 /// Resolutions offered for a sandbox that asks; the asked mode (the
 /// device's, or the one the stream settings chose) comes first.
 const RESOLUTIONS: [&str; 4] = [
@@ -57,6 +63,13 @@ pub enum Status {
     NoPlayer,
     /// `podstage-play` decodes none of the codecs the ticket names.
     NoCodec,
+    /// The running stream's codec is used instead of the chosen one.
+    OtherCodec(Codec),
+    /// The running stream's codec, which this device cannot decode.
+    CodecLocked(Codec),
+    /// The host refused the ticket for its dynamic range, or a resume's
+    /// handshake ([`RESUME_REFUSED`]): the running stream does not fit.
+    ResumeRefused,
     /// `podstage-play` ended with an error: exit code and its detail.
     PlayFailed {
         exit: i32,
@@ -108,6 +121,8 @@ pub struct Request {
     /// The host's stream settings: `podstage-play`'s arguments.
     pub stream: StreamSettings,
     pub retry_pause: Duration,
+    /// How long [`Status::OtherCodec`] shows.
+    pub notice_pause: Duration,
     pub login_settle: Duration,
     pub login_poll: Duration,
 }
@@ -184,11 +199,28 @@ pub fn runs(state: &State, sandbox: &Sid) -> bool {
     })
 }
 
-/// Refused with a code, as the API words it.
-fn refusal(e: &ClientError) -> Option<&ApiError> {
-    match e {
-        ClientError::Api(e) if e.code != Code::Unauthorized => Some(e),
-        _ => None,
+/// The stream of `sandbox` a ticket would resume: it keeps its mode and
+/// codec, and a resume asking another codec fails at the RTSP handshake.
+pub fn running_stream<'a>(state: &'a State, sandbox: &Sid) -> Option<&'a SessionStream> {
+    state
+        .sessions
+        .iter()
+        .filter(|s| !s.foreign && s.sandbox.as_ref() == Some(sandbox))
+        .filter_map(|s| s.stream.as_ref())
+        .find(|s| {
+            matches!(
+                s.state.known(),
+                Some(StreamPhase::Grace | StreamPhase::Streaming)
+            )
+        })
+}
+
+fn running_codec(state: &State, sandbox: &Sid) -> Option<Codec> {
+    match running_stream(state, sandbox)?.codec.as_ref()?.known()? {
+        host::Codec::H264 => Some(Codec::H264),
+        host::Codec::Hevc => Some(Codec::Hevc),
+        host::Codec::Av1 => Some(Codec::Av1),
+        host::Codec::Pyrowave => None,
     }
 }
 
@@ -308,67 +340,6 @@ fn start(client: &Client, req: &Request, ui: &mut dyn Ui) -> Result<Option<Outco
     }
 }
 
-/// Words a refusal of a job or its submit.
-fn failed_job(ui: &mut dyn Ui, e: ClientError) -> Result<Outcome, ClientError> {
-    let Some(refused) = refusal(&e) else {
-        return Err(e);
-    };
-    match refused.blockers.as_ref().and_then(|b| b.first()) {
-        Some(first) => ui.status(Status::Blocked(first.code)),
-        None => ui.status(Status::StartFailed(refused.detail.clone())),
-    }
-    Ok(Outcome::Blocked)
-}
-
-/// A ticket for the running session, or how the connect ends.
-fn ticket(
-    client: &Client,
-    req: &Request,
-    ui: &mut dyn Ui,
-) -> Result<Result<NativeTicket, Outcome>, ClientError> {
-    let ask = StreamRequest {
-        sandbox: req.sandbox.clone(),
-        kind: StreamKind::Native,
-        mode: req.mode.clone(),
-    };
-    let mut tries = 0;
-    loop {
-        match client.play_stream(&ask) {
-            Ok(ticket) => return Ok(Ok(ticket)),
-            Err(ClientError::Down(_)) if tries < STREAM_RETRIES && !ui.cancelled() => {
-                tries += 1;
-                thread::sleep(req.retry_pause);
-            }
-            Err(e) => {
-                let Some(refused) = refusal(&e) else {
-                    return Err(e);
-                };
-                // Empty when the host does not know the holder.
-                let holder = refused.extra.in_use_by.clone().filter(|n| !n.is_empty());
-                let end = match (refused.code, holder) {
-                    (Code::Busy, Some(name)) => {
-                        ui.status(Status::InUse(name));
-                        Outcome::Blocked
-                    }
-                    (Code::Busy, None) => {
-                        ui.status(Status::Blocked(Code::Busy));
-                        Outcome::Blocked
-                    }
-                    (Code::NotRunning, _) => {
-                        ui.status(Status::SessionEnded);
-                        Outcome::Ended
-                    }
-                    _ => {
-                        ui.status(Status::Refused(refused.detail.clone()));
-                        Outcome::Failed
-                    }
-                };
-                return Ok(Err(end));
-            }
-        }
-    }
-}
-
 /// Stops the session and waits for the job.
 pub fn stop(client: &Client, sandbox: &Sid) -> Result<(), ClientError> {
     let job = client.play_stop(&StopRequest {
@@ -402,7 +373,22 @@ pub fn connect(
         // Before the ticket: these calls can take as long as their
         // timeouts, and the single-use ticket ages.
         let decoders = player.decoders();
-        let signing_in = login_session(&client.play_state()?, &req.sandbox);
+        let state = client.play_state()?;
+        let signing_in = login_session(&state, &req.sandbox);
+        let running = running_codec(&state, &req.sandbox);
+        // No decoder list: the player is left to try.
+        let locked = running.filter(|c| !decoders.is_empty() && !decoders.contains(c));
+        // No ticket for a stream in grace this device cannot show: it would
+        // hold the session, and a device that can would be refused meanwhile.
+        // While it streams, the ticket is asked: the host names another holder.
+        let waits = running_stream(&state, &req.sandbox)
+            .is_some_and(|s| s.state.known() == Some(StreamPhase::Grace));
+        if let Some(codec) = locked
+            && waits
+        {
+            ui.status(Status::CodecLocked(codec));
+            return Ok(Outcome::Failed);
+        }
         let ticket = match ticket(client, req, ui)? {
             Ok(ticket) => ticket,
             Err(end) => return Ok(end),
@@ -411,6 +397,20 @@ pub fn connect(
         if no_common_codec(&decoders, ticket.codecs) {
             ui.status(Status::NoCodec);
             return Ok(Outcome::Failed);
+        }
+        // After the ticket: a stream another device holds is refused above.
+        if let Some(codec) = locked {
+            ui.status(Status::CodecLocked(codec));
+            return Ok(Outcome::Failed);
+        }
+        let resumes = running_stream(&state, &req.sandbox).is_some();
+        let mut stream = req.stream.clone();
+        if let Some(codec) = running {
+            if stream.codec != Codec::Auto && stream.codec != codec {
+                ui.status(Status::OtherCodec(codec));
+                thread::sleep(req.notice_pause);
+            }
+            stream.codec = codec;
         }
         if ui.cancelled() {
             return Ok(Outcome::Cancelled);
@@ -423,14 +423,20 @@ pub fn connect(
         };
         let (end, signed_in) = if signing_in {
             stream_until_signed_in(client, req, quit, &mut |stop| {
-                player.play(&ticket, req.pointer, &req.stream, stop, on_event)
+                player.play(&ticket, req.pointer, &stream, stop, on_event)
             })
         } else {
-            let end = player.play(&ticket, req.pointer, &req.stream, quit, on_event);
+            let end = player.play(&ticket, req.pointer, &stream, quit, on_event);
             (end, false)
         };
         if let End::Failed { exit, detail } = end {
-            ui.status(Status::PlayFailed { exit, detail });
+            // Exit 2: no connection came.
+            if resumes && exit == 2 && detail == RESUME_REFUSED {
+                log::warn!("the resume was refused: {detail}");
+                ui.status(Status::ResumeRefused);
+            } else {
+                ui.status(Status::PlayFailed { exit, detail });
+            }
             return Ok(Outcome::Failed);
         }
         if let Some(outcome) = after(client, req, ui, end, signed_in)? {

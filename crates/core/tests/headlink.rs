@@ -4,6 +4,8 @@
 //! resume and quit through the ordinary start. The head is the testkit's
 //! fake on a real socket, the streamer its fake, podman the fake table.
 
+use podstage_testkit::session_scene as scene;
+
 #[path = "headlink/host.rs"]
 mod host;
 #[path = "headlink/idle.rs"]
@@ -12,7 +14,5 @@ mod idle;
 mod launch;
 #[path = "headlink/revoke.rs"]
 mod revoke;
-#[path = "lifecycle/scene.rs"]
-mod scene;
 #[path = "headlink/support.rs"]
-mod support;
+pub(crate) mod support;

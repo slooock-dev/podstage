@@ -12,7 +12,7 @@ use podstage_proto::Code;
 use podstage_testkit::{Chmod, covers};
 use serde_json::json;
 
-use crate::world::*;
+use super::world::*;
 
 fn before_switch(f: &Fix) -> Result<Vec<String>> {
     let ctx = f.ctx();
@@ -105,8 +105,8 @@ fn test_before_switch_waits_for_a_delete_only_with_a_backup_at_the_target() {
     };
     let listed = |f: &Fix, path: &std::path::Path| {
         put(
-            &f.game_dir("example-game").join("backups.json"),
-            &json!([{"path": path.to_str().unwrap(), "sandbox": "stream-a",
+            f.game_dir("example-game").join("backups.json"),
+            json!([{"path": path.to_str().unwrap(), "sandbox": "stream-a",
                      "why": "not chosen", "size": 10, "measured": ""}])
             .to_string(),
         );
@@ -144,10 +144,7 @@ fn test_before_switch_waits_for_a_delete_only_with_a_backup_at_the_target() {
 fn test_before_switch_refused_on_a_list_or_a_folder_it_cannot_read() {
     covers!("R-GAM-21", "R-PFX-05");
     let (f, old) = renamed_world(EXAMPLE, RENAMED);
-    put(
-        &f.game_dir("example-game").join("backups.json"),
-        "{not json",
-    );
+    put(f.game_dir("example-game").join("backups.json"), "{not json");
     let e = before_switch(&f).unwrap_err();
     assert_eq!(e.code, Code::StoreInvalid, "{e:?}");
     assert_eq!(record(&f, "stream-a")["example-game"], json!(old));

@@ -19,7 +19,7 @@ members = [
 exclude = ["vendor/src"]
 
 [workspace.package]
-version = "0.11.0"
+version = "0.11.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
@@ -47,6 +47,7 @@ signal-hook = "0.4.6"
 subtle = "2.6.1"
 tempfile = "3.27.0"
 thiserror = "2"
+tokio = "1.54.2"
 toml = "1"
 unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
 podstage-core = { path = "crates/core" }

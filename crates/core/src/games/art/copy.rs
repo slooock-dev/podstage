@@ -12,7 +12,6 @@
 //! `O_NOFOLLOW|O_NONBLOCK` and checked with `fstat`, and its first bytes
 //! must be a PNG or JPEG picture.
 
-use std::io::Read;
 use std::path::Path;
 
 use podstage_proto::api::limits::ART_BYTES_MAX;
@@ -109,13 +108,9 @@ pub fn read(fence: &Fence, value: &str) -> Result<Picture, NoPicture> {
     if meta.len() > ART_BYTES_MAX {
         return Err(NoPicture::TooLarge);
     }
-    let mut data = Vec::new();
-    file.take(ART_BYTES_MAX + 1)
-        .read_to_end(&mut data)
-        .map_err(unreadable)?;
-    if data.len() as u64 > ART_BYTES_MAX {
-        return Err(NoPicture::TooLarge);
-    }
+    let data = fsx::read_capped(file, ART_BYTES_MAX)
+        .map_err(unreadable)?
+        .ok_or(NoPicture::TooLarge)?;
     let ext = image_ext(&data).ok_or(NoPicture::NotPicture)?;
     Ok(Picture { data, ext })
 }

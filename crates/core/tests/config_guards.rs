@@ -13,16 +13,7 @@ use podstage_core::ops::settings::{self, SettingsPatch};
 use podstage_core::paths::Paths;
 use podstage_core::run::{Caller, Ctx};
 use podstage_proto::Code;
-use podstage_testkit::covers;
-
-fn ctx(root: &Path) -> Ctx {
-    Ctx::system(Paths::under(root))
-}
-
-fn write(ctx: &Ctx, text: &str) {
-    fs::create_dir_all(&ctx.paths.config_dir).unwrap();
-    fs::write(ctx.paths.config_file(), text).unwrap();
-}
+use podstage_testkit::{covers, ctx, write_config};
 
 /// How many descriptors of this process are open on `path`.
 fn descriptors_on(path: &Path) -> usize {
@@ -61,7 +52,7 @@ fn test_update_reads_the_file_inside_the_lock() {
         thread::sleep(Duration::from_millis(2));
     }
     // Another writer's change, made while the worker waits.
-    write(
+    write_config(
         &ctx,
         "schema = 1\n[host]\nmax_sessions = 2\n[[sandbox]]\nname = \"stream-a\"\nport_base = 47989\n",
     );
@@ -160,7 +151,7 @@ fn test_error_details_carry_no_value_from_the_file() {
     for (text, key) in &cases {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx(dir.path());
-        write(&ctx, text);
+        write_config(&ctx, text);
         let e = config::load(&ctx).unwrap_err();
         assert_eq!(e.code, Code::ConfigInvalid, "{text}");
         clean(&e, key);
@@ -174,7 +165,7 @@ fn test_error_details_carry_no_value_from_the_file() {
     // A TOML syntax error names its position, not the text around it.
     let dir = tempfile::tempdir().unwrap();
     let broken = ctx(dir.path());
-    write(&broken, &format!("schema = 1\n[host]\nname = {s}\n"));
+    write_config(&broken, &format!("schema = 1\n[host]\nname = {s}\n"));
     let e = config::load(&broken).unwrap_err();
     assert_eq!(e.code, Code::ConfigInvalid);
     assert!(!e.detail.contains(s), "{}", e.detail);

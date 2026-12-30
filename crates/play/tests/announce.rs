@@ -120,3 +120,14 @@ fn invalidation_is_asked_for_hevc_and_av1() {
         );
     }
 }
+
+/// The client and the host read the mask with `podstage_proto`'s bits.
+#[test]
+fn the_codec_bits_are_the_library_s() {
+    covers!("F-PLY-01");
+    use podstage_proto::api::{SCM_AV1_MAIN8, SCM_H264, SCM_HEVC};
+    assert_eq!(
+        (SCM_H264, SCM_HEVC, SCM_AV1_MAIN8),
+        (consts::SCM_H264, consts::SCM_HEVC, consts::SCM_AV1_MAIN8)
+    );
+}

@@ -17,13 +17,12 @@ use podstage_core::run::{Caller, Ctx, Outcome};
 use podstage_core::sandbox::hostlogin;
 use podstage_core::sys::{Clock, ProcRead, ProcStat, Procs};
 use podstage_proto::api::{HostLoginFinish, HostLoginPrepare, StartAnswer};
-use podstage_proto::{Blocker, Code, DeviceId};
-use podstage_testkit::covers;
+use podstage_proto::{Blocker, Code};
+use podstage_testkit::{FakeProcs, FixedClock, Lines, covers, golden};
 
-use crate::fake_procs::{FakeProcs, Proc};
+use super::scene::{HOST_STEAM, STEAMAPPS, Scene, put, sid, steam_of};
 use crate::fixtures::PS;
-use crate::scene::{self, HOST_STEAM, Lines, STEAMAPPS, Scene, put, sid, steam_of};
-use crate::support::ran;
+use podstage_testkit::fake_run::ran;
 
 const SHUTDOWN: &[&str] = &["steam", "-shutdown"];
 const ID_A: &str = "76561190000000001";
@@ -36,27 +35,26 @@ const TAKEN_OVER: &str = "[[game]]\nid = \"example-game\"\nname = \"Example Game
                           prefix_path = \"~/desktop/compatdata/4242\"\n";
 
 /// The desktop's Steam helper: its HOME is no sandbox's.
-fn desktop() -> Proc {
-    Proc::new(30, &[b"/opt/steam/ubuntu12_64/steamwebhelper"]).home(b"/srv/desktop-user")
+fn desktop(procs: &FakeProcs) {
+    procs
+        .add_argv(30, &[b"/opt/steam/ubuntu12_64/steamwebhelper"])
+        .home("/srv/desktop-user");
 }
 
 /// A `/proc` that `script` answers from the seconds the scene's clock moved
 /// since the context was made and the number of the listing: `None` is a
 /// listing that fails.
 struct Timeline {
-    clock: Arc<scene::StillClock>,
+    clock: Arc<FixedClock>,
     start: u64,
     listings: AtomicUsize,
-    now: Mutex<Vec<Proc>>,
-    script: Box<dyn Fn(u64, usize) -> Option<Vec<Proc>> + Send + Sync>,
+    now: Mutex<Arc<FakeProcs>>,
+    script: Box<dyn Fn(u64, usize) -> Option<FakeProcs> + Send + Sync>,
 }
 
 impl Timeline {
-    fn table(&self) -> FakeProcs {
-        FakeProcs {
-            procs: self.now.lock().unwrap().clone(),
-            listing_fails: false,
-        }
+    fn table(&self) -> Arc<FakeProcs> {
+        self.now.lock().unwrap().clone()
     }
 }
 
@@ -68,7 +66,7 @@ impl Procs for Timeline {
         let Some(table) = (self.script)(elapsed, n) else {
             return Err(Error::new(Code::Internal, "cannot list the scripted /proc"));
         };
-        *self.now.lock().unwrap() = table;
+        *self.now.lock().unwrap() = Arc::new(table);
         self.table().pids()
     }
     fn stat(&self, pid: u32) -> ProcRead<ProcStat> {
@@ -97,7 +95,7 @@ impl Procs for Timeline {
 /// A context over `script` (see [`Timeline`]).
 fn timeline(
     s: &Scene,
-    script: impl Fn(u64, usize) -> Option<Vec<Proc>> + Send + Sync + 'static,
+    script: impl Fn(u64, usize) -> Option<FakeProcs> + Send + Sync + 'static,
 ) -> Ctx {
     let start = s.clock.now().duration_since(UNIX_EPOCH).unwrap().as_secs();
     Ctx {
@@ -105,7 +103,7 @@ fn timeline(
             clock: s.clock.clone(),
             start,
             listings: AtomicUsize::new(0),
-            now: Mutex::new(Vec::new()),
+            now: Mutex::new(Arc::new(FakeProcs::new())),
             script: Box::new(script),
         }),
         ..s.ctx()
@@ -136,14 +134,14 @@ fn logged_in(root: &std::path::Path, id: &str, recent: bool, others: &[&str]) {
         users.push_str(&entry(other, false));
     }
     put(
-        &root.join("config/loginusers.vdf"),
+        root.join("config/loginusers.vdf"),
         format!("\"users\"\n{{\n{users}}}\n").as_bytes(),
     );
 }
 
 /// A bootstrapped sandbox whose config adds `rest`.
 fn world(rest: &str) -> Scene {
-    let s = Scene::planted(&scene::golden("provision").join("fresh"));
+    let s = Scene::planted(&golden::path("provision").join("fresh"));
     s.config(&[], rest);
     s
 }
@@ -170,7 +168,11 @@ fn test_desktop_steam_closed_only_when_allowed_and_running() {
     let s = world("");
     let at = now(&s);
     let ctx = timeline(&s, move |t, _| {
-        Some(if t < 3 { vec![desktop()] } else { vec![] })
+        Some(if t < 3 {
+            FakeProcs::of(desktop)
+        } else {
+            FakeProcs::new()
+        })
     });
     s.idle();
     s.fake.expect(SHUTDOWN, ran(0, ""));
@@ -193,7 +195,11 @@ fn test_desktop_steam_closed_only_when_allowed_and_running() {
     let rels = ["sessions", "data"];
     let before = s.listing(&rels);
     let ctx = timeline(&s, move |t, _| {
-        Some(if t < 3 { vec![desktop()] } else { vec![] })
+        Some(if t < 3 {
+            FakeProcs::of(desktop)
+        } else {
+            FakeProcs::new()
+        })
     });
     s.idle();
     s.fake.expect(SHUTDOWN, ran(0, ""));
@@ -208,7 +214,7 @@ fn test_desktop_steam_closed_only_when_allowed_and_running() {
     // The setting off: never closed (the scripted runner refuses a call it
     // was not given).
     let s = world("[host]\nclose_desktop_steam = false\n");
-    let ctx = s.ctx_with(vec![desktop()], false);
+    let ctx = s.ctx_with(FakeProcs::of(desktop));
     s.idle();
     s.idle();
     s.idle();
@@ -234,7 +240,7 @@ fn test_desktop_steam_closed_only_when_allowed_and_running() {
     // first look on, for 2 s): it may run, so it is closed and polled.
     let s = world("");
     let at = now(&s);
-    let ctx = timeline(&s, move |t, n| (n < 2 || t >= 2).then(Vec::new));
+    let ctx = timeline(&s, move |t, n| (n < 2 || t >= 2).then(FakeProcs::new));
     s.idle();
     s.fake.expect(SHUTDOWN, ran(0, ""));
     s.idle();
@@ -253,7 +259,11 @@ fn test_session_started_during_the_close_refuses_a_first_login() {
     let s = Scene::new();
     s.config(&[], "");
     let ctx = timeline(&s, move |t, _| {
-        Some(if t < 3 { vec![desktop()] } else { vec![] })
+        Some(if t < 3 {
+            FakeProcs::of(desktop)
+        } else {
+            FakeProcs::new()
+        })
     });
     s.idle();
     s.fake.expect(SHUTDOWN, ran(0, ""));
@@ -278,7 +288,7 @@ fn test_desktop_steam_that_stays_refuses_the_login() {
     let rels = ["sessions", "data"];
     let before = s.listing(&rels);
     let at = now(&s);
-    let ctx = s.ctx_with(vec![desktop()], false);
+    let ctx = s.ctx_with(FakeProcs::of(desktop));
     s.idle();
     s.fake.expect(SHUTDOWN, ran(0, ""));
     let e =
@@ -299,7 +309,7 @@ fn test_desktop_steam_that_stays_refuses_the_login() {
     ));
     logged_in(&s.at(HOST_STEAM), ID_A, true, &[]);
     logged_in(&s.home().join(".local/share/Steam"), ID_A, true, &[]);
-    let ctx = s.ctx_with(vec![desktop()], false);
+    let ctx = s.ctx_with(FakeProcs::of(desktop));
     s.idle();
     let found = hostlogin::check(&ctx, &sid(), &Caller::Local, &local()).unwrap();
     assert_eq!(codes(&found), [Code::DesktopSteamAccount]);
@@ -320,7 +330,7 @@ fn test_same_account_follows_the_start_gates() {
     let s = world(&format!(
         "[host]\nclose_desktop_steam = false\n{TAKEN_OVER}"
     ));
-    let ctx = s.ctx_with(vec![desktop()], false);
+    let ctx = s.ctx_with(FakeProcs::of(desktop));
     let sandbox = s.home().join(".local/share/Steam");
     logged_in(&s.at(HOST_STEAM), ID_B, true, &[]);
     let check = || {
@@ -346,8 +356,11 @@ fn test_steam_off_and_busy_gates() {
     let mut text = fs::read_to_string(&cfg).unwrap();
     text.push_str("steam = false\n");
     fs::write(&cfg, text).unwrap();
-    let open = s.ctx_with(vec![steam_of(&s.home()), desktop()], false);
-    let device = Caller::Device(DeviceId::parse("0a1b2c3d").unwrap());
+    let open = s.ctx_with(FakeProcs::of(|p| {
+        steam_of(p, &s.home());
+        desktop(p);
+    }));
+    let device = podstage_testkit::device();
     s.idle();
     let found = hostlogin::check(&open, &sid(), &device, &local()).unwrap();
     assert_eq!(codes(&found), [Code::SteamOff]);
@@ -368,7 +381,7 @@ fn test_steam_off_and_busy_gates() {
         release.1.recv().unwrap();
     });
     held.1.recv().unwrap();
-    let open = s.ctx_with(vec![steam_of(&s.home())], false);
+    let open = s.ctx_with(FakeProcs::of(|p| steam_of(p, &s.home())));
     s.idle();
     let found = hostlogin::check(&open, &sid(), &Caller::Local, &local()).unwrap();
     assert_eq!(codes(&found), [Code::SandboxSteamOpen, Code::Busy]);
@@ -402,7 +415,7 @@ fn test_always_close_is_stored_once_the_gates_pass() {
             .contains("close_desktop_steam_remote = true")
     };
     let s = world("");
-    let open = s.ctx_with(vec![steam_of(&s.home())], false);
+    let open = s.ctx_with(FakeProcs::of(|p| steam_of(p, &s.home())));
     s.idle();
     let e =
         hostlogin::prepare(&open, &sid(), &Caller::Local, &always, &Lines::default()).unwrap_err();
@@ -421,7 +434,7 @@ fn test_always_close_is_stored_once_the_gates_pass() {
     let s = world(TAKEN_OVER);
     logged_in(&s.at(HOST_STEAM), ID_A, true, &[]);
     logged_in(&s.home().join(".local/share/Steam"), ID_A, true, &[]);
-    let ctx = s.ctx_with(vec![desktop()], false);
+    let ctx = s.ctx_with(FakeProcs::of(desktop));
     s.idle();
     s.fake.expect(SHUTDOWN, ran(0, ""));
     let e =
@@ -442,9 +455,9 @@ fn test_sandbox_steam_opened_during_the_prepare_blocks_it() {
     let home = s.home();
     let ctx = timeline(&s, move |t, _| {
         Some(if t < 1 {
-            vec![desktop()]
+            FakeProcs::of(desktop)
         } else {
-            vec![steam_of(&home)]
+            FakeProcs::of(|p| steam_of(p, &home))
         })
     });
     let rels = ["sessions", "data"];
@@ -470,8 +483,8 @@ fn test_host_login_operations_are_local_only() {
     let s = world("");
     let rels = ["sessions", "data", "config"];
     let before = s.listing(&rels);
-    let ctx = s.ctx_with(vec![desktop()], false);
-    let device = || Caller::Device(DeviceId::parse("0a1b2c3d").unwrap());
+    let ctx = s.ctx_with(FakeProcs::of(desktop));
+    let device = podstage_testkit::device;
     let lines = Lines::default();
     let refusals = [
         ops::host_login_check(&ctx, device(), &sid(), &local()).map(drop),
@@ -501,7 +514,7 @@ fn test_host_login_operations_are_local_only() {
 fn test_pre_check_answers_before_the_job() {
     covers!("R-SBX-11", "F-SBX-09");
     let s = world("");
-    let open = s.ctx_with(vec![steam_of(&s.home())], false);
+    let open = s.ctx_with(FakeProcs::of(|p| steam_of(p, &s.home())));
     for (podman, want) in [
         (Scene::running as fn(&Scene), Code::SessionRunning),
         (Scene::foreign, Code::OtherSession),

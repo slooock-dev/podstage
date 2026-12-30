@@ -4,7 +4,10 @@
 mod support;
 
 use std::cell::RefCell;
+use std::net::SocketAddrV4;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use podstage_remote::args::StartMode;
 use podstage_remote::discover::Found;
@@ -371,6 +374,112 @@ fn test_a_click_across_late_hosts_stays_on_its_row() {
     assert_eq!(w.focused(), HostRow::Device);
     let app = w.app.borrow();
     assert!(matches!(&app.page, Page::Host(p) if p.entry.is_some()));
+}
+
+/// The row of the card of `found`'s host `i`.
+fn card(i: usize) -> HostRow {
+    let host = &found(i + 1)[i];
+    HostRow::Found(SocketAddrV4::new(host.address, host.port))
+}
+
+/// A press on the card of `found(2)`'s second host, the hosts replaced by
+/// `later`, the release. Returns the page's address and focused row.
+fn click_card_across(later: Vec<Found>) -> (String, HostRow) {
+    let home = Home::new("");
+    let mut w = sign_in(&home, 2);
+    let y = w.y_of(card(1)).expect("card");
+    w.router.input(Raw::PointerDown { x: X, y }, w.now);
+    if let Page::Host(p) = &mut w.app.borrow_mut().page {
+        p.hosts = later;
+    }
+    w.router.input(Raw::PointerUp { x: X, y }, w.now);
+    let row = w.focused();
+    match &w.app.borrow().page {
+        Page::Host(p) => (p.address.clone(), row),
+        _ => panic!("the sign-in page"),
+    }
+}
+
+#[test]
+fn test_a_click_across_a_new_host_reaches_the_pressed_one() {
+    covers!("F-CLT-02");
+    let mut later = found(3);
+    later.rotate_right(1);
+    let (address, _) = click_card_across(later);
+    assert_eq!(address, "192.168.1.51:47800");
+}
+
+#[test]
+fn test_a_click_on_a_gone_host_does_nothing() {
+    covers!("F-CLT-02");
+    let mut later = found(3);
+    later.remove(1);
+    let (address, _) = click_card_across(later);
+    assert_eq!(address, "");
+}
+
+/// A press on the tile of `stream-c`, the host's sandboxes `stream-b` and
+/// `stream-c` replaced by `later`, the release. Returns the sandbox that
+/// opened.
+fn click_tile_across(later: &'static [&'static str]) -> Option<String> {
+    let changed = Arc::new(AtomicBool::new(false));
+    let answered = changed.clone();
+    let host = FakeHost::start(move |r| match r.path.as_str() {
+        "/api/v1/state" => {
+            let names: &[&str] = if answered.load(Ordering::SeqCst) {
+                later
+            } else {
+                &["stream-b", "stream-c"]
+            };
+            let all = names.iter().map(|n| sandbox(n, true, json!([])));
+            ok(state(vec![], all.collect()))
+        }
+        _ => plain(false)(r),
+    });
+    let home = Home::new("");
+    let mut c = Client::new(&host, &home);
+    c.until("the tiles", |a| a.shown().len() == 2);
+    let mut w = Window::new(c.app);
+    let (x, y) = (0..BASE_HEIGHT as u32)
+        .step_by(8)
+        .flat_map(|y| (0..WIDTH as u32).step_by(8).map(move |x| (x, y)))
+        .find(|&(x, y)| {
+            w.hover(x as f32, y as f32);
+            w.tile().as_deref() == Some("stream-c")
+        })
+        .map(|(x, y)| (x as f32, y as f32))
+        .expect("the tile of stream-c");
+    w.router.input(Raw::PointerDown { x, y }, w.now);
+    changed.store(true, Ordering::SeqCst);
+    let app = w.app.clone();
+    let mut now = w.now;
+    until("the new list", || {
+        now += 100;
+        app.borrow_mut().tick(now);
+        let shown = app.borrow().shown();
+        shown
+            .iter()
+            .map(|s| s.name.to_string())
+            .eq(later.iter().copied())
+    });
+    w.router.input(Raw::PointerUp { x, y }, now);
+    match &w.app.borrow().page {
+        Page::Session(s) => Some(s.sandbox.to_string()),
+        _ => None,
+    }
+}
+
+#[test]
+fn test_a_click_across_a_new_sandbox_opens_the_pressed_one() {
+    covers!("F-CLT-04");
+    let opened = click_tile_across(&["stream-a", "stream-b", "stream-c"]);
+    assert_eq!(opened.as_deref(), Some("stream-c"));
+}
+
+#[test]
+fn test_a_click_on_a_removed_sandbox_does_nothing() {
+    covers!("F-CLT-04");
+    assert_eq!(click_tile_across(&["stream-b", "stream-d"]), None);
 }
 
 #[test]

@@ -5,7 +5,7 @@ use podstage_proto::Sid;
 use podstage_proto::api::{PreviewQuery, State, limits};
 use podstage_sdlui::widgets::Image;
 
-use super::{App, Msg, Overlay, Page, unreachable};
+use super::{App, Msg, Overlay, Page, session, unreachable};
 use crate::flow::{self, Status};
 
 impl App {
@@ -35,7 +35,11 @@ impl App {
     }
 
     fn poll(&mut self, now: u64) {
-        let on_host = matches!(self.page, Page::Tiles(_) | Page::Session(_));
+        // The Stream screen's bitrate figure follows a running stream.
+        let on_host = matches!(
+            self.page,
+            Page::Tiles(_) | Page::Session(_) | Page::Stream(_)
+        );
         if !on_host || matches!(self.overlay, Some(Overlay::Unreachable(_))) || self.streaming() {
             return;
         }
@@ -96,6 +100,38 @@ impl App {
         }
     }
 
+    /// What this client's last stream or try left on a sandbox does not
+    /// outlive its session: no "Continue playing" or old line on one
+    /// another surface starts. The lines about the running stream end with
+    /// it.
+    fn drop_ended_flows(&mut self, state: &State) {
+        let busy = self.flow.as_ref().map(|f| f.sandbox().clone());
+        for (sid, local) in &mut self.local {
+            if busy.as_ref() == Some(sid) {
+                // The flow's own start and stream change the session: its
+                // line is left alone. A session neither running nor starting
+                // in the last state the flow saw ended under it, so the first
+                // state after the flow that shows it running is another
+                // start. Silent if dropped: the line of the end stays on a
+                // session started elsewhere.
+                local.gone = !flow::runs(state, sid) && !session::starting(state, sid);
+                continue;
+            }
+            if !flow::runs(state, sid) {
+                let returned = std::mem::take(&mut local.returned);
+                if returned || local.status == Some(Status::ResumeRefused) {
+                    local.status = None;
+                }
+                // The line of an end or a failure stays until the session
+                // runs again.
+                local.gone = local.status.is_some();
+            } else if std::mem::take(&mut local.gone) {
+                local.status = None;
+                local.failed = false;
+            }
+        }
+    }
+
     pub(crate) fn ask_retry(&mut self) {
         if let Some(client) = self.client() {
             self.call(move || Msg::Hello(client.open_hello()));
@@ -123,6 +159,7 @@ impl App {
             Msg::State(Ok(state)) => {
                 self.polling = false;
                 self.drop_ended_pictures(&state);
+                self.drop_ended_flows(&state);
                 if let Page::Tiles(tiles) = &mut self.page {
                     let selected = tiles.selected();
                     self.host_state = Some(state);

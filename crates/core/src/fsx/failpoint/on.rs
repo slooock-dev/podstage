@@ -106,7 +106,9 @@ pub fn clear_hook() {
 /// sync` between a sandbox folder's copy across file systems and the
 /// sync of the copy `path`, `save push` between a save mirror and the
 /// scan of its source `path`, `move conclude` between a failed step of a
-/// sandbox move and the read of the config `path` that decides it.
+/// sandbox move and the read of the config `path` that decides it, `lutris
+/// read` between the last row of the Lutris database `path` and the check
+/// that the file did not change.
 pub fn reached(name: &str, path: &Path) {
     HOOK.with(|h| {
         if let Some(hook) = h.borrow().as_ref() {

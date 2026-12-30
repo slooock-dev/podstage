@@ -45,6 +45,8 @@ pub(super) async fn run(shared: Arc<Shared>, opts: Arc<CompanionOpts>) {
             match ops::play::streams(&sh.ctx, &last) {
                 Ok(streams) => {
                     if sh.companion.set_streams(streams) {
+                        // Else the touch's read is answered from the cache.
+                        sh.snapshot.invalidate();
                         sh.touch();
                     }
                 }

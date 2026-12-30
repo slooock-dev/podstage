@@ -1,12 +1,10 @@
 .git
-.venv
 homes
 dist
 build
+target
+vendor/src
 .claude
 .superpowers
 **/__pycache__
 .env*
-.pytest_cache
-.ruff_cache
-*.egg-info

@@ -2,6 +2,8 @@
 //! R-RUN-10, R-RUN-18): the real locks, state files, session files and
 //! port probe, against podman's table and a scripted `podman run`.
 
+use podstage_testkit::session_scene as scene;
+
 #[path = "lifecycle/input.rs"]
 mod input;
 #[path = "lifecycle/leftovers.rs"]
@@ -12,8 +14,6 @@ mod links;
 mod reap;
 #[path = "lifecycle/refusals.rs"]
 mod refusals;
-#[path = "lifecycle/scene.rs"]
-mod scene;
 #[path = "lifecycle/slice.rs"]
 mod slice;
 #[path = "lifecycle/start.rs"]

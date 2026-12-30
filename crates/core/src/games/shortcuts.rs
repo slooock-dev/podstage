@@ -30,7 +30,7 @@ use crate::run::Ctx;
 use crate::sandbox::compat;
 use crate::saves::text::py_repr;
 use crate::sources::proton;
-use crate::steam::binvdf::{self, BinDoc, Field, Value};
+use crate::steam::binvdf::{self, BinDoc, Field, Value, last, set};
 use crate::steam::{login, procs};
 use grid::{GRID, Grid};
 pub use stamps::own_prefix_used;
@@ -45,7 +45,7 @@ const SHORTCUTS: &str = "shortcuts.vdf";
 const MAX_SHORTCUTS_BYTES: u64 = 64 << 20;
 
 /// Fields Steam writes into every shortcut, set where an entry lacks them.
-fn defaults() -> [(&'static str, Value); 11] {
+pub fn defaults() -> [(&'static str, Value); 11] {
     let s = |v: &str| Value::Str(v.as_bytes().to_vec());
     [
         ("ShortcutPath", s("")),
@@ -380,27 +380,6 @@ fn refuse_nul(g: &Game) -> Result<()> {
             ),
         )),
         None => Ok(()),
-    }
-}
-
-/// The value of the last field `key` of `fields`, as a dict read from the
-/// file keeps it.
-fn last<'a>(fields: &'a [Field], key: &str) -> Option<&'a Value> {
-    fields
-        .iter()
-        .rev()
-        .find(|f| f.key == key.as_bytes())
-        .map(|f| &f.value)
-}
-
-/// Sets `key` in place, or appends it.
-fn set(entry: &mut Vec<Field>, key: &str, value: Value) {
-    match entry.iter_mut().find(|f| f.key == key.as_bytes()) {
-        Some(f) => f.value = value,
-        None => entry.push(Field {
-            key: key.as_bytes().to_vec(),
-            value,
-        }),
     }
 }
 

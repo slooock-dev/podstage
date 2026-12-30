@@ -13,5 +13,8 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# The tests run the service in process; `stand-ins` answers the routes
+# whose real answer needs a session.
+podstage-service = { path = "../service", features = ["stand-ins"] }
 podstage-testkit.workspace = true
 tempfile.workspace = true

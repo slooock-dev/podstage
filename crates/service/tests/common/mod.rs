@@ -24,9 +24,10 @@ use std::time::Duration;
 
 use podstage_core::ops::devices;
 use podstage_core::run::Caller;
+use podstage_proto::contract::check_sample;
 use podstage_service::routes::{Answer as Reply, Req, ReqBody};
 use podstage_service::{Running, ServeOpts, Shared};
-use podstage_testkit::World;
+use podstage_testkit::{World, contract};
 use serde_json::{Value, json};
 
 /// The Content-Security-Policy every answer carries.
@@ -273,6 +274,20 @@ impl Answer {
         assert_eq!(self.status, status, "{self:?}");
         assert_eq!(self.code(), code, "{}", self.json());
     }
+}
+
+/// The JSON of a 200, checked against the contract's `object`.
+pub fn sample(answer: &Answer, object: &str) -> Value {
+    assert_eq!(answer.status, 200, "{answer:?}");
+    let value = answer.json();
+    check_sample(contract::client(), object, &value)
+        .unwrap_or_else(|e| panic!("{object}: {e} {value}"));
+    value
+}
+
+/// A POST of `body` as JSON.
+pub fn post(target: &str, body: Value) -> Request {
+    Request::post(target, &body.to_string())
 }
 
 const READ_TIMEOUT: Duration = podstage_testkit::wait::LIVENESS;

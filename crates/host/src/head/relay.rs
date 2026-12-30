@@ -14,6 +14,7 @@ use moonshine::webserver::{
 use podstage_proto::host::{
     Audio, HeadCall, HeadCancel, HeadLaunch, HeadResume, Keys, Mode, Peer, PrepareAnswer,
 };
+use podstage_proto::stream::AudioLayout;
 
 use super::apps;
 use super::link::{CallError, Hub};
@@ -34,15 +35,11 @@ const KEY_BYTES: usize = 16;
 
 pub struct Relay {
     hub: Arc<Hub>,
-    wait: Duration,
 }
 
 impl Relay {
     pub fn new(hub: Arc<Hub>) -> Relay {
-        Relay {
-            hub,
-            wait: CALL_WAIT,
-        }
+        Relay { hub }
     }
 
     /// The app `device` streams now, if it may still open it.
@@ -83,7 +80,7 @@ impl Relay {
         &self,
         make: impl FnOnce(u64) -> HeadCall,
     ) -> Result<Option<u16>, (u16, String)> {
-        let body = self.hub.call(make, self.wait).await.map_err(refusal)?;
+        let body = self.hub.call(make, CALL_WAIT).await.map_err(refusal)?;
         let answer: PrepareAnswer = serde_json::from_value(body).map_err(|e| {
             tracing::warn!("head.sock: a prepare answer that does not read: {e}");
             (
@@ -160,16 +157,6 @@ fn keys(key: &[u8], key_id: i64) -> Result<Keys, (u16, String)> {
     })
 }
 
-/// The WAVE channel mask Moonlight sends for its channel count; a resume
-/// carries the count only.
-fn channel_mask(channels: u8) -> u32 {
-    match channels {
-        6 => 0x3F,
-        8 => 0x63F,
-        _ => 0x3,
-    }
-}
-
 impl SessionBackend for Relay {
     fn current_application<'a>(
         &'a self,
@@ -238,7 +225,8 @@ impl SessionBackend for Relay {
                     keys,
                     audio: Audio {
                         channels,
-                        mask: channel_mask(channels),
+                        // A resume carries the count only.
+                        mask: AudioLayout::of_channels(channels).mask(),
                     },
                     peer,
                 })
@@ -259,7 +247,7 @@ impl SessionBackend for Relay {
                 })
             };
             self.hub
-                .call(call, self.wait)
+                .call(call, CALL_WAIT)
                 .await
                 .map_err(|e| refusal(e).1)?;
             self.cleared(&device).await;
@@ -318,7 +306,7 @@ mod tests {
             (500, "Start it first.".to_owned())
         );
         assert_eq!(refusal(CallError::NotSubscribed).0, 503);
-        assert_eq!(channel_mask(6), 0x3F);
+        assert_eq!(AudioLayout::of_channels(6).mask(), 0x3F);
         assert!(keys(&[0; 8], 1).is_err());
     }
 }

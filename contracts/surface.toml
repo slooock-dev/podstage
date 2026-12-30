@@ -5,8 +5,7 @@
 # `contracts/client-v2.json` and against the surfaces in the tree.
 #
 # [[page]]   id, title (the English source of i18n/de.toml).
-# [[action]] id, page, route, surfaces, and as needed cli, local, no_route,
-#            pending.
+# [[action]] id, page, route, surfaces, and as needed cli, local, no_route.
 #   id         lowercase words joined by dots, led by the page: sandboxes.add.
 #   route      a route id of the contract. "" only for an action that calls
 #              no route, and then `no_route` says why (a view switch, the
@@ -28,9 +27,6 @@
 #              route whose caller is `local` or `socket` is reached only by
 #              an action with `local = true`, since a device never sees it.
 #   no_route   why an action has no route (see route).
-#   pending    surfaces that list the action but do not offer it yet. The
-#              check counts them and fails once a pending surface offers the
-#              action, so the list only shrinks.
 # [[field]]  id, page, source: `<route>` for the whole answer, or
 #            `<route>:<path>` into the answer object (a job route's result):
 #            names joined by dots, [] after an array, {} after a map.
@@ -44,21 +40,19 @@
 # "Mark as applied" (setup.mark_applied) follows DoctorCheck.fix_by_hand: the
 # page offers it for a check whose fix is by hand.
 #
-# How each surface is read, and the path that turns its check on (a surface
-# without its path is skipped with one notice line, then required):
-#   web   always: data-action="<id>" in web/**/*.html, or the literal
+# How each surface is read (a list that cannot be read fails the check):
+#   web   data-action="<id>" in web/**/*.html, or the literal
 #         "data-action" followed by `:` or `,` and the literal id in
 #         web/**/*.mjs (el("button", {"data-action": "<id>"})).
 #   tray  crates/service/src/tray.rs, the tray's entry table: every string
 #         literal in it is an id the tray offers.
-#   cli   the folder crates/cli/src/cmd: `podstage __commands` (hidden from
-#         help) prints one line per node of the command tree, groups and
-#         leaves, words joined by one blank. A group (a path another path
-#         extends) needs no action, every leaf does.
+#   cli   `podstage __commands` (hidden from help) prints one line per node
+#         of the command tree, groups and leaves, words joined by one blank.
+#         A group (a path another path extends) needs no action, every leaf
+#         does.
 #
 # Every id and path a surface offers is an action here that names the
-# surface. `cargo xtask surface --final` fails on every pending entry and
-# every skipped surface.
+# surface.
 #
 # Several sessions (0.11 design 6.17) are built in: session tabs and "+",
 # Stop per session, Sessions at once, Same Steam account in several
@@ -1835,19 +1829,9 @@ page = "setup"
 source = "settings.get:web.lan"
 
 [[field]]
-id = "setup.service_active"
-page = "setup"
-source = "settings.service:unit_active"
-
-[[field]]
 id = "setup.addresses"
 page = "setup"
 source = "settings.service:addresses"
-
-[[field]]
-id = "setup.discovery"
-page = "setup"
-source = "settings.service:discovery"
 
 [[field]]
 id = "setup.version"
@@ -1907,11 +1891,6 @@ source = "setup.uninstall:delay_s"
 id = "setup.hint"
 page = "setup"
 source = "play.state:hint"
-
-[[field]]
-id = "setup.old_config"
-page = "setup"
-source = "play.state:old_config_present"
 
 [[field]]
 id = "logs.lines"

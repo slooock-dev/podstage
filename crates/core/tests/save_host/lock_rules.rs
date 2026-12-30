@@ -10,10 +10,10 @@ use podstage_core::run::Ctx;
 use podstage_core::saves::reconcile::{self, Said, VaultResult};
 use podstage_core::saves::watch;
 use podstage_core::sys::Clock;
-use podstage_testkit::covers;
+use podstage_testkit::{FixedClock, covers};
 
-use crate::bench::*;
-use crate::reconcile_rules::{ended_game, messages, roots, write_state};
+use super::bench::*;
+use super::reconcile_rules::{ended_game, messages, roots, write_state};
 
 #[test]
 fn test_held_prefix_lock_blocks_post_final_and_pending() {
@@ -45,7 +45,7 @@ fn test_held_prefix_lock_blocks_post_final_and_pending() {
         watch::tick(&b.ctx, &roots(&b), &mut said).lines.is_empty(),
         "logged once"
     );
-    let out = reconcile::final_pass(&b.ctx, &roots(&b), &[], Duration::from_secs(1)).unwrap();
+    let out = reconcile::final_pass(&b.ctx, &roots(&b), &[], Duration::from_secs(1));
     assert_eq!(
         messages(&out.lines),
         ["pending resolution (sandbox) waits until the game ends"]
@@ -68,7 +68,7 @@ fn test_held_prefix_lock_blocks_post_final_and_pending() {
 /// A clock whose first sleep releases `holder`'s lock: a host probe that
 /// held the prefix lock for an instant.
 struct Releasing {
-    inner: Arc<FixClock>,
+    inner: Arc<FixedClock>,
     holder: Mutex<Option<File>>,
 }
 
@@ -109,7 +109,7 @@ fn test_a_final_pass_waits_out_a_prefix_lock_held_for_an_instant() {
         }),
         ..b.ctx.clone()
     };
-    let out = reconcile::final_pass(&ctx, &roots(&b), &[], Duration::from_secs(1)).unwrap();
+    let out = reconcile::final_pass(&ctx, &roots(&b), &[], Duration::from_secs(1));
     assert_eq!(out.results, [VaultResult::synced(&b.vault_dir())]);
     assert_eq!(files(&b.host(0)).unwrap(), tree(&[("a.sav", "two")]));
 }
@@ -127,7 +127,7 @@ fn test_a_held_prefix_lock_reports_the_vault_failed() {
     ended_game(&b);
     let holder = File::open(&lock).unwrap();
     holder.lock().unwrap();
-    let out = reconcile::final_pass(&b.ctx, &roots(&b), &[], Duration::from_secs(1)).unwrap();
+    let out = reconcile::final_pass(&b.ctx, &roots(&b), &[], Duration::from_secs(1));
     assert_eq!(out.results.len(), 1);
     assert!(!out.results[0].synced, "{:?}", out.results);
     let why = out.results[0].why.clone().unwrap();

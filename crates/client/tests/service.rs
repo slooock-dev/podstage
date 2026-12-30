@@ -1,31 +1,36 @@
-//! The client against the fixture service (`podstage-testkit`): transport,
-//! error mapping and the job wait; starting the service on demand is
-//! `ensure.rs`. These tests prove the client's behaviour; the ids of the
-//! service's own rules are covered by the service's tests, so none is
-//! named here.
+//! The client against the service in process (`podstage-service` on a
+//! testkit world, `support::service`) and against raw socket servers for
+//! the framing cases: transport, error mapping and the job wait; starting
+//! the service on demand is `ensure.rs`. These tests prove the client's
+//! behaviour; the ids of the service's own rules are covered by the
+//! service's tests, so none is named here.
 
 mod support;
 
 use std::io::Write;
 use std::net::TcpListener;
 use std::os::unix::net::UnixListener;
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use podstage_client::{Client, ClientError, Transport};
+use podstage_client::{Client, ClientError, Transport, normalize_host};
+use podstage_core::run::Caller;
 use podstage_proto::Code;
-use podstage_proto::api::{self, Empty, Hello, Job, JobKind, JobState};
+use podstage_proto::api::{self, Empty, Hello, Job, JobKind, JobStarted, JobState, Method, Route};
+use podstage_service::jobs::Spec;
+use podstage_testkit::wait;
 use serde_json::json;
-use support::{fixture, one_shot, read_head, relay, sid, start_request};
+use support::{one_shot, read_head, relay, route, service, sid, start_request};
 
 #[test]
 fn test_unix_and_tcp_transport() {
-    let f = fixture("one-sandbox");
-    let hello: Hello = f.client.open_hello().unwrap();
+    let s = service();
+    let hello: Hello = s.client.open_hello().unwrap();
     assert_eq!((hello.api, hello.host.as_str()), (2, "podstage"));
 
-    let (base, seen) = relay(&f.service.socket);
-    let tcp = Client::new(Transport::tcp(&base, "tok-123").unwrap());
+    let relay = relay(s.running.socket());
+    let tcp = Client::new(Transport::tcp(&relay.base, "tok-123").unwrap());
     let over_tcp: Hello = tcp.open_hello().unwrap();
     assert_eq!(over_tcp, hello);
     let state = tcp.play_state().unwrap();
@@ -38,7 +43,7 @@ fn test_unix_and_tcp_transport() {
         .unwrap();
     assert!(png.starts_with(b"\x89PNG"));
 
-    let heads = seen.lock().unwrap().clone();
+    let heads = relay.heads();
     assert_eq!(heads.len(), 3);
     for head in &heads {
         assert!(
@@ -49,13 +54,13 @@ fn test_unix_and_tcp_transport() {
     }
     assert!(heads[0].starts_with("GET /api/v1/hello HTTP/1.1\r\n"));
     assert!(heads[2].starts_with("GET /api/v1/session/preview.png?sandbox=stream-a HTTP/1.1\r\n"));
-    assert!(f.client.play_state().is_ok());
+    assert!(s.client.play_state().is_ok());
 }
 
 #[test]
 fn test_error_body_becomes_api_error() {
-    let f = fixture("one-sandbox");
-    let blocked = f.client.play_start(&start_request("stream-a")).unwrap_err();
+    let s = service();
+    let blocked = s.client.play_start(&start_request("stream-a")).unwrap_err();
     let ClientError::Api(refusal) = blocked else {
         panic!("not an api error: {blocked:?}");
     };
@@ -65,46 +70,68 @@ fn test_error_body_becomes_api_error() {
     assert_eq!(blockers[0].choices.as_deref().unwrap().len(), 2);
 
     // The service's refusals, 404 and 405 alike, are api errors, not Protocol.
-    let missing = f.client.jobs_get("job-9").unwrap_err();
+    let missing = s.client.jobs_get("job-9").unwrap_err();
     assert!(matches!(missing, ClientError::Api(e) if e.code == Code::NotFound));
-    let route = api::ROUTES
-        .iter()
-        .find(|r| r.id == "games.leftover")
-        .unwrap();
-    let err = f
+    let err = s
         .client
-        .call::<_, serde_json::Value>(route, &Empty {})
+        .call_with::<_, serde_json::Value>(route("sandboxes.sizes"), &["stream-a"], &Empty {})
         .unwrap_err();
     assert!(matches!(err, ClientError::Api(e) if e.code == Code::NotFound));
-    let route = api::ROUTES
-        .iter()
-        .find(|r| r.id == "setup.doctor_run")
-        .unwrap();
-    let err = f
+    // A method the path does not take.
+    let wrong = Route {
+        method: Method::Delete,
+        ..*route("setup.doctor")
+    };
+    let err = s
         .client
-        .call::<_, serde_json::Value>(route, &Empty {})
+        .call::<_, serde_json::Value>(&wrong, &Empty {})
         .unwrap_err();
     assert!(matches!(err, ClientError::Api(e) if e.code == Code::MethodNotAllowed));
 }
 
 #[test]
 fn test_job_wait_polls_until_done() {
-    let f = fixture("one-sandbox");
-    // The first start is refused; the second is accepted with a job.
-    f.client.play_start(&start_request("stream-a")).unwrap_err();
-    let started = f.client.play_start(&start_request("stream-a")).unwrap();
+    let s = service();
+    let jobs = s.running.jobs();
+    // A session start held until the client has seen it running.
+    let (release, held) = mpsc::channel::<()>();
+    let spec = Spec::for_route(route("play.start"), Some(sid("stream-a"))).unwrap();
+    let id = jobs
+        .start(
+            spec,
+            || Ok(()),
+            move |_| {
+                let _ = held.recv();
+                Ok(api::Started {
+                    sandbox: sid("stream-a"),
+                    container: "podstage-session-stream-a".to_owned(),
+                    since: 1,
+                })
+            },
+        )
+        .unwrap();
     let mut steps = Vec::new();
-    let done = f
+    let done = s
         .client
-        .wait_job(&started.job, &mut |job: &Job| steps.push(job.state))
+        .wait_job(&id, &mut |job: &Job| {
+            steps.push(job.state);
+            if job.state == JobState::Running {
+                // Ended before the next read, so that read is `done`.
+                let _ = release.send(());
+                wait::until_some("the end of the job", || {
+                    let job = jobs.read(&id, Some(&Caller::Local))?;
+                    (job.state != JobState::Running).then_some(())
+                });
+            }
+        })
         .unwrap();
     assert_eq!(steps, [JobState::Running, JobState::Done]);
     let result: api::Started = done.decode().unwrap();
     assert_eq!(result.sandbox, sid("stream-a"));
-    assert_eq!(done.id, "job-1");
+    assert_eq!(done.id, id);
 
     // An unknown job is the service's refusal, not a wait forever.
-    let err = f.client.wait_job("job-404", &mut |_: &Job| {}).unwrap_err();
+    let err = s.client.wait_job("job-404", &mut |_: &Job| {}).unwrap_err();
     assert!(matches!(err, ClientError::Api(e) if e.code == Code::NotFound));
 }
 
@@ -113,30 +140,32 @@ fn back<T: serde::Serialize>(answer: &T) -> serde_json::Value {
     serde_json::to_value(answer).unwrap()
 }
 
-/// What the fixture service recorded for `file`, as JSON.
-fn recorded(file: &str) -> serde_json::Value {
-    let text = podstage_testkit::fixture_service::recorded("one-sandbox", file).unwrap();
-    serde_json::from_str(text).unwrap()
-}
-
 #[test]
 fn test_list_and_path_routes_round_trip_through_the_client() {
     // Each typed answer, written back as JSON, is what the service sent:
     // no field is dropped or renamed on the way through the client.
-    let f = fixture("one-sandbox");
-    assert_eq!(back(&f.client.games_list().unwrap()), recorded("games"));
-    assert_eq!(back(&f.client.setup_doctor().unwrap()), recorded("doctor"));
-    assert_eq!(
-        back(&f.client.sandboxes_list().unwrap()),
-        recorded("sandboxes")
-    );
-    assert_eq!(
-        back(&f.client.sandboxes_adoptable().unwrap()),
-        recorded("adoptable")
-    );
+    let s = service();
+    let relay = relay(s.running.socket());
+    let c = Client::new(Transport::tcp(&relay.base, "t").unwrap());
+    let games: api::GameList = c.call(route("games.list"), &Empty {}).unwrap();
+    assert_eq!(back(&games), relay.last_answer());
+    let doctor: api::DoctorReport = c.call(route("setup.doctor"), &Empty {}).unwrap();
+    assert_eq!(back(&doctor), relay.last_answer());
+    assert_eq!(back(&c.sandboxes_list().unwrap()), relay.last_answer());
+    let adoptable: api::AdoptableList = c.call(route("sandboxes.adoptable"), &Empty {}).unwrap();
+    assert_eq!(back(&adoptable), relay.last_answer());
     // A path capture rides the path.
-    let started = f.client.sandboxes_sizes_run("stream-a").unwrap();
-    assert_eq!(back(&started), recorded("sizes_run_stream_a"));
+    let started: JobStarted = c
+        .call_with(route("sandboxes.sizes_run"), &["stream-a"], &Empty {})
+        .unwrap();
+    assert_eq!(back(&started), relay.last_answer());
+    let heads = relay.heads();
+    assert!(
+        heads[4].starts_with("POST /api/v1/sandboxes/stream-a/sizes HTTP/1.1\r\n"),
+        "{heads:?}"
+    );
+    // The measurement ends before the world goes.
+    s.client.wait_job(&started.job, &mut |_: &Job| {}).unwrap();
 }
 
 #[test]
@@ -321,9 +350,9 @@ fn test_early_refusal_of_a_large_upload_reaches_the_caller() {
         }
     });
     let client = Client::new(Transport::unix(&socket));
-    let big = vec![0u8; 32 * 1024 * 1024];
+    let big = json!({ "text": "x".repeat(32 * 1024 * 1024) });
     let err = client
-        .games_art_store("example-game", "grid", "image/png", &big)
+        .call::<_, serde_json::Value>(route("settings.patch"), &big)
         .unwrap_err();
     assert!(
         matches!(&err, ClientError::Api(e) if e.code == Code::TooLarge),
@@ -349,24 +378,22 @@ fn test_debug_does_not_print_the_token() {
     assert!(format!("{client:?}").contains("127.0.0.1:47900"));
 }
 
+/// The client may not name the core's config (`cargo xtask layers`), so
+/// its default port is typed twice: a drift would send a host address
+/// without a port to a port the service does not listen on, silently.
 #[test]
-fn test_every_api_route_has_a_typed_call() {
-    // A route that answers a page or a file is no API call.
-    let mut want: Vec<&str> = api::ROUTES
-        .iter()
-        .filter(|r| r.path.starts_with("/api/"))
-        .map(|r| r.id)
-        .collect();
-    want.sort_unstable();
-    let mut have: Vec<&str> = podstage_client::CALLS.to_vec();
-    have.sort_unstable();
-    assert_eq!(have, want);
+fn test_a_host_without_a_port_gets_the_web_services_default_port() {
+    let port = podstage_core::config::WebConfig::default().port;
+    assert_eq!(
+        normalize_host("podstage").unwrap(),
+        format!("http://podstage:{port}")
+    );
 }
 
 #[test]
 fn test_a_timeout_too_long_to_count_is_no_limit_and_no_panic() {
-    let f = fixture("one-sandbox");
-    let client = Client::new(Transport::unix(&f.service.socket)).with_timeout(Duration::MAX);
+    let s = service();
+    let client = Client::new(Transport::unix(s.running.socket())).with_timeout(Duration::MAX);
     assert!(client.play_state().is_ok());
 }
 

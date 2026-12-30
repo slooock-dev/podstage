@@ -1,5 +1,4 @@
-# Feature inventory of podstage 0.10 and what happens to each id in 0.10.5.
-# status: planned (owned by `task`), done, dropped (`reason`: gone = not carried).
+# Feature inventory: the ids the tests name with covers!, each one at least once.
 # surfaces: where the behaviour lives or shows: core, cli, service, web, tray, image.
 
 [[feature]]
@@ -7,1576 +6,942 @@ id = "F-CFG-01"
 title = "Load config"
 area = "CFG"
 surfaces = ["core"]
-status = "done"
-task = "C1"
 
 [[feature]]
 id = "F-CFG-02"
 title = "Locked read-modify-write"
 area = "CFG"
 surfaces = ["core"]
-status = "done"
-task = "C1"
 
 [[feature]]
 id = "F-CFG-03"
 title = "Seed"
 area = "CFG"
 surfaces = ["core"]
-status = "done"
-task = "C1"
-
-[[feature]]
-id = "F-CFG-04"
-title = "Newer-version guard"
-area = "CFG"
-surfaces = ["core"]
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "F-CFG-05"
-title = "Legacy conversion v1 to v2"
-area = "CFG"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "F-CFG-06"
 title = "Sandbox root"
 area = "CFG"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C1"
 
 [[feature]]
 id = "F-CFG-07"
 title = "App settings"
 area = "CFG"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C1"
 
 [[feature]]
 id = "F-CFG-08"
 title = "Experimental registry"
 area = "CFG"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C1"
 
 [[feature]]
 id = "F-CFG-09"
 title = "Merge and revision"
 area = "CFG"
 surfaces = ["core", "service"]
-status = "done"
-task = "C1"
-
-[[feature]]
-id = "F-CFG-10"
-title = "Stream host web credentials"
-area = "CFG"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "F-CFG-11"
 title = "Path and value helpers"
 area = "CFG"
 surfaces = ["core"]
-status = "done"
-task = "T3"
 
 [[feature]]
 id = "F-CFG-12"
 title = "Asset root"
 area = "CFG"
 surfaces = ["core", "image"]
-status = "done"
-task = "C6"
 
 [[feature]]
 id = "F-CFG-13"
 title = "Hint for an old config"
 area = "CFG"
 surfaces = ["core", "service", "web", "cli"]
-status = "done"
-task = "M1"
 
 [[feature]]
 id = "F-SBX-01"
 title = "Create, edit, rename profile"
 area = "SBX"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C4"
 
 [[feature]]
 id = "F-SBX-02"
 title = "Patch stream settings"
 area = "SBX"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C4"
-
-[[feature]]
-id = "F-SBX-03"
-title = "Live stream quality"
-area = "SBX"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "F-SBX-04"
 title = "Delete"
 area = "SBX"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C4"
 
 [[feature]]
 id = "F-SBX-05"
 title = "Clear overlay writes"
 area = "SBX"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C4"
 
 [[feature]]
 id = "F-SBX-06"
 title = "Measure"
 area = "SBX"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C4"
 
 [[feature]]
 id = "F-SBX-07"
 title = "List"
 area = "SBX"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C4"
 
 [[feature]]
 id = "F-SBX-08"
 title = "Host Steam library"
 area = "SBX"
 surfaces = ["core", "service", "web"]
-status = "done"
-task = "C3"
 
 [[feature]]
 id = "F-SBX-09"
 title = "Visible host login"
 area = "SBX"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "F-SBX-10"
 title = "Port allocation"
 area = "SBX"
 surfaces = ["core"]
-status = "done"
-task = "C4"
-
-[[feature]]
-id = "F-SBX-11"
-title = "Pairing state"
-area = "SBX"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "F-SBX-12"
 title = "Isolated host Steam"
 area = "SBX"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "F-PRV-01"
 title = "Provision whole library"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "F-PRV-02"
 title = "Provision one app"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "F-PRV-03"
 title = "Share an app"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "F-PRV-04"
 title = "Stale overlay purge"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "F-PRV-05"
 title = "Retract"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "F-PRV-06"
 title = "Orphan download purge"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "F-PRV-07"
 title = "Custom compat tools"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "F-PRV-08"
 title = "Compat mapping mirror"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "F-PRV-09"
 title = "Compat default"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "F-PRV-10"
 title = "Mapping API for games"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "F-PRV-11"
 title = "Steam discovery"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C3"
 
 [[feature]]
 id = "F-SET-01"
 title = "udev rules"
 area = "SET"
 surfaces = ["core", "cli"]
-status = "done"
-task = "C19"
-
-[[feature]]
-id = "F-SET-02"
-title = "Seat rule gate"
-area = "SET"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "F-SET-03"
 title = "Guided setup"
 area = "SET"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C19"
 
 [[feature]]
 id = "F-SET-04"
 title = "Single fix"
 area = "SET"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C19"
 
 [[feature]]
 id = "F-SET-05"
 title = "Fix all"
 area = "SET"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C19"
 
 [[feature]]
 id = "F-SET-06"
 title = "Elevation"
 area = "SET"
 surfaces = ["core", "service"]
-status = "done"
-task = "V6"
 
 [[feature]]
 id = "F-SET-07"
 title = "Uninstall"
 area = "SET"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C19"
 
 [[feature]]
 id = "F-SET-08"
 title = "Desktop integration"
 area = "SET"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C19"
 
 [[feature]]
 id = "F-SET-09"
 title = "Images"
 area = "SET"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C19"
 
 [[feature]]
 id = "F-SET-10"
 title = "Update check"
 area = "SET"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C19"
 
 [[feature]]
 id = "F-SET-11"
 title = "ufw fix record"
 area = "SET"
 surfaces = ["core"]
-status = "done"
-task = "C19"
 
 [[feature]]
 id = "F-SET-12"
 title = "The owner rule keeps every installed line byte for byte and gets the session pad, DualSense hidraw and libinput lines appended by one root step; fix all never rewrites a line"
 area = "SET"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "B7"
 
 [[feature]]
 id = "F-SET-13"
 title = "Uninstall stops and removes the head container, then data_dir/host and the head socket folder"
 area = "SET"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "B7"
 
 [[feature]]
 id = "F-DOC-01"
 title = "Report"
 area = "DOC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C18"
 
 [[feature]]
 id = "F-DOC-02"
 title = "Host checks"
 area = "DOC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C18"
 
 [[feature]]
 id = "F-DOC-03"
 title = "Input checks"
 area = "DOC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C18"
 
 [[feature]]
 id = "F-DOC-04"
 title = "Image checks"
 area = "DOC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C18"
 
 [[feature]]
 id = "F-DOC-05"
 title = "Firewall checks"
 area = "DOC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C18"
-
-[[feature]]
-id = "F-DOC-06"
-title = "Streaming checks"
-area = "DOC"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "F-DOC-07"
 title = "Stream host probes"
 area = "DOC"
 surfaces = ["core", "cli"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "F-DOC-08"
 title = "Web checks"
 area = "DOC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C18"
 
 [[feature]]
 id = "F-DOC-09"
 title = "Non-Steam games and desktop entries checks"
 area = "DOC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C18b"
 
 [[feature]]
 id = "F-DOC-10"
 title = "Host identity check: certificate, matching key and unique id readable; none yet before the service's first start is INFO"
 area = "DOC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "B7"
 
 [[feature]]
 id = "F-DOC-11"
 title = "Session capacity check: GPU, VRAM and max_sessions as INFO; a GeForce with max_sessions above 12 warns"
 area = "DOC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "B7"
 
 [[feature]]
 id = "F-DOC-12"
 title = "Head ports check: web.port or a port a session publishes on port_base or port_base - 5, or another program there, fails, naming it"
 area = "DOC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "B7"
 
 [[feature]]
 id = "F-DOC-13"
 title = "Stream encoder row from the encode probe of the current image the host stored"
 area = "DOC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "B7"
 
 [[feature]]
 id = "F-DOC-14"
 title = "Session pads and desktop Steam check: INFO while close_desktop_steam is on, a warning naming the pad kinds that reach the desktop Steam while it is off"
 area = "DOC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "B7"
 
 [[feature]]
 id = "R-CFG-01"
 title = "Writers use the locked update"
 area = "CFG"
 surfaces = ["core"]
-status = "done"
-task = "C1"
 
 [[feature]]
 id = "R-CFG-02"
 title = "Atomic config write"
 area = "CFG"
 surfaces = ["core"]
-status = "done"
-task = "C1"
 
 [[feature]]
 id = "R-CFG-03"
 title = "Unreadable config is never replaced by defaults"
 area = "CFG"
 surfaces = ["core"]
-status = "done"
-task = "C1"
 
 [[feature]]
 id = "R-CFG-04"
 title = "Strict types with named exceptions"
 area = "CFG"
 surfaces = ["core"]
-status = "done"
-task = "C1"
 
 [[feature]]
 id = "R-CFG-05"
 title = "Output minimality"
 area = "CFG"
 surfaces = ["core"]
-status = "done"
-task = "C1"
-
-[[feature]]
-id = "R-CFG-06"
-title = "Legacy experimental keys"
-area = "CFG"
-surfaces = []
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "R-CFG-07"
-title = "Per-sandbox game views are copies"
-area = "CFG"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "R-CFG-08"
 title = "Ask resolution forces fixed resolution"
 area = "CFG"
 surfaces = ["core"]
-status = "done"
-task = "C1"
-
-[[feature]]
-id = "R-CFG-09"
-title = "First write order of a converted config"
-area = "CFG"
-surfaces = []
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "R-CFG-10"
-title = "Folder renames of a conversion never overwrite"
-area = "CFG"
-surfaces = []
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "R-CFG-11"
-title = "Conversion is deterministic and moves no prefix"
-area = "CFG"
-surfaces = []
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "R-CFG-12"
-title = "Conversion persist never writes a read-only config"
-area = "CFG"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "R-CFG-13"
 title = "Name and id rules"
 area = "CFG"
 surfaces = ["core"]
-status = "done"
-task = "C1"
 
 [[feature]]
 id = "R-CFG-14"
 title = "Sandbox home path resolution"
 area = "CFG"
 surfaces = ["core"]
-status = "done"
-task = "C1"
 
 [[feature]]
 id = "R-CFG-15"
 title = "Sandbox root move"
 area = "CFG"
 surfaces = ["core", "service", "web"]
-status = "done"
-task = "C4"
 
 [[feature]]
 id = "R-CFG-16"
 title = "Overlay slug formulas"
 area = "CFG"
 surfaces = ["core"]
-status = "done"
-task = "C4"
 
 [[feature]]
 id = "R-SBX-01"
 title = "Save validation collects field errors"
 area = "SBX"
 surfaces = ["core"]
-status = "done"
-task = "C4"
 
 [[feature]]
 id = "R-SBX-02"
 title = "Rename and switches need a stopped sandbox"
 area = "SBX"
 surfaces = ["core"]
-status = "done"
-task = "C4"
 
 [[feature]]
 id = "R-SBX-03"
 title = "Rename keeps position and ports; a derived folder follows the name, a set home stays"
 area = "SBX"
 surfaces = ["core"]
-status = "done"
-task = "C4"
 
 [[feature]]
 id = "R-SBX-04"
 title = "Port block and web port overlap"
 area = "SBX"
 surfaces = ["core"]
-status = "done"
-task = "C1"
 
 [[feature]]
 id = "R-SBX-05"
 title = "Port base range and allocation"
 area = "SBX"
 surfaces = ["core"]
-status = "done"
-task = "C4"
 
 [[feature]]
 id = "R-SBX-06"
 title = "Delete guards and order"
 area = "SBX"
 surfaces = ["core"]
-status = "done"
-task = "C4"
 
 [[feature]]
 id = "R-SBX-07"
 title = "Delete fails loudly when files stay; no root fallback"
 area = "SBX"
 surfaces = ["core"]
-status = "done"
-task = "C4"
 
 [[feature]]
 id = "R-SBX-08"
 title = "Clear overlay removes everything or fails"
 area = "SBX"
 surfaces = ["core"]
-status = "done"
-task = "C4"
 
 [[feature]]
 id = "R-SBX-09"
 title = "Patch validates the whole patch first"
 area = "SBX"
 surfaces = ["core"]
-status = "done"
-task = "C4"
-
-[[feature]]
-id = "R-SBX-10"
-title = "Stream extra options format"
-area = "SBX"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "R-SBX-11"
 title = "Host login gates and lock"
 area = "SBX"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "R-SBX-12"
 title = "Isolated Steam environment"
 area = "SBX"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "R-SBX-13"
 title = "Desktop Steam detection"
 area = "SBX"
 surfaces = ["core"]
-status = "done"
-task = "C3"
 
 [[feature]]
 id = "R-PRV-01"
 title = "Provisioning only while nothing runs"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "R-PRV-02"
 title = "Manifest copy rule"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "R-PRV-03"
 title = "Existing symlink handling"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "R-PRV-04"
 title = "Retract scope"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "R-PRV-05"
 title = "Orphan download staging rule"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "R-PRV-06"
 title = "Custom tool links use the resolved root"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "R-PRV-07"
 title = "Provisioning step order"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "R-PRV-08"
 title = "Compat mapping mirror rules"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "R-PRV-09"
 title = "Installed games and library list"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C3"
 
 [[feature]]
 id = "R-SET-01"
 title = "Root steps only through a runner"
 area = "SET"
 surfaces = ["core"]
-status = "done"
-task = "C19"
-
-[[feature]]
-id = "R-SET-02"
-title = "Fix text conversion for root shells"
-area = "SET"
-surfaces = ["core"]
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "R-SET-03"
 title = "Fixes done in process"
 area = "SET"
 surfaces = ["core"]
-status = "done"
-task = "C19"
 
 [[feature]]
 id = "R-SET-04"
 title = "Fix all marker protocol"
 area = "SET"
 surfaces = ["core"]
-status = "done"
-task = "C19"
 
 [[feature]]
 id = "R-SET-05"
 title = "udev install order"
 area = "SET"
 surfaces = ["core"]
-status = "done"
-task = "C19"
-
-[[feature]]
-id = "R-SET-06"
-title = "Seat rule refusal has no override"
-area = "SET"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "R-SET-07"
 title = "Uninstall plan and removal order"
 area = "SET"
 surfaces = ["core"]
-status = "done"
-task = "C19"
 
 [[feature]]
 id = "R-SET-08"
 title = "Firewall ownership from the record"
 area = "SET"
 surfaces = ["core"]
-status = "done"
-task = "C19"
 
 [[feature]]
 id = "R-SET-09"
 title = "Image prune and root move refuse while running"
 area = "SET"
 surfaces = ["core"]
-status = "done"
-task = "C19"
 
 [[feature]]
 id = "R-SET-10"
 title = "Root move path rules"
 area = "SET"
 surfaces = ["core"]
-status = "done"
-task = "C4"
 
 [[feature]]
 id = "R-SET-11"
 title = "Settings patch validation"
 area = "SET"
 surfaces = ["core"]
-status = "done"
-task = "C1"
-
-[[feature]]
-id = "R-DOC-01"
-title = "Doctor checks every backend"
-area = "DOC"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "R-DOC-02"
 title = "A crashing check becomes a failure"
 area = "DOC"
 surfaces = ["core"]
-status = "done"
-task = "C18"
-
-[[feature]]
-id = "R-DOC-03"
-title = "Doctor loads sessions once per run"
-area = "DOC"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "R-DOC-04"
 title = "Range-aware firewall coverage"
 area = "DOC"
 surfaces = ["core"]
-status = "done"
-task = "C18"
 
 [[feature]]
 id = "R-DOC-05"
 title = "Probe containers get no display access"
 area = "DOC"
 surfaces = ["core"]
-status = "done"
-task = "C7"
-
-[[feature]]
-id = "T-CFG-01"
-title = "Backup survives a field-swapping mutator"
-area = "CFG"
-surfaces = []
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "T-CFG-02"
-title = "Backup is written whole or not at all"
-area = "CFG"
-surfaces = []
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "T-CFG-03"
-title = "Legacy file without games keeps a backup"
-area = "CFG"
-surfaces = []
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "T-CFG-04"
-title = "Crash after renames finishes on next load"
-area = "CFG"
-surfaces = []
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "T-CFG-05"
-title = "Unwritable dir logs once and converts in memory"
-area = "CFG"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "T-CFG-06"
 title = "Newer config reads but refuses writes"
 area = "CFG"
 surfaces = ["core"]
-status = "done"
-task = "C1"
 
 [[feature]]
 id = "T-CFG-07"
 title = "Scalar fields round trip"
 area = "CFG"
 surfaces = ["core"]
-status = "done"
-task = "C1"
-
-[[feature]]
-id = "T-CFG-08"
-title = "View entries share nothing with the global entry"
-area = "CFG"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "T-CFG-09"
 title = "Root clash moves no sandbox"
 area = "CFG"
 surfaces = ["core"]
-status = "done"
-task = "C4"
 
 [[feature]]
 id = "T-CFG-10"
 title = "Seed on an existing config without sandboxes"
 area = "CFG"
 surfaces = ["core"]
-status = "done"
-task = "C1"
 
 [[feature]]
 id = "T-CFG-11"
 title = "Two processes lose no update"
 area = "CFG"
 surfaces = ["core"]
-status = "done"
-task = "C1"
-
-[[feature]]
-id = "T-CFG-12"
-title = "Three-way merge removal against change"
-area = "CFG"
-surfaces = []
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "T-CFG-13"
-title = "Golden 0.9.5 file keeps every setting"
-area = "CFG"
-surfaces = []
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "T-CFG-14"
-title = "Clash rename and state key rekey"
-area = "CFG"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "T-SBX-01"
 title = "Port step is 300"
 area = "SBX"
 surfaces = ["core"]
-status = "done"
-task = "C4"
-
-[[feature]]
-id = "T-SBX-02"
-title = "Retired bases are skipped then reused"
-area = "SBX"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "T-SBX-03"
 title = "Failed vault move restores the profile"
 area = "SBX"
 surfaces = ["core"]
-status = "done"
-task = "C4"
-
-[[feature]]
-id = "T-SBX-04"
-title = "Delete with data on a read-only config"
-area = "SBX"
-surfaces = ["core"]
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "T-SBX-05"
 title = "Unknown-owner session blocks delete and clear"
 area = "SBX"
 surfaces = ["core"]
-status = "done"
-task = "C4"
-
-[[feature]]
-id = "T-SBX-06"
-title = "Root delete fallback runs exactly rm -rf"
-area = "SBX"
-surfaces = ["core"]
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "T-SBX-07"
 title = "Sizes count allocated blocks"
 area = "SBX"
 surfaces = ["core"]
-status = "done"
-task = "C4"
 
 [[feature]]
 id = "T-PRV-01"
 title = "Newer sandbox manifest survives provisioning"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "T-PRV-02"
 title = "Host depot update reaches the sandbox"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "T-PRV-03"
 title = "First-install staging is kept"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "T-PRV-04"
 title = "Sandbox mapping wins without a baseline"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "T-PRV-05"
 title = "Alias tool links are rewritten"
 area = "PRV"
 surfaces = ["core"]
-status = "done"
-task = "C5"
 
 [[feature]]
 id = "T-SET-01"
 title = "Fix-all marker parsing edge cases"
 area = "SET"
 surfaces = ["core"]
-status = "done"
-task = "C19"
 
 [[feature]]
 id = "T-SET-02"
 title = "Uninstall plans firewall deletes first"
 area = "SET"
 surfaces = ["core"]
-status = "done"
-task = "C19"
 
 [[feature]]
 id = "T-SET-03"
 title = "Kept sandboxes survive uninstall"
 area = "SET"
 surfaces = ["core"]
-status = "done"
-task = "C19"
 
 [[feature]]
 id = "T-DOC-01"
 title = "Unused backend gaps and ufw drop order"
 area = "DOC"
 surfaces = ["core"]
-status = "done"
-task = "C18"
 
 [[feature]]
 id = "F-RUN-01"
 title = "Container argument builder"
 area = "RUN"
 surfaces = ["core", "cli", "image"]
-status = "done"
-task = "C7"
 
 [[feature]]
 id = "F-RUN-02"
 title = "Start, stop and status"
 area = "RUN"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "F-RUN-03"
 title = "Exec"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C6"
-
-[[feature]]
-id = "F-RUN-04"
-title = "Gamepad reconnect"
-area = "RUN"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "F-RUN-05"
 title = "Images"
 area = "RUN"
 surfaces = ["core", "cli", "service", "web", "image"]
-status = "done"
-task = "C6"
 
 [[feature]]
 id = "F-RUN-06"
 title = "GPU vendor"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C6"
 
 [[feature]]
 id = "F-SES-01"
 title = "Session start from a sandbox"
 area = "SES"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "F-SES-02"
 title = "Streamed login"
 area = "SES"
 surfaces = ["core", "cli", "service"]
-status = "done"
-task = "B4"
 
 [[feature]]
 id = "F-SES-03"
 title = "Finish login"
 area = "SES"
 surfaces = ["core", "service"]
-status = "done"
-task = "B4"
 
 [[feature]]
 id = "F-SES-04"
 title = "Session stop"
 area = "SES"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "F-SES-05"
 title = "Action layer"
 area = "SES"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C8a"
 
 [[feature]]
 id = "F-SES-06"
 title = "Blocker codes"
 area = "SES"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C8a"
 
 [[feature]]
 id = "F-SES-07"
 title = "Other action error codes"
 area = "SES"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C8a"
 
 [[feature]]
 id = "F-SES-08"
 title = "Remembered answers"
 area = "SES"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C8a"
 
 [[feature]]
 id = "F-SES-09"
 title = "host.mouse_keyboard, on by default and read at the session's start: off, the session's streamer drops every client's mouse and keyboard while gamepads, touch and pen pass; the client and the Sessions page say so"
 area = "SES"
 surfaces = ["core", "cli", "service", "web", "image"]
-status = "done"
-task = "ZM"
-
-[[feature]]
-id = "F-BKD-01"
-title = "Backend table"
-area = "BKD"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "F-BKD-02"
 title = "Advertised name"
 area = "BKD"
 surfaces = ["core", "service"]
-status = "done"
-task = "B2"
 
 [[feature]]
 id = "F-BKD-03"
 title = "Connect info"
 area = "BKD"
 surfaces = ["core", "service"]
-status = "done"
-task = "B4"
 
 [[feature]]
 id = "F-BKD-04"
 title = "Pairing"
 area = "BKD"
 surfaces = ["core", "service"]
-status = "done"
-task = "B3"
-
-[[feature]]
-id = "F-BKD-05"
-title = "Pending pairings"
-area = "BKD"
-surfaces = []
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "F-BKD-06"
-title = "Live quality"
-area = "BKD"
-surfaces = []
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "F-BKD-07"
-title = "Web UI credentials"
-area = "BKD"
-surfaces = []
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "F-BKD-08"
-title = "Host mDNS publisher"
-area = "BKD"
-surfaces = []
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "F-IMG-01"
-title = "Stream host entrypoint"
-area = "IMG"
-surfaces = []
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "F-IMG-02"
-title = "Session runner"
-area = "IMG"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "F-IMG-03"
 title = "Stream host entrypoint and app launcher"
 area = "IMG"
 surfaces = ["image"]
-status = "done"
-task = "A3"
 
 [[feature]]
 id = "F-IMG-04"
 title = "Queued launch"
 area = "IMG"
 surfaces = ["core", "cli"]
-status = "done"
-task = "B6"
-
-[[feature]]
-id = "F-IMG-05"
-title = "Stop watch"
-area = "IMG"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "F-IMG-06"
 title = "Launcher wrapper"
 area = "IMG"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "F-IMG-07"
 title = "Touch pin"
 area = "IMG"
 surfaces = ["core", "image"]
-status = "done"
-task = "A5b"
-
-[[feature]]
-id = "F-IMG-08"
-title = "Input helpers"
-area = "IMG"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "F-MON-01"
 title = "Snapshot"
 area = "MON"
 surfaces = ["core", "service", "web"]
-status = "done"
-task = "C21"
 
 [[feature]]
 id = "F-MON-02"
 title = "Active game"
 area = "MON"
 surfaces = ["core", "service", "web"]
-status = "done"
-task = "C21"
 
 [[feature]]
 id = "F-MON-03"
 title = "GPU/host stats"
 area = "MON"
 surfaces = ["core", "service", "web"]
-status = "done"
-task = "C21"
 
 [[feature]]
 id = "F-MON-04"
 title = "Perf"
 area = "MON"
 surfaces = ["core", "service", "web"]
-status = "done"
-task = "C21"
 
 [[feature]]
 id = "F-MON-05"
 title = "Preview"
 area = "MON"
 surfaces = ["core", "service", "web"]
-status = "done"
-task = "C21"
 
 [[feature]]
 id = "F-MON-06"
 title = "First frame, app launched, launch hold"
 area = "MON"
 surfaces = ["core"]
-status = "done"
-task = "B6"
 
 [[feature]]
 id = "F-MON-07"
 title = "Logs"
 area = "MON"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C21"
 
 [[feature]]
 id = "F-LCK-01"
 title = "Session lock"
 area = "LCK"
 surfaces = ["core"]
-status = "done"
-task = "T3"
 
 [[feature]]
 id = "F-LCK-02"
 title = "Jobs lock"
 area = "LCK"
 surfaces = ["core"]
-status = "done"
-task = "T3"
 
 [[feature]]
 id = "F-LCK-03"
 title = "File lock"
 area = "LCK"
 surfaces = ["core"]
-status = "done"
-task = "T3"
 
 [[feature]]
 id = "R-RUN-01"
 title = "Start order"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "R-RUN-02"
 title = "Prepare hook runs under the lock"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "R-RUN-03"
 title = "One start stamp"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "R-RUN-04"
 title = "Owner guard on state"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "R-RUN-05"
 title = "No answer is never dead"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C6"
 
 [[feature]]
 id = "R-RUN-06"
 title = "Reap rule"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "R-RUN-07"
 title = "Settle after a detached start"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "R-RUN-08"
 title = "Attached run holds the lock until running"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C8c"
 
 [[feature]]
 id = "R-RUN-09"
 title = "Detached run"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 # R-RUN-10 departs from 0.10, which cleared the state on every answer: the
 # state goes only once podman says the container stopped or is absent, and
@@ -1586,1829 +951,1260 @@ id = "R-RUN-10"
 title = "Stop with stamp check; the state stays unless podman says stopped or absent"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "R-RUN-11"
 title = "Port probe before start"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C6"
 
 [[feature]]
 id = "R-RUN-12"
 title = "Full /dev bind"
 area = "RUN"
 surfaces = ["core", "image"]
-status = "done"
-task = "C7"
 
 [[feature]]
 id = "R-RUN-13"
 title = "ntsync device"
 area = "RUN"
 surfaces = ["core", "image"]
-status = "done"
-task = "C7"
 
 [[feature]]
 id = "R-RUN-14"
 title = "GPU vendor branch"
 area = "RUN"
 surfaces = ["core", "image"]
-status = "done"
-task = "C7"
 
 [[feature]]
 id = "R-RUN-15"
 title = "NVIDIA 32-bit libraries"
 area = "RUN"
 surfaces = ["core", "image"]
-status = "done"
-task = "C7"
 
 [[feature]]
 id = "R-RUN-16"
 title = "Hook-free CDI spec"
 area = "RUN"
 surfaces = ["core", "image"]
-status = "done"
-task = "C6"
 
 [[feature]]
 id = "R-RUN-17"
 title = "Seccomp profile with kcmp"
 area = "RUN"
 surfaces = ["core", "image"]
-status = "done"
-task = "C6"
 
 [[feature]]
 id = "R-RUN-18"
 title = "Own systemd scope"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
-
-[[feature]]
-id = "R-RUN-19"
-title = "Publisher kill by identity"
-area = "RUN"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "R-RUN-20"
 title = "Extra mounts"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C7"
 
 [[feature]]
 id = "R-SES-01"
 title = "Session start order"
 area = "SES"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
-
-[[feature]]
-id = "R-SES-02"
-title = "Launcher surface start"
-area = "SES"
-surfaces = []
-# no zipapp is written at start: the image holds the launcher
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "R-SES-03"
-title = "Mode limits"
-area = "SES"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "R-SES-04"
 title = "Settings to environment mapping"
 area = "SES"
 surfaces = ["core", "image"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "R-SES-05"
 title = "Start action gates first"
 area = "SES"
 surfaces = ["core"]
-status = "done"
-task = "C8a"
-
-[[feature]]
-id = "R-SES-06"
-title = "Duplicate pairing records pruned before start"
-area = "SES"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "R-LCK-01"
 title = "Lock semantics"
 area = "LCK"
 surfaces = ["core"]
-status = "done"
-task = "T3"
 
 [[feature]]
 id = "R-LCK-02"
 title = "Lock wait budget"
 area = "LCK"
 surfaces = ["core"]
-status = "done"
-task = "T3"
 
 [[feature]]
 id = "R-LCK-03"
 title = "Lock order"
 area = "LCK"
 surfaces = ["core"]
-status = "done"
-task = "T3"
 
 [[feature]]
 id = "T-RUN-01"
 title = "Lock probe never refuses a start or stop"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "T-RUN-02"
 title = "One inspect before the run"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "T-RUN-03"
 title = "Unanswered podman with a state refuses"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "T-RUN-04"
 title = "Failed start clears only its own state"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "T-RUN-05"
 title = "Reap freshness from the touched time"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "T-RUN-06"
 title = "Reap inspects briefly"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "T-RUN-07"
 title = "Settle keeps the session when unanswered"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "T-RUN-08"
 title = "Attached start lock bound"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C8c"
 
 [[feature]]
 id = "T-RUN-09"
 title = "Stop with a stale stamp is refused"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "T-RUN-10"
 title = "One stamp in manifest, env and state"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "T-RUN-11"
 title = "Provision, prepare, files, run order"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "T-RUN-12"
 title = "Probed ports are the bound ones"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C7"
-
-[[feature]]
-id = "T-RUN-13"
-title = "Publisher kill checks process identity"
-area = "RUN"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "T-RUN-14"
 title = "Run leaves the unit cgroup via a scope"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "T-RUN-15"
 title = "32-bit NVIDIA libraries by ELF class"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C7"
 
 [[feature]]
 id = "T-RUN-16"
 title = "CDI spec never stale, seccomp ungates only kcmp"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C6"
 
 [[feature]]
 id = "T-RUN-17"
 title = "ntsync only when usable"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C7"
-
-[[feature]]
-id = "T-RUN-18"
-title = "Pinned PlayStation pad binds /dev"
-area = "RUN"
-surfaces = []
-status = "dropped"
-# No DualSense switch: every stream session binds /dev.
-reason = "gone"
 
 [[feature]]
 id = "T-RUN-19"
 title = "Compat mounts get home aliases"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C7"
-
-[[feature]]
-id = "T-RUN-20"
-title = "Launcher surface keyboard and login without app"
-area = "RUN"
-surfaces = []
-# no virtual keyboard of 0.10; the login half is B4
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "T-RUN-21"
 title = "Image hash ignores documentation"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C6"
 
 [[feature]]
 id = "T-RUN-22"
 title = "Prune filters and round limit"
 area = "RUN"
 surfaces = ["core"]
-status = "done"
-task = "C6"
 
 [[feature]]
 id = "T-SES-01"
 title = "Dead container state is cleared"
 area = "SES"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "T-SES-02"
 title = "Stamp check precedes the final reconcile"
 area = "SES"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
-
-[[feature]]
-id = "T-SES-03"
-title = "Launcher written only in prepare"
-area = "SES"
-surfaces = []
-# no launcher is written in prepare: the image holds it
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "T-SES-04"
 title = "Container Steam is neither desktop nor sandbox Steam"
 area = "SES"
 surfaces = ["core"]
-status = "done"
-task = "C3"
 
 [[feature]]
 id = "T-SES-05"
 title = "Environment edge values"
 area = "SES"
 surfaces = ["core"]
-status = "done"
-task = "C17"
-
-[[feature]]
-id = "T-SES-06"
-title = "Pad pin beats the DualSense switch"
-area = "SES"
-surfaces = []
-status = "dropped"
-# No DualSense switch: every stream session binds /dev.
-reason = "gone"
 
 [[feature]]
 id = "T-SES-07"
 title = "Finish login stops only the checked login"
 area = "SES"
 surfaces = ["core"]
-status = "done"
-task = "B4"
 
 [[feature]]
 id = "T-SES-08"
 title = "Died session carries its failure line"
 area = "SES"
 surfaces = ["core"]
-status = "done"
-task = "C21"
-
-[[feature]]
-id = "T-BKD-01"
-title = "Stream host pairing request handling"
-area = "BKD"
-surfaces = []
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "T-BKD-02"
-title = "Pairing id regex takes one to 16 hex digits"
-area = "BKD"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "T-MON-01"
 title = "Runner found by start time and NSpid"
 area = "MON"
 surfaces = ["core"]
-status = "done"
-task = "C21"
-
-[[feature]]
-id = "T-IMG-01"
-title = "Stop watch ignores empty and zero stamps"
-area = "IMG"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "T-IMG-02"
 title = "Launch helper readiness and retries"
 area = "IMG"
 surfaces = ["core"]
-status = "done"
-task = "B6"
 
 [[feature]]
 id = "F-GAM-01"
 title = "One global list"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C9"
 
 [[feature]]
 id = "F-GAM-02"
 title = "Kinds and placeholders"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C9"
 
 [[feature]]
 id = "F-GAM-03"
 title = "Shortcut identity"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C9"
 
 [[feature]]
 id = "F-GAM-04"
 title = "Prefix modes"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C9"
 
 [[feature]]
 id = "F-GAM-05"
 title = "Mounts"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C9"
 
 [[feature]]
 id = "F-GAM-06"
 title = "/home link"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C7"
 
 [[feature]]
 id = "F-GAM-07"
 title = "Per-sandbox leave-out"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C9"
 
 [[feature]]
 id = "F-GAM-08"
 title = "Steam shortcut sync"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "F-GAM-09"
 title = "Session files"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C17"
 
 [[feature]]
 id = "F-GAM-10"
 title = "Prefix carry"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "F-GAM-11"
 title = "Own-prefix detector"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "F-GAM-12"
 title = "Prefix lock"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "F-GAM-13"
 title = "Desktop use detection"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "F-GAM-14"
 title = "Takeover and own copies"
 area = "GAM"
 surfaces = ["core", "service", "web"]
-status = "done"
-task = "C11b"
 
 [[feature]]
 id = "F-GAM-15"
 title = "Autostart and status"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C9"
 
 [[feature]]
 id = "F-GAM-16"
 title = "Id derivation"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C9"
 
 [[feature]]
 id = "F-GAM-17"
 title = "Interfaces to saves and runner"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "F-GAC-01"
 title = "List"
 area = "GAC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C11a"
 
 [[feature]]
 id = "F-GAC-02"
 title = "Add"
 area = "GAC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C11a"
 
 [[feature]]
 id = "F-GAC-03"
 title = "Save"
 area = "GAC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C11a"
 
 [[feature]]
 id = "F-GAC-04"
 title = "Membership"
 area = "GAC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C11a"
 
 [[feature]]
 id = "F-GAC-05"
 title = "Delete"
 area = "GAC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C11a"
 
 [[feature]]
 id = "F-GAC-06"
 title = "Clear Proton change note"
 area = "GAC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C11a"
 
 [[feature]]
 id = "F-GAC-07"
 title = "Artwork"
 area = "GAC"
 surfaces = ["core", "service", "web"]
-status = "done"
-task = "C11b"
 
 [[feature]]
 id = "F-GAC-08"
 title = "Host browsing"
 area = "GAC"
 surfaces = ["core", "service", "web"]
-status = "done"
-task = "C11b"
 
 [[feature]]
 id = "F-GAC-09"
 title = "Own copies"
 area = "GAC"
 surfaces = ["core", "service", "web"]
-status = "done"
-task = "C11b"
 
 [[feature]]
 id = "F-GAC-10"
 title = "MO2"
 area = "GAC"
 surfaces = ["core", "service", "web"]
-status = "done"
-task = "C11b"
 
 [[feature]]
 id = "F-GAC-11"
 title = "Prefix switch"
 area = "GAC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C12b"
 
 [[feature]]
 id = "F-GAC-12"
 title = "Detach"
 area = "GAC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C12b"
 
 [[feature]]
 id = "F-GAC-13"
 title = "Update from source"
 area = "GAC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C12b"
 
 [[feature]]
 id = "F-GAC-14"
 title = "Backups"
 area = "GAC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C12b"
 
 [[feature]]
 id = "F-GAC-15"
 title = "Source rows"
 area = "GAC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C12b"
 
 [[feature]]
 id = "F-GAC-16"
 title = "Batch add"
 area = "GAC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C12b"
 
 [[feature]]
 id = "F-GAC-17"
 title = "Pre-checks"
 area = "GAC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C11a"
 
 [[feature]]
 id = "F-GCL-01"
 title = "game list"
 area = "GCL"
 surfaces = ["cli"]
-status = "done"
-task = "C22b"
 
 [[feature]]
 id = "F-GCL-02"
 title = "game add with entry flags"
 area = "GCL"
 surfaces = ["cli"]
-status = "done"
-task = "C22b"
 
 [[feature]]
 id = "F-GCL-03"
 title = "game add from a source"
 area = "GCL"
 surfaces = ["cli"]
-status = "done"
-task = "C22b"
 
 [[feature]]
 id = "F-GCL-04"
 title = "game edit"
 area = "GCL"
 surfaces = ["cli"]
-status = "done"
-task = "C22b"
 
 [[feature]]
 id = "F-GCL-05"
 title = "game edit prefix switch"
 area = "GCL"
 surfaces = ["cli"]
-status = "done"
-task = "C22b"
 
 [[feature]]
 id = "F-GCL-06"
 title = "game hide, show, remove, detach, update-from-source"
 area = "GCL"
 surfaces = ["cli"]
-status = "done"
-task = "C22b"
 
 [[feature]]
 id = "F-GCL-07"
 title = "game backups"
 area = "GCL"
 surfaces = ["cli"]
-status = "done"
-task = "C22b"
 
 [[feature]]
 id = "F-GCL-08"
 title = "game own, saves and dirs"
 area = "GCL"
 surfaces = ["cli"]
-status = "done"
-task = "C22b"
-
-[[feature]]
-id = "F-GCL-09"
-title = "Old names"
-area = "GCL"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "F-GCL-10"
 title = "Exit codes"
 area = "GCL"
 surfaces = ["cli"]
-status = "done"
-task = "C22b"
 
 [[feature]]
 id = "R-GAM-01"
 title = "Game id rules"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C9"
 
 [[feature]]
 id = "R-GAM-02"
 title = "Appid stability"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C9"
 
 [[feature]]
 id = "R-GAM-03"
 title = "Global problems refuse, sandbox problems leave out"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C9"
 
 [[feature]]
 id = "R-GAM-04"
 title = "Entry validation"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C9"
 
 [[feature]]
 id = "R-GAM-05"
 title = "Action input rules"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C11a"
-
-[[feature]]
-id = "R-GAM-06"
-title = "Views follow the global list"
-area = "GAM"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "R-GAM-07"
 title = "Membership"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C11a"
 
 [[feature]]
 id = "R-GAM-08"
 title = "Autostart"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C11a"
 
 [[feature]]
 id = "R-GAM-09"
 title = "Proton pin on becoming shared"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C11a"
 
 [[feature]]
 id = "R-GAM-10"
 title = "library_rw question on Steam's own Proton"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C11a"
 
 [[feature]]
 id = "R-GAM-11"
 title = "Take-over rules"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C12b"
 
 [[feature]]
 id = "R-GAM-12"
 title = "Env prefix"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C9"
 
 [[feature]]
 id = "R-GAM-13"
 title = "Mount rules"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C9"
 
 [[feature]]
 id = "R-GAM-14"
 title = "Prefix lock file"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "R-GAM-15"
 title = "Prefix placement"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C9"
 
 [[feature]]
 id = "R-GAM-16"
 title = "Own files"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C11b"
 
 [[feature]]
 id = "R-GAM-17"
 title = "Own copy edits"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C11b"
 
 [[feature]]
 id = "R-GAM-18"
 title = "Artwork"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C11b"
 
 [[feature]]
 id = "R-GAM-19"
 title = "Host reach"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C11b"
 
 [[feature]]
 id = "R-GAM-20"
 title = "Shortcut sync rules"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "R-GAM-21"
 title = "Prefix carry"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "R-GAM-22"
 title = "Remove"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C11a"
 
 [[feature]]
 id = "R-GAM-23"
 title = "Update from source"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C12b"
 
 [[feature]]
 id = "R-GAM-24"
 title = "Batch add"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C12b"
 
 [[feature]]
 id = "R-GAM-25"
 title = "Concurrency"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C11a"
 
 [[feature]]
 id = "R-GAM-26"
 title = "Questions"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C11a"
-
-[[feature]]
-id = "R-GAM-27"
-title = "Converted config blocks prefix actions"
-area = "GAM"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "T-GAM-01"
 title = "Shortcut appid matches Steam"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C9"
 
 [[feature]]
 id = "T-GAM-02"
 title = "Args never move a Proton appid"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C9"
 
 [[feature]]
 id = "T-GAM-03"
 title = "No env before the stub in launch options"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C10"
-
-[[feature]]
-id = "T-GAM-04"
-title = "Duplicate id is left out"
-area = "GAM"
-surfaces = ["core"]
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "T-GAM-05"
 title = "Slug drops non-ASCII"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C9"
 
 [[feature]]
 id = "T-GAM-06"
 title = "Derived ids skip kept data"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C11a"
 
 [[feature]]
 id = "T-GAM-07"
 title = "Mount merge"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C9"
 
 [[feature]]
 id = "T-GAM-08"
 title = "Foreign shortcuts first, removal drops art"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "T-GAM-09"
 title = "Unpinned maps to default, native drops mapping"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "T-GAM-10"
 title = "Unparsable shortcuts file unchanged"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "T-GAM-11"
 title = "Single userdata folder without login users"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "T-GAM-12"
 title = "Only parallel Proton carries"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "T-GAM-13"
 title = "Left-out game's prefix is not moved"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "T-GAM-14"
 title = "Empty folder at the new appid is replaced"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "T-GAM-15"
 title = "Host process defers the carry"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "T-GAM-16"
 title = "Reused id does not inherit a prefix"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "T-GAM-17"
 title = "Forget keeps listed records"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "T-GAM-18"
 title = "Failed carry stops the start"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "T-GAM-19"
 title = "Kill in a state write keeps old content"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "T-GAM-20"
 title = "Own-prefix stamp before take-over"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "T-GAM-21"
 title = "Locked games leave out only outside prefixes"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C9"
 
 [[feature]]
 id = "T-GAM-22"
 title = "Official Proton take-over left out in overlay sandboxes"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C9"
 
 [[feature]]
 id = "T-GAM-23"
 title = "Env prefix makes the entry parallel"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C9"
 
 [[feature]]
 id = "T-GAM-24"
 title = "One lock per resolved prefix"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "T-GAM-25"
 title = "Own files normalise to the resolved home"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C11b"
-
-[[feature]]
-id = "T-GAM-26"
-title = "Views share nothing"
-area = "GAM"
-surfaces = []
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "T-GAM-27"
-title = "Stray autostart key dropped"
-area = "GAM"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "T-GAM-28"
 title = "Rename asks for a new shortcut id"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C11a"
 
 [[feature]]
 id = "T-GAM-29"
 title = "Clearing the shared prefix drops the desktop mark"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C12b"
 
 [[feature]]
 id = "T-GAM-30"
 title = "Becoming shared pins once"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C11a"
 
 [[feature]]
 id = "T-GAM-31"
 title = "library_rw lists only overlay sandboxes"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C11a"
 
 [[feature]]
 id = "T-GAM-32"
 title = "Prefix delete allowed beside other sessions"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C11a"
 
 [[feature]]
 id = "T-GAM-33"
 title = "Stored art stays while referenced"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C11b"
 
 [[feature]]
 id = "T-GAM-34"
 title = "Update keeps env prefix and prefix kind"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C12b"
 
 [[feature]]
 id = "T-GAM-35"
 title = "Batch add refusal after write adds nothing"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C12b"
 
 [[feature]]
 id = "T-GAM-36"
 title = "Every backup reason has a translation"
 area = "GAM"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "F-SRC-01"
 title = "Source registry"
 area = "SRC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C12a"
 
 [[feature]]
 id = "F-SRC-02"
 title = "Heroic"
 area = "SRC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C12a"
 
 [[feature]]
 id = "F-SRC-03"
 title = "Lutris"
 area = "SRC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C12a"
 
 [[feature]]
 id = "F-SRC-04"
 title = "Desktop Steam take-over"
 area = "SRC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C12b"
 
 [[feature]]
 id = "F-SRC-05"
 title = "Folder scan"
 area = "SRC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C12a"
 
 [[feature]]
 id = "F-SRC-06"
 title = "Proton resolution without Steam"
 area = "SRC"
 surfaces = ["core"]
-status = "done"
-task = "C12a"
 
 [[feature]]
 id = "F-SRC-07"
 title = "Proton pin and build drift"
 area = "SRC"
 surfaces = ["core", "service", "web"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "F-SRC-08"
 title = "Update from source and detach interface"
 area = "SRC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C12b"
 
 [[feature]]
 id = "F-GRN-01"
 title = "One start path"
 area = "GRN"
 surfaces = ["core", "cli", "image"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "F-GRN-02"
 title = "Refusals"
 area = "GRN"
 surfaces = ["core", "cli", "image"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "F-GRN-03"
 title = "Steam chain mode"
 area = "GRN"
 surfaces = ["core", "cli", "image"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "F-GRN-04"
 title = "umu mode"
 area = "GRN"
 surfaces = ["core", "cli", "image"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "F-GRN-05"
 title = "Prefix lock"
 area = "GRN"
 surfaces = ["core", "cli", "image"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "F-GRN-06"
 title = "Build record"
 area = "GRN"
 surfaces = ["core", "cli", "image"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "F-GRN-07"
 title = "Play state"
 area = "GRN"
 surfaces = ["core", "cli", "image"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "F-GRN-08"
 title = "Save hooks"
 area = "GRN"
 surfaces = ["core", "cli", "image"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "F-GRN-09"
 title = "Desktop conflict at start"
 area = "GRN"
 surfaces = ["core", "cli", "image"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "F-SAV-01"
 title = "Save pairs"
 area = "SAV"
 surfaces = ["core", "service", "web"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "F-SAV-02"
 title = "Vault scope"
 area = "SAV"
 surfaces = ["core", "service", "web"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "F-SAV-03"
 title = "Session wiring"
 area = "SAV"
 surfaces = ["core", "image"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "F-SAV-04"
 title = "Game start sync"
 area = "SAV"
 surfaces = ["core", "cli", "service", "web", "image"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "F-SAV-05"
 title = "Game-end watcher"
 area = "SAV"
 surfaces = ["core", "cli", "image"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "F-SAV-06"
 title = "Final reconcile at stop"
 area = "SAV"
 surfaces = ["core", "cli", "image"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "F-SAV-07"
 title = "Save command"
 area = "SAV"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "F-SAV-08"
 title = "Save folder candidates"
 area = "SAV"
 surfaces = ["core", "service", "web"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "F-SAV-09"
 title = "Prefix lock probe"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "F-SAV-10"
 title = "Prefix switches"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "F-SAV-11"
 title = "Appid carry"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "F-SAV-12"
 title = "Own-prefix-used check"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "F-LCH-01"
 title = "Process"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "F-LCH-02"
 title = "Home"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "F-LCH-03"
 title = "Start"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "F-LCH-04"
 title = "Running overlay"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "F-LCH-05"
 title = "End game"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "F-LCH-06"
 title = "Details"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "F-LCH-07"
 title = "Menu"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "F-LCH-08"
 title = "Resolve in session"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "F-LCH-09"
 title = "End session"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "F-LCH-10"
 title = "Adoption and autostart"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "F-LCH-11"
 title = "Exit line"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "R-SAV-01"
 title = "Unreadable never means empty"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "R-SAV-02"
 title = "pre table"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "R-SAV-03"
 title = "post table"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "R-SAV-04"
 title = "Conflict freezes the pair"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "R-SAV-05"
 title = "Snapshot before every write"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "R-SAV-06"
 title = "Equality is content"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "R-SAV-07"
 title = "Mirror rules"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "R-SAV-08"
 title = "Pair identity"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "R-SAV-09"
 title = "Snapshot retention"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "R-SAV-10"
 title = "Vault lock"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "R-SAV-11"
 title = "Liveness"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "R-SAV-12"
 title = "Engine runs are never the game"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "R-SAV-13"
 title = "post defers to a forked game"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "R-SAV-14"
 title = "Held prefix lock means game alive"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "R-SAV-15"
 title = "Watcher posts exactly once"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "R-SAV-16"
 title = "Final reconcile"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "R-SAV-17"
 title = "Skip host-locked vaults"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "R-SAV-18"
 title = "Resolve"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "R-SAV-19"
 title = "Pending resolution"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "R-SAV-20"
 title = "Restore"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "R-SAV-21"
 title = "Missing host folder at start"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "R-SAV-22"
 title = "Pair placement"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "R-SAV-23"
 title = "Forced start with host lock"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "R-SAV-24"
 title = "Engine never fails the game"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "R-SAV-25"
 title = "Shared vault pairs lie in the prefix"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "R-SAV-26"
 title = "Vault by id"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C15"
 
 # R-SAV-27 covers the two changes that end in the shared prefix, to_shared
 # and detach: both merge the sandboxes' vaults into the shared one.
@@ -3418,3263 +2214,2325 @@ id = "R-SAV-27"
 title = "Prefix change versus saves (to_shared and detach)"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "R-SAV-28"
 title = "Order at start"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "R-SAV-29"
 title = "Order of one run"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "R-SAV-30"
 title = "Order at stop"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C8b"
 
 [[feature]]
 id = "R-SAV-31"
 title = "Crash table"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "R-SAV-32"
 title = "State past its bounds is never written"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "R-SAV-33"
 title = "Unreadable pair is left out, the others sync"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "R-PLK-01"
 title = "One lock per resolved prefix"
 area = "PLK"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "R-PLK-02"
 title = "Runner is the only holder"
 area = "PLK"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "R-PLK-03"
 title = "Lifetime"
 area = "PLK"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "R-PLK-04"
 title = "Holder record"
 area = "PLK"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "R-PLK-05"
 title = "Probes never create lock files"
 area = "PLK"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "R-PLK-06"
 title = "Desktop detection"
 area = "PLK"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "R-PLK-07"
 title = "Other locks of this area"
 area = "PLK"
 surfaces = ["core"]
-status = "done"
-task = "C13"
-
-[[feature]]
-id = "R-GRN-01"
-title = "Runner and engine import nothing from the host"
-area = "GRN"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "R-GRN-02"
 title = "Environment"
 area = "GRN"
 surfaces = ["core"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "R-GRN-03"
 title = "Signals"
 area = "GRN"
 surfaces = ["core"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "R-GRN-04"
 title = "Exit status"
 area = "GRN"
 surfaces = ["core"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "R-GRN-05"
 title = "Steam's choice wins in Big Picture"
 area = "GRN"
 surfaces = ["core"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "R-GRN-06"
 title = "Build normalisation"
 area = "GRN"
 surfaces = ["core"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "R-PFX-01"
 title = "Nothing deleted automatically"
 area = "PFX"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "R-PFX-02"
 title = "Journal"
 area = "PFX"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "R-PFX-03"
 title = "Copy"
 area = "PFX"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "R-PFX-04"
 title = "Guards"
 area = "PFX"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "R-PFX-05"
 title = "Carry"
 area = "PFX"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "R-PFX-06"
 title = "Seed"
 area = "PFX"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "R-PFX-07"
 title = "Journal paths are claims"
 area = "PFX"
 surfaces = ["core"]
-status = "done"
-task = "C13"
-
-[[feature]]
-id = "R-LCH-01"
-title = "Imports"
-area = "LCH"
-surfaces = []
-# the launcher is one compiled binary, no zipapp imports
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "R-LCH-02"
 title = "Session files only"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "R-LCH-03"
 title = "Focus"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "R-LCH-04"
 title = "Pad ownership"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "R-LCH-05"
 title = "End game never signals the runner"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "R-LCH-06"
 title = "Stop request"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "R-LCH-07"
 title = "Adoption"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "R-LCH-08"
 title = "Autostart mark"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "R-LCH-09"
 title = "Wrapper"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "R-LCH-10"
 title = "Volume"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "T-SAV-01"
 title = "Missing host side is never empty"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "T-SAV-02"
 title = "pre pushes a missed post"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "T-SAV-03"
 title = "Open conflict changes nothing"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "T-SAV-04"
 title = "Touch is no change"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "T-SAV-05"
 title = "Changed session path is a first sync"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "T-SAV-06"
 title = "Mirror never writes through a symlinked dir"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "T-SAV-07"
 title = "Concurrent reconciles post once"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "T-SAV-08"
 title = "Failed post is not retried per tick"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "T-SAV-09"
 title = "Foreign or reused pid is dead"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "T-SAV-10"
 title = "Final reconcile signals marker processes only"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "T-SAV-11"
 title = "Engine runs are neither alive nor signalled"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "T-SAV-12"
 title = "post waits for a forked game"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "T-SAV-13"
 title = "Held prefix lock blocks post and resolve"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "T-SAV-14"
 title = "Skip is by vault path"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "T-SAV-15"
 title = "Keep sandbox never creates a host folder"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "T-SAV-16"
 title = "Restore by recorded identity"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "T-SAV-17"
 title = "Pending resolution waits for the game"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "T-SAV-18"
 title = "Moved-in snapshots are never pruned"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C14"
 
 [[feature]]
 id = "T-SAV-19"
 title = "Synced host folder is never recreated"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "T-SAV-20"
 title = "Carry rebases identities"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "T-SAV-21"
 title = "Seeded folder never inherits agreed state"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "T-SAV-22"
 title = "First pre after a vault merge records no conflict"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C15"
 
 [[feature]]
 id = "T-SAV-23"
 title = "Stale running marker refuses detach"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "T-SAV-24"
 title = "Backup at the carry target is set aside first"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "T-SAV-25"
 title = "Moved folder settles on its identity"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C10"
 
 [[feature]]
 id = "T-SAV-26"
 title = "to_parallel journal naming a copy is refused"
 area = "SAV"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "T-PLK-01"
 title = "Lingering child keeps the lock"
 area = "PLK"
 surfaces = ["core"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "T-PLK-02"
 title = "Busy lock exits 75 with holder line"
 area = "PLK"
 surfaces = ["core"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "T-PLK-03"
 title = "Missing lock folder exits 1"
 area = "PLK"
 surfaces = ["core"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "T-PLK-04"
 title = "Start waits out a host probe"
 area = "PLK"
 surfaces = ["core"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "T-PLK-05"
 title = "Probes never create lock files"
 area = "PLK"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "T-PLK-06"
 title = "One lock per resolved prefix, session excluded"
 area = "PLK"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "T-PLK-07"
 title = "Command name in any bytes keeps the ancestor walk"
 area = "PLK"
 surfaces = ["core"]
-status = "done"
-task = "C13"
 
 [[feature]]
 id = "T-GRN-01"
 title = "Signalled runner waits then posts"
 area = "GRN"
 surfaces = ["core"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "T-GRN-02"
 title = "Interrupt during pre starts nothing"
 area = "GRN"
 surfaces = ["core"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "T-GRN-03"
 title = "Spawn failure still posts"
 area = "GRN"
 surfaces = ["core"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "T-GRN-04"
 title = "Build record names the tool that ran"
 area = "GRN"
 surfaces = ["core"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "T-GRN-05"
 title = "Not startable refuses only the no-chain path"
 area = "GRN"
 surfaces = ["core"]
-status = "done"
-task = "C16"
 
 [[feature]]
 id = "T-LCH-01"
 title = "No stop request without a stamp"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
-
-[[feature]]
-id = "T-LCH-02"
-title = "Stop watch timeout and fallback"
-area = "LCH"
-surfaces = []
-# no stop watch: the service runs the stop and its final reconcile
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "T-LCH-03"
 title = "End game never signals the runner"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "T-LCH-04"
 title = "Exit line from this start only"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "T-LCH-05"
 title = "Wrapper restart limit"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "T-LCH-06"
 title = "Pad node handling"
 area = "LCH"
 surfaces = ["image"]
-status = "done"
-task = "L1"
 
 [[feature]]
 id = "F-API-01"
 title = "Host allow list and bind"
 area = "API"
 surfaces = ["service", "web"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "F-API-02"
 title = "Static manifest"
 area = "API"
 surfaces = ["service", "web"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "F-API-03"
 title = "Shared state sampler"
 area = "API"
 surfaces = ["service", "web"]
-status = "done"
-task = "V2a"
 
 [[feature]]
 id = "F-API-04"
 title = "Preview"
 area = "API"
 surfaces = ["service", "web"]
-status = "done"
-task = "V2a"
 
 [[feature]]
 id = "F-API-05"
 title = "Art serving"
 area = "API"
 surfaces = ["service", "web"]
-status = "done"
-task = "V2c"
 
 [[feature]]
 id = "F-API-06"
 title = "Uninstall hand-off"
 area = "API"
 surfaces = ["service", "web"]
-status = "done"
-task = "V2d"
 
 [[feature]]
 id = "F-API-07"
 title = "Web never runs a root step"
 area = "API"
 surfaces = ["service", "web"]
-status = "done"
-task = "V2d"
 
 [[feature]]
 id = "F-AUT-01"
 title = "Invites"
 area = "AUT"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C20"
 
 [[feature]]
 id = "F-AUT-02"
 title = "Link invite"
 area = "AUT"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C20"
 
 [[feature]]
 id = "F-AUT-03"
 title = "Device names"
 area = "AUT"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C20"
 
 [[feature]]
 id = "F-AUT-04"
 title = "Access requests"
 area = "AUT"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C20"
 
 [[feature]]
 id = "F-AUT-05"
 title = "Device management"
 area = "AUT"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C20"
 
 [[feature]]
 id = "F-DEV-01"
 title = "Device register: kind, certificate, last seen and rights per device; a 0.10.5 record reads as web with every sandbox"
 area = "DEV"
 surfaces = ["core", "service"]
-status = "done"
-task = "B1"
 
 [[feature]]
 id = "F-DEV-02"
 title = "Moonlight device keyed by its certificate fingerprint; one device per certificate"
 area = "DEV"
 surfaces = ["core"]
-status = "done"
-task = "B1"
 
 [[feature]]
 id = "F-DEV-03"
 title = "Rights per device: every sandbox or a list; any device changes any device's rights"
 area = "DEV"
 surfaces = ["core", "service"]
-status = "done"
-task = "B1"
 
 [[feature]]
 id = "F-DEV-04"
 title = "Rights follow a sandbox rename and drop a deleted sandbox"
 area = "DEV"
 surfaces = ["core"]
-status = "done"
-task = "B1"
 
 [[feature]]
 id = "F-DEV-05"
 title = "Play routes refuse a sandbox the calling device may not open with forbidden"
 area = "DEV"
 surfaces = ["core", "service"]
-status = "done"
-task = "B1"
 
 [[feature]]
 id = "F-DEV-06"
 title = "State marks per reader which sandboxes it may open"
 area = "DEV"
 surfaces = ["core", "service"]
-status = "done"
-task = "B1"
 
 [[feature]]
 id = "F-DEV-07"
 title = "Host paths (game folders, sandbox root, extra_mounts) change from a local caller only; a device browses and mounts inside the game folders only"
 area = "DEV"
 surfaces = ["core", "service"]
-status = "done"
-task = "B1"
 
 [[feature]]
 id = "F-DEV-08"
 title = "Last seen noted on a device call, at most one write a minute"
 area = "DEV"
 surfaces = ["core", "service"]
-status = "done"
-task = "B1"
 
 [[feature]]
 id = "F-DEV-09"
 title = "Removing a device drops its tokens and its certificate in one write"
 area = "DEV"
 surfaces = ["core"]
-status = "done"
-task = "B1"
 
 [[feature]]
 id = "F-DEV-10"
 title = "A Moonlight pairs by PIN through the head from any caller, opens what the caller opens and reaches the head's list at once; refused past the list's line limit"
 area = "DEV"
 surfaces = ["core", "service"]
-status = "done"
-task = "B3"
 
 [[feature]]
 id = "F-DEV-11"
 title = "Devices from the CLI: list, pair by PIN, remove, sandboxes all or a list"
 area = "DEV"
 surfaces = ["cli"]
-status = "done"
-task = "W2"
 
 [[feature]]
 id = "F-DEV-12"
 title = "The tray names a waiting Moonlight pairing in an entry and a notice that open the Devices page"
 area = "DEV"
 surfaces = ["service"]
-status = "done"
-task = "W2"
 
 [[feature]]
 id = "F-WEB-01"
 title = "Shell"
 area = "WEB"
 surfaces = ["web"]
-status = "done"
-task = "W1a"
 
 [[feature]]
 id = "F-WEB-02"
 title = "Login"
 area = "WEB"
 surfaces = ["web"]
-status = "done"
-task = "W1a"
 
 [[feature]]
 id = "F-WEB-03"
 title = "Invite page"
 area = "WEB"
 surfaces = ["web"]
-status = "done"
-task = "W1a"
 
 [[feature]]
 id = "F-WEB-04"
 title = "Play tiles"
 area = "WEB"
 surfaces = ["web"]
-status = "done"
-task = "W1a"
 
 [[feature]]
 id = "F-WEB-05"
 title = "Play session screen"
 area = "WEB"
 surfaces = ["web"]
-status = "done"
-task = "W1a"
 
 [[feature]]
 id = "F-WEB-06"
 title = "PIN pad"
 area = "WEB"
 surfaces = ["web"]
-status = "done"
-task = "W1"
 
 [[feature]]
 id = "F-WEB-07"
 title = "Manage Session"
 area = "WEB"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
 
 [[feature]]
 id = "F-WEB-08"
 title = "Manage Sandboxes"
 area = "WEB"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
 
 [[feature]]
 id = "F-WEB-09"
 title = "Manage Games"
 area = "WEB"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
 
 [[feature]]
 id = "F-WEB-10"
 title = "Manage Setup"
 area = "WEB"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
 
 [[feature]]
 id = "F-WEB-11"
 title = "Manage Logs"
 area = "WEB"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
 
 [[feature]]
 id = "F-WEB-12"
 title = "Manage Devices"
 area = "WEB"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
 
 [[feature]]
 id = "F-WEB-13"
 title = "Input model"
 area = "WEB"
 surfaces = ["web"]
-status = "done"
-task = "W1a"
 
 [[feature]]
 id = "F-WEB-14"
 title = "i18n"
 area = "WEB"
 surfaces = ["web"]
-status = "done"
-task = "W1a"
 
 [[feature]]
 id = "F-SVC-01"
 title = "Systemd user unit"
 area = "SVC"
 surfaces = ["service"]
-status = "done"
-task = "C19"
 
 [[feature]]
 id = "F-SVC-02"
 title = "Unit lifecycle"
 area = "SVC"
 surfaces = ["core", "cli", "service", "web"]
-status = "done"
-task = "C19"
 
 [[feature]]
 id = "F-SVC-03"
 title = "Served build tracking"
 area = "SVC"
 surfaces = ["service"]
-status = "done"
-task = "V3"
 
 [[feature]]
 id = "F-SVC-04"
 title = "mDNS"
 area = "SVC"
 surfaces = ["service"]
-status = "done"
-task = "V3"
 
 [[feature]]
 id = "F-SVC-05"
 title = "podstage serve"
 area = "SVC"
 surfaces = ["cli", "service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "F-SVC-06"
 title = "Control container"
 area = "SVC"
 surfaces = ["image"]
-status = "done"
-task = "K1"
 
 [[feature]]
 id = "F-CLT-01"
 title = "Entry"
 area = "CLT"
 surfaces = ["cli"]
-status = "done"
-task = "P2"
 
 [[feature]]
 id = "F-CLT-02"
 title = "Start modes"
 area = "CLT"
 surfaces = ["cli"]
-status = "done"
-task = "P2"
 
 [[feature]]
 id = "F-CLT-03"
 title = "Assistant"
 area = "CLT"
 surfaces = ["cli"]
-status = "done"
-task = "P3"
 
 [[feature]]
 id = "F-CLT-04"
 title = "Tiles"
 area = "CLT"
 surfaces = ["cli"]
-status = "done"
-task = "P2"
 
 [[feature]]
 id = "F-CLT-05"
 title = "Session screen"
 area = "CLT"
 surfaces = ["cli"]
-status = "done"
-task = "P2"
 
 [[feature]]
 id = "F-CLT-06"
 title = "Connect flow"
 area = "CLT"
 surfaces = ["cli"]
-status = "done"
-task = "P2"
 
 [[feature]]
 id = "F-CLT-07"
 title = "Menu"
 area = "CLT"
 surfaces = ["cli"]
-status = "done"
-task = "P2"
 
 [[feature]]
 id = "F-CLT-08"
 title = "Unreachable overlay"
 area = "CLT"
 surfaces = ["cli"]
-status = "done"
-task = "P2"
 
 [[feature]]
 id = "F-CLT-09"
 title = "Input"
 area = "CLT"
 surfaces = ["cli"]
-status = "done"
-task = "P2"
 
 [[feature]]
 id = "F-CLT-10"
 title = "Steam integration"
 area = "CLT"
 surfaces = ["cli"]
-status = "done"
-task = "P3"
 
 [[feature]]
 id = "F-UPD-01"
 title = "Package delivery"
 area = "UPD"
 surfaces = ["core", "service"]
-status = "done"
-task = "P4"
 
 [[feature]]
 id = "F-UPD-02"
 title = "Self-update"
 area = "UPD"
 surfaces = ["cli"]
-status = "done"
-task = "P3"
 
 [[feature]]
 id = "F-UPD-03"
 title = "Rollback"
 area = "UPD"
 surfaces = ["cli"]
-status = "done"
-task = "P3"
 
 [[feature]]
 id = "F-AND-01"
 title = "Android app: the web UI of the stored host, and the browser stream page on the app's asset origin"
 area = "AND"
 surfaces = ["web"]
-status = "done"
-task = "P5"
 
 [[feature]]
 id = "F-AND-02"
 title = "Bridge: Open in Moonlight, and canPlay and play for the stream page, for the stored host origin only"
 area = "AND"
 surfaces = ["web"]
-status = "done"
-task = "P5"
 
 [[feature]]
 id = "F-AND-03"
 title = "Other: host address, links, file chooser, back, local network permission, no backup"
 area = "AND"
 surfaces = ["web"]
-status = "done"
-task = "P5"
 
 [[feature]]
 id = "R-AUT-01"
 title = "Hashes only"
 area = "AUT"
 surfaces = ["core", "service"]
-status = "done"
-task = "C20"
 
 [[feature]]
 id = "R-AUT-02"
 title = "Constant-time compare"
 area = "AUT"
 surfaces = ["core", "service"]
-status = "done"
-task = "C20"
 
 [[feature]]
 id = "R-AUT-03"
 title = "Corrupt device store admits nobody"
 area = "AUT"
 surfaces = ["core", "service"]
-status = "done"
-task = "C20"
 
 [[feature]]
 id = "R-AUT-04"
 title = "Token check before body"
 area = "AUT"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "R-AUT-05"
 title = "Invite attempts are global"
 area = "AUT"
 surfaces = ["core", "service"]
-status = "done"
-task = "C20"
 
 [[feature]]
 id = "R-AUT-06"
 title = "Bad device name spends no try"
 area = "AUT"
 surfaces = ["core", "service"]
-status = "done"
-task = "C20"
 
 [[feature]]
 id = "R-AUT-07"
 title = "Link invite id comes from the token"
 area = "AUT"
 surfaces = ["core", "service"]
-status = "done"
-task = "C20"
 
 [[feature]]
 id = "R-AUT-08"
 title = "Token delivery"
 area = "AUT"
 surfaces = ["core", "service"]
-status = "done"
-task = "V2e"
 
 [[feature]]
 id = "R-AUT-09"
 title = "Request socket address"
 area = "AUT"
 surfaces = ["core", "service"]
-status = "done"
-task = "C20"
 
 [[feature]]
 id = "R-AUT-10"
 title = "No oracle"
 area = "AUT"
 surfaces = ["core", "service"]
-status = "done"
-task = "V2e"
 
 [[feature]]
 id = "R-SRV-01"
 title = "Host guard stops DNS rebinding"
 area = "SRV"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "R-SRV-02"
 title = "Router never percent-decodes"
 area = "SRV"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "R-SRV-03"
 title = "Static serving never joins request values"
 area = "SRV"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "R-SRV-04"
 title = "API answers are never cached"
 area = "SRV"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "R-SRV-05"
 title = "Invite script answers 200 for a dead code"
 area = "SRV"
 surfaces = ["core", "service"]
-status = "done"
-task = "P4"
 
 [[feature]]
 id = "R-SRV-06"
 title = "Refused requests drain the body"
 area = "SRV"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "R-SRV-07"
 title = "File responses send exact length"
 area = "SRV"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "R-SRV-08"
 title = "SIGTERM stops the loop"
 area = "SRV"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "R-SRV-09"
 title = "Starts are asked as a remote caller"
 area = "SRV"
 surfaces = ["service"]
-status = "done"
-task = "V2a"
 
 [[feature]]
 id = "R-SRV-10"
 title = "Session lane refusal first"
 area = "SRV"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "R-SRV-11"
 title = "Only art upload relaxes body rules"
 area = "SRV"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "R-SVC-01"
 title = "Unit file quoting"
 area = "SVC"
 surfaces = ["service"]
-status = "done"
-task = "C19"
 
 [[feature]]
 id = "R-SVC-02"
 title = "Stale unit restart is deferred"
 area = "SVC"
 surfaces = ["service"]
-status = "done"
-task = "V3b"
 
 [[feature]]
 id = "R-SVC-03"
 title = "Control container needs ip"
 area = "SVC"
 surfaces = ["image"]
-status = "done"
-task = "K1"
 
 [[feature]]
 id = "R-CLT-01"
 title = "Client never follows a redirect"
 area = "CLT"
 surfaces = ["cli"]
-status = "done"
-task = "P2"
 
 [[feature]]
 id = "R-CLT-02"
 title = "Client secret file mode"
 area = "CLT"
 surfaces = ["cli"]
-status = "done"
-task = "P2"
 
 [[feature]]
 id = "R-CLT-03"
 title = "Update never writes the running file"
 area = "CLT"
 surfaces = ["cli"]
-status = "done"
-task = "P3"
 
 [[feature]]
 id = "R-CLT-04"
 title = "Failed update check declines the version"
 area = "CLT"
 surfaces = ["cli"]
-status = "done"
-task = "P3"
 
 [[feature]]
 id = "R-CLT-05"
 title = "Stream client is a foreground child"
 area = "CLT"
 surfaces = ["cli"]
-status = "done"
-task = "P2"
-
-[[feature]]
-id = "R-CLT-06"
-title = "Client probe runs in English"
-area = "CLT"
-surfaces = ["cli"]
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "R-CLT-07"
 title = "Shortcut write only while Steam is closed"
 area = "CLT"
 surfaces = ["cli"]
-status = "done"
-task = "P3"
-
-[[feature]]
-id = "R-CLT-08"
-title = "Pairing is judged by the client list"
-area = "CLT"
-surfaces = ["cli"]
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "R-AND-01"
 title = "Bridge bound to one origin"
 area = "AND"
 surfaces = ["web"]
-status = "done"
-task = "P4"
 
 [[feature]]
 id = "R-WEB-01"
 title = "No HTML from strings"
 area = "WEB"
 surfaces = ["web"]
-status = "done"
-task = "W1a"
 
 [[feature]]
 id = "T-API-01"
 title = "Bootstrap contract for older clients"
 area = "API"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "T-API-02"
 title = "State-changing methods need a length"
 area = "API"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "T-API-03"
 title = "Body and content type guards"
 area = "API"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "T-API-04"
 title = "Cookie poll refused cross-site, no secret logged"
 area = "API"
 surfaces = ["service"]
-status = "done"
-task = "V2e"
 
 [[feature]]
 id = "T-API-05"
 title = "New LAN address accepted without restart"
 area = "API"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "T-API-06"
 title = "Control image has the ip tool"
 area = "API"
 surfaces = ["image"]
-status = "done"
-task = "K1"
 
 [[feature]]
 id = "T-API-07"
 title = "File body is exactly Content-Length"
 area = "API"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "T-API-08"
 title = "Connection accounting under load"
 area = "API"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "T-API-09"
 title = "SIGTERM while accepting is not swallowed"
 area = "API"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "T-API-10"
 title = "Malformed Origin is refused with an answer"
 area = "API"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "T-API-11"
 title = "Manifest skips symlinks"
 area = "API"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "T-API-12"
 title = "Client download without package keeps the invite"
 area = "API"
 surfaces = ["service"]
-status = "done"
-task = "P4"
 
 [[feature]]
 id = "T-API-13"
 title = "Preview 404 and link safety"
 area = "API"
 surfaces = ["service"]
-status = "done"
-task = "V2a"
 
 [[feature]]
 id = "T-API-14"
 title = "State computed once per snapshot"
 area = "API"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "T-API-15"
 title = "Field errors answer before busy"
 area = "API"
 surfaces = ["service"]
-status = "done"
-task = "V2a"
 
 [[feature]]
 id = "T-API-16"
 title = "Second start is busy with the job id"
 area = "API"
 surfaces = ["service"]
-status = "done"
-task = "V2a"
 
 [[feature]]
 id = "T-API-17"
 title = "Routes ask as a remote caller"
 area = "API"
 surfaces = ["service"]
-status = "done"
-task = "V2a"
 
 [[feature]]
 id = "T-API-18"
 title = "Failed job carries the action code"
 area = "API"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "T-API-19"
 title = "Only art upload relaxes body rules"
 area = "API"
 surfaces = ["service"]
-status = "done"
-task = "V2c"
 
 [[feature]]
 id = "T-API-20"
 title = "Uninstall answer carries commands first"
 area = "API"
 surfaces = ["service"]
-status = "done"
-task = "V2d"
 
 [[feature]]
 id = "T-API-21"
 title = "Web never switches its own unit"
 area = "API"
 surfaces = ["service"]
-status = "done"
-task = "V2d"
 
 [[feature]]
 id = "T-API-22"
 title = "Update is checked only on its route"
 area = "API"
 surfaces = ["service"]
-status = "done"
-task = "V2d"
 
 [[feature]]
 id = "T-API-23"
 title = "Host login holds the session lane"
 area = "API"
 surfaces = ["service"]
-status = "done"
-task = "V2b"
 
 [[feature]]
 id = "T-API-24"
 title = "One route per action and method"
 area = "API"
 surfaces = ["service", "web", "cli"]
-status = "done"
-task = "P1"
 
 [[feature]]
 id = "T-AUT-01"
 title = "Unauthenticated surface is fixed"
 area = "AUT"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "T-AUT-02"
 title = "Every other route answers 401"
 area = "AUT"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "T-AUT-03"
 title = "Invite tries and bad names"
 area = "AUT"
 surfaces = ["core", "service"]
-status = "done"
-task = "C20"
 
 [[feature]]
 id = "T-AUT-04"
 title = "Corrupt device store admits nobody"
 area = "AUT"
 surfaces = ["core", "service"]
-status = "done"
-task = "C20"
 
 [[feature]]
 id = "T-AUT-05"
 title = "Link invite and sign-out rules"
 area = "AUT"
 surfaces = ["core", "service"]
-status = "done"
-task = "C20"
 
 [[feature]]
 id = "T-AUT-06"
 title = "Access request pickup and limits"
 area = "AUT"
 surfaces = ["core", "service"]
-status = "done"
-task = "C20"
 
 [[feature]]
 id = "T-AUT-07"
 title = "Pending requests read without writing"
 area = "AUT"
 surfaces = ["core", "service"]
-status = "done"
-task = "C20"
 
 [[feature]]
 id = "T-AUT-08"
 title = "Install script spends invite tries"
 area = "AUT"
 surfaces = ["core", "service"]
-status = "done"
-task = "P4"
 
 [[feature]]
 id = "T-AUT-09"
 title = "Invite code and markup never reflected"
 area = "AUT"
 surfaces = ["service", "web"]
-status = "done"
-task = "V2e"
 
 [[feature]]
 id = "T-AUT-10"
 title = "Bearer wins over cookie"
 area = "AUT"
 surfaces = ["service"]
-status = "done"
-task = "V2e"
 
 [[feature]]
 id = "T-STA-01"
 title = "No HTML from strings, no external resource"
 area = "STA"
 surfaces = ["web"]
-status = "done"
-task = "W1a"
 
 [[feature]]
 id = "T-STA-02"
 title = "Hello answers on an unreadable config"
 area = "STA"
 surfaces = ["service"]
-status = "done"
-task = "V1"
 
 [[feature]]
 id = "T-SVC-01"
 title = "Unit text keeps spaces literal"
 area = "SVC"
 surfaces = ["service"]
-status = "done"
-task = "C19"
 
 [[feature]]
 id = "T-SVC-02"
 title = "Failed enable restores the previous unit"
 area = "SVC"
 surfaces = ["core", "service"]
-status = "done"
-task = "C19"
 
 [[feature]]
 id = "T-SVC-03"
 title = "Served build record rules"
 area = "SVC"
 surfaces = ["service"]
-status = "done"
-task = "V3"
 
 [[feature]]
 id = "T-SVC-04"
 title = "Stale restart waits for sessions and jobs"
 area = "SVC"
 surfaces = ["service"]
-status = "done"
-task = "V3"
 
 [[feature]]
 id = "T-SVC-05"
 title = "Discovery spawn failure serves without it"
 area = "SVC"
 surfaces = ["service"]
-status = "done"
-task = "V3"
 
 [[feature]]
 id = "T-CLT-01"
 title = "Crashing new client is declined"
 area = "CLT"
 surfaces = ["cli"]
-status = "done"
-task = "P3"
 
 [[feature]]
 id = "T-CLT-02"
 title = "Update install failure keeps the client"
 area = "CLT"
 surfaces = ["cli"]
-status = "done"
-task = "P3"
 
 [[feature]]
 id = "T-CLT-03"
 title = "Declined version with another api is required"
 area = "CLT"
 surfaces = ["cli"]
-status = "done"
-task = "P3"
 
 [[feature]]
 id = "T-CLT-04"
 title = "Client API quoting and redirects"
 area = "CLT"
 surfaces = ["cli"]
-status = "done"
-task = "P2"
 
 [[feature]]
 id = "T-CLT-05"
 title = "Client connect flow retries"
 area = "CLT"
 surfaces = ["cli"]
-status = "done"
-task = "P2"
 
 [[feature]]
 id = "T-CLT-06"
 title = "Client setup start modes"
 area = "CLT"
 surfaces = ["cli"]
-status = "done"
-task = "P3"
 
 [[feature]]
 id = "T-CLK-01"
 title = "Client package locate and cache rules"
 area = "CLK"
 surfaces = ["core", "service"]
-status = "done"
-task = "P4"
 
 [[feature]]
 id = "F-UI-01"
 title = "Main page and navigation"
 area = "UI"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
 
 [[feature]]
 id = "F-UI-02"
-title = "Session page"
+title = "Sessions page"
 area = "UI"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
 
 [[feature]]
 id = "F-UI-03"
 title = "Start-gate dialogs (\"takeover\" family)"
 area = "UI"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
 
 [[feature]]
 id = "F-UI-04"
 title = "Sandboxes page"
 area = "UI"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
 
 [[feature]]
 id = "F-UI-05"
 title = "Games page (grid and list state)"
 area = "UI"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
 
 [[feature]]
 id = "F-UI-06"
 title = "Game editor (right pane of F-UI-05)"
 area = "UI"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
 
 [[feature]]
 id = "F-UI-07"
 title = "Add games dialog"
 area = "UI"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
 
 [[feature]]
 id = "F-UI-08"
 title = "Saves card and save dialogs (inside F-UI-06)"
 area = "UI"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
 
 [[feature]]
 id = "F-UI-09"
 title = "Setup page"
 area = "UI"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
 
 [[feature]]
 id = "F-UI-10"
 title = "Logs page"
 area = "UI"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
 
 [[feature]]
 id = "F-UI-11"
 title = "Devices page"
 area = "UI"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
 
 [[feature]]
 id = "F-UI-12"
 title = "Lifecycle dialogs and quit behaviour"
 area = "UI"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
 
 [[feature]]
 id = "F-TRY-01"
 title = "Tray icon, menu, notifications, autostart"
 area = "TRY"
 surfaces = ["service"]
-status = "done"
-task = "V3t"
 
 [[feature]]
 id = "F-CLI-01"
 title = "doctor command"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "F-CLI-02"
 title = "setup command"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "F-CLI-03"
 title = "uninstall command"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "F-CLI-04"
 title = "runtime start command"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "F-CLI-05"
 title = "runtime build command"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "F-CLI-06"
 title = "runtime prune-images, stop and status commands"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "F-CLI-07"
 title = "experimental command"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "F-CLI-08"
 title = "config command"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "F-CLI-09"
 title = "desktop command"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "F-CLI-10"
 title = "serve command"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "F-CLI-11"
 title = "web enable, disable and status commands"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "F-CLI-12"
 title = "web invite, devices and revoke commands"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "F-CLI-13"
 title = "web requests, allow and deny commands"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "F-CLI-14"
 title = "web fetch-client command"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "P4"
 
 [[feature]]
 id = "F-CLI-15"
 title = "provision command"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "F-CLI-16"
 title = "sandbox list command"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "F-CLI-17"
 title = "sandbox add command"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "F-CLI-18"
 title = "sandbox edit command"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "F-CLI-19"
 title = "sandbox remove command"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "F-CLI-20"
 title = "sandbox setup, login and clear-overlay commands"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "F-CLI-21"
 title = "session start command"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "F-CLI-21a"
 title = "session start --app and --attach"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "B6"
 
 [[feature]]
 id = "F-CLI-22"
 title = "session stop and status commands"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "F-CLI-23"
 title = "session pair command"
 area = "CLI"
 surfaces = ["cli"]
-status = "done"
-task = "W2"
-
-[[feature]]
-id = "F-CLI-24"
-title = "session gamepad-reconnect command"
-area = "CLI"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "F-CLI-25"
 title = "game subcommands"
 area = "CLI"
 surfaces = ["cli", "core"]
-status = "done"
-task = "C22b"
 
 [[feature]]
 id = "F-I18-01"
 title = "Marking and lookup"
 area = "I18"
 surfaces = ["core", "web"]
-status = "done"
-task = "T3"
 
 [[feature]]
 id = "F-I18-02"
 title = "Catalog format"
 area = "I18"
 surfaces = ["core", "web"]
-status = "done"
-task = "I1"
 
 [[feature]]
 id = "F-I18-03"
 title = "Language selection"
 area = "I18"
 surfaces = ["core", "web"]
-status = "done"
-task = "T3"
 
 [[feature]]
 id = "F-I18-04"
 title = "Guards"
 area = "I18"
 surfaces = ["core", "web"]
-status = "done"
-task = "I1"
-
-[[feature]]
-id = "F-PKG-01"
-title = "Python package"
-area = "PKG"
-surfaces = []
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "F-PKG-02"
-title = "Checkout launcher"
-area = "PKG"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "F-PKG-03"
 title = "AppImage"
 area = "PKG"
 surfaces = ["image"]
-status = "done"
-task = "K1"
 
 [[feature]]
 id = "F-PKG-04"
 title = "Client package"
 area = "PKG"
 surfaces = ["core", "cli", "service"]
-status = "done"
-task = "P4"
 
 [[feature]]
 id = "F-PKG-05"
 title = "Android"
 area = "PKG"
 surfaces = ["image"]
-status = "done"
-task = "P5b"
 
 [[feature]]
 id = "F-PKG-06"
 title = "Metadata files"
 area = "PKG"
 surfaces = ["image"]
-status = "done"
-task = "K1"
-
-[[feature]]
-id = "F-PKG-07"
-title = "Other tools"
-area = "PKG"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "F-PKG-08"
 title = "CI"
 area = "PKG"
 surfaces = ["image"]
-status = "done"
-task = "R1"
 
 [[feature]]
 id = "R-UI-01"
 title = "UI never blocks on long work"
 area = "UI"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
-
-[[feature]]
-id = "R-UI-02"
-title = "No thread dies with the page"
-area = "UI"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "R-UI-03"
 title = "One poll feeds pages and tray"
 area = "UI"
 surfaces = ["service", "tray"]
-status = "done"
-task = "V3t"
-
-[[feature]]
-id = "R-UI-04"
-title = "Pages never edit the live config"
-area = "UI"
-surfaces = []
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "R-UI-05"
-title = "Single instance"
-area = "UI"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "R-UI-06"
 title = "Locks while a session runs"
 area = "UI"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
-
-[[feature]]
-id = "R-UI-07"
-title = "No dialog over a hidden window"
-area = "UI"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "R-UI-08"
 title = "Surface file matches the web, CLI and tray"
 area = "UI"
 surfaces = ["web", "cli"]
-status = "done"
-task = "P1"
 
 [[feature]]
 id = "R-UI-09"
 title = "Destructive defaults"
 area = "UI"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
 
 [[feature]]
 id = "R-UI-10"
 title = "Persist rules"
 area = "UI"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
 
 [[feature]]
 id = "R-UI-11"
 title = "Blocker sentences state the state"
 area = "UI"
 surfaces = ["web"]
-status = "done"
-task = "I1"
 
 [[feature]]
 id = "T-CLI-01"
 title = "Moved verbs fail hard"
 area = "CLI"
 surfaces = ["cli"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "T-CLI-02"
 title = "Bare group needs an action"
 area = "CLI"
 surfaces = ["cli"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "T-CLI-03"
 title = "Busy lock is one line"
 area = "CLI"
 surfaces = ["cli"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "T-CLI-04"
 title = "Exit code follows the error code"
 area = "CLI"
 surfaces = ["cli"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "T-CLI-05"
 title = "Uninstall never elevates"
 area = "CLI"
 surfaces = ["cli"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "T-CLI-06"
 title = "Prune refuses while a session runs"
 area = "CLI"
 surfaces = ["cli"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "T-CLI-07"
 title = "setup --applied records firewall fixes"
 area = "CLI"
 surfaces = ["cli"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "T-CLI-08"
 title = "Allow refused while requests are off"
 area = "CLI"
 surfaces = ["cli"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "T-CLI-09"
 title = "Session start surface rules"
 area = "CLI"
 surfaces = ["cli"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "T-CLI-09a"
 title = "session start --app implies the Big Picture surface"
 area = "CLI"
 surfaces = ["cli"]
-status = "done"
-task = "B6"
 
 [[feature]]
 id = "T-CLI-10"
 title = "Sandbox edit validates then writes once"
 area = "CLI"
 surfaces = ["cli"]
-status = "done"
-task = "C22a"
 
 [[feature]]
 id = "T-CLI-11"
 title = "Desktop refresh keeps the tray flag"
 area = "CLI"
 surfaces = ["core"]
-status = "done"
-task = "C19"
-
-[[feature]]
-id = "T-CLI-12"
-title = "Dry runs leave an old config alone"
-area = "CLI"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "T-I18-01"
 title = "Catalog and source stay in sync"
 area = "I18"
 surfaces = ["core"]
-status = "done"
-task = "I1"
 
 [[feature]]
 id = "T-I18-02"
 title = "Web strings are in the same scan"
 area = "I18"
 surfaces = ["core"]
-status = "done"
-task = "I1"
 
 [[feature]]
 id = "T-I18-03"
 title = "Placeholders match across languages"
 area = "I18"
 surfaces = ["core"]
-status = "done"
-task = "I1"
 
 [[feature]]
 id = "T-I18-04"
 title = "Blocker texts name no pages"
 area = "I18"
 surfaces = ["core"]
-status = "done"
-task = "I1"
 
 [[feature]]
 id = "T-TRY-01"
 title = "Attention outranks running"
 area = "TRY"
 surfaces = ["service"]
-status = "done"
-task = "V3t"
 
 [[feature]]
 id = "T-TRY-02"
 title = "Ended notice held one poll"
 area = "TRY"
 surfaces = ["service"]
-status = "done"
-task = "V3t"
 
 [[feature]]
 id = "T-TRY-03"
 title = "Tray start without a host retries"
 area = "TRY"
 surfaces = ["service"]
-status = "done"
-task = "V3t"
-
-[[feature]]
-id = "T-TRY-04"
-title = "Dialogs over a hidden window keep the app"
-area = "TRY"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "T-TRY-05"
 title = "Any quit stops the poll thread"
 area = "TRY"
 surfaces = ["service", "tray"]
-status = "done"
-task = "V3t"
-
-[[feature]]
-id = "T-TRY-06"
-title = "Questions deferred until the window shows"
-area = "TRY"
-surfaces = []
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "T-UI-01"
-title = "Single instance primitives"
-area = "UI"
-surfaces = []
-status = "dropped"
-reason = "gone"
-
-[[feature]]
-id = "T-UI-02"
-title = "Table updates keep columns aligned"
-area = "UI"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "T-UI-03"
 title = "Wheel never rewrites a setting"
 area = "UI"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
 
 [[feature]]
 id = "T-UI-04"
 title = "Failing check opens Setup once"
 area = "UI"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
-
-[[feature]]
-id = "T-UI-05"
-title = "Build button ignores the backend choice"
-area = "UI"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "T-UI-06"
 title = "Foreign config writes reach the page"
 area = "UI"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
-
-[[feature]]
-id = "T-UI-07"
-title = "Own stop latch survives the worker"
-area = "UI"
-surfaces = []
-status = "dropped"
-reason = "gone"
 
 [[feature]]
 id = "T-UI-08"
 title = "Image move refused during actions"
 area = "UI"
 surfaces = ["web"]
-status = "done"
-task = "W1b"
 
 [[feature]]
 id = "T-PKG-01"
 title = "Metainfo release equals the version"
 area = "PKG"
 surfaces = ["image"]
-status = "done"
-task = "K1"
 
 [[feature]]
 id = "T-PKG-02"
 title = "AppImage build requires its tools"
 area = "PKG"
 surfaces = ["image"]
-status = "done"
-task = "K1"
 
 [[feature]]
 id = "R-LOC-01"
 title = "TCP listener on loopback always, on the LAN address with LAN access"
 area = "LOC"
 surfaces = ["service"]
-status = "done"
-task = "V5"
 
 [[feature]]
 id = "R-LOC-02"
 title = "Local ticket: unix socket only, 32 random bytes, single use, 60 s, at most 8"
 area = "LOC"
 surfaces = ["service", "cli"]
-status = "done"
-task = "V5"
 
 [[feature]]
 id = "R-LOC-03"
 title = "Ticket trade needs a loopback peer of the service's own user"
 area = "LOC"
 surfaces = ["service"]
-status = "done"
-task = "V5"
 
 [[feature]]
 id = "R-LOC-04"
 title = "Local caller rule of four parts: loopback, own user, live cookie, Host and Origin"
 area = "LOC"
 surfaces = ["service"]
-status = "done"
-task = "V5"
 
 [[feature]]
 id = "R-LOC-05"
 title = "Nothing on TCP mints a ticket or a session"
 area = "LOC"
 surfaces = ["service"]
-status = "done"
-task = "V5"
 
 [[feature]]
 id = "R-LOC-06"
 title = "Local sessions in memory only, end with the process, at most 16"
 area = "LOC"
 surfaces = ["service"]
-status = "done"
-task = "V5"
 
 [[feature]]
 id = "R-LOC-07"
 title = "State names the caller: local or device"
 area = "LOC"
 surfaces = ["service", "web"]
-status = "done"
-task = "V5"
 
 [[feature]]
 id = "R-LOC-08"
 title = "podstage open: ticket over the socket, xdg-open as a transient user unit, URL printed without one"
 area = "LOC"
 surfaces = ["cli", "core"]
-status = "done"
-task = "V5"
 
 [[feature]]
 id = "R-LOC-09"
 title = "Login start off or tray; window loads as tray"
 area = "LOC"
 surfaces = ["core"]
-status = "done"
-task = "V5"
 
 [[feature]]
 id = "R-LOC-10"
 title = "Menu and autostart entries run open"
 area = "LOC"
 surfaces = ["core"]
-status = "done"
-task = "V5"
 
 [[feature]]
 id = "R-LOC-11"
 title = "Trade answer: cookie flags, 303, no-store, no-referrer, one sign-in line"
 area = "LOC"
 surfaces = ["service", "web"]
-status = "done"
-task = "V5"
 
 [[feature]]
 id = "R-HST-01"
 title = "Host contract framing: bounded JSON lines, requests, answers and events; unknown messages, keys and values"
 area = "HST"
 surfaces = ["core", "image"]
-status = "done"
-task = "A2"
 
 [[feature]]
 id = "R-HST-02"
 title = "Host contract version: hello first, contract_mismatch, image label"
 area = "HST"
 surfaces = ["core", "image"]
-status = "done"
-task = "A2"
 
 [[feature]]
 id = "R-HST-03"
 title = "Streamer peer check: a peer in the app sandbox is dropped without an answer"
 area = "HST"
 surfaces = ["image"]
-status = "done"
-task = "A2"
 
 [[feature]]
 id = "R-HST-04"
 title = "Peer proof: nothing but hello to an unproven streamer or head; head calls only on a subscribed connection"
 area = "HST"
 surfaces = ["core"]
-status = "done"
-task = "A2"
 
 [[feature]]
 id = "R-HST-05"
 title = "One peer address holds at most connections_per_peer TCP connections; a handler past handler_s answers timeout, job routes and the routes of HANDLER_UNBOUNDED aside"
 area = "HST"
 surfaces = ["service"]
-status = "done"
-task = "H2"
 
 [[feature]]
 id = "F-HST-01"
 title = "Host identity: identity new writes certificate, key and unique id into an empty folder; the head refuses to start without one"
 area = "HST"
 surfaces = ["image"]
-status = "done"
-task = "A4"
 
 [[feature]]
 id = "F-HST-02"
 title = "Head serverinfo: identity, HTTPS port, codecs from caps; currentgame only for the device that streams it"
 area = "HST"
 surfaces = ["image"]
-status = "done"
-task = "A4"
 
 [[feature]]
 id = "F-HST-03"
 title = "Head pairing: PIN only over head.sock, one pairing at a time, certificate answered once, nothing kept"
 area = "HST"
 surfaces = ["image"]
-status = "done"
-task = "A4"
 
 [[feature]]
 id = "F-HST-04"
 title = "Head app list: a device sees and opens only its permitted apps, tiles carry the sandbox name"
 area = "HST"
 surfaces = ["image"]
-status = "done"
-task = "A4"
 
 [[feature]]
 id = "F-HST-05"
 title = "Head launch, resume and cancel relayed to the subscribed service; its answer or error text reaches Moonlight"
 area = "HST"
 surfaces = ["image"]
-status = "done"
-task = "A4"
 
 [[feature]]
 id = "F-HST-06"
 title = "Head socket: several connections, calls to the last open subscriber, devices.set replaces the whole list"
 area = "HST"
 surfaces = ["image"]
-status = "done"
-task = "A4"
 
 [[feature]]
 id = "F-HST-07"
 title = "Host capabilities: caps prints the codecs the GPU encodes, none without an encode queue"
 area = "HST"
 surfaces = ["image"]
-status = "done"
-task = "A4"
 
 [[feature]]
 id = "F-HST-08"
 title = "Streamer prepare: launch or resume, one streaming device per session, app replaced per launch"
 area = "HST"
 surfaces = ["image"]
-status = "done"
-task = "A3"
 
 [[feature]]
 id = "F-HST-09"
 title = "RTSP only for a prepared launch: one handshake per prepare from the first SETUP's address; video PINGs and control messages from that address only, control messages only sealed with the session keys"
 area = "HST"
 surfaces = ["image"]
-status = "done"
-task = "A3"
 
 [[feature]]
 id = "F-HST-10"
 title = "stream.json and stats.json replaced atomically once a second, stream events on change; link round trip and loss"
 area = "HST"
 surfaces = ["image"]
-status = "done"
-task = "A3"
 
 [[feature]]
 id = "F-HST-11"
 title = "Disconnect grace: the stream session ends stream_timeout_s after its client went, never at 0"
 area = "HST"
 surfaces = ["image"]
-status = "done"
-task = "A3"
 
 [[feature]]
 id = "F-HST-12"
 title = "Streamer process: host.sock 0600 with peer check, SIGTERM and stop exit 0, foreign children untouched"
 area = "HST"
 surfaces = ["image"]
-status = "done"
-task = "A3"
 
 [[feature]]
 id = "F-HST-13"
 title = "Device launch through the head: a stopped sandbox starts with the device as origin through the ordinary gates, a running one only prepares"
 area = "HST"
 surfaces = ["core", "service"]
-status = "done"
-task = "B2"
 
 [[feature]]
 id = "F-HST-14"
 title = "Moonlight's launch answered within launch_answer_s: past it launch_failed (still starting) while the start runs on"
 area = "HST"
 surfaces = ["service"]
-status = "done"
-task = "B2"
 
 [[feature]]
 id = "F-HST-15"
 title = "Device rights at launch: checked before any start, again after prepare before the RTSP port goes out (cancelled when revoked meanwhile)"
 area = "HST"
 surfaces = ["core"]
-status = "done"
-task = "B2"
 
 [[feature]]
 id = "F-HST-16"
 title = "A refused launch answers launch_failed or in_use with a sentence in the host language: blocker, forbidden, unknown app, not running, holder name"
 area = "HST"
 surfaces = ["core"]
-status = "done"
-task = "B2"
 
 [[feature]]
 id = "F-HST-17"
 title = "Device-origin session keeps its stream through a disconnect: a sandbox grace of 0 gives it 600 s"
 area = "HST"
 surfaces = ["core"]
-status = "done"
-task = "B2"
 
 [[feature]]
 id = "F-HST-18"
 title = "Moonlight's quit cancels the device's stream; a device-origin session then stops with its final save sync, a login session not"
 area = "HST"
 surfaces = ["core"]
-status = "done"
-task = "B2"
 
 [[feature]]
 id = "F-HST-19"
 title = "App ids: CRC32 of the sandbox name, low 31 bits, never 0; a colliding id offers neither sandbox"
 area = "HST"
 surfaces = ["core"]
-status = "done"
-task = "B2"
 
 [[feature]]
 id = "F-HST-20"
 title = "Head link: hello names the head, its listener lives in the head container's pid namespace, else refused before any request"
 area = "HST"
 surfaces = ["core"]
-status = "done"
-task = "B2"
 
 [[feature]]
 id = "F-HST-21"
 title = "Head link bounds: contract major checked, a line over 64 KiB refused before sending (too_many), waits bounded"
 area = "HST"
 surfaces = ["core"]
-status = "done"
-task = "B2"
 
 [[feature]]
 id = "F-HST-22"
 title = "Device and app lists told to the head at its start and whenever they change (register, sandboxes, sessions, stream state), CLI writes within a tick"
 area = "HST"
 surfaces = ["core", "service"]
-status = "done"
-task = "B2"
 
 [[feature]]
 id = "F-HST-23"
 title = "Host identity made once and never replaced; a folder without cert.pem is a finding with its fix"
 area = "HST"
 surfaces = ["core"]
-status = "done"
-task = "B2"
 
 [[feature]]
 id = "F-HST-24"
 title = "Encoder caps probed per session image and kept until the image changes"
 area = "HST"
 surfaces = ["core"]
-status = "done"
-task = "B2"
 
 [[feature]]
 id = "F-HST-25"
 title = "Head start refuses a host.port_base whose two ports (port_base, port_base - 5) are web.port or a port a sandbox's session publishes"
 area = "HST"
 surfaces = ["core"]
-status = "done"
-task = "B2"
 
 [[feature]]
 id = "F-HST-26"
 title = "Starts, stops and saves of a surface or the CLI never wait on the companion"
 area = "HST"
 surfaces = ["core"]
-status = "done"
-task = "B2"
 
 [[feature]]
 id = "F-HST-27"
 title = "Idle stop: a device-origin session stops after two idle ticks once it streamed (a login not), or after 600 s without a stream; a surface's session never"
 area = "HST"
 surfaces = ["core", "service"]
-status = "done"
-task = "B2"
 
 [[feature]]
 id = "F-HST-28"
 title = "Companion keeps the head: restart with backoff 1 s doubling to 30 s, at once on an image change, stopped with the service; a failed call answers and the loop goes on"
 area = "HST"
 surfaces = ["service"]
-status = "done"
-task = "B2"
 
 [[feature]]
 id = "F-HST-29"
 title = "The head announced on mDNS as _nvstream._tcp under the host name, IPv4 only, beside _podstage._tcp"
 area = "HST"
 surfaces = ["service"]
-status = "done"
-task = "B2"
 
 [[feature]]
 id = "F-HST-30"
 title = "State of a session whose container ended on its own is removed by the companion's tick"
 area = "HST"
 surfaces = ["core"]
-status = "done"
-task = "B2"
 
 [[feature]]
 id = "F-HST-31"
 title = "A device revoked or narrowed while it streams loses that stream (cancel on the proven streamer, rights read again first); the session runs on"
 area = "HST"
 surfaces = ["core", "service"]
-status = "done"
-task = "B2"
 
 [[feature]]
 id = "F-TKT-01"
 title = "Stream ticket: fresh session keys per ticket, the session's RTSP port, app id, mode, stereo, codecs, no HDR, the address the request arrived on"
 area = "TKT"
 surfaces = ["core", "service"]
-status = "done"
-task = "B4"
 
 [[feature]]
 id = "F-TKT-02"
 title = "The ticket's prepare carries the caller's device id and the app built for the client's mode"
 area = "TKT"
 surfaces = ["core"]
-status = "done"
-task = "B4"
 
 [[feature]]
 id = "F-TKT-03"
 title = "A ticket is single use and its keys reach no log, error, file, job or other caller (answered synchronously)"
 area = "TKT"
 surfaces = ["core", "service"]
-status = "done"
-task = "B4"
 
 [[feature]]
 id = "F-TKT-04"
 title = "A ticket needs a running session: not_running, the client starts it first"
 area = "TKT"
 surfaces = ["core", "service"]
-status = "done"
-task = "B4"
 
 [[feature]]
 id = "F-TKT-05"
 title = "The prepare and its keys reach only the streamer proven to run in the session's container"
 area = "TKT"
 surfaces = ["core"]
-status = "done"
-task = "B4"
 
 [[feature]]
 id = "F-TKT-06"
 title = "A second device gets busy naming the holder (a Moonlight certificate or a podstage device id); the holder resumes"
 area = "TKT"
 surfaces = ["core", "service"]
-status = "done"
-task = "B4"
 
 [[feature]]
 id = "F-TKT-07"
 title = "Ticket refusals: forbidden first and again after the prepare (cancelled), browser kind and a mode out of range invalid, a streamer without a codec gpu_unknown"
 area = "TKT"
 surfaces = ["core", "service"]
-status = "done"
-task = "B4"
 
 [[feature]]
 id = "F-TKT-08"
 title = "A revoked or narrowed podstage client loses its stream as a Moonlight device does"
 area = "TKT"
 surfaces = ["core"]
-status = "done"
-task = "B4"
 
 [[feature]]
 id = "F-TKT-09"
 title = "A prepare names its client's address (the ticket request's, the Moonlight launch's); the streamer takes that handshake from it alone, another address refused with the gate left armed for the client"
 area = "TKT"
 surfaces = ["core", "image"]
-status = "done"
-task = "B4"
 
 [[feature]]
 id = "F-PLY-01"
 title = "Stream client ticket: read once and removed, valid or not; a refused or missing ticket ends with exit 4 before any window"
 area = "PLY"
 surfaces = ["cli"]
-status = "done"
-task = "P1"
 
 [[feature]]
 id = "F-PLY-02"
 title = "Stream client stdout: one JSON object per line (connecting, connected, stats, menu, ended last); exit 0 user or host, 2 connect, 3 decode, 4 ticket"
 area = "PLY"
 surfaces = ["cli"]
-status = "done"
-task = "P1"
 
 [[feature]]
 id = "F-PLY-03"
 title = "Stream client connection from the ticket: one address, RTSP port from the ticket, session keys, LAN or internet set explicitly, Moonlight default bitrate, 8-bit codecs"
 area = "PLY"
 surfaces = ["cli"]
-status = "done"
-task = "P1"
 
 [[feature]]
 id = "F-PLY-04"
 title = "Stream client decoders: VAAPI, then Vulkan, then software; a decoder that keeps failing gives way to the next"
 area = "PLY"
 surfaces = ["cli"]
-status = "done"
-task = "P1"
 
 [[feature]]
 id = "F-PLY-05"
 title = "Stream client input: pads with rumble, keyboard, relative mouse and touch through SDL3"
 area = "PLY"
 surfaces = ["cli"]
-status = "done"
-task = "P1"
 
 [[feature]]
 id = "F-PLY-06"
 title = "Stream client overlay: Select+Start+L1+R1 held 1 s opens Disconnect, stats on or off, End session on a hold; the choice is reported once"
 area = "PLY"
 surfaces = ["cli"]
-status = "done"
-task = "P1"
 
 [[feature]]
 id = "F-PLY-07"
 title = "Stream client SIGTERM ends with ended user and exit 0"
 area = "PLY"
 surfaces = ["cli"]
-status = "done"
-task = "P1"
 
 [[feature]]
 id = "F-PLY-08"
 title = "Stream client stats once a second: presented fps, decode time, round trip, network loss"
 area = "PLY"
 surfaces = ["cli"]
-status = "done"
-task = "P1"
 
 [[feature]]
 id = "F-PLY-09"
 title = "Stream client presents hardware pictures without a copy: VAAPI as DRM PRIME planes bound to SDL's GLES2 renderer on EGL, Vulkan on SDL's Vulkan renderer on FFmpeg's device; a failed import is logged once and the stream goes on by copy; software pictures are uploaded"
 area = "PLY"
 surfaces = ["cli"]
-status = "done"
-task = "AK"
 
 [[feature]]
 id = "F-PLY-10"
 title = "Stream client options: bitrate, codec (kept only where the host's ticket names it), audio channels and V-Sync, the ticket's stream without them; --decoders names the codecs its software decoders decode"
 area = "PLY"
 surfaces = ["cli"]
-status = "done"
-task = "ZQ"
 
 [[feature]]
 id = "F-PLY-11"
 title = "Stream client sound: a jitter buffer of about 60 ms (more with device chunks above 10.7 ms) that grows to 225 ms after stalls, covering repeats up to about 200 ms, drains by one splice of 2 to 10 ms at a time and fades at a gap, lost packets concealed by Opus"
 area = "PLY"
 surfaces = ["cli"]
-status = "done"
-task = "JIT"
 
 [[feature]]
 id = "F-QLT-01"
 title = "One quality hint: network at 2 percent loss or more, else host when encoding takes longer than the frame time"
 area = "QLT"
 surfaces = ["core"]
-status = "done"
-task = "B5"
 
 [[feature]]
 id = "F-QLT-02"
 title = "Quality of a session from stats.json: none when older than 6 s, from before the start or without a stream"
 area = "QLT"
 surfaces = ["core"]
-status = "done"
-task = "B5"
 
 [[feature]]
 id = "F-QLT-03"
 title = "State shows each session's stream, quality, refused game and saves-elsewhere games"
 area = "QLT"
 surfaces = ["core", "service"]
-status = "done"
-task = "B5"
 
 [[feature]]
 id = "F-QLT-04"
 title = "An enum value of a newer service reads as unknown and keeps its text; requests and files refuse it"
 area = "QLT"
 surfaces = ["core"]
-status = "done"
-task = "B5"
 
 [[feature]]
 id = "F-QLT-05"
 title = "session status prints the quality line, its hint and the notices"
 area = "QLT"
 surfaces = ["cli"]
-status = "done"
-task = "B5"
 
 [[feature]]
 id = "F-RMT-01"
 title = "Client finds podstage-play beside itself or in PATH and hands it a 0600 ticket it removes; stopping ends the whole process group"
 area = "RMT"
 surfaces = ["cli"]
-status = "done"
-task = "P2"
 
 [[feature]]
 id = "F-RMT-02"
 title = "Client connect flow: blocker answers, ticket, stream, end by host, menu or error"
 area = "RMT"
 surfaces = ["cli"]
-status = "done"
-task = "P2"
 
 [[feature]]
 id = "F-RMT-03"
 title = "Client session screen names refused games and games without save sync"
 area = "RMT"
 surfaces = ["cli"]
-status = "done"
-task = "P2"
 
 [[feature]]
 id = "F-RMT-04"
 title = "Client session screen shows the stream figures and names a device that decodes too slowly"
 area = "RMT"
 surfaces = ["cli"]
-status = "done"
-task = "P2"
 
 [[feature]]
 id = "F-RMT-05"
 title = "A refused ticket names the device that streams the session"
 area = "RMT"
 surfaces = ["cli"]
-status = "done"
-task = "P2"
 
 [[feature]]
 id = "F-RMT-06"
 title = "Client continues a streamed Steam login into the library session, after a disconnect or once the sign-in landed"
 area = "RMT"
 surfaces = ["cli"]
-status = "done"
-task = "P2"
 
 [[feature]]
 id = "F-RMT-07"
 title = "Desktop pointer mode sends the mouse as a position"
 area = "RMT"
 surfaces = ["cli"]
-status = "done"
-task = "P2"
 
 [[feature]]
 id = "F-RMT-08"
 title = "Where avahi-browse is missing or its daemon does not run, the client finds hosts with its own DNS-SD browse on IPv4"
 area = "RMT"
 surfaces = ["cli"]
-status = "done"
-task = "AM"
 
 [[feature]]
 id = "F-RMT-09"
 title = "Client stream settings per host: resolution, frame rate, bitrate, codec (only those device and host both do), audio channels, V-Sync; Automatic by default, applied from the next connection"
 area = "RMT"
 surfaces = ["cli"]
-status = "done"
-task = "ZQ"
 
 [[feature]]
 id = "F-BRS-01"
 title = "browser.prepare answers a ticket {url, cert_hash, token} for the browser stream; no log, error or Debug output carries the token"
 area = "BRS"
 surfaces = ["image"]
-status = "done"
-task = "P5"
 
 [[feature]]
 id = "F-BRS-02"
 title = "A browser token admits one connection within 30 s, from its client's sources and an admitted page origin, only while its ticket is the newest that waits, and its page's start starts that ticket alone"
 area = "BRS"
 surfaces = ["image"]
-status = "done"
-task = "P5"
 
 [[feature]]
 id = "F-BRS-03"
 title = "The page's start launches the session at the ticket's mode and app, or joins the session a page streamed last; a ticket holds the session for its device as a launch does"
 area = "BRS"
 surfaces = ["image"]
-status = "done"
-task = "P5"
 
 [[feature]]
 id = "F-BRS-04"
 title = "The browser stream's port, port base +111 over UDP, is published with the session and inside the firewall check"
 area = "BRS"
 surfaces = ["core"]
-status = "done"
-task = "P5"
 
 [[feature]]
 id = "F-BRS-05"
 title = "play.stream with kind browser answers the browser ticket through the native ticket's gates and the page modes, and books a launching ticket as the launch; busy names the device that streams"
 area = "BRS"
 surfaces = ["core", "service"]
-status = "done"
-task = "P5"
 
 [[feature]]
 id = "F-BRS-06"
 title = "The stream page ships in the Android app, never in the service's web folder: plain HTTP is no secure context"
 area = "BRS"
 surfaces = ["service"]
-status = "done"
-task = "P5"
 
 [[feature]]
 id = "F-BRS-07"
 title = "Play here, where the bridge reports canPlay: starts an idle sandbox, asks a browser ticket at the screen's mode and hands it to the app; a busy refusal names the device"
 area = "BRS"
 surfaces = ["web"]
-status = "done"
-task = "P5"
 
 [[feature]]
 id = "F-BRS-08"
 title = "The stream page plays the ticket over WebTransport with the pinned hash, says the host's texts in the device's language and keeps the token out of the document, the console and the storage"
 area = "BRS"
 surfaces = ["web"]
-status = "done"
-task = "P5"
 
 [[feature]]
 id = "F-BRS-09"
 title = "The stream page configures a software decoder after 30 decoder errors without a picture, and ends the stream with a message after 30 more; without a software decoder it ends at once and leaves the codec out of later starts"
 area = "BRS"
 surfaces = ["web"]
-status = "done"
-task = "AM"

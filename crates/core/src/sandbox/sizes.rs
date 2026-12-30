@@ -2,7 +2,7 @@
 //! bytes as `du -sB1` counts them.
 
 use std::path::Path;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 use podstage_proto::Sid;
 use podstage_proto::api::Sizes;
@@ -27,11 +27,7 @@ pub fn measure(ctx: &Ctx, sid: &Sid, progress: &dyn Progress) -> Result<Sizes> {
     let cfg = config::load(ctx)?;
     // Resolved: `du` on a link counts the link, not the folder.
     let home = fsx::canonicalize_lax(&cfg.home_dir(&ctx.paths, find(&cfg, sid)?)?);
-    let measured = ctx
-        .clock
-        .now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+    let measured = ctx.unix_secs();
     if !home.is_dir() {
         return Ok(Sizes {
             sandbox: sid.clone(),

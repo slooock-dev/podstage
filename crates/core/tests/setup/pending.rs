@@ -11,7 +11,7 @@ use podstage_proto::api::AppliedRequest;
 use podstage_proto::api::CheckStatus::Warn;
 use podstage_testkit::{World, covers};
 
-use crate::{ctx, host, login, report, row};
+use super::{ctx, host, login, report, row};
 
 const CONFIG: &str = "schema = 1\n\n[[sandbox]]\nname = \"stream-a\"\nport_base = 47989\n";
 

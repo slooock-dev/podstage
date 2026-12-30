@@ -4,8 +4,6 @@
 //! a script that records its calls and does what the scene's files say,
 //! or this test binary running the real engine.
 
-#![allow(dead_code)] // each test file uses a part of it
-
 use std::cell::RefCell;
 use std::fs;
 use std::io::Read;
@@ -162,7 +160,7 @@ exit 0
                 r#"#!/bin/sh
 PODSTAGE_TEST_ENGINE=$(printf '%s\n' "$@")
 export PODSTAGE_TEST_ENGINE
-exec '{}' --exact engine_helper --include-ignored --nocapture --test-threads 1 -q
+exec '{}' --exact runner::engine_helper --include-ignored --nocapture --test-threads 1 -q
 "#,
                 std::env::current_exe().unwrap().display()
             ),
@@ -332,7 +330,7 @@ exec '{}' --exact engine_helper --include-ignored --nocapture --test-threads 1 -
             id.to_owned(),
         ];
         spec.extend(args.iter().map(|a| (*a).to_owned()));
-        let mut cmd = helper("runner_helper");
+        let mut cmd = helper("runner::runner_helper");
         cmd.env(RUNNER_ENV, spec.join("\n"))
             .env_remove("PODSTAGE_SAVES_GAME")
             .env_remove("PRESSURE_VESSEL_FILESYSTEMS_RW")
@@ -383,7 +381,7 @@ pub fn fds_game() -> Vec<String> {
     argv.extend(
         [
             "--exact",
-            "fds_helper",
+            "runner::fds_helper",
             "--include-ignored",
             "--nocapture",
             "--test-threads",

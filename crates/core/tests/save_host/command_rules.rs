@@ -20,9 +20,9 @@ use podstage_proto::session_files::VaultPair;
 use podstage_testkit::covers;
 use serde_json::{Value, json};
 
-use crate::bench::{files, tree};
-use crate::plan_rules::host_home;
-use crate::support::*;
+use super::bench::{files, tree};
+use super::plan_rules::host_home;
+use super::support::*;
 
 const RACER: &str = r#"
 [[game]]
@@ -113,17 +113,17 @@ fn test_resolve_refused_while_the_game_runs_on_the_desktop() {
     let f = fix(RACER);
     let (ctx, a, game) = (f.ctx(), sid("stream-a"), gid("demo-racer"));
     let vault = f.data().join("saves/_shared/demo-racer");
-    put(&vault.join("lock"), "");
+    put(vault.join("lock"), "");
     put(
-        &vault.join("pairs.json"),
+        vault.join("pairs.json"),
         "[{\"host\": \"/x\", \"sandbox\": \"/y\"}]\n",
     );
     put(
-        &vault.join("state.json"),
+        vault.join("state.json"),
         "{\"pairs\": {\"0\": {\"status\": \"conflict\"}}}",
     );
     put(
-        &vault.join("snapshots/20270115T080000Z-host-conflict/0/a.sav"),
+        vault.join("snapshots/20270115T080000Z-host-conflict/0/a.sav"),
         "1",
     );
     f.w.procs().add_complete(2001, "racer.exe").cmdline([
@@ -195,13 +195,13 @@ fn test_resolve_while_stopped_refuses_under_a_held_prefix_lock() {
     let f = fix(RACER);
     let (ctx, a, game) = (f.ctx(), sid("stream-a"), gid("demo-racer"));
     let vault = f.data().join("saves/_shared/demo-racer");
-    put(&vault.join("lock"), "");
+    put(vault.join("lock"), "");
     put(
-        &vault.join("pairs.json"),
+        vault.join("pairs.json"),
         "[{\"host\": \"/x\", \"sandbox\": \"/y\"}]\n",
     );
     put(
-        &vault.join("state.json"),
+        vault.join("state.json"),
         "{\"pairs\": {\"0\": {\"status\": \"conflict\"}}}",
     );
     // A game runs on the shared prefix in some session: the stopped
@@ -229,7 +229,7 @@ fn test_resolve_and_restore_run_in_the_running_session() {
     let (ctx, a, game) = (f.ctx(), sid("stream-a"), gid("example-game"));
     let vault = f.data().join("saves/stream-a/example-game");
     let (host, sandbox) = (f.root().join("bound/host"), f.root().join("bound/sandbox"));
-    put(&vault.join("lock"), "");
+    put(vault.join("lock"), "");
     let pair = VaultPair {
         host: host.display().to_string(),
         sandbox: sandbox.display().to_string(),
@@ -241,8 +241,8 @@ fn test_resolve_and_restore_run_in_the_running_session() {
         serde_json::to_vec(&[pair]).unwrap(),
     )
     .unwrap();
-    put(&host.join("a.sav"), "host");
-    put(&sandbox.join("a.sav"), "sandbox");
+    put(host.join("a.sav"), "host");
+    put(sandbox.join("a.sav"), "sandbox");
     // A conflict; the runner (no such process) left its marker.
     engine::pre(&ctx, &Vault::open(&vault).unwrap(), "example-game", 4242).unwrap();
     assert_eq!(state(&vault)["pairs"]["0"]["status"], "conflict");
@@ -323,7 +323,7 @@ fn test_status_names_the_session_that_holds_the_save_lock() {
         .join("app/locks/save-example-game.json");
     put(
         &record,
-        &json!({"game": "example-game", "session": "stream-b", "since": "2027-01-15T08:00:00+0100", "pid": 77})
+        json!({"game": "example-game", "session": "stream-b", "since": "2027-01-15T08:00:00+0100", "pid": 77})
             .to_string(),
     );
     let st = ops::status(&ctx, Caller::Local, &a, &game).unwrap();
@@ -343,7 +343,7 @@ fn test_status_names_the_session_that_holds_the_save_lock() {
     assert_eq!(st.save_lock, None, "a record of a free lock names nobody");
     // A vault state that does not read is a problem, never "new".
     put(
-        &f.data().join("saves/stream-a/example-game/state.json"),
+        f.data().join("saves/stream-a/example-game/state.json"),
         "{broken",
     );
     let st = ops::status(&ctx, Caller::Local, &a, &game).unwrap();
@@ -379,12 +379,12 @@ fn test_candidates() {
         ("AppData/Roaming/winetricks/x", 1_700_000_900),
         ("AppData/LocalLow/NVIDIA/cache", 1_700_000_900),
     ] {
-        put(&user.join(rel), "1234");
+        put(user.join(rel), "1234");
         stamp(&user.join(rel), secs);
     }
     fs::create_dir_all(user.join("Documents/Empty")).unwrap();
     let elsewhere = f.root().join("elsewhere");
-    put(&elsewhere.join("big.sav"), "x");
+    put(elsewhere.join("big.sav"), "x");
     std::os::unix::fs::symlink(&elsewhere, user.join("Documents/Linked")).unwrap();
     std::os::unix::fs::symlink(&elsewhere, user.join("Documents/Example Game/ln")).unwrap();
     let req = SaveCandidatesRequest::default();
@@ -413,10 +413,7 @@ fn test_candidates() {
     assert_eq!(got[0].host, None);
     // A host prefix named by its drive_c.
     let host_pfx = host_home(&f).join("Games/demo");
-    put(
-        &host_pfx.join("drive_c/users/me/Documents/Demo/d.sav"),
-        "12",
-    );
+    put(host_pfx.join("drive_c/users/me/Documents/Demo/d.sav"), "12");
     let req = SaveCandidatesRequest {
         prefix: Some(host_pfx.join("drive_c").display().to_string()),
     };
@@ -441,7 +438,7 @@ fn test_candidates() {
     let req = SaveCandidatesRequest {
         prefix: Some("/srv/other/prefix".into()),
     };
-    let device = Caller::Device(podstage_proto::DeviceId::parse("0a1b2c3d").unwrap());
+    let device = podstage_testkit::device();
     let e = ops::check_candidates(&ctx, &device, &a, &game, &req).unwrap_err();
     assert_eq!(e.code, Code::Forbidden, "{e:?}");
 }
@@ -469,15 +466,15 @@ sandbox = "${SANDBOX_HOME}/Saves/Racer"
 "#);
     let (ctx, a, game) = (f.ctx(), sid("stream-a"), gid("demo-racer"));
     let home = host_home(&f);
-    put(&home.join("saves/racer/slot.sav"), "host");
+    put(home.join("saves/racer/slot.sav"), "host");
     let vault = f.data().join("saves/stream-a/demo-racer");
-    put(&vault.join("lock"), "");
+    put(vault.join("lock"), "");
     put(
-        &vault.join("pairs.json"),
+        vault.join("pairs.json"),
         "[{\"host\": \"/x\", \"sandbox\": \"/y\"}, {\"host\": \"/x2\", \"sandbox\": \"/y2\"}]\n",
     );
     put(
-        &vault.join("state.json"),
+        vault.join("state.json"),
         "{\"pairs\": {\"0\": {\"status\": \"synced\", \"manifest\": {}}, \
          \"1\": {\"status\": \"synced\", \"manifest\": {}}}, \"last_sync\": 1800000000}",
     );

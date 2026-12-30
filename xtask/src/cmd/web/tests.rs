@@ -102,6 +102,44 @@ fn test_no_html_from_strings_and_no_external_or_inline_script() {
     assert!(t.failures().is_empty());
 }
 
+/// The service serves every folder below `web/` but hidden ones, so the
+/// check reads folders named like build output or packages, and hidden
+/// ones too.
+#[test]
+fn test_every_folder_below_web_is_read() {
+    for rel in [
+        "web/js/target/x.mjs",
+        "web/node_modules/x.js",
+        "web/.cache/x.mjs",
+    ] {
+        let t = Tree::new();
+        t.put(rel, "a.innerHTML = x;");
+        assert!(!t.failures().is_empty(), "{rel}");
+    }
+}
+
+/// A placeholder of a template literal is code: what fails outside it
+/// fails inside it.
+#[test]
+fn test_a_template_placeholder_is_checked_as_code() {
+    for (src, why) in [
+        ("const s = `${a.innerHTML = x}`;", "innerHTML"),
+        (
+            "const s = `a ${api.get(\"session/pairings\")} b`;",
+            "session/pairings",
+        ),
+        (
+            "const s = `${el(\"button\", {\"data-action\": id})}`;",
+            "no literal",
+        ),
+        ("const s = `${`${eval(x)}`}`;", "eval("),
+        ("const s = `${x.replace(/'/, y)}`;", "regex literal"),
+    ] {
+        let got = js(src);
+        assert!(got.iter().any(|f| f.contains(why)), "{src}: {got:?}");
+    }
+}
+
 #[test]
 fn test_the_web_folder_of_this_tree_passes() {
     covers!("T-STA-01", "R-WEB-01");
@@ -111,8 +149,9 @@ fn test_the_web_folder_of_this_tree_passes() {
     assert!(report.paths > 5);
 }
 
-/// The tokenizer reads no regex literal as one: a quote or `//` in it would
-/// swallow the code after it, and a forbidden call there passes silently.
+/// A regex literal with a quote or `//` fails: read as a division, it
+/// would swallow the code after it, and a forbidden call there would pass
+/// silently.
 #[test]
 fn test_a_regex_literal_hides_nothing() {
     covers!("R-WEB-01");

@@ -4,12 +4,6 @@
 //! backups. Two sandboxes, stream-a and stream-b (`pfx::fix`); podman
 //! answers from the testkit's table, `/proc` from a scripted one.
 
-#[path = "prefix/support.rs"]
-mod pfx;
-
-#[path = "game_steam/world.rs"]
-mod world;
-
 #[path = "game_ops/bound.rs"]
 mod bound;
 #[path = "game_ops/common.rs"]
@@ -49,3 +43,6 @@ mod takeover;
 mod update;
 #[path = "game_ops/wine_saves.rs"]
 mod wine_saves;
+
+use crate::game_steam::world;
+use crate::prefix::support as pfx;

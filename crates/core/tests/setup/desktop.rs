@@ -15,7 +15,7 @@ use podstage_proto::api::{
 };
 use podstage_testkit::{World, covers};
 
-use crate::{ctx, host, lines, read};
+use super::{ctx, host, lines, read};
 
 fn systemctl_ok(w: &World) {
     w.run().on("systemctl", ["--user"]).ok("");
@@ -122,7 +122,7 @@ fn test_login_start_window_loads_as_tray() {
     assert!(!unit::wanted(&ctx).unwrap());
     // The autostart entry 0.10 wrote for its window: there is no window to
     // start, so it reads as tray, and the unit is wanted for it.
-    let autostart = crate::old_window_entry(&ctx);
+    let autostart = super::old_window_entry(&ctx);
     assert_eq!(desktop::login_start(&ctx).unwrap(), LoginStart::Tray);
     assert!(unit::wanted(&ctx).unwrap());
     // `window` is no value of the contract any more: a patch naming it
@@ -202,7 +202,7 @@ fn test_the_appimage_moves_once_and_repoints_unit_and_entries() {
     let source = ctx.paths.appimage.clone().unwrap();
     assert_eq!(desktop::appimage_state(&ctx), AppImageState::Outside);
     podstage_core::setup::install_unit(&ctx).unwrap();
-    crate::old_window_entry(&ctx);
+    super::old_window_entry(&ctx);
     desktop::menu_entry(&ctx, true).unwrap();
 
     let placed = desktop::move_appimage(&ctx).unwrap();
@@ -359,7 +359,7 @@ fn test_a_failed_unit_write_puts_the_entry_back() {
     systemctl_ok(&w);
     let ctx = ctx(&w);
     podstage_core::setup::install_unit(&ctx).unwrap();
-    let autostart = crate::old_window_entry(&ctx);
+    let autostart = super::old_window_entry(&ctx);
     let entry = fs::read(&autostart).unwrap();
     let unit_before = fs::read(unit::path(&ctx.paths).unwrap()).unwrap();
 
@@ -390,7 +390,7 @@ fn test_a_failed_unit_write_puts_the_entry_back() {
     // The entry cannot be put back either: the detail says that the entry
     // and the unit disagree. Off removes the entry before the unit write;
     // the failing reload then closes the folder to its return.
-    crate::old_window_entry(&ctx);
+    super::old_window_entry(&ctx);
     let dir = autostart.parent().unwrap().to_path_buf();
     w.run()
         .on("systemctl", ["--user", "daemon-reload"])
@@ -453,7 +453,7 @@ fn test_the_move_leaves_an_entry_of_another_install() {
     w.run().on("update-desktop-database", [""; 0]).ok("");
     let ctx = ctx(&w);
     let other = other_install(&w);
-    crate::old_window_entry(&ctx);
+    super::old_window_entry(&ctx);
     let menu = desktop::menu_path(&ctx.paths).unwrap();
     fs::create_dir_all(menu.parent().unwrap()).unwrap();
     fs::write(&menu, entry_of(&other)).unwrap();
@@ -475,7 +475,7 @@ fn test_uninstall_keeps_an_entry_of_another_install_and_the_icon() {
     w.run().podman();
     let ctx = ctx(&w);
     let other = other_install(&w);
-    crate::old_window_entry(&ctx);
+    super::old_window_entry(&ctx);
     let menu = desktop::menu_path(&ctx.paths).unwrap();
     let icon = desktop::icon_path(&ctx.paths).unwrap();
     let autostart = desktop::autostart_path(&ctx.paths).unwrap();
@@ -512,7 +512,7 @@ fn test_uninstall_keeps_an_entry_of_another_install_and_the_icon() {
         ]
     );
     let removed =
-        podstage_core::setup::uninstall::run(&ctx, &host(&w), &Default::default(), &crate::Quiet)
+        podstage_core::setup::uninstall::run(&ctx, &host(&w), &Default::default(), &super::Quiet)
             .unwrap();
     assert!(
         removed

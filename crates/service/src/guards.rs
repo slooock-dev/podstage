@@ -15,12 +15,13 @@
 
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use hyper::HeaderMap;
 use hyper::header::{CONTENT_LENGTH, CONTENT_TYPE, HOST, ORIGIN, TRANSFER_ENCODING};
-use podstage_core::run::{Cmd, Ctx, Outcome};
+use podstage_core::ops::play;
+use podstage_core::run::Ctx;
 use podstage_proto::Code;
 use podstage_proto::api::Body;
 use podstage_proto::api::limits::HOST_ALLOW_CACHE_S;
@@ -32,9 +33,6 @@ use crate::routes::Refusal;
 pub const LOOPBACK_NAMES: &[&str] = &["localhost", "127.0.0.1", "::1"];
 
 const HOSTS_MAX_AGE: Duration = Duration::from_secs(HOST_ALLOW_CACHE_S);
-
-/// How long `ip` may take to list the addresses.
-const IP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A Host value or the authority of an Origin: the name in lowercase (an
 /// IPv6 literal without its brackets) and the port if one was given.
@@ -98,16 +96,12 @@ pub fn authority(s: &str) -> Option<Authority> {
     })
 }
 
-fn refuse(code: Code, detail: &str) -> Refusal {
-    Refusal::new(code, detail)
-}
-
 /// At most `max` header lines, repeats counted.
 pub fn header_count(headers: &HeaderMap, max: usize) -> Result<(), Refusal> {
     if headers.len() > max {
-        return Err(refuse(
+        return Err(Refusal::new(
             Code::TooManyHeaders,
-            &format!("more than {max} header lines"),
+            format!("more than {max} header lines"),
         ));
     }
     Ok(())
@@ -115,7 +109,7 @@ pub fn header_count(headers: &HeaderMap, max: usize) -> Result<(), Refusal> {
 
 /// The one Host header, parsed. Its name is not checked here.
 pub fn host(headers: &HeaderMap) -> Result<Authority, Refusal> {
-    let wrong = || refuse(Code::WrongHost, "the Host header does not name this host");
+    let wrong = || Refusal::new(Code::WrongHost, "the Host header does not name this host");
     let mut all = headers.get_all(HOST).iter();
     let value = all.next().ok_or_else(wrong)?;
     if all.next().is_some() {
@@ -130,7 +124,7 @@ pub fn host(headers: &HeaderMap) -> Result<Authority, Refusal> {
 /// address the host gains is accepted within that time, without a
 /// restart.
 pub struct Hosts {
-    cache: Mutex<Option<(Instant, Arc<BTreeSet<String>>)>>,
+    cache: Mutex<Option<(Instant, BTreeSet<String>)>>,
 }
 
 impl Default for Hosts {
@@ -157,7 +151,7 @@ impl Hosts {
         let fresh =
             matches!(&*cache, Some((at, _)) if now.saturating_duration_since(*at) < HOSTS_MAX_AGE);
         if !fresh {
-            *cache = Some((now, Arc::new(names(ctx))));
+            *cache = Some((now, names(ctx)));
         }
         cache.as_ref().is_some_and(|(_, set)| set.contains(name))
     }
@@ -187,39 +181,14 @@ fn names(ctx: &Ctx) -> BTreeSet<String> {
     out
 }
 
-/// The host's global IPv4 addresses, from `ip -4 -o addr show scope
-/// global`. A missing `ip`, no answer or an error exit is no address,
-/// with a log line: LAN names are then refused until the next look.
+/// The host's global IPv4 addresses ([`play::global_ipv4`]). A missing
+/// `ip`, no answer or an error exit is no address, with a warning: LAN
+/// names are then refused until the next look.
 pub fn lan_addresses(ctx: &Ctx) -> Vec<Ipv4Addr> {
-    let cmd = Cmd::new("ip")
-        .args(["-4", "-o", "addr", "show", "scope", "global"])
-        .timeout(IP_TIMEOUT);
-    match ctx.run.run(&cmd) {
-        Outcome::Ran { status: 0, out, .. } => parse_addresses(&out),
-        Outcome::Ran { status, err, .. } => {
-            log::warn!("ip exited with {status}: {}", err.trim());
-            Vec::new()
-        }
-        Outcome::NoAnswer => {
-            log::warn!("ip did not answer");
-            Vec::new()
-        }
-        Outcome::NotFound => {
-            log::warn!("ip is not installed: LAN addresses are unknown");
-            Vec::new()
-        }
-    }
-}
-
-/// The address after each `inet` word of `ip -o` output.
-fn parse_addresses(out: &str) -> Vec<Ipv4Addr> {
-    out.lines()
-        .filter_map(|line| {
-            let mut words = line.split_whitespace();
-            words.find(|w| *w == "inet")?;
-            words.next()?.split('/').next()?.parse().ok()
-        })
-        .collect()
+    play::global_ipv4(ctx).unwrap_or_else(|why| {
+        log::warn!("{why}: LAN addresses are unknown");
+        Vec::new()
+    })
 }
 
 /// An `Origin`, if sent, names the host the request came to: same name,
@@ -243,7 +212,7 @@ pub fn origin(headers: &HeaderMap, host: &Authority) -> Result<(), Refusal> {
     if same {
         Ok(())
     } else {
-        Err(refuse(
+        Err(Refusal::new(
             Code::BadOrigin,
             "the Origin header names another site than this host",
         ))
@@ -302,13 +271,13 @@ pub fn local_peer(peer: &Peer, own_uid: u32) -> bool {
 /// Refuses 421 `wrong_host` for the Host, 403 `bad_origin` for the Origin.
 pub fn local_request(headers: &HeaderMap, host: &Authority, changes: bool) -> Result<(), Refusal> {
     if !is_loopback(&host.name) {
-        return Err(refuse(
+        return Err(Refusal::new(
             Code::WrongHost,
             "a local session answers on a loopback name only",
         ));
     }
     if changes && !headers.contains_key(ORIGIN) {
-        return Err(refuse(
+        return Err(Refusal::new(
             Code::BadOrigin,
             "a local session's change needs an Origin header",
         ));
@@ -383,7 +352,7 @@ pub fn local_rule(
 /// digits; chunked bodies are not taken (411 `length_required`).
 pub fn content_length(headers: &HeaderMap) -> Result<u64, Refusal> {
     if headers.contains_key(TRANSFER_ENCODING) {
-        return Err(refuse(
+        return Err(Refusal::new(
             Code::LengthRequired,
             "a body needs Content-Length; Transfer-Encoding is not taken",
         ));
@@ -391,12 +360,12 @@ pub fn content_length(headers: &HeaderMap) -> Result<u64, Refusal> {
     let mut all = headers.get_all(CONTENT_LENGTH).iter();
     let value = all
         .next()
-        .ok_or_else(|| refuse(Code::LengthRequired, "a body needs Content-Length"))?;
+        .ok_or_else(|| Refusal::new(Code::LengthRequired, "a body needs Content-Length"))?;
     // A second line behind the transport, not reached from the wire:
     // hyper refuses a non-numeric or conflicting Content-Length itself (a
     // bare 400) and folds identical repeats into one header. It stays so
     // a change of the HTTP library cannot let such a length through.
-    let bad = || refuse(Code::BadLength, "Content-Length is not one decimal number");
+    let bad = || Refusal::new(Code::BadLength, "Content-Length is not one decimal number");
     if all.next().is_some() {
         return Err(bad());
     }
@@ -428,9 +397,9 @@ pub fn content_type(headers: &HeaderMap, body: Body) -> Result<(), Refusal> {
             Body::Image => "image/png or image/jpeg",
             _ => "application/json",
         };
-        Err(refuse(
+        Err(Refusal::new(
             Code::UnsupportedType,
-            &format!("the body must be {want}"),
+            format!("the body must be {want}"),
         ))
     }
 }
@@ -453,15 +422,5 @@ mod tests {
         ] {
             assert_eq!(a(bad), None, "{bad}");
         }
-    }
-
-    #[test]
-    fn test_ip_output_parse() {
-        let out = "2: eth0    inet 192.168.1.50/24 brd 192.168.1.255 scope global eth0\n\
-                   3: wlan0    inet 10.0.0.7/8 scope global wlan0\n";
-        assert_eq!(
-            parse_addresses(out),
-            [Ipv4Addr::new(192, 168, 1, 50), Ipv4Addr::new(10, 0, 0, 7)]
-        );
     }
 }

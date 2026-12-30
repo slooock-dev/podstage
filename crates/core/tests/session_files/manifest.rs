@@ -8,18 +8,16 @@ use std::path::{Path, PathBuf};
 use podstage_core::config::{Art, GameKind, Language, PrefixMode, RawGame, SavePair};
 use podstage_core::games::model::Reason;
 use podstage_core::prefix::lock;
-use podstage_testkit::covers;
+use podstage_testkit::{covers, golden};
 use serde_json::Value;
 
-use crate::fix::{Fix, STARTED, exists, fix, gid, ino, json, mode, names};
+use super::fix::{Fix, STARTED, exists, fix, gid, ino, json, mode, names};
 use crate::game_support::{native, raw};
 
 const CASE: &str = "manifest/six-games";
 
 fn case() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/golden")
-        .join(CASE)
+    golden::path(CASE)
 }
 
 /// The recording's `/fix` paths below the test root: the host home, the

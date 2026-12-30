@@ -23,17 +23,15 @@ use crate::games::model::{Game, Roots};
 use crate::games::mounts::{self, Origin};
 use crate::games::places::{self, Reach};
 use crate::i18n;
-use crate::paths::Paths;
+use crate::paths::{Paths, steam_home};
 
 use super::plan::STAGING_ROOT;
 use super::text::py_repr;
 use super::vault::Vault;
 
-/// Steam's folder below a HOME.
-const STEAM_DIR: &str = ".local/share/Steam";
 /// Folders of the sandbox HOME a session path may neither hold nor lie in:
 /// Steam's data (its login) and this program's own files.
-const SANDBOX_OWN: [&str; 3] = [STEAM_DIR, ".steam", ".local/share/podstage"];
+const SANDBOX_OWN: [&str; 3] = [steam_home::ROOT, ".steam", ".local/share/podstage"];
 
 /// A pair's host folder, `..` folded (the parse resolved its
 /// placeholders).
@@ -131,7 +129,7 @@ fn session_path_problem(p: &Path, saves: &Path) -> Option<String> {
     if home.starts_with(p) {
         return Some("holds the whole sandbox home".into());
     }
-    let steam = home.join(STEAM_DIR);
+    let steam = home.join(steam_home::ROOT);
     if let Ok(rest) = p.strip_prefix(&steam) {
         let parts: Vec<&OsStr> = rest.iter().collect();
         let prefix = parts.len() > 4

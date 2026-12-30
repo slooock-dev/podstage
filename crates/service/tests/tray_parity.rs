@@ -2,17 +2,10 @@
 //! their setting, notices a click opens, the doctor at the tray's start,
 //! and the end of a session told at the menu's opening.
 
-mod common;
-
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::avahi::signal;
-use common::bus::{PEER, WAIT, pair};
-use common::local_session::trade;
-use common::tray::*;
-use common::{Request, local};
 use podstage_core::run::Caller;
 use podstage_proto::api::{
     ActiveGame, GpuLoad, HostLoad, Perf, PlayStatus, Quality, SessionStatus, SessionStream, State,
@@ -26,6 +19,12 @@ use podstage_service::tray::notices::{HOLD, Notice};
 use podstage_service::tray::run::Checked;
 use podstage_service::tray::{SHOW_PROBLEMS, STOP};
 use podstage_testkit::covers;
+
+use crate::common::avahi::signal;
+use crate::common::bus::{PEER, WAIT, pair};
+use crate::common::local_session::trade;
+use crate::common::tray::*;
+use crate::common::{Request, local};
 
 /// Two running sessions with a game, fps and the host's load.
 fn busy_host() -> State {

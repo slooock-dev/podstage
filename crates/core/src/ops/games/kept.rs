@@ -139,7 +139,7 @@ pub(super) fn status(
             let through = cfg
                 .sandboxes
                 .iter()
-                .find(|s| !s.hidden_games.contains(id))
+                .find(|s| s.shows(id))
                 .or_else(|| cfg.sandboxes.first());
             let dir = saves.join(SHARED_VAULT).join(id.as_str());
             saves_status.push(VaultState {
@@ -147,11 +147,7 @@ pub(super) fn status(
                 status: vault_status(&dir, problem(through))?,
             });
         } else {
-            for sc in cfg
-                .sandboxes
-                .iter()
-                .filter(|s| !s.hidden_games.contains(id))
-            {
+            for sc in cfg.sandboxes.iter().filter(|s| s.shows(id)) {
                 let dir = saves.join(sc.name.as_str()).join(id.as_str());
                 saves_status.push(VaultState {
                     sandbox: Some(sc.name.clone()),

@@ -15,7 +15,7 @@ use podstage_core::saves::host;
 use podstage_core::saves::plan::{self, Missing, StagingBind};
 use podstage_testkit::covers;
 
-use crate::support::*;
+use super::support::*;
 
 const SHARED: &str = r#"
 [[game]]
@@ -338,8 +338,8 @@ fn test_synced_host_folder_is_never_recreated() {
         "/home/player/.local/share/demo-racer".to_owned(),
     ];
     put(
-        &vault.join("state.json"),
-        &serde_json::json!({"pairs": {"0": {"identity": identity, "manifest": {}, "status": "synced"}}})
+        vault.join("state.json"),
+        serde_json::json!({"pairs": {"0": {"identity": identity, "manifest": {}, "status": "synced"}}})
             .to_string(),
     );
     let p = plan_of(&f);
@@ -355,13 +355,13 @@ fn test_synced_host_folder_is_never_recreated() {
     );
     assert!(!racer.exists());
     // A state that does not read counts as synced.
-    put(&vault.join("state.json"), "{not json");
+    put(vault.join("state.json"), "{not json");
     assert!(plan_of(&f).binds.is_empty());
     assert!(!racer.exists());
     // Another identity (another session path): never synced, made.
     put(
-        &vault.join("state.json"),
-        &serde_json::json!({"pairs": {"0": {"identity": [identity[0], "/home/player/x"], "manifest": {}}}})
+        vault.join("state.json"),
+        serde_json::json!({"pairs": {"0": {"identity": [identity[0], "/home/player/x"], "manifest": {}}}})
             .to_string(),
     );
     assert_eq!(plan_of(&f).binds.len(), 1);

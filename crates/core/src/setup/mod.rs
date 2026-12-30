@@ -171,18 +171,20 @@ pub fn take_over(ctx: &Ctx) -> Vec<PathBuf> {
     changed
 }
 
-/// What a holder of [`files_lock`] may take: a takeover or a sync runs a
-/// few `systemctl` calls.
+/// How long [`files_lock`] is waited for. A takeover or a sync holds it for
+/// a few `systemctl` calls; the uninstall holds it through the session
+/// stops, the image removal and the sandbox removal, and a takeover, a
+/// setup step or a settings patch beside it gives up after this wait.
 const FILES_WAIT: Duration = Duration::from_secs(30);
 
 /// The lock of the unit and the desktop entries, `data/runtime/
 /// setup-files.lock`. Its holders read, decide and write under it: a
 /// start's takeover ([`take_over`]), `unit::sync`, [`install_unit`],
-/// [`refresh_entries`], a settings patch of login start or the menu entry,
-/// and the AppImage move. Without it two copies that start at once both
-/// read a gone launcher's unit as theirs and the second rewrites the
-/// first's, and a failed switch puts the gone unit back over the other's,
-/// silently. Outside the lock order (`locks::file_lock`) and not
+/// [`refresh_entries`], `desktop::refresh_marks`, a settings patch of login
+/// start or the menu entry, the AppImage move and the uninstall. Without it two copies that start at
+/// once both read a gone launcher's unit as theirs and the second rewrites
+/// the first's, and a failed switch puts the gone unit back over the
+/// other's, silently. Outside the lock order (`locks::file_lock`) and not
 /// reentrant: it is taken by the operation, never by `unit::install`,
 /// `desktop::refresh`, `desktop::autostart` or `desktop::menu_entry`,
 /// which run under it.
@@ -239,6 +241,11 @@ pub(crate) fn plain_path(path: &Path) -> Result<&str> {
             ),
         )
     })
+}
+
+/// `list` as owned words, the argv of one step.
+pub(crate) fn words(list: &[&str]) -> Vec<String> {
+    list.iter().map(|w| (*w).to_owned()).collect()
 }
 
 /// `Code::Invalid` with one field.

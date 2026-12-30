@@ -7,12 +7,11 @@ use podstage_core::run::Outcome;
 use podstage_proto::api::CheckStatus::{Info, Ok, Warn};
 use podstage_testkit::covers;
 
-use crate::fake_procs::Proc;
-use crate::games::{
+use super::games::{
     EXISTS, INSPECT, appid, assert_has, assert_lacks, entry, logins, plain, row, sandbox_home,
     set_procs, taken, write_config,
 };
-use crate::world::{World, ran};
+use super::world::{World, ran};
 
 /// A take-over whose sandbox is logged into the desktop Steam's account.
 fn same_account(w: &World, extra: &str) {
@@ -67,7 +66,7 @@ fn test_a_desktop_steam_beside_a_running_session_is_reported() {
     covers!("F-DOC-09");
     let mut w = World::new();
     same_account(&w, "host_lock = \"racer-desktop\"\n");
-    set_procs(&mut w, vec![Proc::new(4242, &[b"/opt/steamwebhelper"])]);
+    set_procs(&mut w, &[b"/opt/steamwebhelper"]);
     w.sim.on(PS, ran(0, "[]"));
     assert_lacks(&row(&w), "desktop Steam runs");
     session_running(&w, 900);
@@ -97,13 +96,7 @@ fn test_the_check_stays_within_its_call_bound_with_games() {
     w.sim.on(INSPECT, ran(0, r#"[{"Config":{"Labels":{}}}]"#));
     session_running(&w, 900);
     // A desktop Steam and a process the game's host_lock matches.
-    set_procs(
-        &mut w,
-        vec![
-            Proc::new(4242, &[b"/opt/steamwebhelper"]),
-            Proc::new(4243, &[b"/opt/racer-desktop"]),
-        ],
-    );
+    set_procs(&mut w, &[b"/opt/steamwebhelper", b"/opt/racer-desktop"]);
     w.sim.clear();
     let got = row(&w);
     assert_has(&got, "running on the desktop (pid 4243)");

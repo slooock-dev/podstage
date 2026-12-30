@@ -36,7 +36,6 @@
 use std::cell::OnceCell;
 use std::ffi::OsStr;
 use std::fs;
-use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use podstage_proto::Code;
@@ -320,11 +319,7 @@ pub(crate) fn host_folders(ctx: &Ctx) -> Result<HostFolders> {
         match fs::metadata(&tools) {
             Ok(m) if m.is_dir() => out.paths.push(tools),
             Ok(_) => {}
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) => {}
+            Err(e) if crate::fsx::absent(&e) => {}
             Err(e) => out.unreadable.push(Unreadable {
                 path: tools.clone(),
                 why: e.to_string(),

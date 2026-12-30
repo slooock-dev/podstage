@@ -4,14 +4,6 @@
 //! adoption rules, and no HOME is, lies in or holds the desktop Steam's
 //! folders. podman never runs: a scripted runner answers in its place.
 
-#[path = "support/fake_procs.rs"]
-mod fake_procs;
-#[path = "support/podman.rs"]
-mod fixtures;
-#[path = "support/sandbox_world.rs"]
-mod sandbox_world;
-mod support;
-
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -21,23 +13,12 @@ use podstage_core::fsx::{self, failpoint};
 use podstage_core::ops::sandboxes as ops;
 use podstage_core::run::Caller;
 use podstage_core::sandbox;
+use podstage_proto::Code;
 use podstage_proto::api::{AdoptCheck, HomeRootMove, SandboxNew};
-use podstage_proto::{Code, Sid};
-use podstage_testkit::covers;
-use sandbox_world::{Lines, World, put, world};
+use podstage_testkit::{Lines, covers, fields, sid};
 use serde_json::json;
 
-fn sid(name: &str) -> Sid {
-    Sid::parse(name).unwrap()
-}
-
-fn fields(e: &Error) -> Vec<String> {
-    e.extra
-        .get("fields")
-        .and_then(|f| f.as_object())
-        .map(|f| f.keys().cloned().collect())
-        .unwrap_or_default()
-}
+use crate::sandbox_world::{World, put, world};
 
 fn new(value: serde_json::Value) -> SandboxNew {
     serde_json::from_value(value).unwrap()
@@ -67,8 +48,8 @@ fn test_the_root_never_holds_what_a_sandbox_must_not_be() {
     covers!("R-SET-10", "R-CFG-15");
     let w = world();
     w.sandboxes(&[("stream-a", 47989, "")]);
-    put(&w.homes().join("stream-a/f"), "x");
-    put(&w.data().join("saves/stream-a/g/s.sav"), "x");
+    put(w.homes().join("stream-a/f"), "x");
+    put(w.data().join("saves/stream-a/g/s.sav"), "x");
     let before = w.file_text();
     let data = w.data().display().to_string();
     let config = w.ctx.paths.config_dir.display().to_string();
@@ -159,7 +140,7 @@ fn test_a_folder_of_the_new_name_is_adopted_under_the_adoption_rules() {
     }
     assert_eq!(w.file_text(), before);
     // A real folder of the name is taken over as it is.
-    put(&w.homes().join("stream-e/keep"), "x");
+    put(w.homes().join("stream-e/keep"), "x");
     let added = sandbox::add(&w.ctx, &new(json!({ "name": "stream-e" }))).unwrap();
     assert_eq!(added.home, "");
     assert!(w.homes().join("stream-e/keep").exists());
@@ -199,7 +180,7 @@ fn test_no_home_is_lies_in_or_holds_a_desktop_steam_folder() {
         "[app]\nsandbox_root = {:?}\n[[sandbox]]\nname = \"stream-a\"\nport_base = 47989\n",
         path(&library.join("sandboxes"))
     ));
-    put(&library.join("sandboxes/stream-a/f"), "x");
+    put(library.join("sandboxes/stream-a/f"), "x");
     w.idle();
     let e = sandbox::delete(&w.ctx, &sid("stream-a"), true, &Lines::default()).unwrap_err();
     assert_eq!(fields(&e), ["delete_data"], "{e}");
@@ -209,9 +190,9 @@ fn test_no_home_is_lies_in_or_holds_a_desktop_steam_folder() {
     // A list that cannot be read refuses with the read's code and names
     // the file's role, not its path.
     w.sandboxes(&[("stream-a", 47989, "")]);
-    put(&w.homes().join("stream-a/f"), "x");
+    put(w.homes().join("stream-a/f"), "x");
     put(
-        &steam.join("steamapps/libraryfolders.vdf"),
+        steam.join("steamapps/libraryfolders.vdf"),
         "\"libraryfolders\" {",
     );
     let outside = w.root.join("srv/stream-x");
@@ -259,7 +240,7 @@ fn test_no_home_taken_in_or_deleted_is_a_mount_point() {
     let drive = w.root.join("srv/drive");
     let named = w.homes().join("stream-b");
     let home = w.homes().join("stream-a");
-    put(&home.join("f"), "x");
+    put(home.join("f"), "x");
     for dir in [&drive, &named] {
         fs::create_dir_all(dir).unwrap();
     }
@@ -327,7 +308,7 @@ fn test_a_rename_moves_no_home_a_delete_would_keep() {
     covers!("R-SBX-03", "R-SBX-06");
     let w = world();
     let homes = w.homes();
-    put(&homes.join("stream-a/inner/f"), "a");
+    put(homes.join("stream-a/inner/f"), "a");
     let rename = |new: &str| sandbox::rename(&w.ctx, &sid("stream-a"), &sid(new));
     let refused = |new: &str, why: &str| {
         let e = rename(new).unwrap_err();
@@ -360,7 +341,7 @@ fn test_a_rename_moves_no_home_a_delete_would_keep() {
     // Its folder is a link: moved by hand, a relative one would point
     // elsewhere. The link and its target stay.
     let real = w.root.join("srv/real-a");
-    put(&real.join("f"), "a");
+    put(real.join("f"), "a");
     symlink("../../srv/real-a", homes.join("stream-a")).unwrap();
     w.sandboxes(&[("stream-a", 47989, "")]);
     let e = rename("stream-e").unwrap_err();

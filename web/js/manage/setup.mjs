@@ -42,8 +42,8 @@ function mount(content, ctx) {
   const checks = checksCard(page);
   const settings = settingsCards(page);
   content.append(
-    el("h1", {}, t("Setup")), status, job, checks.node, el("div", { class: "m-cards" }, settings.nodes),
-    uninstallCard(ctx));
+    el("h1", {}, t("Setup")), status, job,
+    el("div", { class: "m-cards m-setup" }, checks.node, settings.nodes, uninstallCard(ctx)));
 
   async function loadSettings() {
     try {

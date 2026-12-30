@@ -29,6 +29,8 @@ pub const START: Duration = Duration::from_secs(1_800_000_000);
 /// moves it from the test.
 pub struct FixedClock {
     base: Instant,
+    /// Wall time since the epoch at the start.
+    start: Duration,
     offset: std::sync::Mutex<Duration>,
     /// Wall time past the monotonic offset: what a suspend adds.
     asleep: std::sync::Mutex<Duration>,
@@ -37,9 +39,16 @@ pub struct FixedClock {
 }
 
 impl FixedClock {
+    /// A clock at [`START`].
     pub fn new() -> FixedClock {
+        FixedClock::at(START.as_secs())
+    }
+
+    /// A clock whose wall time starts at Unix time `secs`.
+    pub fn at(secs: u64) -> FixedClock {
         FixedClock {
             base: Instant::now(),
+            start: Duration::from_secs(secs),
             offset: std::sync::Mutex::new(Duration::ZERO),
             asleep: std::sync::Mutex::new(Duration::ZERO),
             back: std::sync::Mutex::new(Duration::ZERO),
@@ -61,6 +70,17 @@ impl FixedClock {
     pub fn set_wall_back(&self, d: Duration) {
         *lock(&self.back) += d;
     }
+
+    /// The wall clock set to Unix time `secs`, forward as a
+    /// [`FixedClock::suspend`], back as a [`FixedClock::set_wall_back`];
+    /// the monotonic one stands.
+    pub fn set_wall(&self, secs: u64) {
+        let to = UNIX_EPOCH + Duration::from_secs(secs);
+        match to.duration_since(self.now()) {
+            Ok(ahead) => self.suspend(ahead),
+            Err(behind) => self.set_wall_back(behind.duration()),
+        }
+    }
 }
 
 impl Default for FixedClock {
@@ -71,7 +91,7 @@ impl Default for FixedClock {
 
 impl Clock for FixedClock {
     fn now(&self) -> SystemTime {
-        UNIX_EPOCH + START + *lock(&self.offset) + *lock(&self.asleep) - *lock(&self.back)
+        UNIX_EPOCH + self.start + *lock(&self.offset) + *lock(&self.asleep) - *lock(&self.back)
     }
 
     fn monotonic(&self) -> Instant {

@@ -10,7 +10,7 @@ use podstage_core::games::own::{self, Scope};
 use podstage_proto::Code;
 use podstage_testkit::covers;
 
-use crate::fix::*;
+use super::fix::*;
 
 #[test]
 fn test_a_start_swapped_after_the_check_is_refused_on_the_opened_path() {

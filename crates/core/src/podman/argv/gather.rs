@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -12,6 +11,7 @@ use podstage_proto::{Code, Sid};
 
 use crate::config::{self, Config, EXPERIMENTAL, SandboxConfig, is_system_path};
 use crate::error::{Error, Result};
+use crate::fsx::absent;
 use crate::games::model::Game;
 use crate::games::mounts::{self, Cause, HomeLink};
 use crate::paths::{self, GPU_VENDOR_VAR};
@@ -23,8 +23,8 @@ use crate::sandbox::overlay;
 use super::links::{self, Session};
 use super::rows::{self, Judge};
 use super::{
-    CALLER_ENV, Folder, HOST_ENV, LeftOut, LinkedHome, Mode, Mount, NvidiaFiles, Parts, RunSpec,
-    Storage, host,
+    Bind, CALLER_ENV, Folder, HOST_ENV, LeftOut, LinkedHome, Mode, Mount, NvidiaFiles, Parts,
+    RunSpec, Storage, host,
 };
 use super::{data, vaults};
 pub(super) use crate::games::places::spellable;
@@ -489,6 +489,42 @@ pub(super) fn gpu_unknown() -> Error {
     )
 }
 
+/// A bind of `host` at its own path (`/home/<user>` unaliased by `link`).
+pub(super) fn bind(host: PathBuf, read_only: bool, link: Option<&HomeLink>) -> Bind {
+    Bind {
+        dest: rows::unaliased(host.clone(), link),
+        host,
+        read_only,
+    }
+}
+
+/// Refuses the first bind of `out` (`Code::Invalid`, "`label` <host>:
+/// why") whose paths cannot be spelled, whose host path meets a guarded
+/// folder by `hit`, or that lands where a bind of `taken` lands.
+pub(super) fn check_binds(
+    out: &[Bind],
+    label: &str,
+    hit: impl Fn(&Path) -> Option<PathBuf>,
+    taken: &[Bind],
+) -> Result<()> {
+    for b in out {
+        let why = if !spellable(&b.host, false) || !spellable(&b.dest, false) {
+            "a path holds ':' or is not UTF-8".to_owned()
+        } else if let Some(folder) = hit(&b.host) {
+            Cause::OwnFolder(folder).detail()
+        } else if taken.iter().any(|t| t.dest == b.dest) {
+            "a second bind of one destination".to_owned()
+        } else {
+            continue;
+        };
+        return Err(Error::new(
+            Code::Invalid,
+            format!("{label} {}: {why}", b.host.display()),
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn not_found(what: &str, path: &Path) -> Error {
     Error::new(
         Code::NotFound,
@@ -496,12 +532,5 @@ pub(super) fn not_found(what: &str, path: &Path) -> Error {
             "{what} {} is not on this host; podman would create it empty, so the session does not start",
             path.display()
         ),
-    )
-}
-
-pub(super) fn absent(e: &io::Error) -> bool {
-    matches!(
-        e.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
     )
 }

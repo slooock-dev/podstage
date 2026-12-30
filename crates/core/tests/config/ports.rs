@@ -6,7 +6,7 @@ use podstage_core::config::{self, Config, SandboxConfig};
 use podstage_proto::Code;
 use podstage_testkit::covers;
 
-use crate::{SANDBOX_A, ctx, fields, refused, sid, write};
+use super::{SANDBOX_A, ctx, fields, refused, sid, write_config};
 
 #[test]
 fn test_duplicate_names_and_port_bases_refuse() {
@@ -22,7 +22,7 @@ fn test_duplicate_names_and_port_bases_refuse() {
     refused(&file("[web]\nport = 48010\n"), "web.port");
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    write(&ctx, &file(&b("stream-b", 48289)));
+    write_config(&ctx, &file(&b("stream-b", 48289)));
     assert_eq!(config::load(&ctx).unwrap().sandboxes.len(), 2);
     let e = config::update(&ctx, |c| {
         c.sandboxes.push(SandboxConfig::new(sid("stream-c"), 48300));

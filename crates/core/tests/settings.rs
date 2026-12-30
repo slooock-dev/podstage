@@ -15,11 +15,7 @@ use podstage_core::run::{Caller, Ctx};
 use podstage_core::sys::Clock;
 use podstage_proto::Code;
 use podstage_proto::api::{AppImageState, LoginStart};
-use podstage_testkit::{FakeProcs, FakeRun, FixedClock, covers};
-
-fn ctx(root: &Path) -> Ctx {
-    Ctx::system(Paths::under(root))
-}
+use podstage_testkit::{FakeProcs, FakeRun, FixedClock, covers, ctx};
 
 /// A context whose programs are the testkit's, with a program file: a
 /// LAN switch syncs the user unit through `systemctl --user`.

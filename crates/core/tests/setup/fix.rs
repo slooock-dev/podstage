@@ -16,7 +16,7 @@ use podstage_proto::api::CheckStatus::{Fail, Ok as Fine, Warn};
 use podstage_proto::api::{AppliedRequest, DoctorCheck, FixRequest};
 use podstage_testkit::{World, covers};
 
-use crate::{Quiet, ctx, device, host, lines, login, report, row, system_file};
+use super::{Quiet, ctx, device, host, lines, login, report, row, system_file};
 
 const CONFIG: &str = "schema = 1\n\n[[sandbox]]\nname = \"stream-a\"\nport_base = 47989\n";
 
@@ -460,7 +460,7 @@ fn test_a_check_that_is_fine_has_nothing_to_fix() {
     login(&w);
     let ctx = ctx(&w);
     let host = host(&w);
-    let rules = podstage_core::setup::udev::generate(crate::USER).unwrap();
+    let rules = podstage_core::setup::udev::generate(super::USER).unwrap();
     system_file(
         &w,
         podstage_core::setup::udev::OWNER_RULE,

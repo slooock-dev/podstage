@@ -5,13 +5,13 @@
 use podstage_core::config::Surface;
 use podstage_proto::contract::RouteSpec;
 use podstage_service::Running;
-use podstage_testkit::covers;
+use podstage_testkit::{contract, covers};
 use serde_json::{Value, json};
 
+use super::scene::scene;
+use super::{post, running, sample, serve};
 use crate::common::jobs::{held, session};
 use crate::common::{Answer, Request, local, send, token};
-use crate::scene::scene;
-use crate::{contract, post, running, sample, serve};
 
 /// Sets, as the host, the sandboxes the device holding `token` may open.
 fn limit(svc: &Running, token: &str, sandboxes: Value) {
@@ -27,7 +27,7 @@ fn limit(svc: &Running, token: &str, sandboxes: Value) {
 /// Every play route of the contract whose request names a sandbox: a
 /// route added later is walked without a change here.
 fn sandbox_routes() -> Vec<RouteSpec> {
-    let c = contract();
+    let c = contract::client();
     c.routes
         .iter()
         .filter(|r| r.id.starts_with("play."))
@@ -53,7 +53,7 @@ fn required(route: &str) -> Value {
 
 /// The request of `route` that names `sandbox` and what else it requires.
 fn ask(route: &RouteSpec, sandbox: &str) -> Request {
-    let c = contract();
+    let c = contract::client();
     let object = &c.objects[route.request.as_deref().unwrap()];
     let mut body = required(&route.id);
     let given = body.as_object_mut().unwrap();
@@ -153,7 +153,7 @@ fn test_logs_without_a_sandbox_read_only_the_open_ones() {
     let s = scene(54750);
     let line = |name: &str, cursor: &str| {
         json!({
-            "CONTAINER_NAME": s.ctx.paths.container_name(&crate::sid(name)),
+            "CONTAINER_NAME": s.ctx.paths.container_name(&super::sid(name)),
             "__REALTIME_TIMESTAMP": "1000000000000",
             "__CURSOR": cursor,
             "MESSAGE": format!("{name} says hello"),
@@ -165,8 +165,8 @@ fn test_logs_without_a_sandbox_read_only_the_open_ones() {
     let listed = token(&s.w);
     limit(&svc, &listed, json!(["stream-b"]));
     let page = sample(
-        "LogPage",
         &send(&svc, &Request::get("/api/v1/logs").bearer(&listed)),
+        "LogPage",
     );
     let seen: Vec<&str> = page["lines"]
         .as_array()
@@ -175,7 +175,7 @@ fn test_logs_without_a_sandbox_read_only_the_open_ones() {
         .map(|l| l["sandbox"].as_str().unwrap())
         .collect();
     assert_eq!(seen, ["stream-b"]);
-    let page = sample("LogPage", &local(&svc, &Request::get("/api/v1/logs")));
+    let page = sample(&local(&svc, &Request::get("/api/v1/logs")), "LogPage");
     assert_eq!(page["lines"].as_array().unwrap().len(), 2);
     svc.stop().unwrap();
 }
@@ -188,7 +188,7 @@ fn test_manage_routes_ignore_rights() {
     let device = token(&s.w);
     limit(&svc, &device, json!([]));
     let get = |path: &str| send(&svc, &Request::get(path).bearer(&device));
-    let rows = sample("SandboxList", &get("/api/v1/sandboxes"));
+    let rows = sample(&get("/api/v1/sandboxes"), "SandboxList");
     assert_eq!(rows["sandboxes"].as_array().unwrap().len(), 2);
     for path in ["/api/v1/settings", "/api/v1/games", "/api/v1/auth/devices"] {
         assert_eq!(get(path).status, 200, "{path}");
@@ -197,7 +197,7 @@ fn test_manage_routes_ignore_rights() {
         .header("Content-Type", "application/json")
         .body(br#"{"fec_percent": 5}"#)
         .bearer(&device);
-    let row = sample("Sandbox", &send(&svc, &change));
+    let row = sample(&send(&svc, &change), "Sandbox");
     assert_eq!(row["fec_percent"], 5);
     // Host paths stay the host's, whatever the rights (F-DEV-07).
     let mounts = Request::new("PATCH", "/api/v1/sandboxes/stream-b")
@@ -206,7 +206,7 @@ fn test_manage_routes_ignore_rights() {
         .bearer(&device);
     send(&svc, &mounts).refused(403, "local_only");
     // The state lists every sandbox; play refuses.
-    let state = sample("State", &get("/api/v1/state"));
+    let state = sample(&get("/api/v1/state"), "State");
     assert_eq!(state["sandboxes"].as_array().unwrap().len(), 2);
     let check = post("/api/v1/session/check", json!({"sandbox": "stream-a"}));
     send(&svc, &check.bearer(&device)).refused(403, "forbidden");
@@ -225,7 +225,7 @@ fn test_state_marks_allowed_per_caller() {
     limit(&svc, &listed, json!(["stream-b"]));
     limit(&svc, &none, json!([]));
     let allowed = |answer: Answer| -> Vec<bool> {
-        sample("State", &answer)["sandboxes"]
+        sample(&answer, "State")["sandboxes"]
             .as_array()
             .unwrap()
             .iter()
@@ -244,7 +244,7 @@ fn test_state_marks_allowed_per_caller() {
         );
     }
     // Sessions are no play filter: a device sees each one that runs.
-    let seen = sample("State", &state(&listed));
+    let seen = sample(&state(&listed), "State");
     assert_eq!(seen["sessions"][0]["sandbox"], "stream-a");
     // New rights mark the next read.
     limit(&svc, &listed, Value::Null);

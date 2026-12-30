@@ -13,14 +13,12 @@ use podstage_proto::api::limits::ART_BYTES_MAX;
 
 use crate::error::{Error, Result};
 use crate::fsx::{Folder, Kind as Entry};
-use crate::games::art::{self, copy::NoPicture};
+use crate::games::art::{self, ART_EXTS, copy::NoPicture};
 use crate::games::model::Game;
 use crate::games::own::Fence;
 
 /// The account's art folder below `config`.
 pub(super) const GRID: &str = "grid";
-/// The picture types Steam reads from `grid`.
-const ART_EXTS: [&str; 3] = [".png", ".jpg", ".jpeg"];
 /// Art slot and the suffix of its file stem after the appid, in the order
 /// the reference handles them.
 const ART: [(&str, &str); 5] = [

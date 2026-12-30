@@ -10,7 +10,7 @@ use podstage_proto::api::{
 };
 use podstage_testkit::{World, covers};
 
-use crate::{confirmed, ctx, host, system_file};
+use super::{confirmed, ctx, host, system_file};
 
 const CONFIG: &str = "schema = 1\n\n[[sandbox]]\nname = \"stream-a\"\nport_base = 47989\n";
 

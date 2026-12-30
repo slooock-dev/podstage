@@ -109,6 +109,11 @@ connection.
 A session that already runs keeps its mode. A sandbox with a fixed resolution
 (`dynamic_resolution = false`) ignores the client's.
 
+A stream still running (or waiting in its grace) keeps its mode and codec: the
+client connects in that codec and says so, or, where the device cannot decode
+it, asks for the session to be ended. Moonlight reports a resume in another
+codec only as a failed connection.
+
 ## Pick Big Picture or the podstage surface
 
 *Surface* on the session screen, in the Play view and on the Sessions page

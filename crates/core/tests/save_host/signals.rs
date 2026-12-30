@@ -2,8 +2,6 @@
 //! SIGKILL, and at SIGTERM unless the test made it stubborn; one the test
 //! made refusing answers every signal with `PermissionDenied` and lives.
 
-#![allow(dead_code)] // each part uses some of it
-
 use std::collections::BTreeSet;
 use std::io;
 use std::sync::{Arc, Mutex};

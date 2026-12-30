@@ -1,6 +1,6 @@
 //! `contracts/client-v2.json` against the Rust side: every object through a
-//! full and a minimal sample, the routes table, the codes, the enums, the
-//! limits and the changes against level 1.
+//! full and a minimal sample, the routes table, the codes, the enums and the
+//! limits.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -42,14 +42,6 @@ mod games_files;
 mod games_sources;
 #[path = "contract/jobs.rs"]
 mod jobs;
-#[path = "contract/level1.rs"]
-mod level1;
-#[path = "contract/level1_fields.rs"]
-mod level1_fields;
-#[path = "contract/level1_fields_games.rs"]
-mod level1_fields_games;
-#[path = "contract/level1_fields_manage.rs"]
-mod level1_fields_manage;
 #[path = "contract/limits.rs"]
 mod limits;
 #[path = "contract/open.rs"]
@@ -523,10 +515,6 @@ const SOURCES: &[(&str, &str)] = &[
     ("codes.rs", include_str!("../src/codes.rs")),
     ("api/mod.rs", include_str!("../src/api/mod.rs")),
     ("api/routes.rs", include_str!("../src/api/routes.rs")),
-    (
-        "api/routes_manage.rs",
-        include_str!("../src/api/routes_manage.rs"),
-    ),
     ("api/jobs.rs", include_str!("../src/api/jobs.rs")),
     ("api/open.rs", include_str!("../src/api/open.rs")),
     ("api/auth.rs", include_str!("../src/api/auth.rs")),

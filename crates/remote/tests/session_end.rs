@@ -6,10 +6,10 @@
 mod support;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use podstage_proto::api::limits::{POLL_PREVIEW_MS, POLL_STATE_MS};
-use podstage_remote::flow::Status;
+use podstage_remote::flow::{Status, runs};
 use podstage_remote::screens::{App, Do, Page, Row, Session};
 use podstage_sdlui::Action;
 use podstage_testkit::covers;
@@ -186,4 +186,128 @@ fn test_a_picture_answered_after_the_stop_is_not_shown() {
         c.app.preview_pictures == calls
     });
     assert!(!shows_running(&c.app), "the late picture is dropped");
+}
+
+#[test]
+fn test_a_stream_started_elsewhere_is_not_offered_to_continue() {
+    covers!("F-CLT-05");
+    let running = Arc::new(AtomicBool::new(true));
+    let flag = running.clone();
+    let host = FakeHost::start(move |r| plain(flag.load(Ordering::Acquire))(r));
+    let home = Home::new(&ends("user"));
+    let mut c = Client::new(&host, &home);
+    let sid = sid("stream-a");
+    c.open_first_tile();
+    c.until("the running session", |a| {
+        a.rows(&sid).first() == Some(&Row::Main(Do::Connect))
+    });
+    c.app.act(Action::Confirm);
+    c.until("the end of the own stream", |a| {
+        !a.streaming() && a.local.get(&sid).is_some_and(|l| l.returned)
+    });
+    // Ended on the web UI, then started from another device.
+    running.store(false, Ordering::Release);
+    c.until("the stopped session", |a| {
+        a.rows(&sid).first() == Some(&Row::Main(Do::Start))
+    });
+    running.store(true, Ordering::Release);
+    c.until("the session started elsewhere", |a| {
+        a.rows(&sid).first() == Some(&Row::Main(Do::Connect))
+    });
+    assert!(!c.app.local[&sid].returned, "no stream of this device");
+    assert!(
+        !c.text().contains("The session keeps running."),
+        "{}",
+        c.text()
+    );
+}
+
+#[test]
+fn test_an_ended_line_goes_when_the_session_starts_elsewhere() {
+    covers!("F-CLT-05");
+    let running = Arc::new(AtomicBool::new(true));
+    let flag = running.clone();
+    let host = FakeHost::start(move |r| plain(flag.load(Ordering::Acquire))(r));
+    let home = Home::new(&ends("host"));
+    let mut c = Client::new(&host, &home);
+    let sid = sid("stream-a");
+    c.open_first_tile();
+    c.until("the running session", |a| {
+        a.rows(&sid).first() == Some(&Row::Main(Do::Connect))
+    });
+    running.store(false, Ordering::Release);
+    c.app.act(Action::Confirm);
+    c.until("the ended stream", |a| {
+        a.local
+            .get(&sid)
+            .is_some_and(|l| l.status == Some(Status::SessionEnded))
+            && a.rows(&sid).first() == Some(&Row::Main(Do::Start))
+    });
+    running.store(true, Ordering::Release);
+    c.until("the session started elsewhere", |a| {
+        a.rows(&sid).first() == Some(&Row::Main(Do::Connect))
+    });
+    assert_eq!(c.status(), None, "{}", c.text());
+}
+
+#[test]
+fn test_an_ended_line_goes_when_the_flow_saw_the_session_end() {
+    covers!("F-CLT-05");
+    // A state shows the session ended while the flow waits for its ticket;
+    // no state answers between the flow's end and the start elsewhere.
+    let running = Arc::new(AtomicBool::new(true));
+    let ticket_held = Arc::new(AtomicBool::new(true));
+    let states_open = Arc::new(AtomicBool::new(true));
+    let waiting = Arc::new(AtomicUsize::new(0));
+    let (flag, ticket, open, held) = (
+        running.clone(),
+        ticket_held.clone(),
+        states_open.clone(),
+        waiting.clone(),
+    );
+    let host = FakeHost::start(move |r| {
+        match r.path.as_str() {
+            "/api/v1/session/stream" => {
+                until("the release of the ticket", || {
+                    !ticket.load(Ordering::Acquire)
+                });
+            }
+            "/api/v1/state" if !open.load(Ordering::Acquire) => {
+                held.fetch_add(1, Ordering::AcqRel);
+                until("the release of the states", || open.load(Ordering::Acquire));
+            }
+            _ => {}
+        }
+        plain(flag.load(Ordering::Acquire))(r)
+    });
+    let home = Home::new(&ends("host"));
+    let mut c = Client::new(&host, &home);
+    let sid = sid("stream-a");
+    c.open_first_tile();
+    c.until("the running session", |a| {
+        a.rows(&sid).first() == Some(&Row::Main(Do::Connect))
+    });
+    running.store(false, Ordering::Release);
+    c.app.act(Action::Confirm);
+    c.until("the ended session seen while the ticket is held", |a| {
+        host.count("/api/v1/session/stream") == 1
+            && a.host_state.as_ref().is_some_and(|s| !runs(s, &sid))
+    });
+    // The client asks one state at a time: a held call means every earlier
+    // answer was read.
+    states_open.store(false, Ordering::Release);
+    c.until("a held state call", |_| waiting.load(Ordering::Acquire) > 0);
+    ticket_held.store(false, Ordering::Release);
+    c.until("the ended stream", |a| {
+        a.local
+            .get(&sid)
+            .is_some_and(|l| l.status == Some(Status::SessionEnded))
+            && a.rows(&sid).first() == Some(&Row::Main(Do::Start))
+    });
+    running.store(true, Ordering::Release);
+    states_open.store(true, Ordering::Release);
+    c.until("the session started elsewhere", |a| {
+        a.rows(&sid).first() == Some(&Row::Main(Do::Connect))
+    });
+    assert_eq!(c.status(), None, "{}", c.text());
 }

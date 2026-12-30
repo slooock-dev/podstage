@@ -20,11 +20,11 @@ use podstage_core::sys::Clock;
 use podstage_proto::api::{
     HostLoginDone, HostLoginFinish, HostLoginLaunch, HostLoginPrepare, LoginState, StartAnswer,
 };
-use podstage_proto::{Code, DeviceId, Sid};
-use podstage_testkit::covers;
+use podstage_proto::{Code, Sid};
+use podstage_testkit::{FakeProcs, Lines, covers, golden};
 
+use super::scene::{self, HOST_STEAM, Scene, desktop_steam, sid, steam_of};
 use crate::fixtures::PS;
-use crate::scene::{self, HOST_STEAM, Lines, Scene, desktop_steam, sid, steam_of};
 
 /// Whether Steam ran in the scene's HOME once.
 fn bootstrapped(s: &Scene) -> bool {
@@ -101,7 +101,7 @@ fn blocked(e: Error) -> Vec<(Code, Vec<StartAnswer>)> {
 #[test]
 fn test_host_login_refused_while_a_foreign_session_runs() {
     covers!("R-SBX-11", "F-SBX-09", "F-SBX-12");
-    let case = scene::golden("provision").join("fresh");
+    let case = golden::path("provision").join("fresh");
     let s = Scene::planted(&case);
     s.config(&[], "");
     // A link that leads the launcher to the desktop install: the prepare
@@ -115,10 +115,13 @@ fn test_host_login_refused_while_a_foreign_session_runs() {
         always_close_desktop_steam: true,
     };
     let lines = Lines::default();
-    let device = Caller::Device(DeviceId::parse("0a1b2c3d").unwrap());
+    let device = podstage_testkit::device();
     // Steam of the sandbox open and the desktop Steam running: no gate is
     // asked while a session may use the HOME.
-    let busy = s.ctx_with(vec![steam_of(&s.home()), desktop_steam()], false);
+    let busy = s.ctx_with(FakeProcs::of(|p| {
+        steam_of(p, &s.home());
+        desktop_steam(p);
+    }));
     for (podman, want) in [
         (Scene::foreign as fn(&Scene), Code::OtherSession),
         (Scene::running, Code::SessionRunning),
@@ -161,7 +164,7 @@ fn test_host_login_refused_while_a_foreign_session_runs() {
 
     // A lease file that cannot be read does not block the login that
     // replaces it.
-    scene::put(&lease::path(&s.ctx(), &sid()), b"{not a lease");
+    scene::put(lease::path(&s.ctx(), &sid()), b"{not a lease");
     let launch = prepare(&s, &lines);
     assert!(
         !s.home().join(".steam/steam").exists(),
@@ -190,7 +193,7 @@ fn test_host_login_refused_while_a_foreign_session_runs() {
     assert!(matches!(waiting, State::Waiting { ref id, .. } if *id == launch.lease));
     // While its Steam runs the finish fails and the lease lives on.
     s.idle();
-    let open = s.ctx_with(vec![steam_of(&s.home())], false);
+    let open = s.ctx_with(FakeProcs::of(|p| steam_of(p, &s.home())));
     let e = hostlogin::finish(&open, &sid(), &req, &lines).unwrap_err();
     assert_eq!(e.code, Code::SandboxSteamOpen, "{e}");
     s.fake.finish();
@@ -215,7 +218,7 @@ fn test_host_login_refused_while_a_foreign_session_runs() {
 #[test]
 fn test_service_start_sweeps_leases_that_gate_nothing() {
     covers!("F-SBX-09");
-    let case = scene::golden("provision").join("fresh");
+    let case = golden::path("provision").join("fresh");
     let s = Scene::planted(&case);
     s.config(&[], "");
     let ctx = s.ctx();
@@ -232,7 +235,7 @@ fn test_service_start_sweeps_leases_that_gate_nothing() {
     s.clock.sleep(lease::WAIT + Duration::from_secs(1));
     assert_eq!(hostlogin::sweep_leases(&ctx).unwrap(), [sid()]);
     // A file that cannot be used: gone, it would gate every start.
-    scene::put(&lease::path(&ctx, &sid()), b"{not a lease");
+    scene::put(lease::path(&ctx, &sid()), b"{not a lease");
     assert_eq!(hostlogin::sweep_leases(&ctx).unwrap(), [sid()]);
     assert!(hostlogin::sweep_leases(&ctx).unwrap().is_empty());
     // Lock files stay.
@@ -241,7 +244,7 @@ fn test_service_start_sweeps_leases_that_gate_nothing() {
 
     // A sandbox whose session lock another call holds is skipped; its
     // lease file stays for the next sweep.
-    scene::put(&lease::path(&ctx, &sid()), b"{not a lease");
+    scene::put(lease::path(&ctx, &sid()), b"{not a lease");
     let (held, release) = (mpsc::channel(), mpsc::channel::<()>());
     let other = ctx.clone();
     let holder = thread::spawn(move || {
@@ -284,7 +287,7 @@ fn test_first_login_creates_the_home_and_provisions_nothing() {
 #[test]
 fn test_finish_keeps_the_code_of_a_lease_read_error() {
     covers!("F-SBX-09");
-    let case = scene::golden("provision").join("fresh");
+    let case = golden::path("provision").join("fresh");
     let s = Scene::planted(&case);
     s.config(&[], "");
     let req = HostLoginFinish {
@@ -313,7 +316,7 @@ fn test_finish_keeps_the_code_of_a_lease_read_error() {
 #[test]
 fn test_prepare_stops_on_a_provisioning_refusal() {
     covers!("R-SBX-11");
-    let case = scene::golden("provision").join("fresh");
+    let case = golden::path("provision").join("fresh");
     let s = Scene::planted(&case);
     s.config(&[], "");
     let elsewhere = s.at("elsewhere/common");
@@ -351,7 +354,7 @@ fn test_prepare_stops_on_a_provisioning_refusal() {
 #[test]
 fn test_overlay_purge_through_a_link_is_skipped_by_the_login() {
     covers!("R-SBX-11", "F-PRV-04");
-    let s = Scene::planted(&scene::golden("provision").join("shared-earlier"));
+    let s = Scene::planted(&golden::path("provision").join("shared-earlier"));
     s.config(&[], "");
     let names = s.overlay_names();
     let common = s
@@ -443,7 +446,7 @@ fn test_overlay_purge_through_a_link_is_skipped_by_the_login() {
 fn test_finish_without_a_readable_desktop_steam_provisions_nothing() {
     covers!("F-SBX-09");
     for dangling in [false, true] {
-        let s = Scene::planted(&scene::golden("provision").join("fresh"));
+        let s = Scene::planted(&golden::path("provision").join("fresh"));
         s.config(&[], "");
         let root = s.at(HOST_STEAM);
         if dangling {
@@ -498,7 +501,7 @@ fn test_home_whose_folder_is_missing_is_refused_and_nothing_made() {
     let disk = s.at("disk");
     let home = disk.join("stream-a");
     scene::put(
-        &s.paths.config_file(),
+        s.paths.config_file(),
         format!(
             "schema = 1\n[[sandbox]]\nname = \"stream-a\"\nport_base = 47989\nhome = {:?}\n",
             home.to_str().unwrap()
@@ -522,7 +525,7 @@ fn test_home_whose_folder_is_missing_is_refused_and_nothing_made() {
 /// the default sandbox root below the data folder.
 fn put_config_without_home(s: &Scene) {
     scene::put(
-        &s.paths.config_file(),
+        s.paths.config_file(),
         b"schema = 1\n[[sandbox]]\nname = \"stream-a\"\nport_base = 47989\n",
     );
 }

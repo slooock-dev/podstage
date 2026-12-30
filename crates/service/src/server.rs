@@ -53,6 +53,7 @@ use podstage_core::podman::image;
 use podstage_core::run::Ctx;
 use podstage_core::sandbox::hostlogin;
 use podstage_core::setup::clientpkg::Packages;
+use podstage_core::setup::desktop;
 use podstage_proto::Code;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, UnixListener};
@@ -246,7 +247,7 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
 /// port in use refuses the start (`port_busy`). Installs no signal handler.
 pub fn start(ctx: Ctx, opts: ServeOpts) -> Result<Running> {
     #[cfg(feature = "stand-ins")]
-    let router = routes::table_with(&opts.stand_ins, &opts.unserved)?;
+    let router = routes::table_with(&opts.stand_ins)?;
     #[cfg(not(feature = "stand-ins"))]
     let router = routes::table()?;
     let socket_path = ctx.paths.api_socket();
@@ -269,6 +270,10 @@ pub fn start(ctx: Ctx, opts: ServeOpts) -> Result<Running> {
     // restart. Kept leases still gate, so a failure only warns.
     if let Err(e) = hostlogin::sweep_leases(&ctx) {
         log::warn!("host login leases not swept: {}", e.detail);
+    }
+    // Else a panel finds no mark of this build until the next `open`.
+    if let Err(e) = desktop::refresh_marks(&ctx) {
+        log::warn!("the tray's marks are not written: {}", e.detail);
     }
     let (stop, _) = watch::channel(false);
     let image_age = opts

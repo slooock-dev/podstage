@@ -14,14 +14,12 @@
 
 use podstage_proto::api::{UninstallItem, UninstallKey, UninstallState, UninstallWhy};
 
-use super::super::{record, udev};
+use super::super::{record, udev, words};
 use super::items::{MDNS, PORTS, UDEV, shown};
 use crate::config;
 use crate::doctor::Host;
-use crate::doctor::firewall::{self, Read, Tool};
+use crate::doctor::firewall::{self, MDNS_RULE, Read, Tool};
 use crate::run::Ctx;
-
-const MDNS_PORT: &str = "5353/udp";
 
 /// A part that was looked at, or why not and the file that could not be
 /// read (empty for the firewall).
@@ -97,7 +95,7 @@ impl RootPart {
                     steps.push(words(&["ufw", "delete", "allow", port]));
                 }
                 if mdns {
-                    steps.push(words(&["ufw", "delete", "allow", MDNS_PORT]));
+                    steps.push(words(&["ufw", "delete", "allow", MDNS_RULE]));
                 }
             }
             Some(Tool::Firewalld) => {
@@ -132,7 +130,7 @@ impl RootPart {
             return vec![
                 UDEV.kept(self.udev, theirs, rules),
                 PORTS.kept(true, theirs, String::new()),
-                MDNS.kept(true, theirs, MDNS_PORT.to_owned()),
+                MDNS.kept(true, theirs, MDNS_RULE.to_owned()),
             ];
         }
         let ports = match &self.ports {
@@ -140,7 +138,7 @@ impl RootPart {
             Look::Unread(why, file) => PORTS.unread(*why, file.clone()),
         };
         let mdns = match &self.mdns {
-            Look::Is(on) => MDNS.removed(*on, MDNS_PORT.to_owned()),
+            Look::Is(on) => MDNS.removed(*on, MDNS_RULE.to_owned()),
             Look::Unread(why, file) => MDNS.unread(*why, file.clone()),
         };
         vec![UDEV.removed(self.udev, rules), ports, mdns]
@@ -158,10 +156,6 @@ fn rules_present(host: &Host) -> bool {
     [udev::OWNER_RULE, udev::MODULES_FILE]
         .iter()
         .any(|p| host.path(p).exists())
-}
-
-fn words(list: &[&str]) -> Vec<String> {
-    list.iter().map(|w| (*w).to_owned()).collect()
 }
 
 /// The ports of this install's fixes that are open. ufw: only what the
@@ -228,7 +222,7 @@ fn mdns(ctx: &Ctx, host: &Host, tool: Tool) -> Look<bool> {
         Tool::Ufw => match record::mdns(ctx) {
             Read::Is(recorded) => Look::Is(
                 recorded
-                    && firewall::ufw_single_ports(host).is_none_or(|open| open.contains(MDNS_PORT)),
+                    && firewall::ufw_single_ports(host).is_none_or(|open| open.contains(MDNS_RULE)),
             ),
             Read::Unread(_) => record_unread(ctx),
         },

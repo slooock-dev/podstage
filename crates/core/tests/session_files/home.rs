@@ -14,9 +14,9 @@ use podstage_core::runner::STAGED;
 use podstage_core::session::files;
 use podstage_testkit::covers;
 
-use crate::fix::{STARTED, exists, fix, gid, ino, mode, names, sid};
+use super::fix::{STARTED, exists, fix, gid, ino, mode, names, sid};
+use super::scene::put;
 use crate::game_support::native;
-use crate::scene::put;
 
 #[test]
 fn test_stub_text_and_mode() {
@@ -49,10 +49,10 @@ fn test_stale_stubs_removed() {
     let f = fix();
     f.set(f.three(), |_| {});
     let launchers = f.own().join("launchers");
-    put(&launchers.join("stale.sh"), b"#!/bin/sh\n");
-    put(&launchers.join("example-game-wrap.sh"), b"#!/bin/sh\n");
-    put(&launchers.join("notes.txt"), b"kept\n");
-    put(&f.root().join("outside.sh"), b"#!/bin/sh\n");
+    put(launchers.join("stale.sh"), b"#!/bin/sh\n");
+    put(launchers.join("example-game-wrap.sh"), b"#!/bin/sh\n");
+    put(launchers.join("notes.txt"), b"kept\n");
+    put(f.root().join("outside.sh"), b"#!/bin/sh\n");
     symlink(f.root().join("outside.sh"), launchers.join("linked.sh")).unwrap();
 
     // Demo Racer is left out of this start: no stub for it.
@@ -85,7 +85,7 @@ fn test_binary_written_only_when_different() {
     f.write(&games);
     assert_eq!(ino(&staged), first, "same bytes: not written again");
 
-    put(&f.exe(), b"\x7fELF second build");
+    put(f.exe(), b"\x7fELF second build");
     f.write(&games);
     assert_ne!(ino(&staged), first);
     assert_eq!(fs::read(&staged).unwrap(), b"\x7fELF second build");
@@ -108,7 +108,7 @@ fn test_binary_swap_is_a_rename() {
     let mut running = fs::File::open(&staged).unwrap();
     let old = ino(&staged);
 
-    put(&f.exe(), b"\x7fELF second build");
+    put(f.exe(), b"\x7fELF second build");
     f.write(&games);
 
     let mut seen = Vec::new();
@@ -127,12 +127,12 @@ fn test_a_temp_copy_left_by_a_kill_goes_with_the_next_stage() {
     let f = fix();
     f.set(Vec::new(), |_| {});
     let games = f.games(&[]);
-    put(&f.own().join("bin/podstage.tmp"), b"\x7fELF cut short");
+    put(f.own().join("bin/podstage.tmp"), b"\x7fELF cut short");
     f.write(&games);
     assert_eq!(fs::read(f.staged()).unwrap(), b"\x7fELF first build");
     assert_eq!(names(&f.own().join("bin")), ["podstage"]);
     // A staged file of another length is replaced without reading it.
-    put(&f.staged(), b"\x7fELF a longer file the session wrote");
+    put(f.staged(), b"\x7fELF a longer file the session wrote");
     fs::set_permissions(f.staged(), fs::Permissions::from_mode(0o755)).unwrap();
     f.write(&games);
     assert_eq!(fs::read(f.staged()).unwrap(), b"\x7fELF first build");
@@ -179,9 +179,9 @@ fn test_art_copies_follow_the_entries() {
     let f = fix();
     let racer = f.folder("games/Demo Racer");
     let art = f.folder("pictures");
-    put(&art.join("grid.png"), b"\x89PNG\r\n\x1a\ngrid");
-    put(&art.join("hero.jpg"), b"\xff\xd8\xffhero");
-    put(&art.join("logo.gif"), b"GIF89a");
+    put(art.join("grid.png"), b"\x89PNG\r\n\x1a\ngrid");
+    put(art.join("hero.jpg"), b"\xff\xd8\xffhero");
+    put(art.join("logo.gif"), b"GIF89a");
     let mut game = native(
         "demo-racer",
         "Demo Racer",
@@ -193,7 +193,7 @@ fn test_art_copies_follow_the_entries() {
     game.art.icon = art.join("missing.png").to_str().unwrap().to_owned();
     f.set(vec![game], |_| {});
     let copies = f.own().join("art");
-    put(&copies.join("old-grid.png"), b"old");
+    put(copies.join("old-grid.png"), b"old");
 
     let lines = f.write(&f.games(&[]));
     assert!(lines.is_empty(), "{lines:?}");
@@ -201,7 +201,7 @@ fn test_art_copies_follow_the_entries() {
         names(&copies),
         ["demo-racer-grid.png", "demo-racer-hero.jpg"]
     );
-    let manifest = crate::fix::json(&f.own().join("games.json"));
+    let manifest = super::fix::json(&f.own().join("games.json"));
     assert_eq!(
         manifest["games"][0]["art"],
         serde_json::json!({"grid": "art/demo-racer-grid.png", "hero": "art/demo-racer-hero.jpg"})
@@ -248,13 +248,13 @@ fn test_art_copy_takes_only_pictures() {
             .unwrap()
             .success()
     );
-    put(&racer.join("hero.png"), b"not a picture");
+    put(racer.join("hero.png"), b"not a picture");
     // A picture in the sandbox HOME is the session's to swap at any time.
     let in_home = f.home().join("Pictures/logo.png");
     put(&in_home, PNG);
     // A link to a picture outside every fence is followed.
     let pictures = f.folder("pictures");
-    put(&pictures.join("icon.png"), PNG);
+    put(pictures.join("icon.png"), PNG);
     symlink(pictures.join("icon.png"), racer.join("icon.png")).unwrap();
     let mut game = native(
         "demo-racer",
@@ -283,7 +283,7 @@ fn test_art_copy_takes_only_pictures() {
         let head = format!("Demo Racer: picture {} not copied: ", src.display());
         assert!(line.starts_with(&head), "{line}");
     }
-    let manifest = crate::fix::json(&f.own().join("games.json"));
+    let manifest = super::fix::json(&f.own().join("games.json"));
     assert_eq!(
         manifest["games"][0]["art"],
         serde_json::json!({"icon": "art/demo-racer-icon.png"})

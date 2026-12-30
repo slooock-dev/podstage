@@ -191,8 +191,8 @@ impl Frame {
     }
 
     /// Tiles of a 16:9 picture over their name and pill; tile `i` has the id
-    /// `first + i`. A triangle under the last row says more follow.
-    pub fn grid(&mut self, area: Rect, first: Id, grid: &Grid, tiles: &[Tile]) {
+    /// `ids[i]`. A triangle under the last row says more follow.
+    pub fn grid(&mut self, area: Rect, ids: &[Id], grid: &Grid, tiles: &[Tile]) {
         let cols = grid.columns() as f32;
         let gap = crate::theme::S16;
         let w = (area.w - gap * (cols - 1.0)) / cols;
@@ -206,9 +206,11 @@ impl Frame {
             self.triangle(points, color::SECONDARY);
         }
         for (i, cell) in cells {
-            let Some(tile) = tiles.get(i) else { continue };
+            let (Some(tile), Some(&id)) = (tiles.get(i), ids.get(i)) else {
+                continue;
+            };
             let t = if i == grid.focus() && grid.shows_focus() {
-                self.focus(first + i)
+                self.focus(id)
             } else {
                 0.0
             };
@@ -232,7 +234,7 @@ impl Frame {
                 parts.push(self.pill_part(pill));
             }
             self.inline(label, Align::Left, parts);
-            self.targets.push((cell, Target::Focus(first + i)));
+            self.targets.push((cell, Target::Focus(id)));
         }
     }
 

@@ -14,27 +14,27 @@ fn test_scan_rows() {
     let w = World::new();
     let games = home(&w).join("Games");
     // A Windows game with an installer and a redistributable beside it.
-    write(&games.join("Example_Game/Example.exe"), "MZ");
-    write(&games.join("Example_Game/setup.exe"), "MZ");
-    write(&games.join("Example_Game/vcredist_x64.exe"), "MZ");
-    write(&games.join("Example_Game/cover.png"), "png");
+    write(games.join("Example_Game/Example.exe"), "MZ");
+    write(games.join("Example_Game/setup.exe"), "MZ");
+    write(games.join("Example_Game/vcredist_x64.exe"), "MZ");
+    write(games.join("Example_Game/cover.png"), "png");
     // A Linux game with a start script one level down and an ELF.
     script(&games.join("Demo Racer/start.sh"));
     elf(&games.join("Demo Racer/bin/racer.x86_64"));
     // A game whose exe sits in a subfolder.
-    write(&games.join("Sample Quest/game/quest.exe"), "MZ");
+    write(games.join("Sample Quest/game/quest.exe"), "MZ");
     // Only an installer.
-    write(&games.join("Only Installer/setup.exe"), "MZ");
+    write(games.join("Only Installer/setup.exe"), "MZ");
     // Nothing startable.
-    write(&games.join("Empty Folder/readme.txt"), "x");
+    write(games.join("Empty Folder/readme.txt"), "x");
     // Too deep (depth 4 below the game folder), and a skipped folder.
-    write(&games.join("Deep/a/b/c/d/deep.exe"), "MZ");
-    write(&games.join("Skipped/drive_c/windows/skip.exe"), "MZ");
+    write(games.join("Deep/a/b/c/d/deep.exe"), "MZ");
+    write(games.join("Skipped/drive_c/windows/skip.exe"), "MZ");
     // A link out of the scanned folder is not followed, a link to a file is no file.
     let outside = home(&w).join("Outside");
-    write(&outside.join("outside.exe"), "MZ");
+    write(outside.join("outside.exe"), "MZ");
     symlink(&outside, games.join("Linked Out")).unwrap();
-    write(&games.join("Link File/real.txt"), "x");
+    write(games.join("Link File/real.txt"), "x");
     symlink(
         outside.join("outside.exe"),
         games.join("Link File/linked.exe"),
@@ -42,7 +42,7 @@ fn test_scan_rows() {
     .unwrap();
     // A sandbox HOME inside the scanned folder is fenced.
     let fenced = games.join("Sandbox Home");
-    write(&fenced.join("steam.exe"), "MZ");
+    write(fenced.join("steam.exe"), "MZ");
     scan_config(
         &w,
         &format!(
@@ -110,7 +110,7 @@ fn test_scan_bounds_and_dirs() {
     let w = World::new();
     let games = home(&w).join("Games");
     scan_config(&w, "");
-    write(&games.join("Example Game/a.exe"), "MZ");
+    write(games.join("Example Game/a.exe"), "MZ");
     let ctx = w.ctx();
     // The folders can be passed; a source that reads none refuses them.
     let one = sources::rows_in(&ctx, "scan", Some(std::slice::from_ref(&games))).unwrap();
@@ -158,10 +158,10 @@ fn test_scan_unreadable_game_folder() {
     let w = World::new();
     let games = home(&w).join("Games");
     scan_config(&w, "");
-    write(&games.join("Example Game/a.exe"), "MZ");
-    write(&games.join("Demo Racer/b.exe"), "MZ");
-    write(&games.join("Demo Racer/data/x.bin"), "x");
-    write(&games.join("Sample Quest/c.exe"), "MZ");
+    write(games.join("Example Game/a.exe"), "MZ");
+    write(games.join("Demo Racer/b.exe"), "MZ");
+    write(games.join("Demo Racer/data/x.bin"), "x");
+    write(games.join("Sample Quest/c.exe"), "MZ");
     let ctx = w.ctx();
     let rows = sources::rows(&ctx, "scan").unwrap();
     assert_eq!(rows.len(), 3);
@@ -212,7 +212,7 @@ fn test_scan_names_and_desktop_targets() {
     let games = home(&w).join("Games");
     scan_config(&w, "");
     let ctx = w.ctx();
-    write(&games.join("Example Game/a.exe"), "MZ");
+    write(games.join("Example Game/a.exe"), "MZ");
     // Names that are not UTF-8: a game folder and a file.
     let odd = games.join(OsStr::from_bytes(b"Demo \xff Racer"));
     fs::create_dir_all(&odd).unwrap();
@@ -239,16 +239,16 @@ fn test_scan_names_and_desktop_targets() {
     fs::create_dir_all(&folder).unwrap();
     symlink(home(&w).join("outside"), folder.join("link")).unwrap();
     write(
-        &folder.join("go.desktop"),
-        &format!("[Desktop Entry]\nExec={}/link/run\n", folder.display()),
+        folder.join("go.desktop"),
+        format!("[Desktop Entry]\nExec={}/link/run\n", folder.display()),
     );
     let rows = sources::rows(&ctx, "scan").unwrap();
     assert!(rows.iter().all(|r| r.name != "Sample Quest"), "{rows:?}");
     // Inside the folder it is one.
     script(&folder.join("bin/run"));
     write(
-        &folder.join("go.desktop"),
-        &format!("[Desktop Entry]\nExec={}/bin/run\n", folder.display()),
+        folder.join("go.desktop"),
+        format!("[Desktop Entry]\nExec={}/bin/run\n", folder.display()),
     );
     let rows = sources::rows(&ctx, "scan").unwrap();
     assert!(
@@ -264,7 +264,7 @@ fn test_scan_survives_an_unreadable_steam_config() {
     covers!("F-SRC-05", "F-SRC-06");
     let w = World::new();
     scan_config(&w, "");
-    write(&home(&w).join("Games/Example Game/a.exe"), "MZ");
+    write(home(&w).join("Games/Example Game/a.exe"), "MZ");
     let cfg = home(&w).join(".local/share/Steam/config/config.vdf");
     fs::create_dir_all(&cfg).unwrap();
     let ctx = w.ctx();
@@ -278,8 +278,8 @@ fn test_scan_find_walks_as_rows_does() {
     let w = World::new();
     let games = home(&w).join("Games");
     scan_config(&w, "");
-    write(&games.join("Demo Racer/b.exe"), "MZ");
-    write(&games.join("Demo Racer/data/x.bin"), "x");
+    write(games.join("Demo Racer/b.exe"), "MZ");
+    write(games.join("Demo Racer/data/x.bin"), "x");
     let ctx = w.ctx();
     let rows = sources::rows(&ctx, "scan").unwrap();
     let racer = by_name(&rows, "Demo Racer").r#ref.clone();
@@ -335,8 +335,8 @@ fn test_scan_desktop_target_as_written_and_unreadable_files() {
     // resolved, outside as written, so no start.
     symlink(&folder, home(&w).join("alias")).unwrap();
     write(
-        &folder.join("go.desktop"),
-        &format!(
+        folder.join("go.desktop"),
+        format!(
             "[Desktop Entry]\nExec={}/alias/bin/run\n",
             home(&w).display()
         ),
@@ -345,10 +345,10 @@ fn test_scan_desktop_target_as_written_and_unreadable_files() {
     assert!(rows.iter().all(|r| r.name != "Sample Quest"), "{rows:?}");
 
     // A `.desktop` file that cannot be read leaves the row partial.
-    write(&folder.join("a.exe"), "MZ");
+    write(folder.join("a.exe"), "MZ");
     write(
-        &folder.join("other.desktop"),
-        &format!("[Desktop Entry]\nExec={}/bin/run\n", folder.display()),
+        folder.join("other.desktop"),
+        format!("[Desktop Entry]\nExec={}/bin/run\n", folder.display()),
     );
     let closed = Chmod::set(&folder.join("other.desktop"), 0);
     let rows = sources::rows(&ctx, "scan").unwrap();
@@ -365,7 +365,7 @@ fn test_a_reference_into_a_sandbox_home_answers_no_row_whether_it_reads_or_not()
     covers!("F-SRC-05");
     let w = World::new();
     let home_dir = home(&w).join("Games/Sandbox Home");
-    write(&home_dir.join("locked/game/a.exe"), "MZ");
+    write(home_dir.join("locked/game/a.exe"), "MZ");
     scan_config(
         &w,
         &format!("[[sandbox]]\nname = \"stream-a\"\nport_base = 47989\nhome = {home_dir:?}\n"),

@@ -4,14 +4,13 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
 
 use podstage_core::config::Config;
 use podstage_core::setup::{fix, udev};
 use podstage_proto::api::CheckStatus::{Fail, Info, Ok, Warn};
-use podstage_testkit::covers;
+use podstage_testkit::{covers, golden};
 
-use crate::world::{USER, World, failed, ran};
+use super::world::{USER, World, failed, ran};
 
 const OWNER: &str = "/etc/udev/rules.d/71-podstage-input-owner.rules";
 const MODULES: &str = "/etc/modules-load.d/podstage.conf";
@@ -19,8 +18,7 @@ const MODULES: &str = "/etc/modules-load.d/podstage.conf";
 /// The reference's recorded owner rule for user `player1`, with the stream
 /// names the recorder replaced put back, and its modules file.
 fn recorded() -> (String, String) {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/golden/udev/player1/expected/tree/data/setup");
+    let dir = golden::path("udev/player1/expected/tree/data/setup");
     let owner = fs::read_to_string(dir.join("71-podstage-input-owner.rules"))
         .unwrap()
         .replace("Impl-A", "Sunshine")
@@ -216,7 +214,7 @@ fn test_pads_check_names_the_unhidden_kinds_while_close_desktop_steam_is_off() {
     w.config(|c| c.host.close_desktop_steam = false);
     let row = w.row("session-pads");
     assert_eq!(row.status, Warn, "{}", row.detail);
-    for kind in ["Xbox", "Switch", "DualSense", "app-made"] {
+    for kind in ["Xbox", "Switch", "DualSense", "virtual"] {
         assert!(row.detail.contains(kind), "{kind}: {}", row.detail);
     }
     assert!(

@@ -197,14 +197,6 @@ impl PodmanFake {
         lock(&self.table).images.retain(|i| i.id != id);
     }
 
-    pub fn set_image_label(&self, id: &str, key: &str, value: &str) {
-        let mut t = lock(&self.table);
-        match t.images.iter_mut().find(|i| i.id == id) {
-            Some(i) => set_label(&mut i.labels, key, value),
-            None => crate::fail(format!("podman preset: no image {id}")),
-        }
-    }
-
     pub fn has_container(&self, name: &str) -> bool {
         lock(&self.table).containers.iter().any(|c| c.name == name)
     }

@@ -4,21 +4,12 @@
 //! login under way refuse before anything changes. podman never runs: a
 //! scripted runner answers in its place.
 
-#[path = "support/fake_procs.rs"]
-mod fake_procs;
-#[path = "support/podman.rs"]
-mod fixtures;
-#[path = "support/sandbox_world.rs"]
-mod sandbox_world;
-mod support;
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::thread;
 
-use fake_procs::Proc;
-use podstage_core::error::{Error, Result};
+use podstage_core::error::Result;
 use podstage_core::ops::sandboxes as ops;
 use podstage_core::run::Caller;
 use podstage_core::sandbox::{self, overlay};
@@ -26,21 +17,11 @@ use podstage_core::steam::Fact;
 use podstage_core::{lease, locks};
 use podstage_proto::api::{SandboxDelete, SandboxPatch};
 use podstage_proto::{Code, Sid};
-use podstage_testkit::covers;
-use sandbox_world::{Lines, World, put, tree, world, world_with};
+use podstage_testkit::{Lines, covers, fake_run, fields, sid};
 use serde_json::json;
 
-fn sid(name: &str) -> Sid {
-    Sid::parse(name).unwrap()
-}
-
-fn fields(e: &Error) -> Vec<String> {
-    e.extra
-        .get("fields")
-        .and_then(|f| f.as_object())
-        .map(|f| f.keys().cloned().collect())
-        .unwrap_or_default()
-}
+use crate::fixtures;
+use crate::sandbox_world::{World, put, tree, world};
 
 /// Every entry under the world's root but the lock files a guarded call
 /// leaves (under `data/runtime`, the config's `.lock`) and the stamps of
@@ -67,8 +48,8 @@ fn test_delete_with_data_refuses_while_the_sandbox_runs() {
     let w = world();
     w.sandboxes(&[("stream-a", 47989, ""), ("stream-b", 48289, "")]);
     let home = w.homes().join("stream-a");
-    put(&home.join(".local/share/Steam/config/loginusers.vdf"), "x");
-    put(&storage(&w, &home).join("slot/upper/f"), "x");
+    put(home.join(".local/share/Steam/config/loginusers.vdf"), "x");
+    put(storage(&w, &home).join("slot/upper/f"), "x");
     let before = files(&w);
 
     w.running("stream-a");
@@ -132,8 +113,8 @@ fn guarded(w: &World, setup: &dyn Fn(&World)) -> Vec<(&'static str, Code)> {
 fn guarded_world() -> World {
     let w = world();
     w.sandboxes(&[("stream-a", 47989, ""), ("stream-b", 48289, "")]);
-    put(&w.homes().join("stream-a/file"), "x");
-    put(&w.homes().join("stream-b/file"), "x");
+    put(w.homes().join("stream-a/file"), "x");
+    put(w.homes().join("stream-b/file"), "x");
     w
 }
 
@@ -150,7 +131,7 @@ fn test_every_guard_refuses_while_a_foreign_session_runs() {
         let row =
             fixtures::session_row("rt", "podstage-session-_runtime", "running", "_runtime", "");
         w.fake
-            .expect(fixtures::PS, support::ran(0, &fixtures::ps_json(&[row])));
+            .expect(fixtures::PS, fake_run::ran(0, &fixtures::ps_json(&[row])));
     };
     for (name, code) in guarded(&w, &runtime) {
         assert_eq!(code, Code::OtherSession, "{name}");
@@ -214,10 +195,10 @@ fn test_delete_without_data_touches_no_folder() {
     let w = world();
     w.sandboxes(&[("stream-a", 47989, ""), ("stream-b", 48289, "")]);
     let home = w.homes().join("stream-a");
-    put(&home.join("file"), "x");
-    put(&storage(&w, &home).join("slot/upper/f"), "x");
-    put(&w.data().join("saves/stream-a/g/s.sav"), "x");
-    put(&w.data().join("own/stream-a/g/x.ini"), "x");
+    put(home.join("file"), "x");
+    put(storage(&w, &home).join("slot/upper/f"), "x");
+    put(w.data().join("saves/stream-a/g/s.sav"), "x");
+    put(w.data().join("own/stream-a/g/x.ini"), "x");
     let before = files(&w);
 
     w.idle();
@@ -252,7 +233,7 @@ fn test_delete_with_data_refuses_a_shared_or_odd_folder() {
         ("stream-b", 48289, &spelled("x/../stream-a")),
         ("stream-c", 48589, &spelled("stream-a/inner")),
     ]);
-    put(&homes.join("stream-a/inner/f"), "x");
+    put(homes.join("stream-a/inner/f"), "x");
     let before = files(&w);
     // One folder for two entries, in another spelling, or one inside the
     // other: neither deletes it with its data.
@@ -271,7 +252,7 @@ fn test_delete_with_data_refuses_a_shared_or_odd_folder() {
     let w = world();
     let root_spelled = format!("{}/stream-d/..", w.homes().display());
     w.sandboxes(&[("stream-d", 47989, &root_spelled)]);
-    put(&w.homes().join("other/f"), "x");
+    put(w.homes().join("other/f"), "x");
     w.idle();
     let e = sandbox::delete(&w.ctx, &sid("stream-d"), true, &Lines::default()).unwrap_err();
     assert_eq!(fields(&e), ["delete_data"], "{e}");
@@ -284,11 +265,12 @@ fn test_delete_refuses_while_the_sandbox_steam_is_open() {
     covers!("R-SBX-06", "F-SBX-04");
     let ext = tempfile::tempdir().unwrap();
     let home = ext.path().canonicalize().unwrap().join("stream-a");
-    let steam =
-        Proc::new(500, &[b"/opt/steam/ubuntu12_32/steam"]).home(home.to_str().unwrap().as_bytes());
-    let w = world_with(vec![steam]);
+    let w = world();
+    w.procs
+        .add_argv(500, &[b"/opt/steam/ubuntu12_32/steam"])
+        .home(home.to_str().unwrap());
     w.sandboxes(&[("stream-a", 47989, home.to_str().unwrap())]);
-    put(&home.join("file"), "x");
+    put(home.join("file"), "x");
     for data in [false, true] {
         w.idle();
         let e = sandbox::delete(&w.ctx, &sid("stream-a"), data, &Lines::default()).unwrap_err();
@@ -305,16 +287,13 @@ fn test_delete_refuses_while_the_sandbox_steam_is_open() {
     w.fake.finish();
 
     // The root move checks every sandbox it moves.
-    let mut w = world();
+    let w = world();
     let home = w.homes().join("stream-b");
-    let steam =
-        Proc::new(501, &[b"/opt/steam/ubuntu12_32/steam"]).home(home.to_str().unwrap().as_bytes());
-    w.ctx.procs = Arc::new(fake_procs::FakeProcs {
-        procs: vec![steam],
-        listing_fails: false,
-    });
+    w.procs
+        .add_argv(501, &[b"/opt/steam/ubuntu12_32/steam"])
+        .home(home.to_str().unwrap());
     w.sandboxes(&[("stream-b", 48289, "")]);
-    put(&home.join("file"), "x");
+    put(home.join("file"), "x");
     w.idle();
     let target = w.root.join("srv/new-root");
     let e = sandbox::move_root(&w.ctx, &target, &Lines::default()).unwrap_err();
@@ -332,7 +311,7 @@ fn login_waits(w: &World, name: &str) {
 
 /// The lease file of `name` cannot be used: it gates as a waiting lease.
 fn lease_unusable(w: &World, name: &str) {
-    put(&lease::path(&w.ctx, &sid(name)), "{");
+    put(lease::path(&w.ctx, &sid(name)), "{");
 }
 
 /// `op` on stream-a refuses with `SandboxSteamOpen` and changes nothing
@@ -379,7 +358,7 @@ fn test_a_waiting_host_login_blocks_an_overlay_clear() {
     covers!("R-SBX-08");
     let w = guarded_world();
     let storage = storage(&w, &w.homes().join("stream-a"));
-    put(&storage.join("slot/upper/f"), "x");
+    put(storage.join("slot/upper/f"), "x");
     refused_while_a_login_waits(&w, &|| {
         sandbox::clear_overlay(&w.ctx, &sid("stream-a"), &Lines::default())
     });

@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+# The integration tests are one binary, `tests/all.rs` declares each file;
+# `own_children` keeps its own process (see there).
+autotests = false
 
 [features]
 # Test hooks: `fsx::failpoint` fails the n-th write step and runs a test's
@@ -42,3 +45,11 @@ proptest.workspace = true
 # runner tests signal the runner and its game.
 rustix = { workspace = true, features = ["fs", "process"] }
 tempfile.workspace = true
+
+[[test]]
+name = "all"
+path = "tests/all.rs"
+
+[[test]]
+name = "own_children"
+path = "tests/own_children.rs"

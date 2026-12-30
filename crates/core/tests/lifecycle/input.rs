@@ -10,7 +10,7 @@ use podstage_core::run::Caller;
 use podstage_core::session::lifecycle;
 use podstage_testkit::covers;
 
-use crate::scene::*;
+use super::scene::*;
 
 /// `PS_MOUSE_KEYBOARD` of the last run.
 fn mouse_keyboard(s: &Scene) -> Option<String> {

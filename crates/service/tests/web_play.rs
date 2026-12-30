@@ -2,12 +2,11 @@
 //! connect info, the streamed sign-in and the session's notices, loaded in
 //! headless Chromium over canned answers (`web_support`).
 
-mod web_support;
-
 use podstage_testkit::browser::present;
 use podstage_testkit::covers;
 use serde_json::{Value, json};
-use web_support::{Site, fixture};
+
+use crate::web_support::{Site, fixture};
 
 const PLAY: &str = "localStorage.setItem('podstage.mode', 'play');";
 const THREE: &str = "three-sandboxes-one-running";

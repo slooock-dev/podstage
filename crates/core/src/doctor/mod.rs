@@ -1,8 +1,8 @@
 //! The doctor: whether this machine can run sessions, and for what it
 //! finds, which fix. Every check only looks: it writes no file, creates no
 //! folder, starts and stops nothing and changes no firewall. What a fix
-//! does is not decided here; a check names it by id (`FIXES`) and the setup
-//! module runs it.
+//! does is not decided here; a check names it by id (`Check::fix`) and the
+//! setup module runs it.
 //!
 //! A check is a function over [`Env`] that answers a [`Finding`]. Every
 //! program it asks goes through `ctx.run`, with a timeout of at most
@@ -23,7 +23,7 @@ use std::any::Any;
 use std::cell::OnceCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 use podstage_proto::Code;
 use podstage_proto::api::{CheckGroup, CheckStatus, DoctorCheck, DoctorReport};
@@ -43,10 +43,9 @@ mod input;
 mod old;
 mod table;
 
-pub use crate::setup::udev::owner_rule_name_matches;
 pub use fixes::{
-    AVAHI_ENABLE, DESKTOP_REFRESH, FIREWALL_OPEN, FIXES, Fix, IMAGE_BUILD, IMAGE_PRUNE,
-    LINGER_ENABLE, NTSYNC_LOAD, OLD_IMAGES_REMOVE, OLD_UNIT_DISABLE, UDEV_INSTALL, UNIT_INSTALL,
+    AVAHI_ENABLE, DESKTOP_REFRESH, FIREWALL_OPEN, Fix, IMAGE_BUILD, IMAGE_PRUNE, LINGER_ENABLE,
+    NTSYNC_LOAD, OLD_IMAGES_REMOVE, OLD_UNIT_DISABLE, UDEV_INSTALL, UNIT_INSTALL,
 };
 pub(crate) use image::size_text;
 pub(crate) use old::{OLD_UNIT, older_images};
@@ -438,11 +437,7 @@ pub fn run_checks_on(ctx: &Ctx, host: &Host, checks: &[Check], progress: &dyn Pr
         progress.step(check.name);
         rows.push(row_of(check, &env));
     }
-    let finished = ctx
-        .clock
-        .now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+    let finished = ctx.unix_secs();
     Report { rows, finished }
 }
 

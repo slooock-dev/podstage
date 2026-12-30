@@ -14,7 +14,7 @@ use podstage_core::podman::argv::{self, Bind, Mode, Parts, Vaults};
 use podstage_proto::{Code, GameId, Sid};
 use podstage_testkit::covers;
 
-use crate::scene::{Scene, dir, left, mounts, put, scene, sid, values};
+use super::scene::{Scene, dir, left, mounts, put, scene, sid, values};
 
 fn game(id: &str) -> GameId {
     GameId::parse(id).unwrap()
@@ -26,8 +26,8 @@ fn vaults(s: &Scene) -> (Parts, PathBuf, PathBuf) {
     let saves = s.w.ctx.paths.saves_dir();
     let own = saves.join("stream-a");
     let shared = saves.join("_shared/sample-quest");
-    put(&own.join("demo-racer/lock"), b"");
-    put(&shared.join("lock"), b"");
+    put(own.join("demo-racer/lock"), b"");
+    put(shared.join("lock"), b"");
     let parts = Parts::syncing(Vaults {
         sandbox: vec![game("demo-racer")],
         shared: vec![game("sample-quest")],
@@ -116,7 +116,7 @@ fn test_vault_binds_are_built_from_the_vaults() {
 
 fn private(s: &Scene) -> PathBuf {
     let p = dir(&s.root().join("private"));
-    put(&p.join("id_key"), b"secret");
+    put(p.join("id_key"), b"secret");
     p
 }
 
@@ -156,7 +156,7 @@ fn test_link_planted_on_the_way_of_a_vault_bind_is_found() {
 
 fn elsewhere_with_lock(s: &Scene) -> PathBuf {
     let elsewhere = dir(&s.root().join("elsewhere"));
-    put(&elsewhere.join("lock"), b"");
+    put(elsewhere.join("lock"), b"");
     elsewhere
 }
 

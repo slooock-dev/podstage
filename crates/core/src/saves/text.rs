@@ -1,18 +1,17 @@
-//! The text forms 0.10 wrote: UTC stamps, Python reprs in log lines and the
-//! bytes of `json.dumps`. A log line or a file that differs in a byte from
-//! the reference's breaks nothing in the engine, but the vault is shared
-//! with 0.10 and its readers compare names and lines as text.
+//! The text forms 0.10 wrote: UTC stamps and Python reprs in log lines
+//! (the bytes of `json.dumps` are `crate::pyjson`'s). A log line that
+//! differs in a byte from the reference's breaks nothing in the engine,
+//! but the vault is shared with 0.10 and its readers compare names and
+//! lines as text.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
 use serde_json::Value;
-use serde_json::ser::{Formatter, PrettyFormatter, Serializer};
 
-/// Whole seconds since the epoch of `t`; a time before it is 0.
-pub(crate) fn unix_secs(t: SystemTime) -> i64 {
-    t.duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+/// [`crate::sys::unix_secs`] as the `i64` the stamp writers take: a time
+/// before the epoch is 0, one past `i64::MAX` seconds is that.
+pub(crate) fn unix_secs_i64(t: SystemTime) -> i64 {
+    i64::try_from(crate::sys::unix_secs(t)).unwrap_or(i64::MAX)
 }
 
 /// Seconds since the epoch of `t` as a float, Python's `time.time()`.
@@ -36,7 +35,7 @@ fn civil(days: i64) -> (i64, u32, u32) {
 }
 
 /// Days since 1970-01-01 of a civil date.
-fn days(year: i64, month: u32, day: u32) -> i64 {
+pub(crate) fn days(year: i64, month: u32, day: u32) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
     let yoe = y.rem_euclid(400);
@@ -46,7 +45,8 @@ fn days(year: i64, month: u32, day: u32) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-fn fields(secs: i64) -> (i64, u32, u32, i64, i64, i64) {
+/// `(year, month, day, hour, minute, second)` in UTC of `secs`.
+pub(crate) fn fields(secs: i64) -> (i64, u32, u32, i64, i64, i64) {
     let (y, mo, d) = civil(secs.div_euclid(86_400));
     let t = secs.rem_euclid(86_400);
     (y, mo, d, t / 3600, t / 60 % 60, t % 60)
@@ -154,98 +154,6 @@ pub(crate) fn py_repr_value(v: &Value) -> String {
     }
 }
 
-/// `json.dumps(value, indent=1, sort_keys=True)`: the bytes of
-/// `state.json`, no trailing LF.
-pub(crate) fn json_indent1<T: Serialize>(value: &T) -> serde_json::Result<Vec<u8>> {
-    let value = serde_json::to_value(value)?; // a Value's map sorts its keys
-    let mut out = Vec::new();
-    value.serialize(&mut Serializer::with_formatter(
-        &mut out,
-        PrettyFormatter::with_indent(b" "),
-    ))?;
-    Ok(ascii_only(out))
-}
-
-/// `json.dumps(value, indent=1)`: keys in the order of `value`'s
-/// serialisation (a struct's field order), no trailing LF. The bytes of
-/// `pairs.json` before its LF.
-pub(crate) fn json_indent1_ordered<T: Serialize>(value: &T) -> serde_json::Result<Vec<u8>> {
-    let mut out = Vec::new();
-    value.serialize(&mut Serializer::with_formatter(
-        &mut out,
-        PrettyFormatter::with_indent(b" "),
-    ))?;
-    Ok(ascii_only(out))
-}
-
-/// `json.dumps(value)`: one line, `", "` and `": "` between items, keys
-/// in the order of `value`'s serialisation.
-pub(crate) fn json_compact<T: Serialize>(value: &T) -> serde_json::Result<Vec<u8>> {
-    let mut out = Vec::new();
-    value.serialize(&mut Serializer::with_formatter(&mut out, PythonCompact))?;
-    Ok(ascii_only(out))
-}
-
-/// Python's default separators on one line.
-struct PythonCompact;
-
-impl Formatter for PythonCompact {
-    fn begin_array_value<W: ?Sized + std::io::Write>(
-        &mut self,
-        writer: &mut W,
-        first: bool,
-    ) -> std::io::Result<()> {
-        if first {
-            Ok(())
-        } else {
-            writer.write_all(b", ")
-        }
-    }
-
-    fn begin_object_key<W: ?Sized + std::io::Write>(
-        &mut self,
-        writer: &mut W,
-        first: bool,
-    ) -> std::io::Result<()> {
-        if first {
-            Ok(())
-        } else {
-            writer.write_all(b", ")
-        }
-    }
-
-    fn begin_object_value<W: ?Sized + std::io::Write>(
-        &mut self,
-        writer: &mut W,
-    ) -> std::io::Result<()> {
-        writer.write_all(b": ")
-    }
-}
-
-/// `ensure_ascii`: every character outside space to `~` as `\uXXXX`
-/// (lower-case hex, a surrogate pair above the BMP). Outside strings the
-/// output holds ASCII only, so the whole text can be rewritten.
-fn ascii_only(bytes: Vec<u8>) -> Vec<u8> {
-    let Ok(text) = String::from_utf8(bytes) else {
-        return Vec::new(); // serde_json writes UTF-8 only
-    };
-    if text.bytes().all(|b| b != 0x7f && b < 0x80) {
-        return text.into_bytes();
-    }
-    let mut out = String::with_capacity(text.len() + 16);
-    for c in text.chars() {
-        if c.is_ascii() && c != '\x7f' {
-            out.push(c);
-        } else {
-            let mut units = [0u16; 2];
-            for unit in c.encode_utf16(&mut units) {
-                out.push_str(&format!("\\u{unit:04x}"));
-            }
-        }
-    }
-    out.into_bytes()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,6 +162,8 @@ mod tests {
     fn test_stamps_round_trip() {
         assert_eq!(log_stamp(981_173_106), "2001-02-03T04:05:06Z");
         assert_eq!(snapshot_stamp(981_173_106), "20010203T040506Z");
+        assert_eq!(snapshot_stamp(0), "19700101T000000Z");
+        assert_eq!(snapshot_stamp(951_782_400), "20000229T000000Z");
         assert_eq!(parse_snapshot_stamp("20010203T040506Z"), Some(981_173_106));
         assert_eq!(parse_snapshot_stamp("20000229T000000Z"), Some(951_782_400));
         for bad in [
@@ -273,14 +183,5 @@ mod tests {
         assert_eq!(py_repr("a'\"b\n"), "'a\\'\"b\\n'");
         let v: Value = serde_json::json!(["/a", 1, null, true]);
         assert_eq!(py_repr_value(&v), "['/a', 1, None, True]");
-        let v = serde_json::json!({"b": [1, "ä"], "a": 1.5});
-        assert_eq!(
-            json_compact(&v).unwrap(),
-            br#"{"a": 1.5, "b": [1, "\u00e4"]}"#
-        );
-        assert_eq!(
-            json_indent1(&v).unwrap(),
-            b"{\n \"a\": 1.5,\n \"b\": [\n  1,\n  \"\\u00e4\"\n ]\n}"
-        );
     }
 }

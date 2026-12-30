@@ -10,6 +10,7 @@ use podstage_proto::session_files::{BackupEntry, JournalOp, MoveMethod};
 use podstage_proto::{Code, GameId, Sid};
 
 use crate::config::{self, Config, trim_space};
+use crate::doctor;
 use crate::error::{Error, Result};
 use crate::games::carry;
 use crate::games::model::{Game, Roots};
@@ -237,11 +238,7 @@ fn moved_text(m: &PrefixMove) -> String {
     format!("{}: {text}", m.game)
 }
 
-/// `1.5 GB`, `600 MB`; `size unknown` before a size is measured.
+/// [`doctor::size_text`]; `size unknown` before a size is measured.
 fn size_text(bytes: Option<u64>) -> String {
-    match bytes {
-        None => "size unknown".to_owned(),
-        Some(b) if b >= 1_000_000_000 => format!("{:.1} GB", b as f64 / 1e9),
-        Some(b) => format!("{:.0} MB", b as f64 / 1e6),
-    }
+    bytes.map_or_else(|| "size unknown".to_owned(), doctor::size_text)
 }

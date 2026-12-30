@@ -11,8 +11,8 @@ use podstage_proto::api::{PrefixMode, SourceScan};
 use podstage_testkit::covers;
 use regex::Regex;
 
-use crate::common::*;
-use crate::desk::*;
+use super::common::*;
+use super::desk::*;
 
 struct Case {
     clause: &'static str,

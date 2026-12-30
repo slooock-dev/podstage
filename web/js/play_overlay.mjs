@@ -3,59 +3,37 @@
 
 import { api } from "./api.mjs";
 import { append, clear, el } from "./dom.mjs";
-import { deliberate, focus, focusFirst, focusables } from "./focus.mjs";
+import { focus, focusFirst } from "./focus.mjs";
 import { t } from "./i18n.mjs";
+import { layerStack } from "./layers.mjs";
 import { refusal } from "./manage/util.mjs";
 
-const layers = [];
 // Restores the page's focus once the last layer closed and its opener left.
 let fallback = null;
+// Play's own layer stack (layers.mjs); Manage's dialogs are another.
+const overlays = layerStack({
+  dialog: "overlay",
+  box: "overlay-box card",
+  actions: "actions",
+  fallback: () => {
+    if (fallback) fallback();
+  },
+});
 
 export function setFallback(fn) {
   fallback = fn;
 }
 
 export function overlayOpen() {
-  return layers.length > 0;
+  return overlays.isOpen();
 }
 
-function setInert() {
-  const top = layers[layers.length - 1] || null;
-  for (const id of ["bar", "hint", "play", "manage"]) {
-    const node = document.getElementById(id);
-    if (node) node.inert = Boolean(top);
-  }
-  for (const o of layers) o.node.inert = o !== top;
-}
-
-// Shows content as a modal layer above the page and everything opened
-// before. Returns the layer; close(layer) removes it.
 export function openOverlay(content, cls) {
-  const node = el("div", { class: `overlay ${cls || ""}`, role: "dialog", "aria-modal": "true" },
-    el("div", { class: "overlay-box card" }, content));
-  const layer = { node, before: document.activeElement, cleanup: [] };
-  layers.push(layer);
-  document.body.append(node);
-  setInert();
-  focusFirst(node);
-  return layer;
+  return overlays.open(content, cls);
 }
 
 export function closeOverlay(layer) {
-  const i = layers.indexOf(layer);
-  if (i < 0) return;
-  layers.splice(i, 1);
-  for (const fn of layer.cleanup) fn();
-  layer.node.remove();
-  setInert();
-  const top = layers[layers.length - 1];
-  if (top) {
-    focusFirst(top.node);
-  } else if (layer.before && layer.before.isConnected && focusables().includes(layer.before)) {
-    focus(layer.before);
-  } else if (fallback) {
-    fallback();
-  }
+  overlays.close(layer);
 }
 
 export function setContent(layer, content) {
@@ -64,28 +42,9 @@ export function setContent(layer, content) {
   focusFirst(layer.node);
 }
 
-// The question of a blocked sign-in, sofa sized (the shape of shell.ask).
+// The question of a blocked sign-in, sofa sized.
 export function question(title, lines, choices) {
-  return new Promise((resolve) => {
-    let layer = null;
-    const done = (value) => {
-      closeOverlay(layer);
-      resolve(value);
-    };
-    const cancel = el("button", { type: "button", "data-focus": true, "data-back": true,
-      onclick: () => done(null) }, t("Cancel"));
-    layer = openOverlay([
-      el("h2", {}, title),
-      lines.map((line) => el("p", {}, line)),
-      el("div", { class: "actions" },
-        choices.map(([text, value, primary, attrs]) => deliberate(el("button", {
-          type: "button", class: primary ? "primary" : null, "data-focus": true,
-          onclick: () => done(value), ...attrs,
-        }, text))),
-        cancel),
-    ]);
-    focus(cancel);
-  });
+  return overlays.ask(title, lines, choices);
 }
 
 // created(name) runs once the host made it; failed(err) is true for an

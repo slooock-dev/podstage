@@ -10,8 +10,7 @@ use podstage_core::games::model::{self, Game, GameFacts, Reason};
 use podstage_core::games::mounts::{self, Origin};
 use podstage_testkit::covers;
 
-mod game_support;
-use game_support::*;
+use crate::game_support::*;
 
 /// The folders a parsed entry must have, written out: the host folder it
 /// runs on with "owned", the compat folder, the Wine prefix root, the

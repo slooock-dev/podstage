@@ -3,7 +3,7 @@
 mod support;
 
 use podstage_remote::flow::Status;
-use podstage_remote::screens::{Page, status_text};
+use podstage_remote::screens::{Do, Page, Row, status_text};
 use podstage_sdlui::Action;
 use podstage_testkit::covers;
 use serde_json::json;
@@ -203,4 +203,50 @@ fn test_quit_ends_a_watched_login_stream_without_waiting_for_the_host() {
     let stat = format!("/proc/{}/stat", home.read("pid").trim());
     let gone = std::fs::read_to_string(&stat).map_or(true, |s| s.contains(") Z "));
     assert!(gone, "podstage-play ended before the client did");
+}
+
+#[test]
+fn test_a_stream_that_does_not_fit_leaves_the_session_shown_running() {
+    covers!("F-CLT-05", "F-CLT-06");
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let running = Arc::new(AtomicBool::new(true));
+    let flag = running.clone();
+    let host = FakeHost::start(move |r: &Req| match r.path.as_str() {
+        "/api/v1/session/stream" => refuse(
+            500,
+            "internal",
+            json!({"detail": "The running session streams HDR, and this client asks for SDR."}),
+        ),
+        _ => plain(flag.load(Ordering::Acquire))(r),
+    });
+    let home = Home::new("");
+    let mut c = Client::new(&host, &home);
+    c.open_first_tile();
+    c.until("the running session", |a| {
+        a.rows(&sid("stream-a")).len() > 3
+    });
+    c.app.act(Action::Confirm);
+    c.until("the refusal", |a| {
+        a.local
+            .get(&sid("stream-a"))
+            .and_then(|l| l.status.as_ref())
+            == Some(&Status::ResumeRefused)
+    });
+    c.until("the end of the flow", |a| {
+        a.rows(&sid("stream-a")).first() != Some(&Row::Main(Do::Cancel))
+    });
+    // The tile and the page read the same state: running, not a failed start.
+    assert_eq!(
+        c.app.rows(&sid("stream-a")).first(),
+        Some(&Row::Main(Do::Connect))
+    );
+    let line = "The running stream does not fit this client.";
+    assert!(c.text().contains(line), "{}", c.text());
+    // The line speaks of the running stream and goes with its session.
+    running.store(false, Ordering::Release);
+    c.until("the ended session", |a| {
+        a.rows(&sid("stream-a")).first() == Some(&Row::Main(Do::Start))
+    });
+    assert_eq!(c.status(), None, "{}", c.text());
 }

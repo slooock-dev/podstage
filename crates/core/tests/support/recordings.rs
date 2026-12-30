@@ -7,10 +7,6 @@ use std::path::{Path, PathBuf};
 use podstage_core::steam::vdf;
 use serde_json::Value as Json;
 
-pub fn golden() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden")
-}
-
 pub fn read(path: &Path) -> Vec<u8> {
     fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }

@@ -56,17 +56,17 @@ pub(crate) fn lutris_tree(w: &World) -> PathBuf {
     let linux = games.join("Demo Racer");
     script(&linux.join("run.sh"));
     let wine = games.join("Example Game");
-    write(&wine.join("Game.exe"), "x");
+    write(wine.join("Game.exe"), "x");
     let prefix = games.join("prefix-a");
     fs::create_dir_all(prefix.join("drive_c")).unwrap();
-    write(&prefix.join("user.reg"), "WINE REGISTRY");
+    write(prefix.join("user.reg"), "WINE REGISTRY");
     let quest = games.join("Sample Quest");
-    write(&quest.join("Quest.EXE"), "x");
+    write(quest.join("Quest.EXE"), "x");
     // The Wine game of a prefix found above the exe.
     let own = games.join("Own Prefix");
-    write(&own.join("bin/go.exe"), "x");
+    write(own.join("bin/go.exe"), "x");
     fs::create_dir_all(own.join("pfx/drive_c")).unwrap();
-    write(&own.join("pfx/user.reg"), "x");
+    write(own.join("pfx/user.reg"), "x");
     lutris_db(
         &data.join("pga.db"),
         &[
@@ -136,7 +136,7 @@ pub(crate) fn lutris_tree(w: &World) -> PathBuf {
         ],
         false,
     );
-    let g = |name: &str, body: &str| write(&conf.join("games").join(format!("{name}.yml")), body);
+    let g = |name: &str, body: &str| write(conf.join("games").join(format!("{name}.yml")), body);
     g(
         "demo-racer-1",
         "game:\n  exe: run.sh\n  args: --fast\nsystem:\n  env:\n    DEMO_FLAG: '1'\n    WINEPREFIX: /elsewhere\n",
@@ -160,7 +160,7 @@ pub(crate) fn lutris_tree(w: &World) -> PathBuf {
         "own-7",
         "game:\n  exe: bin/go.exe\nwine:\n  version: GE-Proton9-20\n",
     );
-    write(&data.join("coverart/demo-racer.jpg"), "jpg");
+    write(data.join("coverart/demo-racer.jpg"), "jpg");
     data
 }
 
@@ -245,6 +245,40 @@ fn test_lutris_rows() {
 }
 
 #[test]
+fn test_lutris_missing_and_unreadable_game_configs_are_told_apart() {
+    covers!("F-SRC-03");
+    let w = World::new();
+    let data = lutris_tree(&w);
+    let conf = home(&w).join(".config/lutris/games/demo-racer-1.yml");
+    let ctx = w.ctx();
+    let blocked = || {
+        let rows = sources::rows(&ctx, "lutris").unwrap();
+        by_name(&rows, "Demo Racer").blocked.clone()
+    };
+    fs::remove_file(&conf).unwrap();
+    assert_eq!(blocked(), "game config missing");
+    fs::create_dir_all(&conf).unwrap();
+    assert_eq!(blocked(), "config not readable");
+    let named = |configpath: &str| {
+        Connection::open(data.join("pga.db"))
+            .unwrap()
+            .execute(
+                "UPDATE games SET configpath = ?1 WHERE id = 1",
+                [configpath],
+            )
+            .unwrap();
+        blocked()
+    };
+    assert_eq!(named(""), "game config missing", "no name");
+    // A readable file outside `games/` is not followed to.
+    write(
+        home(&w).join(".config/lutris/outside.yml"),
+        "game:\n  exe: run.sh\n",
+    );
+    assert_eq!(named("../outside"), "config not readable");
+}
+
+#[test]
 fn test_lutris_yaml_forms() {
     covers!("F-SRC-03");
     let w = World::new();
@@ -276,7 +310,7 @@ fn test_lutris_yaml_forms() {
         ),
     ];
     for (body, readable) in cases {
-        write(&conf.join("demo-racer-1.yml"), body);
+        write(conf.join("demo-racer-1.yml"), body);
         let rows = sources::rows(&ctx, "lutris").unwrap();
         let row = by_name(&rows, "Demo Racer");
         if readable {
@@ -339,10 +373,10 @@ fn test_lutris_database_behind_a_link() {
     symlink(&real, data.join("pga.db")).unwrap();
     assert!(sources::rows(&ctx, "lutris").is_ok());
     // The side files lie beside the link target, not beside the link.
-    write(&home(&w).join("elsewhere/pga.db-wal"), "frames");
+    write(home(&w).join("elsewhere/pga.db-wal"), "frames");
     assert!(err_of(&ctx, "lutris").detail.contains("pending writes"));
     fs::remove_file(home(&w).join("elsewhere/pga.db-wal")).unwrap();
-    write(&home(&w).join("elsewhere/pga.db-journal"), "hot");
+    write(home(&w).join("elsewhere/pga.db-journal"), "hot");
     assert!(err_of(&ctx, "lutris").detail.contains("pending writes"));
 }
 
@@ -378,7 +412,7 @@ fn test_lutris_runner_file_unreadable_blocks() {
     let prefix = home(&w).join("games/prefix-a");
     write(
         &conf,
-        &format!("game:\n  exe: game.exe\n  prefix: {}\n", prefix.display()),
+        format!("game:\n  exe: game.exe\n  prefix: {}\n", prefix.display()),
     );
     let blocked = |ctx: &Ctx| {
         let rows = sources::rows(ctx, "lutris").unwrap();
@@ -507,11 +541,9 @@ fn test_lutris_unreadable_lookups_block_the_row() {
     let tool = home(&w).join(".local/share/Steam/compatibilitytools.d/GE-Proton9-20");
     let closed = Chmod::set(&tool, 0);
     let rows = sources::rows(&ctx, "lutris").unwrap();
-    assert_eq!(by_name(&rows, "Own Prefix").blocked, "config not readable");
-    assert_eq!(
-        by_name(&rows, "Example Game").blocked,
-        "config not readable"
-    );
+    let unknown = "Proton could not be looked up";
+    assert_eq!(by_name(&rows, "Own Prefix").blocked, unknown);
+    assert_eq!(by_name(&rows, "Example Game").blocked, unknown);
     drop(closed);
     assert_eq!(
         by_name(&sources::rows(&ctx, "lutris").unwrap(), "Own Prefix").blocked,

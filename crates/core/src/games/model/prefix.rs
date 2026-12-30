@@ -15,7 +15,7 @@ use super::{Game, HostPrefix, Kind, Prefix, Roots, pure};
 
 /// Steam's per-app compat data below a HOME; a parallel proton prefix is
 /// `<COMPATDATA>/<appid>`.
-pub(crate) const COMPATDATA: &str = ".local/share/Steam/steamapps/compatdata";
+pub(crate) use crate::paths::steam_home::COMPATDATA;
 /// Below a HOME: the parallel umu prefixes, `<UMU_DIR>/podstage-<id>`, and
 /// umu-run's own default folders beside them.
 pub(crate) const UMU_DIR: &str = "Games/umu";

@@ -30,12 +30,7 @@ pub(super) fn link_custom_tools(target: &Target, root: Option<&Path>) -> Result<
             .entries()
             .and_then(Iterator::collect::<io::Result<Vec<_>>>)
             .map_err(|e| Error::io("list", &src, &e))?,
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
+        Err(e) if crate::fsx::absent(&e) => {
             return Ok(Vec::new());
         }
         Err(e) => return Err(Error::io("list", &src, &e)),

@@ -2,8 +2,6 @@
 //! it serves at its start (the record itself is the core's, `served`), and
 //! a stop ends it while a job waits for a jobs lock held from outside.
 
-mod common;
-
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,8 +9,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::jobs::session;
-use common::start_with;
 use podstage_core::locks;
 use podstage_core::run::Caller;
 use podstage_core::served::{self, Served};
@@ -20,6 +16,10 @@ use podstage_proto::api::JobState;
 use podstage_service::ServeOpts;
 use podstage_testkit::{World, covers};
 use serde_json::json;
+
+use crate::common;
+use crate::common::jobs::session;
+use crate::common::start_with;
 
 const CGROUP_IN: &str =
     "0::/user.slice/user-1000.slice/user@1000.service/app.slice/podstage.service\n";

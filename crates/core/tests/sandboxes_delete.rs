@@ -4,41 +4,21 @@
 //! swapped in above the HOME. podman never runs: a scripted runner
 //! answers in its place.
 
-#[path = "support/fake_procs.rs"]
-mod fake_procs;
-#[path = "support/podman.rs"]
-mod fixtures;
-#[path = "support/sandbox_world.rs"]
-mod sandbox_world;
-mod support;
-
 use std::fs::{self, Permissions};
 use std::io;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use podstage_core::error::Error;
 use podstage_core::fsx::failpoint;
 use podstage_core::ops::sandboxes as ops;
 use podstage_core::run::{Caller, Progress};
 use podstage_core::sandbox::{self, overlay};
+use podstage_proto::Code;
 use podstage_proto::api::SandboxDelete;
-use podstage_proto::{Code, Sid};
-use podstage_testkit::{Chmod, covers};
-use sandbox_world::{Lines, put, world};
-use support::ran;
+use podstage_testkit::fake_run::ran;
+use podstage_testkit::{Chmod, Lines, covers, fields, sid};
 
-fn sid(name: &str) -> Sid {
-    Sid::parse(name).unwrap()
-}
-
-fn fields(e: &Error) -> Vec<String> {
-    e.extra
-        .get("fields")
-        .and_then(|f| f.as_object())
-        .map(|f| f.keys().cloned().collect())
-        .unwrap_or_default()
-}
+use crate::sandbox_world::{put, world};
 
 fn chmod(path: &Path, mode: u32) {
     fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
@@ -67,9 +47,9 @@ fn test_clear_overlay_removes_the_storage_and_fails_loudly() {
     let w = world();
     w.sandboxes(&[("stream-a", 47989, "")]);
     let home = w.homes().join("stream-a");
-    put(&home.join("file"), "x");
+    put(home.join("file"), "x");
     let storage = overlay::root(&w.ctx, &home);
-    put(&storage.join("slot/upper/f"), "x");
+    put(storage.join("slot/upper/f"), "x");
     w.idle();
     ops::clear_overlay(&w.ctx, Caller::Local, &sid("stream-a"), &Lines::default()).unwrap();
     assert!(!storage.exists());
@@ -79,7 +59,7 @@ fn test_clear_overlay_removes_the_storage_and_fails_loudly() {
     // it stays, the clear fails and names the sandbox, not the storage
     // path.
     let locked = storage.join("slot/work");
-    put(&locked.join("work/f"), "x");
+    put(locked.join("work/f"), "x");
     let _closed = Chmod::set(&locked, 0o555);
     w.idle();
     let call = unshare(&storage);
@@ -125,7 +105,7 @@ fn test_delete_falls_back_to_the_user_namespace_and_fails_loudly() {
     ));
     let home = w.homes().join("stream-a");
     let locked = home.join("sub-uid");
-    put(&locked.join("f"), "x");
+    put(locked.join("f"), "x");
     let _closed = Chmod::set(&locked, 0o555);
     let shown = link_root.join("stream-a");
     let shown = shown.to_str().unwrap();
@@ -188,9 +168,9 @@ fn test_delete_falls_back_to_the_user_namespace_and_fails_loudly() {
     // A HOME that is a link, or one outside the root, is not deleted with
     // its data; the link's target stays, and the job log stays empty.
     let target = w.homes().join("stream-a-real");
-    put(&target.join("keep"), "x");
+    put(target.join("keep"), "x");
     symlink(&target, w.homes().join("link-b")).unwrap();
-    put(&outside.join("keep"), "x");
+    put(outside.join("keep"), "x");
     for name in ["stream-b", "stream-c"] {
         w.idle();
         let lines = Lines::default();
@@ -212,7 +192,7 @@ fn test_a_failed_entry_removal_after_the_data_says_so() {
     let w = world();
     w.sandboxes(&[("stream-a", 47989, "")]);
     let home = w.homes().join("stream-a");
-    put(&home.join("f"), "x");
+    put(home.join("f"), "x");
     // Step 1 removes the folder, step 2 is the config write.
     failpoint::arm(2);
     w.idle();
@@ -267,9 +247,9 @@ fn test_a_link_swapped_in_above_the_home_stops_the_delete() {
         let w = world();
         w.sandboxes(&[("stream-a", 47989, "")]);
         let homes = w.homes();
-        put(&homes.join("stream-a/f"), "mine");
+        put(homes.join("stream-a/f"), "mine");
         let elsewhere = w.root.join("srv/elsewhere");
-        put(&elsewhere.join("stream-a/keep"), "not ours");
+        put(elsewhere.join("stream-a/keep"), "not ours");
         let mut progress = SwapAt {
             at: "",
             homes: homes.clone(),
@@ -281,11 +261,11 @@ fn test_a_link_swapped_in_above_the_home_stops_the_delete() {
         match case {
             "start" => {
                 // Refused before anything goes: the overlay storage too.
-                put(&storage.join("slot/upper/u"), "u");
+                put(storage.join("slot/upper/u"), "u");
                 progress.at = "deleting the folder of stream-a";
             }
             "storage" => {
-                put(&storage.join("slot/work/work/f"), "x");
+                put(storage.join("slot/work/work/f"), "x");
                 _closed = Some(Chmod::set(&storage.join("slot/work"), 0o555));
                 let (h, e, s) = (homes.clone(), elsewhere.clone(), storage.clone());
                 w.fake
@@ -334,8 +314,8 @@ fn test_delete_with_data_refuses_a_home_that_holds_a_mount() {
     w.sandboxes(&[("stream-a", 47989, "")]);
     let home = w.homes().join("stream-a");
     let drive = home.join("Games");
-    put(&home.join("a-first/f"), "x");
-    put(&drive.join("library/game.dat"), "game");
+    put(home.join("a-first/f"), "x");
+    put(drive.join("library/game.dat"), "game");
     let untouched = |why: &str| {
         assert_eq!(
             fs::read_to_string(drive.join("library/game.dat")).unwrap(),
@@ -391,7 +371,7 @@ fn test_overlay_storage_on_another_file_system_is_never_removed_in_the_namespace
     let home = w.homes().join("stream-a");
     let storage = overlay::root(&w.ctx, &home);
     let drive = storage.join("slot/upper/drive");
-    put(&drive.join("game.dat"), "game");
+    put(drive.join("game.dat"), "game");
     // A file system below the storage: the removal stops at it, and
     // `podman unshare rm` (no call scripted) is never asked to go on.
     failpoint::device(&drive, u64::MAX);

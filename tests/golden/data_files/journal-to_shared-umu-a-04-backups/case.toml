@@ -1,6 +1,6 @@
 area = "data_files"
 case = "journal-to_shared-umu-a-04-backups"
 function = "podstage.core.prefixmove.to_shared"
-inputs = "written by to_shared-umu-a in the fixture world of input/world.json"
+inputs = "written by to_shared-umu-a in the fixture world of tests/golden/world.json"
 ids = ["R-PFX-02", "R-PFX-05", "F-SAV-10", "F-SAV-11", "F-GAM-10", "F-GAM-11", "F-GRN-06", "F-GRN-07", "T-SAV-24", "T-SAV-25", "T-SAV-26", "T-GAM-36", "T-PLK-07"]
 notes = ["hostlock.prefix_users and hostlock.host_lock_hits return nothing: no host process holds a prefix", "stream-a's example-game vault (state.json, pairs.json) was written by savesync.pre and post on the fixture path, then respelled to the session home /home/player as a session records it; the snapshots' 0.json likewise"]

@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -22,11 +22,10 @@ use std::time::Duration;
 use podstage_proto::session_files::paths::{BACKUPS_LOCK, GAMES};
 use podstage_proto::session_files::{GamesFile, Ordered, TextMap};
 use podstage_proto::{Code, GameId, Sid};
-use sha2::{Digest, Sha256};
 
 use crate::config::{Config, Language, SANDBOX_HOME, SandboxConfig};
 use crate::error::{Error, Result};
-use crate::fsx::{Folder, Kind as Entry, Opened};
+use crate::fsx::{self, Folder, Kind as Entry, Opened};
 use crate::games::art::{self, copy::NoPicture};
 use crate::games::manifest::{self, Given};
 use crate::games::mo2::shlex;
@@ -353,11 +352,7 @@ fn same(folder: &Folder, name: &OsStr, bytes: &[u8], mode: u32) -> bool {
     if meta.len() != bytes.len() as u64 || meta.permissions().mode() & 0o7777 != mode {
         return false;
     }
-    let mut old = Vec::with_capacity(bytes.len());
-    file.take(bytes.len() as u64 + 1)
-        .read_to_end(&mut old)
-        .is_ok()
-        && old == bytes
+    fsx::read_capped(file, bytes.len() as u64).is_ok_and(|old| old.as_deref() == Some(bytes))
 }
 
 /// The stub of game `id`: hands every start to the runner, with Steam's
@@ -518,7 +513,7 @@ fn copy_running(exe: &Path, dir: &Folder, name: &OsStr, shown: &Path) -> Result<
     if let Ok(Opened::Regular(mut file, meta)) = dir.open_regular(name)
         && meta.permissions().mode() & 0o7777 == 0o755
         && meta.len() == len
-        && sha256(&mut file).is_ok_and(|d| sha256(&mut src).is_ok_and(|s| s == d))
+        && fsx::sha256(&mut file).is_ok_and(|d| fsx::sha256(&mut src).is_ok_and(|s| s == d))
     {
         return Ok(());
     }
@@ -541,20 +536,6 @@ fn running(exe: &Path) -> PathBuf {
         Ok(link) if link == exe || link.as_os_str() == deleted => PathBuf::from(sys::SELF_EXE),
         _ => exe.to_path_buf(),
     }
-}
-
-fn sha256(file: &mut File) -> io::Result<[u8; 32]> {
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 1 << 16];
-    loop {
-        match file.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => hasher.update(&buf[..n]),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(hasher.finalize().into())
 }
 
 #[cfg(test)]

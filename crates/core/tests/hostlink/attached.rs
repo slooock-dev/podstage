@@ -22,8 +22,8 @@ use podstage_core::session::lifecycle::{self, RuntimeRun};
 use podstage_proto::{Code, Sid};
 use podstage_testkit::{PodmanFake, covers};
 
-use crate::runtime::{runtime_home, runtime_record, runtime_start};
-use crate::scene::*;
+use super::runtime::{runtime_home, runtime_record, runtime_start};
+use super::scene::*;
 
 type Attach = dyn Fn(&Cmd) -> Attached + Send + Sync;
 

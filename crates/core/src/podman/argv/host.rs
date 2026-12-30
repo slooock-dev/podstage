@@ -16,8 +16,8 @@ use rustix::fs::{Access, access};
 use crate::config::SANDBOX_HOME;
 use crate::error::{Error, Result};
 
-use super::gather::absent;
 use super::{Devices, LinkedHome, NvidiaFiles};
+use crate::fsx::absent;
 
 /// Searched in this order, each for every name of [`NV32_NAMES`]: the
 /// first 32-bit file of a name wins.

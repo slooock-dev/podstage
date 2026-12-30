@@ -7,8 +7,8 @@ use podstage_proto::api::{SandboxNew, SandboxPatch, Surface as ApiSurface};
 
 pub use crate::config::ASK;
 use crate::config::{
-    Config, HEAD_PORTS, PORT_BASES, PORT_BLOCK_TCP, PORT_BLOCK_UDP, Problems, SESSION_PORTS,
-    SandboxConfig, Surface, port_block,
+    Config, HEAD_PORTS, PORT_BASE_DEFAULT, PORT_BASES, PORT_BLOCK_TCP, PORT_BLOCK_UDP, Problems,
+    SESSION_PORTS, SandboxConfig, Surface, port_block,
 };
 use crate::podman::calls;
 use crate::podman::ports::{Port, Proto};
@@ -23,9 +23,8 @@ pub const PRESETS: [(&str, u32, u32, u32); 5] = [
     ("4k60", 3840, 2160, 60),
 ];
 
-/// The first automatic port base and the step between automatic bases: a
+/// The step between automatic port bases, from [`PORT_BASE_DEFAULT`]: a
 /// whole block (offsets -5 to 211) apart, rounded up to a hundred.
-pub const PORT_BASE_FIRST: u16 = 47989;
 pub const PORT_BASE_STEP: u16 = 300;
 
 const PREVIEW_MAX: u32 = 300;
@@ -245,15 +244,11 @@ pub(super) fn port_problem(cfg: &Config, base: u16, name: &Sid) -> Option<String
 /// again.
 /// The block of `host.port_base` itself is free for it: the head and the
 /// first sandbox share 47989 by design. None when the grid is full.
-pub fn free_port_base(ctx: &Ctx, cfg: &Config) -> Option<u16> {
-    free_port_base_beside(ctx, cfg, &own_head_ports(ctx, cfg))
-}
-
-/// [`free_port_base`] with the answer of [`own_head_ports`] asked before:
-/// this one runs no program and may run under the config lock.
-pub(super) fn free_port_base_beside(ctx: &Ctx, cfg: &Config, own: &[Port]) -> Option<u16> {
+/// `own` is the answer of `own_head_ports`, asked before: this runs no
+/// program and may run under the config lock.
+pub fn free_port_base_beside(ctx: &Ctx, cfg: &Config, own: &[Port]) -> Option<u16> {
     let none = Sid::RUNTIME;
-    (PORT_BASE_FIRST..=*PORT_BASES.end())
+    (PORT_BASE_DEFAULT..=*PORT_BASES.end())
         .step_by(usize::from(PORT_BASE_STEP))
         .find(|base| {
             port_problem(cfg, *base, &none).is_none()

@@ -1,14 +1,12 @@
 //! Artwork, own copies and host browsing: what a caller may send and read,
 //! and that no link planted below a folder the program owns is followed.
 
-mod game_support;
-
 #[path = "game_files/art.rs"]
 mod art;
 #[path = "game_files/browse.rs"]
 mod browse;
 #[path = "game_files/fix.rs"]
-mod fix;
+pub(crate) mod fix;
 #[path = "game_files/oracle_browse.rs"]
 mod oracle_browse;
 #[path = "game_files/oracle_own.rs"]

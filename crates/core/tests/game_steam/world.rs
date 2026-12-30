@@ -2,8 +2,6 @@
 //! parallel proton game renamed between two starts, its vault and the
 //! appid record.
 
-#![allow(dead_code)] // each test module uses a part of it
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -11,7 +9,7 @@ use podstage_core::error::Result;
 use podstage_core::games::carry::{self, CarryReport};
 use serde_json::{Value, json};
 
-pub use crate::pfx::*;
+pub use super::pfx::*;
 
 /// Example Game after a rename: another shortcut appid, the same id.
 pub const RENAMED: &str = r#"
@@ -65,7 +63,7 @@ pub fn record(f: &Fix, sid_: &str) -> Value {
 }
 
 pub fn write_record(f: &Fix, sid_: &str, value: &Value) {
-    put(&record_path(f, sid_), &format!("{value:#}\n"));
+    put(record_path(f, sid_), format!("{value:#}\n"));
 }
 
 /// The session root identities name for the own prefix at `appid`.
@@ -91,12 +89,12 @@ pub fn plant_vault(f: &Fix, sid_: &str, state_root: &str, snap_root: &str) {
         }},
         "running": null
     });
-    put(&v.join("state.json"), &format!("{state:#}"));
+    put(v.join("state.json"), format!("{state:#}"));
     let snap = v.join("snapshots/20000101T000000Z-host-sync");
-    put(&snap.join("0/save.dat"), "a");
+    put(snap.join("0/save.dat"), "a");
     put(
-        &snap.join("0.json"),
-        &json!({"identity": ["/srv/saves/example", format!("{snap_root}/{SAVE_DIR}")]}).to_string(),
+        snap.join("0.json"),
+        json!({"identity": ["/srv/saves/example", format!("{snap_root}/{SAVE_DIR}")]}).to_string(),
     );
 }
 

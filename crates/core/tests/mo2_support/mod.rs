@@ -1,7 +1,5 @@
 //! Helpers of the MO2 tests: an instance on disk and its reading.
 
-#![allow(dead_code)]
-
 use std::fs;
 use std::path::{Path, PathBuf};
 

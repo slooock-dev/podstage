@@ -2,7 +2,6 @@
 //! and what its entries run. The item on the session bus is `tray_bus.rs`,
 //! the tray's log lines `tray_log.rs`.
 
-mod common;
 #[path = "tray/events.rs"]
 mod events;
 #[path = "tray/icon.rs"]
@@ -12,9 +11,6 @@ mod notices;
 
 use std::time::Duration;
 
-use common::local_session::trade;
-use common::tray::*;
-use common::{Request, local};
 use ksni::{MenuItem, Status, Tray};
 use podstage_core::run::Caller;
 use podstage_proto::api::{JobKind, JobState, PlayStatus, SessionStatus, WebPage};
@@ -25,6 +21,10 @@ use podstage_service::tray::{
 };
 use podstage_testkit::covers;
 use serde_json::json;
+
+use crate::common::local_session::trade;
+use crate::common::tray::*;
+use crate::common::{Request, local};
 
 fn keys(m: &model::TrayModel) -> Vec<String> {
     m.entries.iter().map(|e| e.key.clone()).collect()
@@ -411,7 +411,13 @@ fn test_failed_checks_mark_the_icon_without_asking_for_attention() {
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
         let m = model::model(&idle, extras, "en");
         assert_eq!(m.icon, IconState::Attention, "{extras:?}");
-        menu::Item::new("dev", "podstage-dev".to_owned(), m, tx).status()
+        menu::Item::new(
+            "dev",
+            ["podstage-dev".to_owned(), "podstage-dev".to_owned()],
+            m,
+            tx,
+        )
+        .status()
     };
     let failed = Extras {
         fails: 1,

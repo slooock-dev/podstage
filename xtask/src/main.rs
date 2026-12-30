@@ -3,6 +3,7 @@
 
 mod cmd;
 mod gate;
+mod jslex;
 mod rustlex;
 
 use std::process::ExitCode;
@@ -22,6 +23,7 @@ fn main() -> ExitCode {
         Some("lines") => cmd::lines::run(&args.collect::<Vec<_>>()),
         Some("names") => cmd::names::run(&args.collect::<Vec<_>>()),
         Some("notices") => cmd::notices::run(&args.collect::<Vec<_>>()),
+        Some("routes") => cmd::routes::run(&args.collect::<Vec<_>>()),
         Some("surface") => cmd::surface::run(&args.collect::<Vec<_>>()),
         Some("tokens") => cmd::tokens::run(&args.collect::<Vec<_>>()),
         Some("web") => cmd::web::run(&args.collect::<Vec<_>>()),

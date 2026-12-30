@@ -16,13 +16,11 @@ use podstage_core::podman::gpu::Vendor;
 use podstage_core::run::Ctx;
 use podstage_core::sandbox::overlay;
 use podstage_core::sys::SystemClock;
-use podstage_testkit::covers;
+use podstage_testkit::{FakeProcs, FakeRun, covers, golden};
 use regex::Regex;
 
-use crate::fake_procs::FakeProcs;
-use crate::recordings::{golden, json};
-use crate::scene::{dir, joined, kind_of, put, scene, script, sid};
-use crate::support::{self, FakeRunner};
+use super::scene::{dir, joined, kind_of, put, scene, script, sid};
+use crate::recordings::json;
 
 /// `args` with the test root as `<root>` and the overlay hashes as tokens:
 /// no path of this machine is committed.
@@ -145,9 +143,12 @@ fn test_args_of_a_recorded_spec_match_the_recording() {
         "F-RUN-01", "R-RUN-14", "R-RUN-15", "R-RUN-20", "T-RUN-15", "R-RUN-12"
     );
     let fixed = Paths::under(Path::new("/fix"));
-    let ctx = support::ctx(fixed.clone(), &FakeRunner::new());
+    let ctx = Ctx {
+        run: Arc::new(FakeRun::new()),
+        ..Ctx::system(fixed.clone())
+    };
     for name in KEPT_CASES {
-        let case = golden().join("mount_rows").join(name);
+        let case = golden::path("mount_rows").join(name);
         let tree = tempfile::tempdir().unwrap();
         let root = tree.path();
         // A case without a tree saw an empty host.
@@ -341,21 +342,18 @@ fn moved(path: &Path, root: &Path) -> PathBuf {
 fn test_gather_on_a_recorded_tree_selects_the_recorded_rows() {
     covers!("R-RUN-20", "R-RUN-12");
     for name in KEPT_CASES {
-        let case = golden().join("mount_rows").join(name);
+        let case = golden::path("mount_rows").join(name);
         let a = json(&case.join("input/args.json"));
         let tree = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let root = tree.path().canonicalize().unwrap();
-        let fake = FakeRunner::new();
+        let fake = Arc::new(FakeRun::new());
         let mut paths = Paths::under(&root);
         paths.home = Some(root.join("home/player1"));
         paths.gpu_vendor_override = Some(a["gpu_vendor"].as_str().unwrap().to_owned());
         let ctx = Ctx {
             paths,
             run: fake.clone(),
-            procs: Arc::new(FakeProcs {
-                procs: Vec::new(),
-                listing_fails: false,
-            }),
+            procs: Arc::new(FakeProcs::new()),
             clock: Arc::new(SystemClock),
         };
         let recorded: Vec<PathBuf> = list_of(&a["library_paths"])
@@ -372,13 +370,13 @@ fn test_gather_on_a_recorded_tree_selects_the_recorded_rows() {
             .enumerate()
         {
             let library = lib.parent().unwrap();
-            crate::scene::library(library);
+            super::scene::library(library);
             listed.push_str(&format!(
                 "\t\"{i}\"\n\t{{\n\t\t\"path\"\t\t{library:?}\n\t}}\n"
             ));
         }
         put(
-            &steam.join("steamapps/libraryfolders.vdf"),
+            steam.join("steamapps/libraryfolders.vdf"),
             format!("\"libraryfolders\"\n{{\n{listed}}}\n").as_bytes(),
         );
         dir(&steam.join("compatibilitytools.d"));

@@ -12,40 +12,39 @@
 //! the file's module and the inline `mod name { .. }` blocks around them.
 //! Comments, string literals and `$crate` are skipped. A path that starts
 //! from a name brought in by `use` (`use crate::session; session::x()`)
-//! is checked at its `use` only.
+//! is checked at its `use` only. The client's own rule is in
+//! `layers/client.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use super::walk::{self, Skip};
 use crate::rustlex::{Tok, Token, lex};
+
+mod client;
 
 const TABLE: &str = "crates/core/LAYERS.toml";
 const SRC: &str = "crates/core/src";
 
-/// `cargo xtask layers [--root PATH]`.
+/// `cargo xtask layers [--root PATH]`: the core's layers, then the
+/// client's rule.
 pub fn run(args: &[String]) -> Result<(), String> {
-    let mut root = PathBuf::from(".");
-    let mut it = args.iter();
-    while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "--root" => root = PathBuf::from(it.next().ok_or("--root needs a path")?),
-            other => return Err(format!("unknown option {other}")),
-        }
-    }
-    check(&root)
-}
-
-/// The gate step.
-pub fn run_gate() -> Result<(), String> {
-    run(&[])
+    let root = super::root_arg(args)?;
+    check(&root)?;
+    client::check(&root)
 }
 
 pub fn check(root: &Path) -> Result<(), String> {
     let table = Table::load(root)?;
     let src = root.join(SRC);
     let mut files = Vec::new();
-    for path in rs_files(&src) {
+    // The binaries under `bin/` are crates of their own.
+    let bin = src.join("bin");
+    for path in walk::files(&src, &["rs"], Skip::NOTHING)?
+        .into_iter()
+        .filter(|p| !p.starts_with(&bin))
+    {
         let text = fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
@@ -164,29 +163,6 @@ impl Table {
         }
         None
     }
-}
-
-/// `.rs` files under `dir`, sorted; `bin/` is skipped (separate crates).
-fn rs_files(dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&d) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                if !(d == dir && entry.file_name() == "bin") {
-                    stack.push(path);
-                }
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                out.push(path);
-            }
-        }
-    }
-    out.sort();
-    out
 }
 
 /// The module path of a file under `src`; None for `lib.rs`.
@@ -359,8 +335,7 @@ fn tree(toks: &[Token], pos: usize, prefix: &[String], line: usize, out: &mut Ve
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-    use std::path::PathBuf;
+    use crate::cmd::tree::Root;
 
     /// The files of a passing tree, each after a `=== <path>` line.
     const BASE: &str = "\
@@ -402,14 +377,11 @@ fn f() { crate::paths::x(); }
 ";
 
     /// A repository root in a temp dir, removed on drop.
-    struct Tree(PathBuf);
+    struct Tree(Root);
 
     impl Tree {
         fn new(name: &str) -> Tree {
-            let dir =
-                std::env::temp_dir().join(format!("podstage-layers-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            let t = Tree(dir);
+            let t = Tree(Root::new(&format!("layers-{name}")));
             for file in BASE.split("=== ").skip(1) {
                 let (rel, text) = file.split_once('\n').unwrap();
                 t.put(rel, text);
@@ -418,20 +390,12 @@ fn f() { crate::paths::x(); }
         }
 
         fn put(&self, rel: &str, text: &str) -> &Tree {
-            let path = self.0.join(rel);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
+            self.0.put(rel, text);
             self
         }
 
         fn check(&self) -> Result<(), String> {
             check(&self.0)
-        }
-    }
-
-    impl Drop for Tree {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -569,6 +533,24 @@ fn f() { crate::paths::x(); }
         let err = t.check().unwrap_err();
         assert!(err.contains("crates/core/src/steam/vdf.rs:2"), "{err}");
         assert!(err.contains("steam::libraries (layer 3)"), "{err}");
+    }
+
+    /// Every folder below `src` but the top-level `bin/` is read,
+    /// whatever its name.
+    #[test]
+    fn test_layers_check_reads_every_folder_but_bin() {
+        for dir in ["target", "node_modules", ".hidden"] {
+            let t = Tree::new("folders");
+            t.put(
+                &format!("crates/core/src/paths/{dir}/x.rs"),
+                "use crate::config::Config;\n",
+            );
+            let err = t.check().unwrap_err();
+            assert!(
+                err.contains(&format!("crates/core/src/paths/{dir}/x.rs:1")),
+                "{err}"
+            );
+        }
     }
 
     #[test]

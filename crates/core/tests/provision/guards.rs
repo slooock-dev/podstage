@@ -8,9 +8,9 @@ use podstage_core::sandbox::provision;
 use podstage_core::steam::Fact;
 use podstage_core::{lease, locks};
 use podstage_proto::Code;
-use podstage_testkit::covers;
+use podstage_testkit::{FakeProcs, Lines, covers, golden};
 
-use crate::scene::{self, HOST_STEAM, Lines, STEAMAPPS, Scene, put, sid, steam_of};
+use super::scene::{HOST_STEAM, STEAMAPPS, Scene, put, sid, steam_of};
 
 /// The desktop Steam's library list naming `libraries` below the root.
 pub fn library_list(s: &Scene, libraries: &[&str]) {
@@ -23,7 +23,7 @@ pub fn library_list(s: &Scene, libraries: &[&str]) {
     }
     text.push_str("}\n");
     put(
-        &s.at(HOST_STEAM).join("steamapps/libraryfolders.vdf"),
+        s.at(HOST_STEAM).join("steamapps/libraryfolders.vdf"),
         text.as_bytes(),
     );
 }
@@ -31,7 +31,7 @@ pub fn library_list(s: &Scene, libraries: &[&str]) {
 #[test]
 fn test_missing_library_is_skipped_not_emptied() {
     covers!("F-PRV-05", "R-PRV-04");
-    let case = scene::golden("provision").join("shared-earlier");
+    let case = golden::path("provision").join("shared-earlier");
     let s = Scene::planted(&case);
     s.config(&[], "");
     // lib-b is listed and unplugged. Sample Quest moved there: the
@@ -77,7 +77,7 @@ fn test_missing_library_is_skipped_not_emptied() {
     let s = Scene::planted(&case);
     s.config(&[], "");
     put(
-        &s.at(HOST_STEAM).join("steamapps/libraryfolders.vdf"),
+        s.at(HOST_STEAM).join("steamapps/libraryfolders.vdf"),
         b"\"libraryfolders\"\n{\n\t\"1\"\n",
     );
     let before = s.listing(&["sessions/stream-a/.local/share/Steam/steamapps/common"]);
@@ -115,7 +115,7 @@ fn test_missing_library_is_skipped_not_emptied() {
 #[test]
 fn test_missing_desktop_steam_root_retracts_nothing() {
     covers!("F-PRV-05", "F-PRV-06", "R-PRV-04");
-    let case = scene::golden("provision").join("shared-earlier");
+    let case = golden::path("provision").join("shared-earlier");
     let rels = ["sessions", "data"];
     for dangling in [false, true] {
         let s = Scene::planted(&case);
@@ -152,14 +152,14 @@ fn test_missing_desktop_steam_root_retracts_nothing() {
 #[test]
 fn test_no_write_while_the_sandbox_steam_runs() {
     covers!("R-PRV-01");
-    let case = scene::golden("provision").join("fresh");
+    let case = golden::path("provision").join("fresh");
     let s = Scene::planted(&case);
     s.config(&[], "");
     let rels = ["sessions", "data"];
     let before = s.listing(&rels);
     let lines = Lines::default();
-    let open = s.ctx_with(vec![steam_of(&s.home())], false);
-    let blind = s.ctx_with(Vec::new(), true);
+    let open = s.ctx_with(FakeProcs::of(|p| steam_of(p, &s.home())));
+    let blind = s.ctx_with(FakeProcs::of(|p| p.fail_listing(true)));
     for ctx in [&open, &blind] {
         s.idle();
         let e = provision::run(ctx, &sid(), &lines).unwrap_err();

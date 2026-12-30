@@ -101,7 +101,7 @@ impl Write<'_> {
             if self.patch.art.is_some() {
                 plan.raw.art = stored;
             }
-            let w = self.apply(cfg, &plan)?;
+            let w = self.apply(cfg, &plan);
             Ok((plan, w))
         })?;
         let Plan { old, raw, game, .. } = &plan;
@@ -310,10 +310,7 @@ impl Write<'_> {
         let shows: Vec<&SandboxConfig> = cfg
             .sandboxes
             .iter()
-            .filter(|s| match self.appears {
-                Some(list) => list.contains(&s.name),
-                None => !s.hidden_games.contains(&p.game.id),
-            })
+            .filter(|s| self.would_show(s, &p.game.id))
             .collect();
         let roots = Roots::resolve(&ctx.paths);
         let scan = KeptLibraries::for_call();
@@ -353,6 +350,15 @@ impl Write<'_> {
         Err(question(&open, "", &p.library_rw))
     }
 
+    /// Whether `sc` would show game `id` after the write: `appears_in`
+    /// decides where it names the sandboxes, else the stored hidden list.
+    fn would_show(&self, sc: &SandboxConfig, id: &GameId) -> bool {
+        match self.appears {
+            Some(list) => list.contains(&sc.name),
+            None => sc.shows(id),
+        }
+    }
+
     /// The overlay sandboxes that would show `game` and run it on Steam's
     /// own Proton in the desktop's prefix.
     fn library_rw(&self, cfg: &Config, game: &Game) -> Vec<Sid> {
@@ -361,10 +367,7 @@ impl Write<'_> {
         }
         cfg.sandboxes
             .iter()
-            .filter(|sc| match self.appears {
-                Some(list) => list.contains(&sc.name),
-                None => !sc.hidden_games.contains(&game.id),
-            })
+            .filter(|sc| self.would_show(sc, &game.id))
             .filter(|sc| model::needs_library_rw(sc, game))
             .map(|sc| sc.name.clone())
             .collect()
@@ -372,7 +375,7 @@ impl Write<'_> {
 
     /// The write of plan `p`, made on the config it was planned on: the
     /// entry, where it shows, the confirmed `library_rw`.
-    fn apply(&self, cfg: &mut Config, p: &Plan) -> Result<Written> {
+    fn apply(&self, cfg: &mut Config, p: &Plan) -> Written {
         let raw = &p.raw;
         match cfg.games.iter_mut().find(|g| Some(&g.id) == self.base) {
             Some(stored) => *stored = raw.clone(),
@@ -386,11 +389,11 @@ impl Write<'_> {
                 sc.library_rw = true;
             }
         }
-        Ok(Written {
+        Written {
             before_art: p.before.iter().map(|b| b.art.clone()).collect(),
             games: cfg.games.clone(),
             sandboxes: cfg.sandboxes.iter().map(|s| s.name.clone()).collect(),
-        })
+        }
     }
 }
 

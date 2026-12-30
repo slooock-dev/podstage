@@ -91,14 +91,14 @@ fn test_unreadable_is_not_gone() {
         Code::SourceUnreadable
     );
     fs::write(&db, &good_db).unwrap();
-    write(&data.join("pga.db-wal"), "pending frames");
+    write(data.join("pga.db-wal"), "pending frames");
     assert!(err_of(&ctx, "lutris").detail.contains("pending writes"));
     fs::remove_file(data.join("pga.db-wal")).unwrap();
-    write(&data.join("pga.db-journal"), "hot journal");
+    write(data.join("pga.db-journal"), "hot journal");
     assert!(err_of(&ctx, "lutris").detail.contains("pending writes"));
     fs::remove_file(data.join("pga.db-journal")).unwrap();
     write(
-        &home(&w).join(".config/lutris/lutris.conf"),
+        home(&w).join(".config/lutris/lutris.conf"),
         "pga_path = /x\n",
     );
     assert!(

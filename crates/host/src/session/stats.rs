@@ -80,18 +80,18 @@ impl Counter {
             .and_then(|s| s.codec.known())
     }
 
-    /// The figures since the last take, taken at `at` (Unix seconds), with
-    /// the engine's `link` (none while no streams run). Loss: the larger of
-    /// two shares of this second's video, at most 100 %: the packets the
-    /// client reported missing (its FEC status) against the packets sent,
-    /// and the frames it reported lost (its reference frame invalidations)
-    /// against the frames sent. Each share alone misses a kind of loss and
-    /// reads 0 on a link that has only that kind: a frame of which no packet
-    /// came sends no FEC status, and a frame FEC repaired is no lost frame.
-    /// The larger share counts a frame both report once. Frames that go out
-    /// whole (to a browser) carry no packets and get no report: the loss
-    /// reads 0 and is marked unmeasured, which the service shows as not
-    /// measured instead of 0 %.
+    /// The figures since the last take, taken at `at` (Unix seconds), with the
+    /// engine's `link` (none while no streams run). Loss: the larger of two
+    /// shares of this second's video, at most 100 %: the packets the client
+    /// reported missing (its FEC status) against the packets sent, and the
+    /// frames it reported lost (its reference frame invalidations, or, where it
+    /// sends none, the frames it drops for each key frame request) against the
+    /// frames sent. Each share alone misses a kind of loss and reads 0 on a link
+    /// that has only that kind: a frame of which no packet came sends no FEC
+    /// status, and a frame FEC repaired is no lost frame. The larger share
+    /// counts a frame both report once. Frames that go out whole (to a browser)
+    /// carry no packets and get no report: the loss reads 0 and is marked
+    /// unmeasured, which the service shows as not measured instead of 0 %.
     pub fn take(&mut self, at: u64, link: Option<Link>) -> StatsFile {
         let mean = |sum: Duration, n: u64| {
             if n == 0 {

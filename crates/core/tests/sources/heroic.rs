@@ -15,10 +15,10 @@ pub(crate) fn heroic_tree(w: &World) -> PathBuf {
     fs::create_dir_all(prefix.join("pfx")).unwrap();
     // GOG, Windows: the info file names the start task.
     let install = games.join("Example Game");
-    write(&install.join("Bin/Game.EXE"), "x");
+    write(install.join("Bin/Game.EXE"), "x");
     write(
-        &install.join("goggame-1001.info"),
-        &json!({"name": "Example Game (info)", "playTasks": [
+        install.join("goggame-1001.info"),
+        json!({"name": "Example Game (info)", "playTasks": [
             {"type": "FileTask", "path": "bin\\game.exe", "workingDir": "BIN",
              "arguments": "-windowed", "isPrimary": true}
         ]})
@@ -28,8 +28,8 @@ pub(crate) fn heroic_tree(w: &World) -> PathBuf {
     let linux = games.join("Demo Racer");
     script(&linux.join("start.sh"));
     write(
-        &root.join("gog_store/installed.json"),
-        &json!({"installed": [
+        root.join("gog_store/installed.json"),
+        json!({"installed": [
             {"appName": "1001", "platform": "windows", "install_path": install, "is_dlc": false},
             {"appName": "1002", "platform": "linux", "install_path": linux},
             {"appName": "1003", "platform": "windows", "install_path": install, "is_dlc": true},
@@ -37,14 +37,14 @@ pub(crate) fn heroic_tree(w: &World) -> PathBuf {
         .to_string(),
     );
     write(
-        &root.join("store_cache/gog_library.json"),
-        &json!({"games": [{"app_name": "1001", "title": "Example Game"},
+        root.join("store_cache/gog_library.json"),
+        json!({"games": [{"app_name": "1001", "title": "Example Game"},
                            {"app_name": "1002", "title": "Demo Racer"}]})
         .to_string(),
     );
     write(
-        &root.join("GamesConfig/1001.json"),
-        &json!({"1001": {
+        root.join("GamesConfig/1001.json"),
+        json!({"1001": {
             "winePrefix": prefix,
             "wineVersion": {"bin": tool.join("proton"), "name": "GE-Proton9-20", "type": "proton"},
             "launcherArgs": "-skipintro",
@@ -54,17 +54,17 @@ pub(crate) fn heroic_tree(w: &World) -> PathBuf {
         .to_string(),
     );
     write(
-        &root.join("config.json"),
-        &json!({"defaultSettings": {}}).to_string(),
+        root.join("config.json"),
+        json!({"defaultSettings": {}}).to_string(),
     );
     // Sideload: a Windows game on a Wine build, a browser game.
     let quest = games.join("Sample Quest");
-    write(&quest.join("quest.exe"), "x");
+    write(quest.join("quest.exe"), "x");
     let wineprefix = games.join("prefix-b");
     fs::create_dir_all(wineprefix.join("drive_c")).unwrap();
     write(
-        &root.join("sideload_apps/library.json"),
-        &json!({"games": [
+        root.join("sideload_apps/library.json"),
+        json!({"games": [
             {"app_name": "side1", "title": "Sample Quest",
              "install": {"executable": quest.join("quest.exe"), "platform": "Windows"}},
             {"app_name": "side2", "title": "Web Example",
@@ -73,21 +73,21 @@ pub(crate) fn heroic_tree(w: &World) -> PathBuf {
         .to_string(),
     );
     write(
-        &root.join("GamesConfig/side1.json"),
-        &json!({"side1": {"winePrefix": wineprefix,
+        root.join("GamesConfig/side1.json"),
+        json!({"side1": {"winePrefix": wineprefix,
                           "wineVersion": {"bin": "/opt/wine/bin/wine", "type": "wine"}}})
         .to_string(),
     );
     // Epic and Amazon.
     write(
-        &root.join("legendaryConfig/legendary/installed.json"),
-        &json!({"epic1": {"title": "Epic Example", "install_path": games.join("Epic Example"),
+        root.join("legendaryConfig/legendary/installed.json"),
+        json!({"epic1": {"title": "Epic Example", "install_path": games.join("Epic Example"),
                           "executable": "e.exe", "platform": "Windows"}})
         .to_string(),
     );
     write(
-        &root.join("nile_config/nile/installed.json"),
-        &json!([{"id": "amz1", "path": games.join("Amazon Example")}]).to_string(),
+        root.join("nile_config/nile/installed.json"),
+        json!([{"id": "amz1", "path": games.join("Amazon Example")}]).to_string(),
     );
     root
 }
@@ -208,15 +208,15 @@ fn test_heroic_missing_file_and_flatpak_root() {
     // A target that is not on disk: listed, blocked.
     let root = home(&w).join(".var/app/com.heroicgameslauncher.hgl/config/heroic");
     write(
-        &root.join("sideload_apps/library.json"),
-        &json!({"games": [{"app_name": "s", "title": "Demo Racer",
+        root.join("sideload_apps/library.json"),
+        json!({"games": [{"app_name": "s", "title": "Demo Racer",
             "install": {"executable": "/home/player/none/run.sh", "platform": "linux"}}]})
         .to_string(),
     );
     let rows = sources::rows(&ctx, "heroic").unwrap();
     assert_eq!(by_name(&rows, "Demo Racer").blocked, "not found on disk");
     // A settings file of one game that is broken blocks that row only.
-    write(&root.join("GamesConfig/s.json"), "{not json");
+    write(root.join("GamesConfig/s.json"), "{not json");
     let rows = sources::rows(&ctx, "heroic").unwrap();
     assert_eq!(by_name(&rows, "Demo Racer").blocked, "config not readable");
 }
@@ -235,13 +235,13 @@ fn test_a_play_task_outside_the_install_folder_blocks_the_row() {
     };
     let info = |path: &str| {
         write(
-            &install.join("goggame-1001.info"),
-            &json!({"playTasks": [{"type": "FileTask", "path": path, "isPrimary": true}]})
+            install.join("goggame-1001.info"),
+            json!({"playTasks": [{"type": "FileTask", "path": path, "isPrimary": true}]})
                 .to_string(),
         );
     };
     assert_eq!(row(), "");
-    write(&games.join("x.exe"), "x");
+    write(games.join("x.exe"), "x");
     info("../x.exe");
     assert_eq!(row(), "its play task points outside the game folder");
     // A link out of the folder.
@@ -249,7 +249,7 @@ fn test_a_play_task_outside_the_install_folder_blocks_the_row() {
     info("out/x.exe");
     assert_eq!(row(), "its play task points outside the game folder");
     // An info file that does not read is not "not found".
-    write(&install.join("goggame-1001.info"), "{broken");
+    write(install.join("goggame-1001.info"), "{broken");
     assert_eq!(row(), "could not be read");
     assert!(root.is_dir());
 }

@@ -16,9 +16,9 @@ use podstage_core::session::files;
 use podstage_proto::Code;
 use podstage_testkit::covers;
 
-use crate::fix::{Fix, STARTED, exists, fix, json, sid, text};
+use super::fix::{Fix, STARTED, exists, fix, json, sid, text};
+use super::scene::{env_of, values};
 use crate::game_support::proton;
-use crate::scene::{env_of, values};
 
 fn spec_args(f: &Fix) -> (Vec<String>, Vec<String>) {
     let games = f.games(&[]);

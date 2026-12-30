@@ -4,12 +4,13 @@
 //! the tiles. Each change is saved at once, so a page change by a flow or a
 //! sign-out loses none.
 
-use podstage_proto::api::BITRATE_KBPS;
+use podstage_proto::api::{BITRATE_KBPS, StreamMode};
 use podstage_sdlui::theme::{S8, S12, S16, S24};
 use podstage_sdlui::widgets::{Button, Progress, Text, color};
 use podstage_sdlui::{Action, Bind, Dir, Frame, Hints, Id, Rect, tr};
 
 use super::{App, Msg, Page, SECONDARY_H, Tiles, column, heading_at, left, paragraph, step};
+use crate::flow;
 use crate::stream::{
     Audio, Codec, Field, Resolution, Shift, StreamSettings, no_common_codec, offered_codecs,
     used_codec,
@@ -96,6 +97,20 @@ impl App {
         self.state.stream_of(&self.state.host)
     }
 
+    /// The mode of the next stream of the sandbox whose tile is selected:
+    /// a running stream resumes with its own.
+    fn next_mode(&self, s: &StreamSettings) -> StreamMode {
+        let running = match (&self.page, &self.host_state) {
+            (Page::Stream(page), Some(state)) => page
+                .tiles
+                .selected()
+                .and_then(|sid| flow::running_stream(state, &sid))
+                .and_then(|stream| stream.mode.as_ref()),
+            _ => None,
+        };
+        s.next_mode(&self.env.mode, running)
+    }
+
     pub(super) fn on_stream(&mut self, a: &Action) {
         let Page::Stream(page) = &mut self.page else {
             return;
@@ -113,10 +128,11 @@ impl App {
         let field = page.field();
         let decoders = page.decoders.clone().unwrap_or_default();
         let codecs = offered_codecs(&decoders, self.settings().host_codecs);
-        let (host, device) = (self.state.host.clone(), self.env.mode.clone());
+        let next = self.next_mode(&self.settings());
+        let host = self.state.host.clone();
         let stream = self.state.stream_mut(&host);
         let before = stream.clone();
-        stream.shift(field, by, &device, &codecs);
+        stream.shift(field, by, &next, &codecs);
         if *stream != before {
             self.save();
         }
@@ -177,7 +193,7 @@ impl App {
             },
             Field::FrameRate => s.fps.fps().map_or_else(device, |n| n.to_string()),
             Field::Bitrate => {
-                let rate = s.bitrate_mbps_at(&self.env.mode).to_string();
+                let rate = s.bitrate_mbps_for(&self.next_mode(s)).to_string();
                 match s.bitrate_mbps {
                     None => tr(lang, "Automatic ({rate} Mbit/s)", &[("rate", &rate)]),
                     Some(_) => tr(lang, "{rate} Mbit/s", &[("rate", &rate)]),
@@ -189,9 +205,7 @@ impl App {
                 used_codec(s.codec, &offered_codecs(d, s.host_codecs))
             }) {
                 Codec::Auto => tr(lang, "Automatic", &[]),
-                Codec::H264 => "H.264".to_owned(),
-                Codec::Hevc => "HEVC".to_owned(),
-                Codec::Av1 => "AV1".to_owned(),
+                codec => codec.label().to_owned(),
             },
             Field::Audio => match s.audio {
                 Audio::Stereo => tr(lang, "Stereo", &[]),
@@ -212,7 +226,7 @@ impl App {
                 (field, self.field_name(field), value)
             })
             .collect();
-        let rate = s.bitrate_mbps_at(&self.env.mode) as f32 * 1000.0;
+        let rate = s.bitrate_mbps_for(&self.next_mode(&s)) as f32 * 1000.0;
         let (low, high) = (*BITRATE_KBPS.start() as f32, *BITRATE_KBPS.end() as f32);
         let share = (rate - low) / (high - low);
         super::page(f, |f, top| {

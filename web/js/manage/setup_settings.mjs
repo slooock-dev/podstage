@@ -10,17 +10,13 @@ import { el } from "../dom.mjs";
 import { codeText, t } from "../i18n.mjs";
 import { pickPath } from "./filepicker.mjs";
 import { closeDialog, openDialog } from "./shell.mjs";
-import { button, field, jobRefusal, refusal, textInput } from "./util.mjs";
+import { button, card, field, jobRefusal, refusal, textInput } from "./util.mjs";
 
 const GUIDE_MIN = 200;
 const GUIDE_MAX = 10000;
 const GUIDE_DEFAULT = 2000;
 const PORT_MIN = 1024;
 const PORT_MAX = 65535;
-
-function card(title, ...children) {
-  return el("section", { class: "card m-card" }, el("h2", {}, title), ...children);
-}
 
 function check(label, action, onchange) {
   const box = el("input", { type: "checkbox", "data-focus": true, onchange, ...action });
@@ -51,9 +47,8 @@ function languageCard(f, save) {
   return card(t("Language"), field(t("Language"), f.language));
 }
 
-function hostCard(f, save) {
-  f.hostName = textInput("", { maxlength: "63", "data-action": "setup.host_name",
-    onchange: () => save({ host: { name: f.hostName.value.trim() } }) });
+function hostCard(f, save, rename) {
+  f.hostName = textInput("", { maxlength: "63", "data-action": "setup.host_name", onchange: rename });
   f.portBase = number({ "data-action": "setup.port_base" }, PORT_MIN, PORT_MAX,
     () => save({ host: { port_base: Number(f.portBase.value) } }));
   f.maxSessions = number({ "data-action": "setup.max_sessions" }, 1, 16,
@@ -64,15 +59,16 @@ function hostCard(f, save) {
   // With one sandbox there is one session: the two settings stay away.
   f.several = el("div", { class: "m-panel" }, field(t("Sessions at once"), f.maxSessions), same.node);
   return card(t("Host"), el("div", { class: "m-row" },
-    field(t("Host name"), f.hostName), field(t("Port base"), f.portBase)), f.several);
+    field(t("Host name"), f.hostName), field(t("Port base"), f.portBase)),
+    el("p", { class: "muted" }, t("Leave the host name empty for the machine's name.")), f.several);
 }
 
-// The pads a desktop Steam of the same user still opens (the doctor's
-// session-pads check).
+// What a desktop Steam of the same user still gets of the session's input
+// (the doctor's session-pads check).
 function padLimit(closes) {
   return closes
-    ? t("Started again during a session, the desktop Steam opens the session's Xbox, Switch, DualSense and app-made pads.")
-    : t("A running desktop Steam opens the session's Xbox, Switch, DualSense and app-made pads, and their input drives it too.");
+    ? t("If the desktop Steam is started again during a session, it also reacts to the session's controllers.")
+    : t("A running desktop Steam also reacts to the session's controllers.");
 }
 
 function streamingCard(f, save) {
@@ -95,9 +91,10 @@ function streamingCard(f, save) {
   f.hdr = hdr.box;
   return el("div", { class: "m-cards" },
     card(t("Streaming"),
-      toggle("close_desktop_steam", t("Close the desktop Steam when a session starts"),
-        { "data-action": "setup.close_desktop_steam" }),
-      f.padLimit,
+      el("div", { class: "m-lines" },
+        toggle("close_desktop_steam", t("Close the desktop Steam when a session starts"),
+          { "data-action": "setup.close_desktop_steam" }),
+        f.padLimit),
       toggle("close_desktop_steam_remote", t("Also for remote starts, without asking"),
         { "data-action": "setup.close_desktop_steam_remote" }),
       toggle("preview_keep_last", t("Keep the last preview frame during static scenes"),
@@ -254,12 +251,20 @@ export function settingsCards(page) {
     await page.reload();
   }
 
+  // An emptied name is the machine's: the field shows the answer's even
+  // while it keeps the focus, which apply() leaves alone.
+  async function rename() {
+    const name = f.hostName.value.trim();
+    await save({ host: { name } });
+    if (!name && !f.hostName.value) f.hostName.value = page.settings.host.name;
+  }
+
   const root = el("p", { class: "mono m-wrap" });
   // The folder is a host path every session mounts: a device reads it.
   const locationCard = card(t("Sandbox location"), root,
     ctx.local ? button(t("Change …"), "", () => moveRoot(page), { "data-action": "setup.move_root" })
       : el("p", { class: "muted" }, codeText("local_only")));
-  const nodes = [networkCard(ctx, f, save), desktopCard(ctx, f, save, place), hostCard(f, save),
+  const nodes = [networkCard(ctx, f, save), desktopCard(ctx, f, save, place), hostCard(f, save, rename),
     streamingCard(f, save), locationCard, languageCard(f, save), updateCard(page)];
 
   function apply(settings, service, state) {

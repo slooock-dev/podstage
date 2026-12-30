@@ -46,7 +46,7 @@ pub fn rebase_identity(ident: &[String; 2], old: &str, new: &str) -> [String; 2]
 /// each snapshot's `*.json`. A file is rewritten only when it changes; a
 /// snapshot file that cannot be read stays as it is. Run again after a
 /// kill, it finishes the rest: the carry takes the state's identity on the
-/// new root as proof of the move ([`names_root`]). No vault: nothing.
+/// new root as proof of the move ([`names_root_read`]). No vault: nothing.
 ///
 /// Takes the vault lock, creating a missing lock file (a host taker), and
 /// waits at most `VaultLockFile.wait`. A `state.json` that cannot be read
@@ -147,14 +147,9 @@ pub(crate) fn rebase_snapshots(
 /// Whether an identity of the agreed state of the vault at `dir` lies at
 /// session root `root` (the root itself or below it). Snapshots are not
 /// read: one on `root` does not prove that the folder there is the synced
-/// one. No vault, or a state that cannot be read: false.
-pub fn names_root(dir: &Path, root: &str) -> bool {
-    names_root_read(dir, root).unwrap_or(false)
-}
-
-/// [`names_root`] with no answer kept apart: no vault is false, a vault or
-/// state that cannot be read is the error. A caller that drops a proof on
-/// false must not read the error as false.
+/// one. No vault is false, a vault or state that cannot be read is the
+/// error. A caller that drops a proof on false must not read the error as
+/// false.
 pub fn names_root_read(dir: &Path, root: &str) -> Result<bool> {
     let base = root.trim_end_matches('/');
     let state = match Vault::open(dir) {

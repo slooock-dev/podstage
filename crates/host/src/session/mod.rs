@@ -28,7 +28,7 @@ use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use moonshine_ui::stream::WebTransport;
 use podstage_proto::host::{
@@ -83,6 +83,9 @@ pub enum Point<'a> {
     /// The tick's refresh of the files took this look at the state and is
     /// about to write it to `stream.json`.
     Refresh(&'a StreamState),
+    /// A `cancel` is counted and not yet run: a launch or resume that
+    /// returns from here on is answered as cancelled.
+    Cancelling,
 }
 
 /// `session [--config PATH]`, `app` what the apps get from the streamer's
@@ -117,7 +120,7 @@ pub fn run(
             build,
             hold: state::HOLD,
             probe: None,
-            clock: Arc::new(unix_now),
+            clock: Arc::new(|| podstage_core::sys::unix_secs(SystemTime::now())),
         };
         serve(engine, gate, opts, ended).await
     })
@@ -454,6 +457,9 @@ impl<E: Engine> Streamer<E> {
         if self.covers(device) {
             self.gate.close();
         }
+        if let Some(probe) = &self.probe {
+            probe(Point::Cancelling);
+        }
         let busy = self.busy.lock().await;
         let under_way = UnderWay::set(&self.under_way);
         let result = if self.covers(device) {
@@ -545,10 +551,4 @@ fn own_addresses() -> Vec<Ipv4Addr> {
             Vec::new()
         }
     }
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }

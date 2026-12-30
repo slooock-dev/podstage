@@ -1,6 +1,5 @@
 //! A signed-in client whose screens are ticked as the window loop ticks them.
 
-use podstage_proto::Sid;
 use podstage_remote::args::StartMode;
 use podstage_remote::flow::Status;
 use podstage_remote::screens::{App, Page};
@@ -9,9 +8,7 @@ use podstage_sdlui::{Action, Dir};
 
 use super::*;
 
-pub fn sid(name: &str) -> Sid {
-    Sid::parse(name).expect("sid")
-}
+pub use podstage_testkit::sid;
 
 pub fn signed_in(base: &str) -> ClientState {
     ClientState {

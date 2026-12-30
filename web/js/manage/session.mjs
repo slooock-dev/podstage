@@ -1,9 +1,9 @@
 // Sessions page: the sandbox, its state with Start and Stop, the game, the
-// stream, preview and load, and the stream settings of the sandbox. The tab
-// row (session_tabs.mjs) always shows. Its first tab is the standard sandbox:
-// the one stored, else one that runs, else the first; only the sandbox choice
-// on that tab moves it. "+" shows the same view for another sandbox without a
-// session.
+// stream, preview and load (session_perf.mjs), and the stream settings of the
+// sandbox. The tab row (session_tabs.mjs) always shows. Its first tab is the
+// standard sandbox: the one stored, else one that runs, else the first; only
+// the sandbox choice on that tab moves it. "+" shows the same view for another
+// sandbox without a session.
 //
 // GET state every POLL_MS while the page is shown. The page is built once
 // per mount and patched in place: a rebuild would drop the focus and the
@@ -21,10 +21,11 @@ import { foreignSessions, sessionJob, sessionOf, surfaceRow } from "../play_stat
 import {
   desktopLines, inputValues, noticeLines, previewText, qualityHint, qualityValues, streamValues,
 } from "../session_lines.mjs";
+import { perfCard } from "./session_perf.mjs";
 import { tabRow } from "./session_tabs.mjs";
 import { every, registerPage } from "./shell.mjs";
 import { sentences, startSession } from "./startgate.mjs";
-import { button, enc, field, playJobRefusal, playRefusal, sessionBusy } from "./util.mjs";
+import { button, card, enc, field, info, playJobRefusal, playRefusal, sessionBusy } from "./util.mjs";
 
 const POLL_MS = 2000;
 const PREVIEW_MS = 5000;
@@ -79,14 +80,6 @@ function errorText(err) {
 
 // -- controls ------------------------------------------------------------------
 
-function info(caption, node) {
-  return el("div", { class: "m-field" }, el("span", { class: "m-caption" }, caption), node);
-}
-
-function card(title, ...children) {
-  return el("section", { class: "card m-card" }, el("h2", {}, title), ...children);
-}
-
 function number(action, min, max, save) {
   return el("input", { type: "number", min, max, step: "1", inputmode: "numeric", "data-focus": true,
     ...action, onchange: save });
@@ -99,7 +92,7 @@ function setValue(node, value) {
 
 function build() {
   const f = {};
-  f.tabs = tabRow({ pick: (name) => choose(name), add: () => addSession() });
+  f.tabs = tabRow({ pick: (name) => choose(name), add: () => addSession() }, Object.values(refusals()));
   f.select = el("select", { "data-focus": true, "data-action": "session.pick",
     "aria-label": t("Sandbox"), onchange: () => pick(f.select.value) });
   f.start = button(t("Start"), "primary", () => start(), { "data-action": "session.start" });
@@ -140,13 +133,7 @@ function build() {
   f.previewMsg = el("p", { class: "muted", hidden: true });
   f.previewBox = el("div", { class: "m-preview", hidden: true }, f.canvas, f.previewMsg);
 
-  f.fps = el("span", { class: "mono" });
-  f.encoder = el("span", { class: "mono" });
-  f.encoderRow = info(t("Encoder sessions"), f.encoder);
-  f.load = {};
-  for (const key of ["gpu", "vram", "cpu", "ram"]) {
-    f.load[key] = { bar: el("meter", { min: "0", max: "100", value: "0" }), text: el("span", { class: "mono" }) };
-  }
+  f.perf = perfCard();
 
   const sessionCard = card(t("Session"),
     el("div", { class: "m-row" }, f.select, f.start, f.stop, f.check),
@@ -156,12 +143,6 @@ function build() {
   const previewCard = card(t("Preview"),
     el("div", { class: "m-row" }, field(t("Refresh every"), f.interval, "s")),
     f.previewBox);
-  const perfCard = card(t("Performance"),
-    el("div", { class: "m-grid" },
-      info("FPS", f.fps),
-      ["gpu", "vram", "cpu", "ram"].map((key) =>
-        info(key.toUpperCase(), el("span", { class: "m-meter" }, f.load[key].bar, f.load[key].text))),
-      f.encoderRow));
   const streamCard = card(t("Stream"),
     el("div", { class: "m-row" },
       field(t("Error correction"), f.fec, "%"),
@@ -169,7 +150,7 @@ function build() {
     f.hint);
   f.empty = el("p", { class: "placeholder", hidden: true }, t("No sandbox yet."));
   f.page = el("div", { class: "m-cards", hidden: true }, f.tabs.node, sessionCard,
-    el("div", { class: "m-pair" }, previewCard, perfCard), streamCard);
+    el("div", { class: "m-pair" }, previewCard, f.perf.node), streamCard);
   ui.f = f;
   return [el("h1", {}, t("Sessions")), f.foreign, f.empty, f.page];
 }
@@ -283,10 +264,15 @@ function otherTabs() {
   return running().map((s) => s.sandbox).filter((n) => n !== ui.standard);
 }
 
+// Why "+" may add nothing.
+function refusals() {
+  return { limit: codeText("max_sessions"), none: t("No other sandbox is free.") };
+}
+
 function addRefusal(free) {
   const limits = ui.state && ui.state.limits;
-  if (limits && limits.running >= limits.max_sessions) return codeText("max_sessions");
-  return free.length ? "" : t("No other sandbox is free.");
+  if (limits && limits.running >= limits.max_sessions) return refusals().limit;
+  return free.length ? "" : refusals().none;
 }
 
 function addSession() {
@@ -328,38 +314,6 @@ function stateLine() {
 function openGates() {
   const sb = ((ui.state && ui.state.sandboxes) || []).find((x) => x.name === ui.name);
   return sb && sb.status === "blocked" ? sb.blockers.filter((b) => !b.answers.length) : [];
-}
-
-function setLoad(key, pct, label) {
-  const row = ui.f.load[key];
-  const value = pct === null || pct === undefined ? null : Math.max(0, Math.min(100, pct));
-  row.bar.value = value === null ? 0 : value;
-  row.bar.hidden = value === null;
-  row.text.textContent = label || "-";
-}
-
-function ratio(used, total) {
-  return used === null || used === undefined || !total ? null : (used * 100) / total;
-}
-
-function updatePerf(s) {
-  const f = ui.f;
-  const perf = s && s.perf;
-  if (!perf) f.fps.textContent = "-";
-  else if (perf.fps) f.fps.textContent = `${Math.round(perf.fps)} fps`;
-  // Without Steam only an X window can be measured, not a Wayland one.
-  else f.fps.textContent = s.surface === "podstage" ? t("not measured") : t("no new frames");
-  const load = (ui.state && ui.state.host && ui.state.host.load) || {};
-  const gpu = load.gpu || {};
-  const mb = (used, total) => (ratio(used, total) === null ? "" : `${used} / ${total} MB`);
-  setLoad("gpu", gpu.percent, gpu.percent === null || gpu.percent === undefined ? "" : `${Math.round(gpu.percent)} %`);
-  setLoad("vram", ratio(gpu.vram_used_mb, gpu.vram_total_mb), mb(gpu.vram_used_mb, gpu.vram_total_mb));
-  setLoad("cpu", load.cpu_percent, load.cpu_percent === null || load.cpu_percent === undefined ? ""
-    : `${Math.round(load.cpu_percent)} %`);
-  setLoad("ram", ratio(load.ram_used_mb, load.ram_total_mb), mb(load.ram_used_mb, load.ram_total_mb));
-  const n = gpu.encoder_sessions;
-  f.encoderRow.hidden = n === null || n === undefined;
-  f.encoder.textContent = f.encoderRow.hidden ? "" : String(n);
 }
 
 function updateForeign() {
@@ -432,7 +386,7 @@ function update() {
   f.hint.textContent = ui.hint || t("Saved settings apply at the next session start.");
   f.hint.className = `m-hint ${ui.hint && ui.hintError ? "error" : "muted"}`;
   updateNotices(s);
-  updatePerf(s);
+  f.perf.update(ui.state, s);
   if (!s || s.preview !== "ready") showPreviewMessage(previewText(s));
 }
 

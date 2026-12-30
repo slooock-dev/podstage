@@ -20,8 +20,8 @@ use podstage_proto::session_files::TreeProcess;
 use podstage_proto::session_files::VaultStateFile;
 use podstage_testkit::{Facet, covers, fake_pid};
 
-use crate::bench::*;
-use crate::signals::{Signals, with_procs};
+use super::bench::*;
+use super::signals::{Signals, with_procs};
 
 /// The vault root of the bench, as `PS_SAVES_VAULT` names it.
 pub(crate) fn roots(b: &Bench) -> Vec<PathBuf> {
@@ -178,7 +178,7 @@ fn test_final_pass_never_signals_runner_engine_or_pid_1() {
     procs.stubborn.lock().unwrap().insert(fake_pid(701));
     let ctx = with_procs(&b.ctx, procs.clone());
     let start = ctx.clock.monotonic();
-    let out = reconcile::final_pass(&ctx, &roots(&b), &[], Duration::from_secs(10)).unwrap();
+    let out = reconcile::final_pass(&ctx, &roots(&b), &[], Duration::from_secs(10));
     assert_eq!(
         procs.sent(),
         [
@@ -210,7 +210,7 @@ fn test_final_pass_never_signals_runner_engine_or_pid_1() {
         .cmdline(["podstage", "saves", "reconcile"]);
     let procs = Signals::over(b.procs.clone());
     let ctx = with_procs(&b.ctx, procs.clone());
-    reconcile::final_pass(&ctx, &roots(&b), &[], Duration::from_secs(10)).unwrap();
+    reconcile::final_pass(&ctx, &roots(&b), &[], Duration::from_secs(10));
     assert!(procs.sent().is_empty());
     assert!(b.state().running.is_none());
 }
@@ -246,7 +246,7 @@ fn test_final_pass_ends_an_unreadable_process_of_the_game_before_the_post() {
     let procs = Signals::over(b.procs.clone());
     procs.stubborn.lock().unwrap().insert(writer);
     let ctx = with_procs(&b.ctx, procs.clone());
-    let out = reconcile::final_pass(&ctx, &roots(&b), &[], Duration::from_secs(10)).unwrap();
+    let out = reconcile::final_pass(&ctx, &roots(&b), &[], Duration::from_secs(10));
     assert_eq!(
         procs.sent(),
         [
@@ -266,7 +266,7 @@ fn test_final_pass_ends_an_unreadable_process_of_the_game_before_the_post() {
     let procs = Signals::over(b.procs.clone());
     procs.refusing.lock().unwrap().insert(writer);
     let ctx = with_procs(&b.ctx, procs.clone());
-    let out = reconcile::final_pass(&ctx, &roots(&b), &[], Duration::from_secs(10)).unwrap();
+    let out = reconcile::final_pass(&ctx, &roots(&b), &[], Duration::from_secs(10));
     assert!(procs.signalled().contains(&writer));
     assert!(!last(&out).synced, "{out:?}");
     assert!(
@@ -285,7 +285,7 @@ fn test_final_pass_ends_an_unreadable_process_of_the_game_before_the_post() {
     b.procs.add_complete(launcher, "launcher").environ(env);
     let procs = Signals::over(b.procs.clone());
     let ctx = with_procs(&b.ctx, procs.clone());
-    let out = reconcile::final_pass(&ctx, &roots(&b), &[], Duration::from_secs(10)).unwrap();
+    let out = reconcile::final_pass(&ctx, &roots(&b), &[], Duration::from_secs(10));
     assert_eq!(procs.sent(), [(launcher, Signal::Term)]);
     assert!(!last(&out).synced, "{out:?}");
     assert_eq!(files(&b.host(0)).unwrap(), tree(&[("a.sav", "two")]));
@@ -316,7 +316,7 @@ fn test_final_pass_ends_an_unreadable_process_of_the_game_before_the_post() {
         .unreadable(Facet::Environ);
     let procs = Signals::over(b.procs.clone());
     let ctx = with_procs(&b.ctx, procs.clone());
-    let out = reconcile::final_pass(&ctx, &roots(&b), &[], Duration::from_secs(10)).unwrap();
+    let out = reconcile::final_pass(&ctx, &roots(&b), &[], Duration::from_secs(10));
     assert_eq!(procs.sent(), [(writer, Signal::Term)]);
     assert_eq!(last(&out), VaultResult::synced(&b.vault_dir()));
     assert_eq!(files(&b.host(0)).unwrap(), tree(&[("a.sav", "four")]));
@@ -389,7 +389,7 @@ fn test_skip_is_by_vault_path() {
     b.runner_gone();
     let all = vec![b.root.join("data/saves/stream-a"), shared.clone()];
     let skip = vec![b.vault_dir()];
-    let out = reconcile::final_pass(&b.ctx, &all, &skip, Duration::from_secs(1)).unwrap();
+    let out = reconcile::final_pass(&b.ctx, &all, &skip, Duration::from_secs(1));
     assert_eq!(messages(&out.lines), ["pair 0: sandbox -> host"]);
     assert_eq!(
         out.results,

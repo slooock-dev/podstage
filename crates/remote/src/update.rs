@@ -18,13 +18,13 @@
 //! host's version, else it is never renamed into place.
 
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+use podstage_client::{ClientError, start_download};
 use podstage_core::fsx;
 use podstage_core::run::{Cmd, Outcome, Runner};
 use podstage_proto::api::{ErrorBody, Hello};
@@ -54,9 +54,6 @@ pub const BUSY_PAUSE: Duration = Duration::from_millis(200);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// The longest a download may stall before it counts as no answer.
 const STALL_TIMEOUT: Duration = Duration::from_secs(30);
-/// The longest header line and the most headers read.
-const LINE_MAX: u64 = 8 * 1024;
-const HEADERS_MAX: usize = 100;
 /// What is read of a refusal's body.
 const REFUSAL_MAX: u64 = 64 * 1024;
 const CHUNK: usize = 256 * 1024;
@@ -306,7 +303,7 @@ fn sha256_hex(path: &Path) -> io::Result<String> {
         }
         hash.update(buf.get(..n).unwrap_or_default());
     }
-    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(fsx::hex(&hash.finalize()))
 }
 
 /// Why [`check`] refused a package, as text.
@@ -407,30 +404,16 @@ pub fn download(
     size: u64,
     on_progress: &mut dyn FnMut(u64, u64),
 ) -> Result<(), String> {
-    let authority = base
-        .strip_prefix("http://")
-        .unwrap_or(base)
-        .trim_end_matches('/');
-    if authority.is_empty() || authority.contains(['/', '@']) {
-        return Err(format!("{base:?} is not a host:port over http"));
-    }
-    let stream = connect(authority)?;
-    stream
-        .set_read_timeout(Some(STALL_TIMEOUT))
-        .and_then(|()| stream.set_write_timeout(Some(STALL_TIMEOUT)))
-        .map_err(|e| format!("{authority}: {e}"))?;
-    let mut writer = &stream;
-    let head = format!(
-        "GET {PACKAGE_PATH} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nAccept: */*\r\n\r\n"
-    );
-    writer
-        .write_all(head.as_bytes())
-        .map_err(|e| format!("{authority}: {e}"))?;
-    let mut reader = BufReader::new(&stream);
-    let (status, length) = read_head(&mut reader)?;
+    let plain = |e: ClientError| match e {
+        ClientError::Down(detail) | ClientError::Protocol(detail) => detail,
+        other => other.to_string(),
+    };
+    let mut answer =
+        start_download(base, PACKAGE_PATH, CONNECT_TIMEOUT, STALL_TIMEOUT).map_err(plain)?;
+    let (status, length) = (answer.status, answer.length);
     if status != 200 {
         let mut body = Vec::new();
-        let _ = (&mut reader)
+        let _ = (&mut answer)
             .take(length.unwrap_or(0).min(REFUSAL_MAX))
             .read_to_end(&mut body);
         let detail = serde_json::from_slice::<ErrorBody>(&body)
@@ -447,71 +430,12 @@ pub fn download(
     let dir = dest.parent().ok_or("the target has no folder")?;
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let part = dir.join(PART);
-    let written = receive(&mut reader, &part, total, on_progress)
+    let written = receive(&mut answer, &part, total, on_progress)
         .and_then(|()| fs::rename(&part, dest).map_err(|e| format!("{}: {e}", dest.display())));
     if written.is_err() {
         let _ = fs::remove_file(&part);
     }
     written
-}
-
-fn connect(authority: &str) -> Result<TcpStream, String> {
-    let addrs = authority
-        .to_socket_addrs()
-        .map_err(|e| format!("{authority}: {e}"))?;
-    let mut last = format!("{authority}: no address");
-    for addr in addrs {
-        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
-            Ok(stream) => return Ok(stream),
-            Err(e) => last = format!("{addr}: {e}"),
-        }
-    }
-    Err(last)
-}
-
-/// The status and the `Content-Length` of an answer. A chunked answer
-/// cannot be framed and is refused.
-fn read_head(reader: &mut impl BufRead) -> Result<(u16, Option<u64>), String> {
-    let line = |reader: &mut dyn BufRead| -> Result<String, String> {
-        let mut raw = Vec::new();
-        reader
-            .take(LINE_MAX)
-            .read_until(b'\n', &mut raw)
-            .map_err(|e| format!("no answer: {e}"))?;
-        if !raw.ends_with(b"\n") {
-            return Err("the answer ended inside its head".to_owned());
-        }
-        Ok(String::from_utf8_lossy(&raw).trim_end().to_owned())
-    };
-    let status_line = line(reader)?;
-    let status = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|c| c.parse::<u16>().ok())
-        .filter(|_| status_line.starts_with("HTTP/1."))
-        .ok_or_else(|| format!("not an HTTP answer: {status_line:?}"))?;
-    let mut length = None;
-    for _ in 0..HEADERS_MAX {
-        let header = line(reader)?;
-        if header.is_empty() {
-            return Ok((status, length));
-        }
-        let Some((name, value)) = header.split_once(':') else {
-            return Err(format!("not a header: {header:?}"));
-        };
-        if name.eq_ignore_ascii_case("transfer-encoding") {
-            return Err("a chunked answer cannot be framed".to_owned());
-        }
-        if name.eq_ignore_ascii_case("content-length") {
-            length = Some(
-                value
-                    .trim()
-                    .parse::<u64>()
-                    .map_err(|_| format!("bad Content-Length {value:?}"))?,
-            );
-        }
-    }
-    Err("too many headers".to_owned())
 }
 
 /// The body's `total` bytes into a new `part`, synced.

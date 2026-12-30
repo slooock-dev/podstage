@@ -19,12 +19,14 @@ use podstage_core::run::{Cmd, Outcome};
 use podstage_core::session::apps;
 use podstage_core::session::headlink::{self, Head};
 use podstage_proto::Code;
-use podstage_proto::host::{CONTRACT, HeadDevice, PermittedApps, StreamPhase, StreamState};
+use podstage_proto::host::{
+    CONTRACT, Capabilities, HeadDevice, PermittedApps, StreamPhase, StreamState,
+};
 use podstage_testkit::covers;
 use podstage_testkit::fake_head::{FakeHead, Options};
 
-use crate::scene::*;
-use crate::support::*;
+use super::scene::*;
+use super::support::*;
 
 fn fake_head(s: &Scene) -> FakeHead {
     FakeHead::start(Options::new(&s.ctx.paths.head_socket(), CONTRACT))
@@ -254,25 +256,44 @@ fn test_identity_is_created_once_and_never_replaced() {
     assert_eq!(fs::read_to_string(dir.join("key.pem")).unwrap(), "kept");
 }
 
+/// One head start with the identity made: the caps it offers, as the caps
+/// file holds them after the start.
+fn start_caps(s: &Scene) -> podstage_core::error::Result<Capabilities> {
+    let dir = s.ctx.paths.identity_dir();
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("cert.pem"), "made").unwrap();
+    host::start_head(&s.ctx, &image::Cache::new(FACTS_AGE))?;
+    let file = fs::read_to_string(s.ctx.paths.caps_file()).unwrap();
+    Ok(serde_json::from_str(&file).unwrap())
+}
+
 #[test]
 fn test_caps_refresh_on_image_change() {
     covers!("F-HST-24");
     let s = scene(39600);
     let probes = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let seen = probes.clone();
+    let head = s.ctx.paths.head_container();
     s.w.run().on("podman", ["run"]).answer_with(move |cmd| {
         let a = args(cmd);
-        assert_eq!(a.last().map(String::as_str), Some("caps"), "{a:?}");
+        if a.last().map(String::as_str) != Some("caps") {
+            // Every other run is the head's start.
+            assert!(
+                a.windows(2).any(|w| w[0] == "--name" && w[1] == head),
+                "{a:?}"
+            );
+            return ran("head-id\n");
+        }
         seen.fetch_add(1, Ordering::SeqCst);
         ran("{\"codecs\":3,\"hdr\":false,\"pyrowave\":false}\n")
     });
-    let caps = host::ensure_caps(&s.ctx).unwrap();
+    let caps = start_caps(&s).unwrap();
     assert_eq!(caps.codecs, 3);
     assert_eq!(probes.load(Ordering::SeqCst), 1);
     let file = fs::read_to_string(s.ctx.paths.caps_file()).unwrap();
     assert!(file.contains("\"codecs\":3"), "{file}");
     // The same image: the file stands.
-    host::ensure_caps(&s.ctx).unwrap();
+    start_caps(&s).unwrap();
     assert_eq!(probes.load(Ordering::SeqCst), 1);
     // A rebuilt image probes again.
     s.pod.remove_image(IMAGE);
@@ -281,11 +302,11 @@ fn test_caps_refresh_on_image_change() {
         .image(rebuilt)
         .name(&s.ctx.paths.session_image())
         .add();
-    host::ensure_caps(&s.ctx).unwrap();
+    start_caps(&s).unwrap();
     assert_eq!(probes.load(Ordering::SeqCst), 2);
     // Without the image: image_missing, no probe.
     s.pod.remove_image(rebuilt);
-    let e = host::ensure_caps(&s.ctx).unwrap_err();
+    let e = start_caps(&s).unwrap_err();
     assert_eq!(e.code, Code::ImageMissing);
     assert_eq!(probes.load(Ordering::SeqCst), 2);
 }
@@ -296,7 +317,17 @@ fn test_caps_without_a_codec_are_probed_again() {
     let s = scene(48800);
     let probes = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let seen = probes.clone();
-    s.w.run().on("podman", ["run"]).answer_with(move |_| {
+    let head = s.ctx.paths.head_container();
+    s.w.run().on("podman", ["run"]).answer_with(move |cmd| {
+        let a = args(cmd);
+        if a.last().map(String::as_str) != Some("caps") {
+            // Every other run is the head's start.
+            assert!(
+                a.windows(2).any(|w| w[0] == "--name" && w[1] == head),
+                "{a:?}"
+            );
+            return ran("head-id\n");
+        }
         // The first probe while another program holds the GPU's memory.
         if seen.fetch_add(1, Ordering::SeqCst) == 0 {
             ran("{\"codecs\":0,\"hdr\":false,\"pyrowave\":false}\n")
@@ -304,14 +335,14 @@ fn test_caps_without_a_codec_are_probed_again() {
             ran("{\"codecs\":3,\"hdr\":false,\"pyrowave\":false}\n")
         }
     });
-    assert_eq!(host::ensure_caps(&s.ctx).unwrap().codecs, 0);
+    assert_eq!(start_caps(&s).unwrap().codecs, 0);
     // The doctor still reads that probe of this image.
     let stored = host::probed_caps(&s.ctx, IMAGE).unwrap();
     assert!(stored.contains("\"codecs\":0"), "{stored}");
     // The next start of the same image probes again and keeps a codec.
-    assert_eq!(host::ensure_caps(&s.ctx).unwrap().codecs, 3);
+    assert_eq!(start_caps(&s).unwrap().codecs, 3);
     assert_eq!(probes.load(Ordering::SeqCst), 2);
-    assert_eq!(host::ensure_caps(&s.ctx).unwrap().codecs, 3);
+    assert_eq!(start_caps(&s).unwrap().codecs, 3);
     assert_eq!(probes.load(Ordering::SeqCst), 2);
 }
 
@@ -320,7 +351,7 @@ fn test_head_start_refuses_a_port_base_in_a_sandbox_block() {
     covers!("F-HST-25");
     let s = scene(40200);
     fs::create_dir_all(s.ctx.paths.identity_dir()).unwrap();
-    put(&s.ctx.paths.caps_file(), b"{}");
+    put(s.ctx.paths.caps_file(), b"{}");
     for tail in [
         "[host]\nport_base = 40221\n".to_owned(),
         "[web]\nport = 41000\n[host]\nport_base = 41005\n".to_owned(),
@@ -342,7 +373,7 @@ fn test_head_start_refuses_a_port_base_in_a_sandbox_block() {
     // The defaults: the head and the first sandbox share 47989.
     let s = scene(47989);
     fs::create_dir_all(s.ctx.paths.identity_dir()).unwrap();
-    put(&s.ctx.paths.caps_file(), b"{}");
+    put(s.ctx.paths.caps_file(), b"{}");
     s.config("", "");
     let cfg = config::load(&s.ctx).unwrap();
     assert_eq!(cfg.host.port_base, 47989);

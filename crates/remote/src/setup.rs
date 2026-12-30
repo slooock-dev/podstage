@@ -333,11 +333,6 @@ pub fn create_shortcut(
     Ok(Shortcut::Written { shortcuts, layouts })
 }
 
-/// Whether a Steam the client can start again is installed.
-pub fn steam_present(home: &Path) -> bool {
-    !shortcut::steam_roots(home).is_empty()
-}
-
 /// Starts Steam detached: it outlives the client.
 pub fn start_steam(runner: &dyn Runner) {
     if let Err(e) = runner.spawn_detached(&Cmd::new("steam")) {

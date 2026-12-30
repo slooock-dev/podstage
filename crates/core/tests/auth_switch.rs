@@ -5,17 +5,12 @@
 //! lock waits `lock_wait` (100 ms here), not 5 s. Two tests sleep up to
 //! 300 ms so a thread reaches a lock.
 
-mod auth_support;
-
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use auth_support::{
-    A, B, World, ask, capture_logs, log_lines, poll, refused, switch, switch_patch, token,
-};
 use podstage_core::auth::lock_wait;
 use podstage_core::auth::requests::{self, AccessState};
 use podstage_core::fsx;
@@ -23,8 +18,12 @@ use podstage_core::locks;
 use podstage_core::ops::devices as ops;
 use podstage_core::ops::settings;
 use podstage_core::run::Caller;
-use podstage_proto::{Code, DeviceId};
+use podstage_proto::Code;
 use podstage_testkit::covers;
+
+use crate::auth_support::{
+    A, B, World, ask, capture_logs, log_lines, poll, refused, switch, switch_patch, token,
+};
 
 const SHORT: Duration = Duration::from_millis(100);
 
@@ -291,7 +290,7 @@ fn test_requests_listed_while_switched_off() {
     assert!(!local.enabled);
     assert_eq!(local.requests.len(), 1);
     assert_eq!(local.requests[0].id, waiting.id);
-    let device = Caller::Device(DeviceId::parse("0a1b2c3d").unwrap());
+    let device = podstage_testkit::device();
     let listed = ops::requests(&w.ctx, device).unwrap();
     assert!(!listed.enabled);
     assert!(listed.requests.is_empty());

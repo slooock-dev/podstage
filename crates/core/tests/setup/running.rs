@@ -7,7 +7,7 @@ use podstage_core::{ops, sandbox};
 use podstage_proto::Code;
 use podstage_testkit::{World, covers};
 
-use crate::{Quiet, ctx, read};
+use super::{Quiet, ctx, read};
 
 const CONFIG: &str = "schema = 1\n\n[[sandbox]]\nname = \"stream-a\"\nport_base = 47989\n";
 
@@ -48,7 +48,7 @@ fn test_prune_and_root_move_refuse_while_a_session_runs() {
     w.config(CONFIG);
     w.sandbox("stream-a");
     w.run().on("podman", [""; 0]).no_answer();
-    let ctx = crate::ctx(&w);
+    let ctx = super::ctx(&w);
     let err = ops::setup::prune_images(&ctx, Caller::Local).unwrap_err();
     assert_eq!(err.code, Code::NoAnswer, "{err}");
     let err = sandbox::move_root(&ctx, &target, &Quiet).unwrap_err();

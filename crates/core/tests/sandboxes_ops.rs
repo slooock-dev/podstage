@@ -3,51 +3,26 @@
 //! device. podman never runs: a scripted runner answers in its place;
 //! `du` runs for real in the size test.
 
-#[path = "support/fake_procs.rs"]
-mod fake_procs;
-#[path = "support/podman.rs"]
-mod fixtures;
-#[path = "support/sandbox_world.rs"]
-mod sandbox_world;
-#[path = "support/steam_fixture.rs"]
-mod steam_fixture;
-mod support;
-
 use std::fs::{self, File};
 use std::os::unix::fs::symlink;
 
-use podstage_core::error::Error;
 use podstage_core::ops::sandboxes as ops;
 use podstage_core::run::{Caller, Ctx, Outcome};
 use podstage_core::sandbox::{self, overlay};
+use podstage_proto::Code;
 use podstage_proto::api::{
     AdoptCheck, HomeRootMove, LoginState, SandboxNew, SandboxPatch, SandboxRename, Surface,
 };
-use podstage_proto::{Code, DeviceId, Sid};
-use podstage_testkit::covers;
-use sandbox_world::{Lines, put, tree, world};
+use podstage_testkit::fake_run::ran;
+use podstage_testkit::{Lines, covers, device, fields, sid};
 use serde_json::json;
-use steam_fixture::{ID_A, login_file, loginusers, user};
-use support::ran;
 
-fn sid(name: &str) -> Sid {
-    Sid::parse(name).unwrap()
-}
-
-fn fields(e: &Error) -> Vec<String> {
-    e.extra
-        .get("fields")
-        .and_then(|f| f.as_object())
-        .map(|f| f.keys().cloned().collect())
-        .unwrap_or_default()
-}
+use crate::fixtures;
+use crate::sandbox_world::{put, tree, world};
+use crate::steam_fixture::{ID_A, login_file, loginusers, user};
 
 fn new(value: serde_json::Value) -> SandboxNew {
     serde_json::from_value(value).unwrap()
-}
-
-fn device() -> Caller {
-    Caller::Device(DeviceId::parse("0a1b2c3d").unwrap())
 }
 
 #[test]
@@ -292,8 +267,8 @@ fn test_list_rows_are_complete() {
     );
     let a = w.homes().join("stream-a");
     put(
-        &login_file(&a),
-        &String::from_utf8(loginusers(&[user(ID_A, "player", true)])).unwrap(),
+        login_file(&a),
+        String::from_utf8(loginusers(&[user(ID_A, "player", true)])).unwrap(),
     );
     fs::create_dir_all(w.homes().join("stream-b/.local/share/Steam/steamapps")).unwrap();
     let row = fixtures::session_row(
@@ -354,8 +329,8 @@ fn test_sizes_count_allocated_blocks() {
     assert_eq!(sizes.overlay, Some(0), "no storage yet");
     assert!(sizes.measured > 0);
     put(
-        &overlay::root(&ctx, &home).join("slot/upper/f"),
-        &"x".repeat(64 << 10),
+        overlay::root(&ctx, &home).join("slot/upper/f"),
+        "x".repeat(64 << 10),
     );
     let sizes = sandbox::sizes::measure(&ctx, &sid("stream-a"), &Lines::default()).unwrap();
     assert!(sizes.overlay.unwrap() >= 64 << 10);
@@ -376,10 +351,10 @@ fn test_failed_vault_move_keeps_the_profile() {
          dynamic_resolution = false\n",
     );
     let home = w.homes().join("stream-a");
-    put(&home.join("file"), "x");
+    put(home.join("file"), "x");
     let storage = overlay::root(&w.ctx, &home);
-    put(&storage.join("slot/upper/f"), "x");
-    put(&w.data().join("saves/stream-a/g/s.sav"), "x");
+    put(storage.join("slot/upper/f"), "x");
+    put(w.data().join("saves/stream-a/g/s.sav"), "x");
     let before = (
         tree(&w.homes()),
         tree(&w.data().join("overlays")),

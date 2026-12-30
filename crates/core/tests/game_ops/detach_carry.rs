@@ -12,10 +12,10 @@ use podstage_core::ops::games;
 use podstage_testkit::covers;
 use serde_json::{Value, json};
 
-use crate::common::*;
-use crate::copied::fail_after_guard;
-use crate::desk::*;
-use crate::world::{record, write_record};
+use super::common::*;
+use super::copied::fail_after_guard;
+use super::desk::*;
+use super::world::{record, write_record};
 
 /// Example Game added in place; stream-a's record names a stale appid for
 /// it. The world, the desktop and the game's appid now.

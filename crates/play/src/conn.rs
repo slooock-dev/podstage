@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use podstage_proto::stream::AudioLayout;
+
 use crate::audio::Player;
 use crate::events::{Codec, End, Event};
 use crate::ffi::{self, Callbacks, OpusConfig, Picture, Unit, consts};
@@ -64,19 +66,9 @@ pub struct StreamOptions {
     pub audio_channels: Option<u8>,
 }
 
-/// The WAVE channel mask Moonlight sends for its channel counts.
-fn channel_mask(channels: u8) -> u32 {
-    match channels {
-        6 => 0x3F,
-        8 => 0x63F,
-        _ => 0x3,
-    }
-}
-
 impl StreamConfig {
     pub fn from_ticket(t: &NativeTicket) -> StreamConfig {
-        let all = [Codec::H264, Codec::Hevc, Codec::Av1];
-        StreamConfig::from_ticket_with(t, &StreamOptions::default(), &all)
+        StreamConfig::from_ticket_with(t, &StreamOptions::default(), &Codec::ALL)
     }
 
     /// The ticket's stream with `options`, asking only codecs `decoders`
@@ -132,7 +124,7 @@ impl StreamConfig {
             None => {}
         }
         let (channels, mask) = match options.audio_channels {
-            Some(n) => (n, channel_mask(n)),
+            Some(n) => (n, AudioLayout::of_channels(n).mask()),
             None => (t.audio.channels, t.audio.mask),
         };
         let bitrate_kbps = options

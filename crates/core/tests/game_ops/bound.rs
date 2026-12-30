@@ -11,8 +11,8 @@ use podstage_proto::Code;
 use podstage_testkit::covers;
 use serde_json::json;
 
-use crate::common::*;
-use crate::desk::*;
+use super::common::*;
+use super::desk::*;
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n0000";
 

@@ -8,42 +8,20 @@ use std::path::Path;
 use podstage_core::config::{
     self, Config, EXPERIMENTAL, Experimental, GameKind, PrefixMode, SandboxConfig,
 };
-use podstage_core::error::Error;
 use podstage_core::paths::Paths;
 use podstage_core::run::Ctx;
-use podstage_proto::{Code, GameId, Sid};
-use podstage_testkit::covers;
-
-fn ctx(root: &Path) -> Ctx {
-    Ctx::system(Paths::under(root))
-}
-
-fn sid(name: &str) -> Sid {
-    Sid::parse(name).unwrap()
-}
-
-fn write(ctx: &Ctx, text: &str) {
-    fs::create_dir_all(&ctx.paths.config_dir).unwrap();
-    fs::write(ctx.paths.config_file(), text).unwrap();
-}
+use podstage_proto::{Code, GameId};
+use podstage_testkit::{covers, ctx, fields, sid, write_config};
 
 fn text(ctx: &Ctx) -> String {
     fs::read_to_string(ctx.paths.config_file()).unwrap()
-}
-
-fn fields(e: &Error) -> Vec<String> {
-    e.extra
-        .get("fields")
-        .and_then(|f| f.as_object())
-        .map(|f| f.keys().cloned().collect())
-        .unwrap_or_default()
 }
 
 /// The key `text` is refused for at load.
 fn refused_key(text: &str) -> String {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    write(&ctx, text);
+    write_config(&ctx, text);
     let e = config::load(&ctx).unwrap_err();
     assert_eq!(e.code, Code::ConfigInvalid, "{text}: {e}");
     let keys = fields(&e);
@@ -159,7 +137,7 @@ fn test_scalar_fields_round_trip_and_the_written_form_is_stable() {
     covers!("R-CFG-05", "T-CFG-07");
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    write(&ctx, FULL);
+    write_config(&ctx, FULL);
     let read = config::load(&ctx).unwrap();
     assert_eq!(read.host.guide_hold_ms, 0);
     assert!(!read.host.mouse_keyboard);
@@ -216,7 +194,7 @@ fn test_scalar_fields_round_trip_and_the_written_form_is_stable() {
     );
     // A key written with its default value is dropped at the next write;
     // the language is kept.
-    write(
+    write_config(
         &ctx,
         "schema = 1\n[host]\nmax_sessions = 3\n[app]\nlanguage = \"auto\"\ntray_load = \"always\"\n",
     );
@@ -229,7 +207,7 @@ fn test_ask_resolution_is_never_dynamic() {
     covers!("R-CFG-08");
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    write(
+    write_config(
         &ctx,
         "schema = 1\n[[sandbox]]\nname = \"stream-a\"\nport_base = 47989\n\
          resolution = \"ask\"\ndynamic_resolution = true\n",
@@ -284,7 +262,7 @@ fn test_names_and_ids_are_checked_as_they_are_read() {
     // Underscores are fine in a sandbox name past its first character.
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    write(&ctx, &sandbox("stream_a"));
+    write_config(&ctx, &sandbox("stream_a"));
     assert_eq!(
         config::load(&ctx).unwrap().sandboxes[0].name,
         sid("stream_a")
@@ -313,7 +291,7 @@ fn test_experimental_registry() {
     // Off is the default: read as absent, not written.
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    write(&ctx, "schema = 1\n[experimental]\nhdr = false\n");
+    write_config(&ctx, "schema = 1\n[experimental]\nhdr = false\n");
     assert!(config::load(&ctx).unwrap().experimental.is_empty());
     config::update(&ctx, |_| Ok(())).unwrap();
     assert_eq!(text(&ctx), "schema = 1\n\n[app]\nlanguage = \"auto\"\n");
@@ -346,9 +324,9 @@ fn test_revision_changes_with_every_content_change() {
     }
     // Equal content, equal revision.
     let last = text(&ctx);
-    write(&ctx, &last);
+    write_config(&ctx, &last);
     assert_eq!(config::revision(&ctx), *seen.last().unwrap());
-    write(&ctx, &last.replace("47904", "47903"));
+    write_config(&ctx, &last.replace("47904", "47903"));
     assert_eq!(config::revision(&ctx), seen[seen.len() - 2]);
     // A file that cannot be read is a revision of its own.
     fs::remove_file(ctx.paths.config_file()).unwrap();
@@ -452,7 +430,7 @@ fn test_a_sandbox_home_is_never_the_host_home_or_above_it() {
             home_of(&ctx, home).unwrap_or_else(|e| panic!("{home}: {e}"));
         }
         // At load: the file keeps the sandbox, the program refuses it.
-        write(
+        write_config(
             &ctx,
             &format!(
                 "schema = 1\n[[sandbox]]\nname = \"stream-a\"\nport_base = 48989\nhome = \"{}\"\n",

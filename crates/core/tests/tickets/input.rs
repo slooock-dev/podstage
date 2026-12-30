@@ -3,9 +3,9 @@
 use podstage_testkit::covers;
 use serde_json::Value;
 
-use crate::scene::*;
-use crate::support::*;
-use crate::{ask, signed_in, ticket};
+use super::scene::*;
+use super::support::*;
+use super::{ask, signed_in, ticket};
 
 /// The ticket names the value the session started with, which its streamer
 /// keeps, not the one of the config at the time of the request.

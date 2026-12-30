@@ -1,7 +1,7 @@
 //! `Runner::run_lines`: lines while the program runs, under the deadline,
-//! the caps and the line bound. Part of the `run` test binary. No
-//! inventory id names the line delivery itself; the deadline test covers
-//! R-RUN-05 like the runner's other timeout tests.
+//! the caps and the line bound. Part of the `run` tests. No inventory id
+//! names the line delivery itself; the deadline test covers R-RUN-05 like
+//! the runner's other timeout tests.
 
 use std::process::Command;
 use std::thread;

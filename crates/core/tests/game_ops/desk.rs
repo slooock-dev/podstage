@@ -2,8 +2,6 @@
 //! `player_one` logged in, the custom tool GE-Proton9-20 installed, each
 //! shortcut a Windows game below the host home.
 
-#![allow(dead_code)] // each test module uses a part of it
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -12,7 +10,7 @@ use podstage_proto::api::{BatchAdd, SourceRef, SourceRow};
 use podstage_testkit::{ACCOUNTS, HostSteamFix};
 use serde_json::json;
 
-use crate::pfx::{Fix, make_prefix, put};
+use super::pfx::{Fix, make_prefix, put};
 
 /// One shortcut of the desktop Steam.
 #[derive(Clone)]
@@ -125,8 +123,7 @@ impl Desk {
     /// A save of the desktop's prefix of `appid`, below its Wine user.
     pub fn save(&self, appid: u32, rel: &str) {
         put(
-            &self
-                .compatdata(appid)
+            self.compatdata(appid)
                 .join("pfx/drive_c/users/steamuser")
                 .join(rel),
             "save",
@@ -229,7 +226,7 @@ pub fn row<'a>(rows: &'a [SourceRow], name: &str) -> &'a SourceRow {
 
 /// Every file below `dir` with its bytes, relative and sorted.
 pub fn tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
-    crate::common::files(dir)
+    super::common::files(dir)
         .into_iter()
         .map(|rel| {
             let bytes = fs::read(dir.join(&rel)).unwrap();

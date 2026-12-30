@@ -6,6 +6,7 @@ use super::backups::{locked, present, read, spot, write};
 use super::folders::{World, aside_of};
 use super::gamedir::GameDir;
 use super::journal::{self};
+use super::resume::base_journal;
 use super::rows;
 use crate::error::{Error, Result};
 use crate::games::model::Game;
@@ -50,34 +51,10 @@ pub fn set_aside(ctx: &Ctx, game: &Game, sandbox: &Sid) -> Result<Option<String>
     let new = aside_of(&own, &stamp);
     let new_text = new.to_string_lossy().into_owned();
     let j = SwitchFile {
-        op: JournalOp::Carry,
-        game: game.id.to_string(),
         sandbox: Some(sandbox.to_string()),
-        source: None,
-        method: None,
         step: JournalStep::Done,
-        stamp,
-        replaced: None,
-        vault_replaced: None,
-        others: None,
-        kept: None,
-        kept_why: None,
-        vaults: None,
-        roots: None,
-        new_root: None,
-        pin: None,
-        kind: super::kind_text(game.kind).to_owned(),
-        count: None,
-        at: Some(super::now_iso(ctx)),
-        state_from: None,
-        own: None,
-        own_files: None,
         aside: Some(Ordered(vec![(own_text.clone(), new_text.clone())])),
-        save_sync: None,
-        copier: None,
-        error: None,
-        busy: None,
-        extra: Default::default(),
+        ..base_journal(ctx, game, JournalOp::Carry, stamp)
     };
     journal::archive(&dir, &j)?;
     let spot = spot(&place.home, &own).ok_or_else(|| Error::new(Code::Internal, "no spot"))?;

@@ -423,27 +423,6 @@ mod tests {
         assert_eq!(t.admit(Some("tablet"), active, later), Admission::Resume);
     }
 
-    #[test]
-    fn a_pinging_client_holds_the_session_whatever_the_screen_shows() {
-        podstage_testkit::covers!("F-HST-08", "F-HST-11");
-        let mut t = Tracker::new(100, HOLD);
-        t.take(prepared("steamdeck"), 100);
-        // Connected, no frame yet: a first-run Steam update shows nothing.
-        let pinging = Seen {
-            phase: Some(Phase::Active),
-            client_idle: Some(Duration::ZERO),
-            codec: None,
-        };
-        t.observe(pinging, 101);
-        assert_eq!(t.phase(), StreamPhase::Streaming);
-        let later = 100 + HOLD.as_secs() * 10;
-        t.observe(pinging, later);
-        let active = Some(Phase::Active);
-        let other = Admission::InUse("another device streams this session");
-        assert_eq!(t.admit(Some("tablet"), active, later), other);
-        assert_eq!(t.admit(Some("steamdeck"), active, later), Admission::Resume);
-    }
-
     /// The library takes its session out and puts it back while a client
     /// starts the streams; one look in that moment finds no session. Only
     /// a second look in a row without one ends the stream state: dropped

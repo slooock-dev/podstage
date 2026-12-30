@@ -7,12 +7,11 @@ use std::path::{Path, PathBuf};
 
 use podstage_core::config::{self, GameKind, PrefixMode, RawGame};
 use podstage_core::games::model::{self, Game, Kind, Roots};
-use podstage_core::games::mounts::{self, HomeLink, MountRow};
-use podstage_testkit::covers;
+use podstage_core::games::mounts::{self, HomeLink, MountRow, Origin};
+use podstage_testkit::{covers, ctx};
 use serde_json::{Value, json};
 
-mod game_support;
-use game_support::*;
+use crate::game_support::*;
 
 /// A recorded 0.10 entry in the form of this program. The prefix mode is
 /// derived as 0.10 did (native none; a take-over or a umu `prefix`
@@ -114,6 +113,14 @@ fn check_mount_case(case: &str) {
             );
             want["prefix_root"] = json!("/fix/prefixes/example/pfx");
         }
+        // The recorded 0.10 editor list: the rows without podstage's own
+        // folders (the lock folder, the folder of an owned prefix).
+        let owned = mounts::owned_prefix(&game);
+        let entry_rows: Vec<MountRow> = rows
+            .iter()
+            .filter(|r| r.origin != Origin::Lock && !(owned && r.origin == Origin::Prefix))
+            .cloned()
+            .collect();
         let mode = match game.prefix().mode() {
             PrefixMode::None => "none",
             PrefixMode::Desktop => "desktop",
@@ -122,7 +129,7 @@ fn check_mount_case(case: &str) {
         };
         let got = json!({
             "compat_dir": game.prefix().compat_dir().unwrap_or_default(),
-            "entry_rows": rows_json(&mounts::entry_rows(&game)),
+            "entry_rows": rows_json(&entry_rows),
             "outside_prefix_dir": game.prefix().host_folder().map(|h| h.path().to_str().unwrap()),
             "prefix_mode": mode,
             "prefix_root": game.prefix().root().unwrap_or_default(),

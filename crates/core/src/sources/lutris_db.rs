@@ -5,12 +5,13 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use podstage_proto::api::GameSource;
 use rusqlite::{Connection, OpenFlags, types::ValueRef};
 
 use super::{MAX_DB_BYTES, MAX_RECORDS, Reader};
 use crate::error::Result;
 
-const NAME: &str = "lutris";
+const NAME: &str = GameSource::Lutris.as_str();
 /// SQLite VM instructions between two calls of the progress handler, and
 /// the calls one connection may use: past them a statement is interrupted.
 const PROGRESS_OPS: i32 = 1000;
@@ -217,7 +218,7 @@ pub(super) fn rows(rd: &Reader, db: &Path) -> Result<Vec<Row>> {
             return Err(fail(&format!("more than {MAX_RECORDS} games")));
         }
     }
-    super::failpoint::run();
+    crate::fsx::failpoint::reached("lutris read", &real);
     if pending(&real, "-wal")? || pending(&real, "-journal")? || ident(&real)? != before {
         return Err(fail(&"changed while it was read (Lutris is writing)"));
     }

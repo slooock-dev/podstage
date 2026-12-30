@@ -3,24 +3,23 @@
 //! share of the slots only loopback peers take (`loopback_slots`) and the
 //! time a handler may take (`handler_s`), job routes and the quit aside.
 
-mod common;
-
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::jobs::sid;
-use common::local_session::lan_ip;
-use common::{Request, local, opts, start_with};
 use podstage_core::ops::devices::{HEAD_CONNECT, PAIR_WAIT};
 use podstage_proto::api::ROUTES;
 use podstage_service::jobs::Spec;
 use podstage_service::routes::{Answer, Reply, Req};
 use podstage_service::{HANDLER_UNBOUNDED, Limits, ServeOpts, Shared, handler_limit};
-use podstage_testkit::{World, covers, wait};
+use podstage_testkit::{World, covers, lan_ip, wait};
 use serde_json::json;
+
+use crate::common;
+use crate::common::jobs::sid;
+use crate::common::{Request, local, opts, start_with};
 
 /// Ends the work of [`held`].
 static HELD_RELEASE: AtomicBool = AtomicBool::new(false);

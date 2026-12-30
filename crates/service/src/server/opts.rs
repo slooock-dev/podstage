@@ -133,16 +133,11 @@ pub struct ServeOpts {
     pub limits: Limits,
     /// Builds `State`; [`snapshot::default_builder`] by default.
     pub state: snapshot::Builder,
-    /// Handlers that take the place of the areas' for their route ids. A
-    /// test serves a route of a later task through one to reach the
-    /// guards behind the handler check. Only with the test feature
-    /// `stand-ins`: the product build has no field to set.
+    /// Handlers that take the place of the areas' for their route ids: a
+    /// test replaces a route's handler through one. Only with the test
+    /// feature `stand-ins`: the product build has no field to set.
     #[cfg(feature = "stand-ins")]
     pub stand_ins: Vec<(&'static str, Handler)>,
-    /// Route ids served without a handler, so a test reaches the answer of
-    /// a route this version does not serve.
-    #[cfg(feature = "stand-ins")]
-    pub unserved: Vec<&'static str>,
     /// The binary (or AppImage) this service runs from; its build is
     /// recorded at the start ([`unit::record_served`]). None: no record.
     pub launcher: Option<PathBuf>,
@@ -170,8 +165,6 @@ impl Default for ServeOpts {
             state: snapshot::default_builder(),
             #[cfg(feature = "stand-ins")]
             stand_ins: Vec::new(),
-            #[cfg(feature = "stand-ins")]
-            unserved: Vec::new(),
             launcher: None,
             proc_root: None,
             discovery: None,

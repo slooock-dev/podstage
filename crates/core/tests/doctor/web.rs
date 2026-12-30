@@ -8,7 +8,7 @@ use podstage_core::setup;
 use podstage_proto::api::CheckStatus::{Info, Ok, Warn};
 use podstage_testkit::covers;
 
-use crate::world::{World, failed, ran};
+use super::world::{World, failed, ran};
 
 const UNIT: &str =
     "systemctl --user show podstage.service --property=LoadState,ActiveState,UnitFileState";

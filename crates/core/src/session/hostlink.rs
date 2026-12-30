@@ -23,21 +23,20 @@
 //! session lock, and a link without a bound would hold that lock for
 //! good, silently.
 
-use std::io::{self, BufRead, BufReader, ErrorKind, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use podstage_proto::Code;
 use podstage_proto::host::{
-    self, BrowserAnswer, BrowserPrepareRequest, CONTRACT, CancelRequest, DoneAnswer, ErrorAnswer,
+    BrowserAnswer, BrowserPrepareRequest, CONTRACT, CancelRequest, DoneAnswer, ErrorAnswer,
     HelloAnswer, HelloRequest, HostCode, Incoming, LineError, MAX_LINE_BYTES, MessageType,
     PlainRequest, PrepareAnswer, PrepareRequest, Request, SOCKET, read_incoming,
 };
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
-use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::error::{Error, Result};
@@ -45,7 +44,10 @@ use crate::podman::calls;
 use crate::run::Ctx;
 use crate::sys::{self, ProcRead};
 
+mod conn;
 pub mod no_codec;
+
+pub(super) use conn::{Conn, write_line};
 
 /// What a request waits for its answer unless [`Link::set_timeout`] sets
 /// another wait.
@@ -63,14 +65,7 @@ pub type Hello = HelloAnswer;
 
 /// One connection to a session's streamer.
 pub struct Link {
-    path: PathBuf,
-    stream: UnixStream,
-    reader: BufReader<UnixStream>,
-    wire: host::Link,
-    /// The pid of the listener's creator in this process's pid namespace;
-    /// 0 when the kernel cannot name it here.
-    peer: u32,
-    timeout: Duration,
+    conn: Conn,
 }
 
 impl Link {
@@ -83,32 +78,24 @@ impl Link {
     /// `wait`, another failure of the connect at once. The peer's pid is
     /// read here, once.
     pub fn connect(share_dir: &Path, wait: Duration) -> Result<Link> {
-        let path = share_dir.join(SOCKET);
-        let (stream, reader, peer) = connect(&path, wait, "streamer")?;
-        Ok(Link {
-            path,
-            stream,
-            reader,
-            wire: host::Link::new(),
-            peer,
-            timeout: ANSWER_WAIT,
-        })
+        let conn = Conn::open(share_dir.join(SOCKET), wait, "streamer", ANSWER_WAIT)?;
+        Ok(Link { conn })
     }
 
     /// What each later request waits for its answer.
     pub fn set_timeout(&mut self, timeout: Duration) {
-        self.timeout = timeout;
+        self.conn.timeout = timeout;
     }
 
     /// The pid of the listener's creator as this process names it; 0 when
     /// it lives outside this pid namespace.
     pub fn peer(&self) -> u32 {
-        self.peer
+        self.conn.peer
     }
 
     /// Whether [`Link::prove`] passed.
     pub fn proven(&self) -> bool {
-        self.wire.proven()
+        self.conn.wire.proven()
     }
 
     /// `hello`, the first request on the connection; it carries no secret
@@ -125,7 +112,7 @@ impl Link {
             })
         })?;
         let hello: Hello = match answer {
-            Ok(body) => self.decode(MessageType::Hello, body)?,
+            Ok(body) => self.conn.decode(MessageType::Hello, body)?,
             Err(e) if e.error.code == HostCode::ContractMismatch => {
                 let theirs = e
                     .contract
@@ -142,7 +129,7 @@ impl Link {
                     Code::Internal,
                     format!(
                         "the listener on {} refused hello: {}",
-                        self.path.display(),
+                        self.conn.path.display(),
                         e.error.text
                     ),
                 ));
@@ -161,7 +148,7 @@ impl Link {
     /// passes only when its new process runs in that namespace too: a
     /// process of the session outside the app sandbox.
     pub fn prove(&mut self, ctx: &Ctx, container: &str) -> Result<()> {
-        let path = self.path.display().to_string();
+        let path = self.conn.path.display().to_string();
         let not = |why: String| {
             Error::new(
                 Code::Forbidden,
@@ -171,8 +158,8 @@ impl Link {
             )
             .with("path", path.clone())
         };
-        listener_proof(ctx, self.peer, container).map_err(not)?;
-        self.wire.prove();
+        listener_proof(ctx, self.conn.peer, container).map_err(not)?;
+        self.conn.wire.prove();
         Ok(())
     }
 
@@ -184,7 +171,7 @@ impl Link {
             Request::Prepare(req)
         })?;
         match answer {
-            Ok(body) => self.decode(MessageType::Prepare, body),
+            Ok(body) => self.conn.decode(MessageType::Prepare, body),
             Err(e) => Err(refused(MessageType::Prepare, &e)),
         }
     }
@@ -198,7 +185,7 @@ impl Link {
             Request::BrowserPrepare(req)
         })?;
         match answer {
-            Ok(body) => self.decode(MessageType::BrowserPrepare, body),
+            Ok(body) => self.conn.decode(MessageType::BrowserPrepare, body),
             Err(e) => Err(refused(MessageType::BrowserPrepare, &e)),
         }
     }
@@ -220,7 +207,7 @@ impl Link {
 
     fn done(&mut self, message: MessageType, build: impl FnOnce(u64) -> Request) -> Result<()> {
         match self.ask(message, build)? {
-            Ok(body) => self.decode::<DoneAnswer>(message, body).map(drop),
+            Ok(body) => self.conn.decode::<DoneAnswer>(message, body).map(drop),
             Err(e) => Err(refused(message, &e)),
         }
     }
@@ -241,6 +228,7 @@ impl Link {
         build: impl FnOnce(u64) -> Request,
     ) -> Result<std::result::Result<Value, ErrorAnswer>> {
         let id = self
+            .conn
             .wire
             .send(message)
             .map_err(|why| Error::new(Code::Internal, why))?;
@@ -251,71 +239,64 @@ impl Link {
             )
         })?;
         line.push(b'\n');
-        let deadline = Instant::now().checked_add(self.timeout);
-        self.stream
-            .set_write_timeout(Some(self.timeout).filter(|t| !t.is_zero()))
-            .and_then(|()| self.stream.write_all(&line))
-            .map_err(|e| self.broken(message, &e))?;
+        let deadline = Instant::now().checked_add(self.conn.timeout);
+        self.conn
+            .write(&line)
+            .map_err(|e| self.conn.broken(message, e))?;
         loop {
             let text = self.read_line(message, deadline)?;
             match read_incoming(&text) {
                 Ok(Incoming::Answer { id: got, body }) if got == id => {
-                    self.wire.answered(id);
+                    self.conn.wire.answered(id);
                     return Ok(Ok(body));
                 }
                 Ok(Incoming::Failed(e)) if e.id == id || e.id == 0 => {
-                    self.wire.answered(id);
+                    self.conn.wire.answered(id);
                     return Ok(Err(e));
                 }
-                Ok(Incoming::Answer { id: other, .. }) => self.late(other),
-                Ok(Incoming::Failed(e)) => self.late(e.id),
+                Ok(Incoming::Answer { id: other, .. }) => self.conn.late(other),
+                Ok(Incoming::Failed(e)) => self.conn.late(e.id),
                 Ok(Incoming::Event(_) | Incoming::UnknownEvent(_)) => {}
                 Err(LineError::TooLong) => {
                     return Err(Error::new(
                         Code::Internal,
                         format!(
                             "the streamer on {} sent a line longer than {MAX_LINE_BYTES} bytes",
-                            self.path.display()
+                            self.conn.path.display()
                         ),
                     ));
                 }
-                Err(LineError::Unread(why)) if !self.wire.proven() => {
+                Err(LineError::Unread(why)) if !self.conn.wire.proven() => {
                     return Err(Error::new(
                         Code::Internal,
                         format!(
                             "the listener on {} answered {} with a line that does not read: {why}",
-                            self.path.display(),
+                            self.conn.path.display(),
                             message.as_str()
                         ),
                     ));
                 }
                 Err(LineError::Unread(why)) => {
-                    log::warn!("{}: a line that does not read: {why}", self.path.display());
+                    log::warn!(
+                        "{}: a line that does not read: {why}",
+                        self.conn.path.display()
+                    );
                 }
             }
         }
     }
 
-    /// An answer to an id this request does not wait on: logged, skipped.
-    fn late(&mut self, id: u64) {
-        let what = match self.wire.answered(id) {
-            Some(m) => format!("a late answer to {}", m.as_str()),
-            None => "an answer no request waits on".to_owned(),
-        };
-        log::info!("{}: {what} (id {id}), skipped", self.path.display());
-    }
-
     /// One line without its LF, read by `deadline` ([`read_line`]).
     fn read_line(&mut self, message: MessageType, deadline: Option<Instant>) -> Result<String> {
         let mut buf = Vec::new();
-        match read_line(&mut self.reader, &mut buf, deadline) {
+        match read_line(&mut self.conn.reader, &mut buf, deadline) {
             Ok(Line::Text(text)) => Ok(text),
-            Ok(Line::Late) => Err(self.silent(message)),
+            Ok(Line::Late) => Err(self.conn.silent(message)),
             Ok(Line::Closed) => Err(Error::new(
                 Code::NoAnswer,
                 format!(
                     "the streamer on {} closed the connection before it answered {}",
-                    self.path.display(),
+                    self.conn.path.display(),
                     message.as_str()
                 ),
             )),
@@ -323,47 +304,11 @@ impl Link {
                 Code::NoAnswer,
                 format!(
                     "the streamer on {} closed the connection in the middle of a line",
-                    self.path.display()
+                    self.conn.path.display()
                 ),
             )),
-            Err(e) => Err(self.broken(message, &e)),
+            Err(e) => Err(self.conn.broken(message, e)),
         }
-    }
-
-    fn decode<T: DeserializeOwned>(&self, message: MessageType, body: Value) -> Result<T> {
-        serde_json::from_value(body).map_err(|e| {
-            Error::new(
-                Code::Internal,
-                format!(
-                    "the streamer on {} answered {} with what does not read: {e}",
-                    self.path.display(),
-                    message.as_str()
-                ),
-            )
-        })
-    }
-
-    fn silent(&self, message: MessageType) -> Error {
-        Error::new(
-            Code::NoAnswer,
-            format!(
-                "the streamer on {} gave no answer to {} within {} s",
-                self.path.display(),
-                message.as_str(),
-                self.timeout.as_secs_f32()
-            ),
-        )
-    }
-
-    fn broken(&self, message: MessageType, e: &std::io::Error) -> Error {
-        Error::new(
-            Code::NoAnswer,
-            format!(
-                "the connection to the streamer on {} broke at {}: {e}",
-                self.path.display(),
-                message.as_str()
-            ),
-        )
     }
 }
 
@@ -371,7 +316,7 @@ impl Link {
 /// naming the listener in a refusal: the stream, its reader and the pid of
 /// the listener's creator as this process names it (0 outside this pid
 /// namespace).
-pub(super) fn connect(
+fn connect(
     path: &Path,
     wait: Duration,
     who: &str,

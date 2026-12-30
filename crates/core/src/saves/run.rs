@@ -35,6 +35,8 @@ pub(crate) struct Run<'a> {
     pub lines: Vec<String>,
     /// Pairs left out: a side could not be read (R-SAV-01).
     pub left_out: Vec<usize>,
+    /// A pair reached a decision, or a restore found a pair's host side.
+    pub compared: bool,
     /// Snapshot names this run took, per side and reason.
     names: Vec<(Side, &'static str, String)>,
 }
@@ -64,6 +66,7 @@ impl<'a> Run<'a> {
             idents,
             lines: Vec::new(),
             left_out: Vec::new(),
+            compared: false,
             names: Vec::new(),
         };
         let entries = run.state.pairs.len()
@@ -108,7 +111,7 @@ impl<'a> Run<'a> {
     }
 
     pub fn log(&mut self, msg: String) {
-        let stamp = text::log_stamp(text::unix_secs(self.ctx.clock.now()));
+        let stamp = text::log_stamp(text::unix_secs_i64(self.ctx.clock.now()));
         self.lines.push(format!("{stamp} {} {msg}", self.phase));
     }
 
@@ -187,7 +190,7 @@ impl<'a> Run<'a> {
     /// snapshot on disk when that is not older than now: names are unique
     /// and strictly increasing.
     fn new_name(&self, side: Side, reason: &str) -> String {
-        let now = text::unix_secs(self.ctx.clock.now());
+        let now = text::unix_secs_i64(self.ctx.clock.now());
         let last = self
             .guard
             .vault()
@@ -203,9 +206,12 @@ impl<'a> Run<'a> {
     }
 
     /// Ends the run: `last_sync`, the state written, old snapshots pruned,
-    /// the lines appended to `log.txt`.
+    /// the lines appended to `log.txt`. `last_sync` moves only after a
+    /// compared pair: the UI would show a sync that did not happen.
     pub fn finish(mut self) -> Result<Vec<String>> {
-        self.state.last_sync = Some(self.now_f64());
+        if self.compared {
+            self.state.last_sync = Some(self.now_f64());
+        }
         self.guard.write_state(&self.state)?;
         prune(self.guard, &self.state);
         self.guard.vault().append_log(&self.lines);

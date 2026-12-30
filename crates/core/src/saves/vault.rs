@@ -24,6 +24,7 @@ use podstage_proto::session_files::{
 use crate::error::{Error, Result};
 use crate::fsx::{Folder, Kind, Opened, failpoint};
 use crate::locks::{self, FileGuard};
+use crate::pyjson;
 use crate::run::Ctx;
 
 use super::text;
@@ -281,7 +282,7 @@ impl VaultGuard<'_> {
     /// written: written, it would refuse every later run as invalid.
     pub fn write_state(&self, state: &VaultStateFile) -> Result<()> {
         let path = self.vault.path.join(VAULT_STATE);
-        let bytes = text::json_indent1(state).map_err(|e| {
+        let bytes = pyjson::json_indent1(state).map_err(|e| {
             Error::new(
                 Code::Internal,
                 format!("cannot encode {}: {e}", path.display()),
@@ -309,7 +310,7 @@ impl VaultGuard<'_> {
         file: &SnapshotIdentityFile,
     ) -> Result<()> {
         let path = at.join(name);
-        let bytes = text::json_compact(file).map_err(|e| {
+        let bytes = pyjson::json_compact(file).map_err(|e| {
             Error::new(
                 Code::Internal,
                 format!("cannot encode {}: {e}", path.display()),

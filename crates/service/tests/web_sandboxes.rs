@@ -1,16 +1,12 @@
 //! The Sandboxes page and its dialogs, loaded in headless Chromium over
 //! canned answers (`web_support`).
 
-mod web_support;
-
-#[path = "web_support/manage.rs"]
-mod manage;
-
-use manage::*;
 use podstage_testkit::browser::present;
 use podstage_testkit::covers;
 use serde_json::json;
-use web_support::fixture;
+
+use crate::manage::*;
+use crate::web_support::fixture;
 
 // -- sandboxes ------------------------------------------------------------
 

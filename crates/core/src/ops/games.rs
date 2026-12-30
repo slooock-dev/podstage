@@ -185,7 +185,7 @@ fn membership(
     let showing: Vec<Sid> = cfg
         .sandboxes
         .iter()
-        .filter(|s| !s.hidden_games.contains(game))
+        .filter(|s| s.shows(game))
         .map(|s| s.name.clone())
         .collect();
     let sc = cfg
@@ -205,7 +205,7 @@ fn membership(
     let mut from = String::new();
     match req.autostart {
         Some(true) => {
-            if sc.hidden_games.contains(game) {
+            if !sc.shows(game) {
                 return Err(config::field(
                     "autostart",
                     format!("{name} is hidden in {sid}"),
@@ -273,11 +273,7 @@ struct Removed {
 fn remove(ctx: &Ctx, game: &GameId) -> Result<Removed> {
     let (count, sandboxes, before, games) = config::update(ctx, |cfg| {
         let raw = global(cfg, game)?.clone();
-        let count = cfg
-            .sandboxes
-            .iter()
-            .filter(|s| !s.hidden_games.contains(game))
-            .count();
+        let count = cfg.sandboxes.iter().filter(|s| s.shows(game)).count();
         cfg.games.retain(|g| &g.id != game);
         for sc in &mut cfg.sandboxes {
             sc.hidden_games.retain(|g| g != game);

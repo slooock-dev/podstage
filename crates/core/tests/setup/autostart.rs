@@ -12,7 +12,7 @@ use podstage_core::setup::{Install, desktop, unit};
 use podstage_proto::api::{CheckStatus, LoginStart};
 use podstage_testkit::{World, covers};
 
-use crate::{ctx, host, lines};
+use super::{ctx, host, lines};
 
 /// The old forms: the `Exec=` after the launcher, and whether the entry
 /// names a launcher that is gone.

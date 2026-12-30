@@ -6,18 +6,14 @@ use std::path::Path;
 
 use podstage_core::doctor::{self, Row};
 use podstage_proto::api::CheckStatus;
-use podstage_testkit::covers;
+use podstage_testkit::{covers, golden};
 use serde_json::Value;
 
-use crate::world::{World, failed, ran};
+use super::world::{World, failed, ran};
 
 const RULES: &str = "/etc/ufw/user.rules";
 const CONF: &str = "/etc/ufw/ufw.conf";
 const FIREWALL_FIX: &str = "firewall.open";
-
-fn golden() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden/firewall")
-}
 
 fn status_of(word: &str) -> CheckStatus {
     match word {
@@ -57,7 +53,7 @@ fn lay_out(w: &World, tree: &Path) {
 /// One recorded case as a machine: the sandbox bases, the web settings and
 /// firewalld's answers. Bases `[]` is the default base, one sandbox on it.
 fn case(name: &str) -> (World, Value) {
-    let dir = golden().join(name);
+    let dir = golden::path("firewall").join(name);
     let input: Value =
         serde_json::from_slice(&fs::read(dir.join("input/case.json")).unwrap()).unwrap();
     let expected: Value =
@@ -115,7 +111,7 @@ fn case(name: &str) -> (World, Value) {
 #[test]
 fn test_firewall_verdicts_match_the_recordings() {
     covers!("F-DOC-05", "R-DOC-04", "T-DOC-01");
-    let mut names: Vec<String> = fs::read_dir(golden())
+    let mut names: Vec<String> = fs::read_dir(golden::path("firewall"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
@@ -382,7 +378,7 @@ fn test_a_failed_firewall_query_shows_one_bounded_line_without_names() {
     let said = format!(
         "{}/x for {} {}\nsecond line",
         w.home().display(),
-        crate::world::USER,
+        super::world::USER,
         "z".repeat(500)
     );
     w.sim.on("firewall-cmd --list-ports", failed(1, &said));

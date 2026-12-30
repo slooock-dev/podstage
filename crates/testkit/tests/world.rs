@@ -4,13 +4,15 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
 
 use podstage_core::paths::Paths;
 use podstage_core::steam::login::{accounts, bootstrapped, logged_in};
 use podstage_core::steam::{Fact, acf::Manifest, libraries, vdf::Doc};
+use podstage_core::sys::Clock;
 use podstage_proto::Sid;
 use podstage_testkit::tree::Node;
-use podstage_testkit::{ACCOUNTS, Tree, World};
+use podstage_testkit::{ACCOUNTS, FixedClock, Tree, World};
 
 fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in fs::read_dir(dir).unwrap().flatten() {
@@ -92,10 +94,7 @@ fn test_world_paths_stay_under_its_root() {
         .sandbox("stream-a")
         .logged_in("player_one")
         .app(1000010, "Example Game");
-    let host = world
-        .host_steam()
-        .library("extra")
-        .app_in("extra", 1000020, "Demo Racer");
+    let host = world.host_steam().library("extra");
     assert!(sandbox.home().starts_with(&root) && host.steam().starts_with(&root));
     let mut files = Vec::new();
     walk_files(&root, &mut files);
@@ -286,7 +285,6 @@ fn test_fixture_files_parse_with_the_cores_readers() {
         .logged_in("player_one")
         .library("extra")
         .app(1000010, "Example Game")
-        .app_in("extra", 1000020, "Demo Racer")
         .app(1000030, "Sample Quest")
         .compat_tool("GE-Proton9-20")
         .proton_experimental()
@@ -336,10 +334,6 @@ fn test_fixture_files_parse_with_the_cores_readers() {
         (Some(1000010), "Example Game", "Example Game", 4)
     );
     let extra = host.library_path("extra");
-    let m = Manifest::parse(&fs::read(extra.join("steamapps/appmanifest_1000020.acf")).unwrap())
-        .unwrap();
-    assert_eq!(m.name, "Demo Racer");
-    assert!(extra.join("steamapps/common/Demo Racer/game.bin").is_file());
 
     let libs =
         Doc::parse(&fs::read(host.steam().join("steamapps/libraryfolders.vdf")).unwrap()).unwrap();
@@ -416,9 +410,9 @@ fn test_fixture_files_parse_with_the_cores_readers() {
             (1493710, "Proton Experimental", true)
         ]
     );
-    assert_eq!(folders[1], [(1000020, "Demo Racer", false)]);
+    assert!(folders[1].is_empty());
     let names: Vec<String> = libs.games().into_iter().map(|g| g.name).collect();
-    assert_eq!(names, ["Demo Racer", "Example Game", "Sample Quest"]);
+    assert_eq!(names, ["Example Game", "Sample Quest"]);
     assert!(libs.unreadable.is_empty() && libs.missing.is_empty());
 }
 
@@ -430,4 +424,23 @@ fn test_unknown_fixture_account_fails_the_test() {
     }))
     .err();
     assert!(err.is_some());
+}
+
+#[test]
+fn test_a_clock_starts_where_told_and_its_wall_is_set_alone() {
+    let secs = |c: &FixedClock| c.now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let clock = FixedClock::at(1_765_000_000);
+    let mono = clock.monotonic();
+    assert_eq!(secs(&clock), 1_765_000_000);
+    clock.set_wall(1_765_000_300);
+    assert_eq!(secs(&clock), 1_765_000_300);
+    clock.set_wall(1_764_999_000);
+    assert_eq!(secs(&clock), 1_764_999_000);
+    assert_eq!(clock.monotonic(), mono);
+    // advance and sleep move both clocks.
+    clock.advance(Duration::from_secs(5));
+    clock.sleep(Duration::from_secs(5));
+    assert_eq!(secs(&clock), 1_764_999_010);
+    assert_eq!(clock.monotonic(), mono + Duration::from_secs(10));
+    assert_eq!(secs(&FixedClock::new()), 1_800_000_000);
 }

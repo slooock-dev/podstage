@@ -9,14 +9,15 @@
 // changed. Remove asks first; removing this device signs the page out. A
 // local session with network access off links to Setup, since a code is no
 // use then. The rights show only where there is something to choose (two
-// sandboxes, or a device that lacks one). With a client package
+// sandboxes, or a device that lacks one); cards drawn before the host said
+// which sandboxes there are keep their room, so Remove never moves. With a client package
 // (hello.client) the page links the download, and Add device offers the
 // client for the new device with its install line.
 //
 // Device names are typed on the devices: they reach the page as text nodes
 // only.
 
-import { api, report } from "../api.mjs";
+import { api, report, sleep } from "../api.mjs";
 import { el } from "../dom.mjs";
 import { focus, focusables } from "../focus.mjs";
 import { lang, t } from "../i18n.mjs";
@@ -43,6 +44,10 @@ const ui = {
   pending: [],
   sandboxes: [],
   host: null,
+  // The host answered for the sandboxes and the waiting pairings. Cards
+  // drawn before that reserve the rights' room for this mount.
+  hostKnown: false,
+  reserve: false,
   // Null until the settings answered; only a local session asks.
   lanOff: null,
   lanAsk: null,
@@ -92,17 +97,20 @@ function row(d) {
   const seen = d.last_seen === null ? t("never") : when(d.last_seen);
   const signed = d.kind === "moonlight" ? t("Paired {time}", { time: when(d.created) })
     : t("Signed in {time}", { time: when(d.created) });
-  const rights = rightsShown(d);
+  const shown = rightsShown(d);
+  const rights = shown || ui.reserve;
+  const unshown = shown ? "" : " m-unshown";
   return el("section", { class: "card m-card" },
     el("div", { class: "m-row" },
       el("h2", { class: "m-sb-name m-grow" }, d.name),
       mine ? el("span", { class: "ok" }, t("this device")) : null),
-    el("p", { class: "muted" }, `${kindText(d.kind)} | ${signed}`),
-    el("p", { class: "muted" }, t("Last seen: {time}", { time: seen })),
-    rights ? el("p", { class: "muted m-wrap" }, t("Sandboxes: {list}", { list: rightsText(d) })) : null,
+    el("div", { class: "m-lines" },
+      el("p", { class: "muted" }, `${kindText(d.kind)} | ${signed}`),
+      el("p", { class: "muted" }, t("Last seen: {time}", { time: seen })),
+      rights ? el("p", { class: `muted m-wrap${unshown}` }, t("Sandboxes: {list}", { list: rightsText(d) })) : null),
     el("div", { class: "m-actions" },
       button(t("Rename …"), "", () => rename(d), { "data-action": "devices.rename", "data-key": `rename-${d.id}` }),
-      rights ? button(t("Sandboxes …"), "", () => editRights(d),
+      rights ? button(t("Sandboxes …"), unshown.trim(), () => editRights(d),
         { "data-action": "devices.sandboxes", "data-key": `sandboxes-${d.id}` }) : null,
       button(t("Remove"), "danger", () => revoke(d), { "data-action": "devices.revoke", "data-key": d.id })));
 }
@@ -120,9 +128,10 @@ function pendingRow(p) {
 function requestRow(r) {
   return el("section", { class: "card m-card" },
     el("h2", { class: "m-sb-name" }, r.name),
-    el("p", {}, t("'{name}' at {address} asks for access. Allowed, it controls podstage like any signed-in device.",
-      { name: r.name, address: r.address })),
-    el("p", { class: "m-state" }, t("Allow only if the device shows {check}.", { check: r.check })),
+    el("div", { class: "m-lines" },
+      el("p", {}, t("'{name}' at {address} asks for access. Allowed, it controls podstage like any signed-in device.",
+        { name: r.name, address: r.address })),
+      el("p", { class: "m-state" }, t("Allow only if the device shows {check}.", { check: r.check }))),
     el("div", { class: "m-actions" },
       button(t("Allow"), "primary", () => allow(r), { "data-action": "devices.allow", "data-key": `allow-${r.id}` }),
       button(t("Deny"), "", () => deny(r), { "data-action": "devices.deny", "data-key": `deny-${r.id}` })));
@@ -132,6 +141,11 @@ function requestRow(r) {
 // again by its key.
 function render() {
   const f = ui.f;
+  if (ui.loaded && !ui.hostKnown && !ui.reserve) {
+    ui.reserve = true;
+    // Waiting pairings that turn up later stand below the cards.
+    f.rows.after(f.pending);
+  }
   const sig = JSON.stringify([ui.devices, ui.current, ui.loaded, ui.requests, ui.pending, ui.sandboxes]);
   if (sig === ui.sig) return;
   ui.sig = sig;
@@ -158,14 +172,17 @@ function update() {
   render();
 }
 
-// A warning stands above the cards. One that turns up once any card or row
+// A warning stands above the cards and below the status line, whose room
+// keeps it off the header buttons. One that turns up once any card or row
 // is drawn stands below them instead: above, it would move Allow or Remove
 // under the pointer and a click aimed at it lands beside it.
 function warn(node, on) {
   if (on && node.hidden) {
     const f = ui.f;
-    if ([f.requests, f.pending, f.rows].some((n) => n.childElementCount)) f.rows.after(node);
-    else f.status.before(node);
+    // The waiting pairings stand before or after the rows.
+    const last = f.rows.nextElementSibling === f.pending ? f.pending : f.rows;
+    if ([f.requests, f.pending, f.rows].some((n) => n.childElementCount)) last.after(node);
+    else f.off.before(node);
   }
   node.hidden = !on;
 }
@@ -194,10 +211,6 @@ async function load() {
   if (late) aside.then(update).catch(report);
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 async function loadLan() {
   if (!ui.ctx.local || ui.lanOff !== null) return;
   try {
@@ -218,6 +231,7 @@ async function loadHost() {
     ui.sandboxes = state.sandboxes.map((sb) => sb.name);
     ui.host = state.host;
     ui.pending = state.host.up ? (await api.get("auth/devices/pending", opts)).pending : [];
+    ui.hostKnown = true;
   } catch {
     // The page keeps the last answer until the next poll.
   }
@@ -396,7 +410,7 @@ function pairMoonlight(chosen) {
 
 function mount(content, ctx) {
   Object.assign(ui, { content, ctx, devices: [], requests: [], requestsOn: false, pending: [],
-    sandboxes: [], host: null, lanOff: null, lanAsk: null, hostAsk: null,
+    sandboxes: [], host: null, hostKnown: false, reserve: false, lanOff: null, lanAsk: null, hostAsk: null,
     current: "", loaded: false, sig: "", message: "", error: false, pollError: "" });
   const f = {};
   f.add = button(t("Add device"), "primary", addDevice, { "data-action": "devices.invite" });
@@ -417,7 +431,7 @@ function mount(content, ctx) {
   ui.f = f;
   content.append(
     el("div", { class: "m-row" }, el("h1", { class: "m-grow" }, t("Devices")), f.download, f.pair, f.add),
-    f.lan, f.hostDown, f.status, f.off, f.requests, f.pending, f.empty, f.rows);
+    f.status, f.lan, f.hostDown, f.off, f.requests, f.pending, f.empty, f.rows);
   every(content, POLL_MS, load);
 }
 

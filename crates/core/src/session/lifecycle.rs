@@ -28,12 +28,12 @@ mod stop;
 
 pub use link::STREAMER_WAIT;
 use listing::listed;
-pub use listing::{listing, listing_rows, status_all};
+pub use listing::{listing, listing_rows};
 pub use runtime::{ATTACHED_WAIT, HEALTHCHECK_WAIT, RuntimeRun, RuntimeStart, runtime, runtime_on};
 pub use stop::{StopReport, stop, stop_all, stop_login, stop_report, stop_with};
 
 use std::collections::BTreeMap;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 use podstage_proto::api::{Origin, StartRequest, Started, Surface as ApiSurface};
 use podstage_proto::{Code, Sid};
@@ -285,7 +285,7 @@ fn open(
     if kind == Kind::Login {
         as_login(sid, &mut facts);
     }
-    let started = now(ctx);
+    let started = ctx.unix_secs();
     let record = Record {
         owner: owner.clone(),
         started,
@@ -385,14 +385,7 @@ fn new_owner() -> Result<String> {
             format!("the system random source failed: {e}"),
         )
     })?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
-
-fn now(ctx: &Ctx) -> u64 {
-    ctx.clock
-        .now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+    Ok(crate::fsx::hex(&bytes))
 }
 
 /// Sets what [`gates::facts`] leaves not read: the games of `shown` (the
@@ -477,7 +470,7 @@ fn own_prefixes(facts: &Facts, sid: &Sid) -> Vec<std::path::PathBuf> {
 /// are recorded first (`stop::ended_unstopped`): no final reconcile ran. A
 /// record that cannot be written is the error and keeps the state.
 pub fn reap(ctx: &Ctx, sid: &Sid, owner: Option<&str>, wait: Duration) -> Result<bool> {
-    if locks::held_here(Some(sid)) {
+    if locks::held_here(sid) {
         return Ok(false);
     }
     let _guard = match locks::sandbox(ctx, sid, wait) {
@@ -494,9 +487,7 @@ pub fn reap(ctx: &Ctx, sid: &Sid, owner: Option<&str>, wait: Duration) -> Result
         return Ok(false);
     }
     let kept = record.as_ref().map(|r| r.kept.clone());
-    let container = record
-        .and_then(|r| r.container)
-        .unwrap_or_else(|| ctx.paths.container_name(sid));
+    let container = state::container_of(&ctx.paths, sid, record.as_ref());
     match calls::inspect(ctx, &container, REAP_INSPECT) {
         Inspect::Dead | Inspect::Absent => {
             stop::ended_unstopped(ctx, sid, kept.as_deref())?;
@@ -519,9 +510,7 @@ fn settle(ctx: &Ctx, sid: &Sid, owner: &str) -> Result<()> {
             _ => return Ok(()),
         };
         let started = record.started;
-        let container = record
-            .container
-            .unwrap_or_else(|| ctx.paths.container_name(sid));
+        let container = record.container_or_name(&ctx.paths, sid);
         match calls::inspect(ctx, &container, SETTLE_INSPECT) {
             Inspect::Dead | Inspect::Absent => {
                 if reap(ctx, sid, Some(owner), SETTLE_REAP_WAIT)? {

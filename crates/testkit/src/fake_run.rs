@@ -16,8 +16,16 @@
 //! Scripted output is kept as bytes per stream and decoded lossily only
 //! when a call returns, as the real runner does, so a method that hands
 //! out lines while a command runs reads the same bytes.
+//!
+//! A test that pins the order of calls scripts them instead
+//! ([`FakeRun::expect`], see [`script`]): each expected call answers once,
+//! in turn, a call off the script fails at once unless a declaration
+//! answers it, and [`FakeRun::finish`] fails for an expected call that
+//! never came.
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use crate::fake_podman::PodmanFake;
@@ -27,7 +35,12 @@ use podstage_core::error::{Error, Result};
 use podstage_core::run::{Cmd, LINE_MAX, Outcome, Runner, Stream};
 use podstage_proto::Code;
 
+mod script;
+
+pub use script::{ANY, failed, ran};
+
 type Dynamic = Arc<dyn Fn(&Cmd) -> Outcome + Send + Sync>;
+type Effect = Arc<dyn Fn(&Cmd) + Send + Sync>;
 
 #[derive(Clone)]
 enum Reply {
@@ -35,14 +48,13 @@ enum Reply {
         status: i32,
         out: Vec<u8>,
         err: Vec<u8>,
-        /// Lines in the order they are handed out, when the test gave one;
-        /// else the lines of `out`, then those of `err`.
-        order: Option<Vec<(Stream, Vec<u8>)>>,
     },
     NoAnswer,
     NotFound,
     Spawned(u32),
     Dynamic(Dynamic),
+    /// A step of the script: the outcome as given, after the effect.
+    Step(Outcome, Option<Effect>),
 }
 
 struct Rule {
@@ -58,6 +70,7 @@ pub(crate) struct State {
     rules: Vec<Rule>,
     calls: Vec<Cmd>,
     pub(crate) undeclared: Vec<String>,
+    script: VecDeque<script::Step>,
 }
 
 #[derive(Default)]
@@ -65,6 +78,7 @@ pub struct FakeRun {
     pub(crate) state: Arc<Mutex<State>>,
     clock: Mutex<Option<Arc<FixedClock>>>,
     podman: Mutex<Option<PodmanFake>>,
+    in_call: AtomicBool,
 }
 
 impl FakeRun {
@@ -144,9 +158,14 @@ impl FakeRun {
         }
     }
 
+    /// The script's next step when `cmd` is it; else the best declaration.
+    /// A call that is neither fails: off the script when one is left.
     fn resolve(&self, cmd: &Cmd, how: &str) -> Reply {
         let mut state = lock(&self.state);
         state.calls.push(cmd.clone());
+        if let Some(reply) = script::take(&mut state.script, cmd) {
+            return reply;
+        }
         let best = state
             .rules
             .iter()
@@ -158,7 +177,10 @@ impl FakeRun {
             .min_by_key(|(i, r)| (usize::MAX - r.prefix.len(), *i))
             .map(|(i, _)| i);
         let Some(i) = best else {
-            let message = format!("undeclared call ({how}): {}", cmd.display());
+            let message = match state.script.front() {
+                Some(next) => script::off(cmd, next),
+                None => format!("undeclared call ({how}): {}", cmd.display()),
+            };
             state.undeclared.push(cmd.display());
             drop(state);
             fail(message);
@@ -189,7 +211,7 @@ fn text(bytes: Vec<u8>, cap: usize) -> (String, bool) {
 }
 
 /// The outcome for scripted bytes, cut at the caller's cap like `run`.
-fn ran(cmd: &Cmd, status: i32, out: Vec<u8>, err: Vec<u8>) -> Outcome {
+fn cut_outcome(cmd: &Cmd, status: i32, out: Vec<u8>, err: Vec<u8>) -> Outcome {
     let (out, cut_out) = text(out, cmd.max_output);
     let (err, cut_err) = text(err, cmd.max_output);
     Outcome::Ran {
@@ -213,26 +235,18 @@ impl FakeRun {
 
 impl Runner for FakeRun {
     /// The scripted standard output goes out line by line, then the
-    /// standard error (or the order the declaration gave), then the outcome
-    /// as `run` gives it. A `NoAnswer` hands out no line. `run` is this with
-    /// no callback, so a call is recorded once whichever method made it.
+    /// standard error, then the outcome as `run` gives it. A `NoAnswer`
+    /// hands out no line. `run` is this with no callback, so a call is
+    /// recorded once whichever method made it.
     fn run_lines(&self, cmd: &Cmd, on_line: &mut dyn FnMut(Stream, &[u8])) -> Outcome {
         match self.resolve(cmd, "run") {
-            Reply::Ran {
-                status,
-                out,
-                err,
-                order,
-            } => {
-                let lines = order.unwrap_or_else(|| {
-                    let mut l = split_lines(Stream::Out, &out);
-                    l.extend(split_lines(Stream::Err, &err));
-                    l
-                });
+            Reply::Ran { status, out, err } => {
+                let mut lines = split_lines(Stream::Out, &out);
+                lines.extend(split_lines(Stream::Err, &err));
                 for (stream, line) in &lines {
                     on_line(*stream, line);
                 }
-                ran(cmd, status, out, err)
+                cut_outcome(cmd, status, out, err)
             }
             Reply::NoAnswer => {
                 self.wait_out(cmd);
@@ -249,7 +263,7 @@ impl Runner for FakeRun {
                     {
                         on_line(stream, &line);
                     }
-                    ran(cmd, status, out.into_bytes(), err.into_bytes())
+                    cut_outcome(cmd, status, out.into_bytes(), err.into_bytes())
                 }
                 Outcome::NoAnswer => {
                     self.wait_out(cmd);
@@ -257,6 +271,7 @@ impl Runner for FakeRun {
                 }
                 Outcome::NotFound => Outcome::NotFound,
             },
+            Reply::Step(outcome, effect) => self.step(cmd, outcome, effect.as_deref(), on_line),
             Reply::Spawned(_) => self.mismatch(cmd, "declared as a detached start but run"),
         }
     }
@@ -273,7 +288,7 @@ impl Runner for FakeRun {
                 Code::Internal,
                 format!("cannot start {}", cmd.display()),
             )),
-            Reply::Ran { .. } | Reply::Dynamic(_) => {
+            Reply::Ran { .. } | Reply::Dynamic(_) | Reply::Step(..) => {
                 self.mismatch(cmd, "declared as a run but started detached")
             }
         }
@@ -323,7 +338,6 @@ impl Declare<'_> {
                 status,
                 out: out.into_bytes(),
                 err: err.into_bytes(),
-                order: None,
             },
             Outcome::NoAnswer => Reply::NoAnswer,
             Outcome::NotFound => Reply::NotFound,
@@ -346,34 +360,6 @@ impl Declare<'_> {
             status,
             out: stdout.into(),
             err: stderr.into(),
-            order: None,
-        });
-    }
-
-    /// Exit status `status` with lines handed out in the given order across
-    /// both streams. Standard output and error hold the lines of their
-    /// stream, each followed by a break, so the outcome keeps what the
-    /// lines say.
-    pub fn interleaved(self, status: i32, lines: &[(Stream, &str)]) {
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        for (stream, line) in lines {
-            let buf = if *stream == Stream::Out {
-                &mut out
-            } else {
-                &mut err
-            };
-            buf.extend_from_slice(line.as_bytes());
-            buf.push(b'\n');
-        }
-        let order = lines
-            .iter()
-            .map(|(s, l)| (*s, l.as_bytes().to_vec()))
-            .collect();
-        self.register(Reply::Ran {
-            status,
-            out,
-            err,
-            order: Some(order),
         });
     }
 

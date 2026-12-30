@@ -10,10 +10,9 @@ use podstage_core::config::{self, Config, GameKind, PrefixMode, RawGame, Sandbox
 use podstage_core::games::model::{self, Game, GameFacts, Reason, Roots, Status};
 use podstage_core::games::mounts::{self, Cause, Missing};
 use podstage_proto::Code;
-use podstage_testkit::covers;
+use podstage_testkit::{covers, ctx};
 
-mod game_support;
-use game_support::*;
+use crate::game_support::*;
 
 #[path = "game_rules/system_paths.rs"]
 mod system_paths;

@@ -17,8 +17,8 @@ use crate::fsx;
 use crate::games::carry::{COMPATDATA, pfx_in, prefix_stamp, read_home_file, write_home_file};
 use crate::games::model::{Game, Kind, Roots};
 use crate::prefix::Pfx;
+use crate::pyjson::json_indent1;
 use crate::run::Ctx;
-use crate::saves::text::json_indent1;
 
 /// The prefix path a proton game's stamp is keyed by: its folder outside
 /// every sandbox HOME (mode shared or desktop). None for a game that runs

@@ -8,8 +8,8 @@ use podstage_core::podman::argv::{self, CAPS_TARGET, IDENTITY_TARGET, Mode, Part
 use podstage_proto::Code;
 use podstage_testkit::covers;
 
-use crate::scene::{CTK, dir, put, scene, sid, values};
-use crate::support::ran;
+use super::scene::{CTK, dir, put, scene, sid, values};
+use podstage_testkit::fake_run::ran;
 
 /// The arguments after the mode.
 fn after_mode<'a>(args: &'a [String], mode: &str) -> &'a [String] {
@@ -103,7 +103,7 @@ fn test_head_args_have_host_network_and_no_device_or_gpu() {
     s.w.ctx.paths.instance = "dev".into();
     s.config("[host]\nname = \"podstage\"\nport_base = 48100\n");
     dir(&s.w.ctx.paths.identity_dir());
-    put(&s.w.ctx.paths.caps_file(), b"{}");
+    put(s.w.ctx.paths.caps_file(), b"{}");
     let args = argv::head(&s.w.ctx, &s.w.cfg(), true).unwrap();
     assert_eq!(values(&args, "--name")[0], "podstage-host-dev");
     assert!(args.contains(&"io.podstage.instance=dev".to_owned()));
@@ -182,7 +182,7 @@ fn test_identity_args_mount_only_the_identity_dir() {
     );
     // An identity in place stays: `identity new` refuses a folder with
     // anything in it.
-    put(&identity.join("cert.pem"), b"kept");
+    put(identity.join("cert.pem"), b"kept");
     argv::identity_new(&s.w.ctx).unwrap();
     assert_eq!(fs::read(identity.join("cert.pem")).unwrap(), b"kept");
 }
@@ -194,7 +194,7 @@ fn test_head_and_session_runs_never_pull() {
     let s = scene("amd");
     let paths = &s.w.ctx.paths;
     dir(&paths.identity_dir());
-    put(&paths.caps_file(), b"{}");
+    put(paths.caps_file(), b"{}");
     let mut runs = vec![
         argv::head(&s.w.ctx, &s.w.cfg(), true).unwrap(),
         argv::caps(&s.w.ctx).unwrap(),

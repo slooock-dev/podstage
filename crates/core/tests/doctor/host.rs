@@ -6,7 +6,7 @@ use std::fs;
 use podstage_proto::api::CheckStatus::{Fail, Info, Ok, Warn};
 use podstage_testkit::covers;
 
-use crate::world::{World, failed, ran};
+use super::world::{World, failed, ran};
 
 const SMI: &str = "nvidia-smi --query-gpu=name,driver_version --format=csv,noheader";
 

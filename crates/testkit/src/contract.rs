@@ -8,7 +8,8 @@ use std::sync::OnceLock;
 use podstage_proto::contract::{Contract, RouteSpec, check_sample};
 use serde_json::Value;
 
-fn contract() -> &'static Contract {
+/// `contracts/client-v2.json`, loaded once.
+pub fn client() -> &'static Contract {
     static CONTRACT: OnceLock<Contract> = OnceLock::new();
     CONTRACT.get_or_init(|| {
         crate::must(
@@ -25,7 +26,7 @@ fn route(method: &str, path: &str) -> Option<&'static RouteSpec> {
         let (a, b): (Vec<_>, Vec<_>) = (template.split('/').collect(), path.split('/').collect());
         a.len() == b.len() && a.iter().zip(&b).all(|(t, p)| t.starts_with('{') || t == p)
     };
-    contract()
+    client()
         .routes
         .iter()
         .filter(|r| r.method == method && matches(&r.path))
@@ -45,7 +46,7 @@ pub fn answer_off(method: &str, path: &str, status: u16, body: &Value) -> Option
     // An answer of alternatives (`A|B`) fits when one of them does.
     let checked: Vec<_> = route
         .responses()
-        .map(|object| check_sample(contract(), object, body))
+        .map(|object| check_sample(client(), object, body))
         .collect();
     if checked.is_empty() || checked.iter().any(Result::is_ok) {
         return None;
@@ -63,7 +64,7 @@ pub fn request_off(method: &str, path: &str, body: &[u8]) -> Option<String> {
     let route = route(method, path)?;
     let object = route.request.as_deref().filter(|_| route.body == "json")?;
     let checked = match serde_json::from_slice::<Value>(body) {
-        Ok(value) => check_sample(contract(), object, &value),
+        Ok(value) => check_sample(client(), object, &value),
         Err(e) => Err(format!("no JSON: {e}")),
     };
     let e = checked.err()?;

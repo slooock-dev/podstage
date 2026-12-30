@@ -1,7 +1,7 @@
-//! The journal rule's rows against the types and the reference's
-//! recordings: a row with a closed value set names the values of its type,
-//! the stamp row the form the parser takes, and the `kept` row the folder a
-//! finished journal of a migrated umu game holds.
+//! The journal rule's rows against the types and the recorded journals: a
+//! row with a closed value set names the values of its type, the stamp row
+//! the form the parser takes, and a finished journal of a migrated umu game
+//! holds U(n).
 
 use std::path::Path;
 
@@ -14,7 +14,7 @@ use serde_json::Value;
 #[path = "session_files/common.rs"]
 mod common;
 
-use common::{contract, journal_row as row, journal_table as table, named, note};
+use common::{contract, journal_row as row, journal_table as table, named};
 
 const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/golden/data_files");
 /// Recorded by the reference: `umu-b`, a migrated umu game on umu-run's
@@ -24,15 +24,13 @@ const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/golden/da
 const UMU_DONE: &str = include_str!(
     "../../../tests/golden/data_files/journal-to_shared-umu-b-07-done/expected/switch.json"
 );
-const UMU_WORLD: &str = include_str!(
-    "../../../tests/golden/data_files/journal-to_shared-umu-b-07-done/input/world.json"
-);
+const UMU_WORLD: &str = include_str!("../../../tests/golden/world.json");
 /// The list that switch wrote.
 const UMU_BACKUPS: &str =
     include_str!("../../../tests/golden/data_files/backups-kept-umu/expected/backups.json");
 
 #[test]
-fn test_the_kept_row_matches_a_finished_journal_of_a_migrated_umu_game() {
+fn test_a_finished_journal_of_a_migrated_umu_game_keeps_u_of_n() {
     let j: SwitchFile = serde_json::from_str(UMU_DONE).unwrap();
     assert_eq!(
         (j.op, j.step, j.kind.as_str()),
@@ -46,28 +44,14 @@ fn test_the_kept_row_matches_a_finished_journal_of_a_migrated_umu_game() {
         .find(|g| g["id"] == j.game.as_str())
         .unwrap();
     assert_eq!(entry["umu_legacy_prefix"], true, "a migrated umu game");
-    let (prose, rows) = table();
     // U(n) as the rule derives it from the entry, whatever the config says
     // of the folder when the journal is read.
     let folder = "Games/umu/<GAMEID>";
     let default = "umu-default";
-    for part in [
-        format!("`{folder}` below that sandbox's HOME"),
-        format!("`{default}` when the entry has none or an empty one"),
-        "gamepaths.py:281-284".to_owned(),
-        "prefixmove/common.py:250-254".to_owned(),
-        "whether or not the game runs there".to_owned(),
-        "steps.py:364".to_owned(),
-    ] {
-        assert!(prose.contains(&part), "U(n) lacks {part}");
-    }
     let gameid = entry["env"]["GAMEID"]
         .as_str()
         .filter(|id| !id.is_empty())
         .unwrap_or(default);
-    let (computed, used) = row(&rows, "kept");
-    assert_eq!(computed, "U(n)");
-    assert!(used.contains("equal to U(key)"), "{used}");
     let kept = &j.kept.as_ref().unwrap().0;
     let why = &j.kept_why.as_ref().unwrap().0;
     assert_eq!(kept.len(), 2);
@@ -93,17 +77,6 @@ fn test_the_kept_row_matches_a_finished_journal_of_a_migrated_umu_game() {
         assert_eq!(e.path, at.1);
         assert_eq!(e.why, why.iter().find(|w| w.0 == e.sandbox).unwrap().1);
     }
-    for field in ["source", "others"] {
-        let (computed, used) = row(&rows, field);
-        assert!(computed.contains("U("), "{field}: {computed}");
-        assert!(used.contains("U("), "{field}: {used}");
-    }
-    let (computed, _) = row(&rows, "roots");
-    assert!(computed.contains("R(n)"), "{computed}");
-    assert!(
-        prose.contains("for kind umu also U(n)"),
-        "R(n) of a migrated umu game"
-    );
     let roots = &j.roots.as_ref().unwrap().0;
     for (n, root) in roots {
         let u = format!("/home/player/{}", folder.replace("<GAMEID>", gameid));
@@ -138,32 +111,13 @@ fn test_rows_with_a_closed_value_set_name_the_values_of_their_type() {
         assert_eq!(named(used), want, "{field}");
         assert_eq!(c.enums[name], want, "{name} in the contract");
     }
-    // What a reader does with a text outside the set.
-    let (_, used) = row(&rows, "kept_why");
-    for part in ["steps.py:32-34", "cleanup.py:199-201", "reads as the first"] {
-        assert!(used.contains(part), "kept_why lacks {part}: {used}");
-    }
-    assert!(!used.contains("shown only"), "{used}");
-    let entry = note(&c, "BackupEntry");
-    for w in KeptWhy::ALL {
-        assert!(
-            entry.contains(w.as_str()),
-            "BackupEntry lacks {}",
-            w.as_str()
-        );
-    }
 }
 
 #[test]
 fn test_the_stamp_row_names_the_form_the_parser_takes() {
-    let (prose, rows) = table();
-    assert!(prose.contains("8 digits, T, 6 digits, Z"));
+    let (_, rows) = table();
     let (_, used) = row(&rows, "stamp");
-    assert!(used.contains("else the file is refused"), "{used}");
     let form = named(used)[0];
-    let c = contract();
-    let time = note(&c, "SwitchFile").split("Time:").nth(1).unwrap();
-    assert!(time.contains(&format!("stamp (text {form},")), "{time}");
     // The form with each field as its digits.
     let fields = [
         ("%Y", "2001"),

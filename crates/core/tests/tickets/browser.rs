@@ -16,8 +16,8 @@ use podstage_proto::session_files::SessionFile;
 use podstage_testkit::fake_streamer::{BROWSER_CERT_HASH, BROWSER_TOKEN, Options};
 use podstage_testkit::{covers, logs};
 
-use crate::scene::*;
-use crate::{AT, CLIENT, FROM, ask, restream, running, signed_in, stored, ticket, within};
+use super::scene::*;
+use super::{AT, CLIENT, FROM, ask, restream, running, signed_in, stored, ticket, within};
 
 fn browser(name: &str) -> podstage_proto::api::StreamRequest {
     let mut req = ask(name);
@@ -150,34 +150,41 @@ fn test_browser_ticket_outside_the_page_modes_is_invalid() {
     at(319, 199, 9, StreamKind::Native).expect("a native ticket");
 }
 
-/// The rights re-check of a native ticket holds for a browser ticket:
-/// rights that narrow while the streamer answers cancel the ticket.
+/// Rights that narrow while the streamer answers the prepare cancel the
+/// ticket, a native and a browser one alike.
 #[test]
-fn test_rights_narrowed_during_the_browser_prepare_cancel_the_ticket() {
-    covers!("F-BRS-05");
-    let s = running(22100);
-    let tablet = signed_in(&s, "tablet");
-    let gate = s.root().join("prepare-answers");
-    let gated = gate.clone();
-    let streamer = restream(&s, |o| Options {
-        hold_prepare: Some(gated),
-        ..o
-    });
-    let ctx = s.ctx.clone();
-    let id = tablet.id.clone();
-    let asked = within(move || {
-        play::stream_ticket(&ctx, Caller::Device(id), browser("stream-a"), AT, FROM)
-    });
-    let deadline = podstage_testkit::wait::deadline();
-    while !streamer.requests().contains(&"browser.prepare".to_owned()) {
-        assert!(Instant::now() < deadline, "no browser.prepare");
-        std::thread::sleep(Duration::from_millis(10));
+fn test_rights_narrowed_during_the_prepare_cancel_the_ticket() {
+    covers!("F-TKT-07", "F-BRS-05");
+    let rows = [
+        (13600, "steamdeck", ask("stream-a"), "prepare"),
+        (22100, "tablet", browser("stream-a"), "browser.prepare"),
+    ];
+    for (base, device, req, prepare) in rows {
+        let is_browser = req.kind == StreamKind::Browser;
+        let s = running(base);
+        let client = signed_in(&s, device);
+        let gate = s.root().join("prepare-answers");
+        let gated = gate.clone();
+        let streamer = restream(&s, |o| Options {
+            hold_prepare: Some(gated),
+            ..o
+        });
+        let ctx = s.ctx.clone();
+        let id = client.id.clone();
+        let asked = within(move || play::stream_ticket(&ctx, Caller::Device(id), req, AT, FROM));
+        let deadline = podstage_testkit::wait::deadline();
+        while !streamer.requests().contains(&prepare.to_owned()) {
+            assert!(Instant::now() < deadline, "no {prepare}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        devices::set_sandboxes(&s.ctx, client.id.as_str(), Sandboxes::Only(Vec::new())).unwrap();
+        fs::write(&gate, b"").unwrap();
+        let e = asked().unwrap_err();
+        assert_eq!(e.code, Code::Forbidden, "{e}");
+        assert_eq!(streamer.requests(), ["hello", prepare, "cancel"]);
+        if is_browser {
+            assert!(!format!("{e:?}").contains(BROWSER_TOKEN));
+            assert_eq!(streamer.cancels(), [Some(client.id.as_str().to_owned())]);
+        }
     }
-    devices::set_sandboxes(&s.ctx, tablet.id.as_str(), Sandboxes::Only(Vec::new())).unwrap();
-    fs::write(&gate, b"").unwrap();
-    let e = asked().unwrap_err();
-    assert_eq!(e.code, Code::Forbidden, "{e}");
-    assert!(!format!("{e:?}").contains(BROWSER_TOKEN));
-    assert_eq!(streamer.requests(), ["hello", "browser.prepare", "cancel"]);
-    assert_eq!(streamer.cancels(), [Some(tablet.id.as_str().to_owned())]);
 }

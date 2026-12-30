@@ -84,7 +84,7 @@ fn test_stream_settings_default_to_todays_behaviour() {
     covers!("F-RMT-09");
     let s = StreamSettings::default();
     assert_eq!(s.mode(&device()), device());
-    assert_eq!(s.bitrate_mbps_at(&device()), 11);
+    assert_eq!(s.bitrate_mbps_for(&s.mode(&device())), 11);
     assert!(s.play_args().is_empty(), "{:?}", s.play_args());
     // The client.json of an older client has no settings.
     let dir = tempfile::tempdir().expect("tempdir");
@@ -166,27 +166,27 @@ fn test_stream_settings_are_kept_per_host() {
 fn test_auto_bitrate_follows_resolution_and_rate() {
     covers!("F-RMT-09");
     let mut s = StreamSettings::default();
-    assert_eq!(s.bitrate_mbps_at(&device()), 11);
-    assert_eq!(s.bitrate_mbps_at(&mode(1920, 1080, 60)), 20);
+    assert_eq!(s.bitrate_mbps_for(&s.mode(&device())), 11);
+    assert_eq!(s.bitrate_mbps_for(&s.mode(&mode(1920, 1080, 60))), 20);
     s.resolution = Resolution::P1080;
-    assert_eq!(s.bitrate_mbps_at(&device()), 20);
+    assert_eq!(s.bitrate_mbps_for(&s.mode(&device())), 20);
     s.fps = FrameRate::F30;
-    assert_eq!(s.bitrate_mbps_at(&device()), 10);
+    assert_eq!(s.bitrate_mbps_for(&s.mode(&device())), 10);
     s.resolution = Resolution::P720;
     s.fps = FrameRate::F60;
-    assert_eq!(s.bitrate_mbps_at(&device()), 10);
+    assert_eq!(s.bitrate_mbps_for(&s.mode(&device())), 10);
     s.resolution = Resolution::P2160;
-    assert_eq!(s.bitrate_mbps_at(&device()), 80);
+    assert_eq!(s.bitrate_mbps_for(&s.mode(&device())), 80);
     // Above 60 fps the rate grows with the square root.
     s.resolution = Resolution::Auto;
     s.fps = FrameRate::F120;
-    assert_eq!(s.bitrate_mbps_at(&device()), 15);
+    assert_eq!(s.bitrate_mbps_for(&s.mode(&device())), 15);
     // Automatic adds no argument: podstage-play asks the same default for
     // the mode the ticket names.
     assert!(!s.play_args().contains(&"--bitrate".to_owned()));
     // A chosen bitrate holds at every mode.
     s.bitrate_mbps = Some(50);
-    assert_eq!(s.bitrate_mbps_at(&mode(3840, 2160, 120)), 50);
+    assert_eq!(s.bitrate_mbps_for(&s.mode(&mode(3840, 2160, 120))), 50);
     assert_eq!(s.play_args(), ["--bitrate", "50000"]);
 }
 
@@ -448,4 +448,72 @@ fn test_the_decoders_are_asked_before_the_ticket() {
     let mut c = Client::new(&host, &home);
     connect_once(&mut c);
     assert_eq!(*order.lock().expect("order"), [true]);
+}
+
+#[test]
+fn test_auto_bitrate_shows_the_mode_of_a_resumed_stream() {
+    covers!("F-RMT-09");
+    // A stream in grace resumes with its own mode, whatever is asked: the
+    // ticket names that mode and podstage-play takes its default for it.
+    let host = FakeHost::start(|r| match r.path.as_str() {
+        "/api/v1/state" => {
+            let mut entry = session("stream-a");
+            entry["stream"] = json!({
+                "state": "grace", "device": "tablet", "since": 1,
+                "mode": {"width": 1280, "height": 800, "fps": 60}, "codec": "h264",
+            });
+            ok(state(
+                vec![entry],
+                vec![sandbox("stream-a", true, json!([]))],
+            ))
+        }
+        _ => plain(true)(r),
+    });
+    let home = Home::new("");
+    let chosen = StreamSettings {
+        resolution: Resolution::P1080,
+        ..StreamSettings::default()
+    };
+    let mut c = client_with(&host, &home, chosen);
+    open_stream(&mut c);
+    let rate = |c: &Client| c.app.stream_value(Field::Bitrate);
+    assert_eq!(rate(&c).as_deref(), Some("Automatic (11 Mbit/s)"));
+    // Out of Automatic at the figure shown.
+    focus(&mut c, Field::Bitrate);
+    c.app.act(Action::Move(Dir::Right));
+    assert_eq!(c.app.state.stream_of(&host.base).bitrate_mbps, Some(11));
+}
+
+#[test]
+fn test_unknown_setting_value_drops_only_its_field() {
+    covers!("F-RMT-09");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("client.json");
+    let whole = json!({
+        "resolution": "1080p", "fps": "120", "codec": "hevc", "audio": "5.1",
+        "bitrate_mbps": 50, "vsync": true,
+    });
+    let kept = StreamSettings {
+        resolution: Resolution::P1080,
+        fps: FrameRate::F120,
+        bitrate_mbps: Some(50),
+        codec: Codec::Hevc,
+        audio: Audio::Surround51,
+        vsync: true,
+        host_codecs: 0,
+    };
+    for field in ["resolution", "fps", "codec", "audio"] {
+        let mut settings = whole.clone();
+        settings[field] = json!("from-a-newer-version");
+        let data = json!({"host": HOST_A, "token": "t", "stream": {HOST_A: settings}});
+        std::fs::write(&file, data.to_string()).expect("write");
+        let mut want = kept.clone();
+        match field {
+            "resolution" => want.resolution = Resolution::Auto,
+            "fps" => want.fps = FrameRate::Auto,
+            "codec" => want.codec = Codec::Auto,
+            _ => want.audio = Audio::Stereo,
+        }
+        assert_eq!(ClientState::load(&file).stream_of(HOST_A), want, "{field}");
+    }
 }

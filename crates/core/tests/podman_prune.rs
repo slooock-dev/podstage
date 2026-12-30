@@ -5,29 +5,26 @@
 //! podman never runs here: a scripted runner (`support`) answers in its
 //! place.
 
-#[path = "support/podman.rs"]
-mod fixtures;
-mod support;
-
 use std::thread;
 use std::time::Duration;
 
-use fixtures::{IMAGE, IMAGE_DEV, PS, code, ps_json, ps_row, scene, scene_of, session_row};
 use podstage_core::locks;
 use podstage_core::podman::calls;
 use podstage_core::podman::image::{self, KeptImage, KeptWhy, Pruned};
 use podstage_core::run::Outcome;
 use podstage_proto::Code;
 use podstage_testkit::covers;
+use podstage_testkit::fake_run::{FakeRun, failed, ran};
 use serde_json::{Value, json};
-use support::{FakeRunner, failed, ran};
+
+use crate::fixtures::{IMAGE, IMAGE_DEV, PS, code, ps_json, ps_row, scene, scene_of, session_row};
 
 /// The listing of every container prune reads before a removal.
 const USERS: &[&str] = &["podman", "ps", "-a", "--format", "json"];
 
 /// Ends a scene: prune never forces, so no call of it in this file carries
 /// `-f` or `--force`; then every expected call came.
-fn done(fake: &FakeRunner) {
+fn done(fake: &FakeRun) {
     for call in fake.calls() {
         assert!(
             !call.args.iter().any(|a| a == "-f" || a == "--force"),

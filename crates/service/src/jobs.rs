@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, UNIX_EPOCH};
 
 use podstage_core::error::{Error, Result};
+use podstage_core::fsx;
 use podstage_core::locks;
 use podstage_core::run::{Caller, Ctx, Progress as Steps};
 use podstage_proto::api::limits::{JOB_LOG_LINES, JOBS_KEPT};
@@ -175,7 +176,7 @@ impl Jobs {
                 error: None,
                 code: None,
                 extra: ErrorExtra::default(),
-                started: unix_now(&self.inner.ctx),
+                started: self.inner.ctx.unix_secs(),
                 finished: None,
             };
             let entry = Entry {
@@ -276,7 +277,7 @@ impl Jobs {
             let kind = self.get(id).map_or("", |j| j.kind.as_str());
             log::error!("job {id} ({kind}) failed inside the service: {}", e.detail);
         }
-        let now = unix_now(&self.inner.ctx);
+        let now = self.inner.ctx.unix_secs();
         let mut board = self.board();
         let Some(entry) = board.jobs.get_mut(id) else {
             return;
@@ -497,16 +498,6 @@ pub struct JobCtx {
 }
 
 impl JobCtx {
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-
-    /// Sets the progress a client shows.
-    pub fn progress(&self, progress: Progress) {
-        self.jobs
-            .update(&self.id, |entry| entry.job.progress = Some(progress));
-    }
-
     /// Appends a line to the job's log, keeping the last `JOB_LOG_LINES`.
     pub fn log_line(&self, line: &str) {
         self.jobs.update(&self.id, |entry| push_line(entry, line));
@@ -565,7 +556,7 @@ pub(crate) fn to_current_job(line: &str) {
 /// the clock's nanoseconds, which also differ per start.
 fn start_part(ctx: &Ctx) -> String {
     let mut bytes = [0u8; 8];
-    match getrandom::fill(&mut bytes) {
+    let part = match getrandom::fill(&mut bytes) {
         Ok(()) => u64::from_le_bytes(bytes),
         Err(e) => {
             log::warn!("job ids from the clock: no random source: {e}");
@@ -574,11 +565,8 @@ fn start_part(ctx: &Ctx) -> String {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos() as u64)
         }
-    }
-    .to_le_bytes()
-    .iter()
-    .map(|b| format!("{b:02x}"))
-    .collect()
+    };
+    fsx::hex(&part.to_le_bytes())
 }
 
 /// The counter part of an id, for ordering.
@@ -586,11 +574,4 @@ fn counter(id: &str) -> u64 {
     id.rsplit_once('-')
         .and_then(|(_, n)| n.parse().ok())
         .unwrap_or(0)
-}
-
-fn unix_now(ctx: &Ctx) -> u64 {
-    ctx.clock
-        .now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }

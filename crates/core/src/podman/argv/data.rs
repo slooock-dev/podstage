@@ -18,12 +18,12 @@ use podstage_proto::session_files::paths::BACKUPS_LOCK;
 use podstage_proto::{Code, GameId};
 
 use crate::error::{Error, Result};
-use crate::games::mounts::{Cause, HomeLink};
+use crate::fsx::absent;
+use crate::games::mounts::HomeLink;
 use crate::run::Ctx;
 
 use super::Bind;
-use super::gather::{absent, must_be_dir, not_found, spellable};
-use super::rows::unaliased;
+use super::gather::{bind, check_binds, must_be_dir, not_found};
 use crate::games::places::Own;
 
 /// The binds of the lock folder and of the folders of `games`. Refused
@@ -65,21 +65,7 @@ pub(super) fn binds(
         out.push(bind(folder, false, link));
         out.push(bind(lock, true, link));
     }
-    for b in &out {
-        let why = if !spellable(&b.host, false) || !spellable(&b.dest, false) {
-            "a path holds ':' or is not UTF-8".to_owned()
-        } else if let Some(folder) = own.hit(&b.host) {
-            Cause::OwnFolder(folder).detail()
-        } else if taken.iter().any(|t| t.dest == b.dest) {
-            "a second bind of one destination".to_owned()
-        } else {
-            continue;
-        };
-        return Err(Error::new(
-            Code::Invalid,
-            format!("data folder bind {}: {why}", b.host.display()),
-        ));
-    }
+    check_binds(&out, "data folder bind", |p| own.hit(p), taken)?;
     Ok(out)
 }
 
@@ -87,12 +73,4 @@ pub(super) fn binds(
 /// writable at its own path: `DATA_DIR/games/<game>`.
 pub(super) fn game_folder(ctx: &Ctx, game: &GameId) -> PathBuf {
     ctx.paths.games_dir().join(game.as_str())
-}
-
-fn bind(host: PathBuf, read_only: bool, link: Option<&HomeLink>) -> Bind {
-    Bind {
-        dest: unaliased(host.clone(), link),
-        host,
-        read_only,
-    }
 }

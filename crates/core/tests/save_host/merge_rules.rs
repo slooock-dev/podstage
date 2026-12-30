@@ -18,8 +18,8 @@ use podstage_proto::session_files::VaultPair;
 use podstage_testkit::covers;
 use serde_json::{Value, json};
 
-use crate::plan_rules::games;
-use crate::support::*;
+use super::plan_rules::games;
+use super::support::*;
 
 const SAVE_DIR: &str = "drive_c/users/steamuser/Saved Games/Example";
 
@@ -44,7 +44,7 @@ fn test_first_pre_after_merge_records_no_conflict() {
     let p = f.p("stream-a", "example-game");
     make_prefix(&p, "from stream-a");
     for side in [p.join("pfx").join(SAVE_DIR), host.clone()] {
-        put(&side.join("save.dat"), "progress");
+        put(side.join("save.dat"), "progress");
         stamp(&side.join("save.dat"));
     }
     let folder = Folder::open_beneath(&host, &[], false).unwrap();
@@ -54,8 +54,8 @@ fn test_first_pre_after_merge_records_no_conflict() {
         format!("/home/player/.local/share/Steam/steamapps/compatdata/{appid}/pfx/{SAVE_DIR}");
     let own = f.data().join("saves/stream-a/example-game");
     put(
-        &own.join("state.json"),
-        &json!({
+        own.join("state.json"),
+        json!({
             "last_sync": 1700000000.0,
             "pairs": {"0": {
                 "identity": [host.display().to_string(), session],
@@ -67,8 +67,8 @@ fn test_first_pre_after_merge_records_no_conflict() {
         .to_string(),
     );
     put(
-        &own.join("pairs.json"),
-        &json!([{"host": host.display().to_string(), "sandbox": session}]).to_string(),
+        own.join("pairs.json"),
+        json!([{"host": host.display().to_string(), "sandbox": session}]).to_string(),
     );
     let change = PrefixChange {
         mode: api::PrefixMode::Shared,

@@ -8,8 +8,8 @@ use podstage_proto::api::GameDelete;
 use podstage_testkit::covers;
 use serde_json::json;
 
-use crate::common::*;
-use crate::world::{record, run};
+use super::common::*;
+use super::world::{record, run};
 
 fn shared(games: &str) -> String {
     games.replace("prefix_mode = \"parallel\"", "prefix_mode = \"shared\"")
@@ -40,15 +40,12 @@ fn test_delete_order_and_what_stays() {
     )
     .unwrap();
     put(
-        &f.data().join("own/stream-b/example-game/settings.ini"),
+        f.data().join("own/stream-b/example-game/settings.ini"),
         "own",
     );
-    put(
-        &f.data().join("saves/stream-b/example-game/marker"),
-        "vault",
-    );
+    put(f.data().join("saves/stream-b/example-game/marker"), "vault");
     let backups = r#"[{"path": "/srv/old", "sandbox": "stream-a", "why": "not chosen"}]"#;
-    put(&f.game_dir("example-game").join("backups.json"), backups);
+    put(f.game_dir("example-game").join("backups.json"), backups);
 
     let gone = games::delete(&f.ctx(), local(), &id, GameDelete::default()).unwrap();
     assert_eq!(gone.sandbox_count, 1);
@@ -81,7 +78,7 @@ fn test_delete_prefix_refused_beside_a_session_that_shows_it() {
     let f = fix(&shared(EXAMPLE));
     let id = gid("example-game");
     make_prefix(&f.s("example-game"), "shared");
-    put(&f.data().join("saves/_shared/example-game/marker"), "vault");
+    put(f.data().join("saves/_shared/example-game/marker"), "vault");
     f.session_runs("stream-a");
     let before = config_text(&f);
     let with = GameDelete {

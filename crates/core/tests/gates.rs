@@ -6,19 +6,12 @@
 //! podman never runs and `/proc` is never read here: a scripted runner
 //! and a scripted process table (`support/`) answer in their place.
 
-#[path = "support/fake_procs.rs"]
-mod fake_procs;
-#[path = "support/podman.rs"]
-mod fixtures;
 #[path = "gates/reads.rs"]
 mod reads;
 #[path = "gates/rules.rs"]
 mod rules;
 #[path = "gates/scene.rs"]
-mod scene;
-#[path = "support/steam_fixture.rs"]
-mod steam_fixture;
-mod support;
+pub(crate) mod scene;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,18 +19,20 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use fixtures::session_row;
 use podstage_core::config::{self, Surface};
 use podstage_core::locks;
 use podstage_core::paths::Paths;
 use podstage_core::podman::calls::Inspect;
 use podstage_core::run::{Caller, Ctx, Outcome};
-use podstage_core::session::{Kind, Listing, SessionInfo, gates};
+use podstage_core::session::{Kind, Listing, SessionInfo, gates, lifecycle};
 use podstage_core::steam::Fact;
 use podstage_proto::{ApiError, Code};
-use podstage_testkit::covers;
+use podstage_testkit::fake_run::ran;
+use podstage_testkit::{FakeProcs, covers};
 use scene::{Case, Machine, live, nothing_held, request, reserved, sid};
-use support::ran;
+
+use crate::fixtures;
+use crate::fixtures::session_row;
 
 #[test]
 fn test_silent_podman_refuses_and_never_counts_zero_sessions() {
@@ -46,7 +41,7 @@ fn test_silent_podman_refuses_and_never_counts_zero_sessions() {
     let machine = Machine::new();
     machine.expect_image();
     machine.fake.expect(fixtures::PS, Outcome::NoAnswer);
-    let ctx = machine.ctx(Vec::new());
+    let ctx = machine.ctx(FakeProcs::new());
     let req = request("stream-a");
     let check = || gates::check_with(&ctx, Caller::Local, &req, nothing_held).unwrap();
     let blockers = check();
@@ -66,7 +61,7 @@ fn test_silent_podman_refuses_and_never_counts_zero_sessions() {
     machine.fake.finish();
     // The listing alone: silence is no list of zero sessions.
     machine.fake.expect(fixtures::PS, Outcome::NoAnswer);
-    let (sessions, listing) = gates::listing(&ctx);
+    let (sessions, listing) = lifecycle::listing(&ctx);
     assert!(sessions.is_empty());
     assert!(matches!(listing, Listing::NoAnswer(_)), "{listing:?}");
     machine.fake.finish();
@@ -75,7 +70,7 @@ fn test_silent_podman_refuses_and_never_counts_zero_sessions() {
         0,
         &fixtures::ps_json(&[session_row("1f2e3d", "c-b", "running", "stream-b", "")]),
     ));
-    let (sessions, listing) = gates::listing(&ctx);
+    let (sessions, listing) = lifecycle::listing(&ctx);
     assert_eq!(listing, Listing::Answered { foreign: false });
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].sid, sid("stream-b"));
@@ -115,7 +110,7 @@ fn test_remembered_answers() {
     covers!("F-SES-08");
     let machine = Machine::new();
     machine.write_config("\n[[sandbox]]\nname = \"stream-d\"\nport_base = 51000\nsteam = false\n");
-    let ctx = machine.ctx(Vec::new());
+    let ctx = machine.ctx(FakeProcs::new());
     let before = machine.config_bytes();
     // Nothing to remember: the file stays as it is.
     let cfg = config::load(&ctx).unwrap();
@@ -247,7 +242,7 @@ fn starter(root: &Path, name: &str, go: &Path) -> Child {
     Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "admission_helper_process",
+            "gates::admission_helper_process",
             "--include-ignored",
             "--nocapture",
             "--test-threads",

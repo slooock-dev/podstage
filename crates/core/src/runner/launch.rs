@@ -31,7 +31,7 @@ use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 use podstage_proto::session_files::limits::LAUNCH_FILE_BYTES;
 use podstage_proto::session_files::paths::LAUNCH;
@@ -223,12 +223,7 @@ fn hold(ctx: &Ctx, at: &Queued, id: &str, apps: &[String], console: Tail, seen: 
     let Ok(share) = Folder::open_beneath(&at.share, &[], false) else {
         return 0;
     };
-    let since = ctx
-        .clock
-        .now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let since = ctx.unix_secs();
     let line = format!("{{\"app\": \"{id}\", \"state\": \"interstitial\", \"since\": {since}}}\n");
     let written =
         share.write_atomic_sibling(OsStr::new(LAUNCH), 0o644, |f| f.write_all(line.as_bytes()));

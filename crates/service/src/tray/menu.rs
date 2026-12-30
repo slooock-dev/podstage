@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 
 use podstage_proto::api::WebPage;
 
-use super::model::{Entry, Kind, TrayModel};
+use super::model::{Entry, IconState, Kind, TrayModel};
 use super::{OPEN, icon};
 use crate::notify;
 
@@ -44,15 +44,16 @@ pub struct Item {
     /// The item's id and title: `podstage`, with the instance after it.
     id: String,
     title: String,
-    /// The icon theme name of the installed monochrome mark.
-    icon_name: String,
+    /// The icon theme names of the installed monochrome marks: whole, and
+    /// cut back around the badge.
+    marks: [String; 2],
     events: mpsc::Sender<Event>,
 }
 
 impl Item {
     pub fn new(
         instance: &str,
-        icon_name: String,
+        marks: [String; 2],
         model: TrayModel,
         events: mpsc::Sender<Event>,
     ) -> Item {
@@ -68,7 +69,7 @@ impl Item {
             model,
             id,
             title,
-            icon_name,
+            marks,
             events,
         }
     }
@@ -98,9 +99,15 @@ impl Tray for Item {
     }
 
     /// The monochrome mark in every state: the panel loads it by name and
-    /// recolours it. A panel that does not find the name shows the pixmap.
+    /// recolours it. With a state, the one that leaves the overlay its
+    /// room. A panel that does not find the name shows the pixmap.
     fn icon_name(&self) -> String {
-        self.icon_name.clone()
+        let [whole, badged] = &self.marks;
+        if self.model.icon == IconState::Idle {
+            whole.clone()
+        } else {
+            badged.clone()
+        }
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {

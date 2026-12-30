@@ -10,14 +10,13 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use podstage_core::config::{self, Config, SandboxConfig};
+use podstage_core::config::{self, Config, HostConfig, SandboxConfig};
 use podstage_core::error::Error;
 use podstage_core::fsx;
 use podstage_core::locks;
-use podstage_core::paths::Paths;
 use podstage_core::run::{Caller, Ctx};
-use podstage_proto::{Code, GameId, Sid};
-use podstage_testkit::covers;
+use podstage_proto::{Code, GameId};
+use podstage_testkit::{covers, ctx, fields, sid, write_config};
 
 #[path = "config/host_name.rs"]
 mod host_name;
@@ -26,30 +25,8 @@ mod ports;
 
 const HELPER_ENV: &str = "PODSTAGE_TEST_CONFIG_HELPER";
 
-fn ctx(root: &Path) -> Ctx {
-    Ctx::system(Paths::under(root))
-}
-
-fn sid(name: &str) -> Sid {
-    Sid::parse(name).unwrap()
-}
-
-fn write(ctx: &Ctx, text: &str) {
-    fs::create_dir_all(&ctx.paths.config_dir).unwrap();
-    fs::write(ctx.paths.config_file(), text).unwrap();
-}
-
 fn bytes(ctx: &Ctx) -> Vec<u8> {
     fs::read(ctx.paths.config_file()).unwrap()
-}
-
-/// The keys an error names in its `fields`.
-fn fields(e: &Error) -> Vec<String> {
-    e.extra
-        .get("fields")
-        .and_then(|f| f.as_object())
-        .map(|f| f.keys().cloned().collect())
-        .unwrap_or_default()
 }
 
 /// Loads `text` and expects `ConfigInvalid` naming exactly `key`, in the
@@ -58,7 +35,7 @@ fn fields(e: &Error) -> Vec<String> {
 fn refused(text: &str, key: &str) -> Error {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    write(&ctx, text);
+    write_config(&ctx, text);
     let e = config::load(&ctx).unwrap_err();
     assert_eq!(e.code, Code::ConfigInvalid, "{text}: {e}");
     assert_eq!(fields(&e), [key], "{text}: {e}");
@@ -141,7 +118,7 @@ fn test_wrong_type_names_the_key() {
     // the defaults.
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    write(&ctx, "schema = 1\n[host\n");
+    write_config(&ctx, "schema = 1\n[host\n");
     let e = config::load(&ctx).unwrap_err();
     assert_eq!(e.code, Code::ConfigInvalid);
     assert!(e.detail.contains("line 2"), "{e}");
@@ -222,7 +199,7 @@ fn test_other_schema_refuses() {
     refused("[host]\nname = \"podstage\"\n", "schema");
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    write(&ctx, "schema = 1\n");
+    write_config(&ctx, "schema = 1\n");
     assert_eq!(config::load(&ctx).unwrap(), Config::default());
 }
 
@@ -279,7 +256,7 @@ fn test_no_file_gives_defaults_and_the_seed() {
     assert_eq!(String::from_utf8(bytes(&ctx)).unwrap(), SEED_FILE);
     assert_eq!(config::load(&ctx).unwrap(), cfg);
     // An existing file without sandboxes is no new install.
-    write(&ctx, "schema = 1\n");
+    write_config(&ctx, "schema = 1\n");
     let cfg = config::load(&ctx).unwrap();
     assert!(cfg.sandboxes.is_empty());
     assert_eq!(cfg.web.lan, None);
@@ -344,7 +321,7 @@ fn writer(root: &Path, tag: &str, count: u32, go: &Path) -> Child {
     Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "config_helper_process",
+            "config::config_helper_process",
             "--include-ignored",
             "--nocapture",
             "--test-threads",
@@ -436,7 +413,7 @@ fn test_update_validates_before_writing() {
     covers!("F-CFG-02", "R-CFG-02");
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    write(&ctx, &format!("schema = 1\n{SANDBOX_A}{GAME}"));
+    write_config(&ctx, &format!("schema = 1\n{SANDBOX_A}{GAME}"));
     let before = bytes(&ctx);
     // A failing function writes nothing; its error comes through.
     let e = config::update(&ctx, |c| -> Result<(), Error> {
@@ -545,6 +522,17 @@ fn test_host_name_with_underscore_refused() {
     );
     assert_eq!(bytes(&ctx), before);
     patch.host.name = Some("podstage-two".to_owned());
-    let now = podstage_core::ops::settings::patch(&ctx, Caller::Local, patch).unwrap();
+    let now = podstage_core::ops::settings::patch(&ctx, Caller::Local, patch.clone()).unwrap();
     assert_eq!(now.host_name, "podstage-two");
+    // An empty name in a patch is the machine's: the key leaves the file.
+    patch.host.name = Some(String::new());
+    let now = podstage_core::ops::settings::patch(&ctx, Caller::Local, patch).unwrap();
+    assert_eq!(now.host.name, None);
+    assert_eq!(now.host_name, HostConfig::default().name_in_use(&ctx));
+    assert_eq!(config::load(&ctx).unwrap().host.name, None);
+    assert!(
+        !String::from_utf8(bytes(&ctx))
+            .unwrap()
+            .contains("podstage-two")
+    );
 }

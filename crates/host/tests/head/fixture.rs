@@ -2,7 +2,7 @@
 //! a temporary directory, its own tokio runtime, a port pair of its own.
 
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -12,6 +12,8 @@ use podstage_host::head::{Head, Options};
 use podstage_host::identity;
 
 use super::moonlight::Moonlight;
+
+pub use podstage_testkit::lan_ip;
 
 pub const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
@@ -199,20 +201,4 @@ pub fn free_port_pair() -> u16 {
             return port;
         }
     }
-}
-
-/// An address of this machine that is not loopback, if it has one. The
-/// gate's container has one: there the case fails instead of passing
-/// without an assertion.
-pub fn lan_ip() -> Option<IpAddr> {
-    let found = (|| {
-        let probe = UdpSocket::bind("0.0.0.0:0").ok()?;
-        probe.connect("192.0.2.1:9").ok()?;
-        let ip = probe.local_addr().ok()?.ip();
-        (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
-    })();
-    if found.is_none() && std::env::var_os("PODSTAGE_REQUIRE_LAN").is_some() {
-        panic!("no LAN address, and PODSTAGE_REQUIRE_LAN is set");
-    }
-    found
 }

@@ -9,8 +9,8 @@ use podstage_core::ops::games;
 use podstage_proto::api::{GameSource, PrefixMode, SourceApply, SourceScan};
 use podstage_testkit::{Chmod, covers};
 
-use crate::common::*;
-use crate::desk::*;
+use super::common::*;
+use super::desk::*;
 
 #[test]
 fn test_the_scan_lists_a_folders_desktop_shortcut() {
@@ -21,7 +21,7 @@ fn test_the_scan_lists_a_folders_desktop_shortcut() {
     blocked.tool = "Missing-Proton-1".into();
     d.set(&[example(), blocked]);
     d.started(EXAMPLE_ID);
-    put(&d.path("games/racer/Racer.exe"), "MZ");
+    put(d.path("games/racer/Racer.exe"), "MZ");
     let ctx = f.ctx();
     let scan = SourceScan {
         dirs: Some(vec![d.path("games").display().to_string()]),

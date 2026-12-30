@@ -15,7 +15,7 @@ use podstage_proto::api::VaultStatus;
 use podstage_testkit::covers;
 
 use super::plan_rules::{games, host_home, plan_of};
-use crate::support::*;
+use super::support::*;
 
 /// The problems of `game`'s pairs in `sandbox`, with what its session
 /// reaches as the start reads it.

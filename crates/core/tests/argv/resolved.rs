@@ -13,13 +13,13 @@ use podstage_core::podman::argv::{Bind, Mode, Parts};
 use podstage_proto::Code;
 use podstage_testkit::covers;
 
-use crate::scene::{Scene, dir, left, mounts, put, rw, scene, sid, two};
+use super::scene::{Scene, dir, left, mounts, put, rw, scene, sid, two};
 
 /// The link A's container planted: `games/Example Game` in `games` (as
 /// it resolves) now points at `private`.
 fn plant(s: &Scene, games: &Path) -> PathBuf {
     let private = dir(&s.root().join("private"));
-    put(&private.join("id_key"), b"secret");
+    put(private.join("id_key"), b"secret");
     symlink(&private, games.join("Example Game")).unwrap();
     games.join("Example Game")
 }

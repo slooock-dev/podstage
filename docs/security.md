@@ -119,10 +119,10 @@ container is a compatibility sandbox, not a security boundary.
   in per-sandbox storage.
 - Exceptions written directly: the per-sandbox `library_rw` option, `:rw`
   folders, a umu prefix and the desktop's prefix of a game that uses it.
-- A desktop Steam that runs beside a session opens the session's Xbox, Switch,
-  DualSense and app-made pads and is driven by their input; a session start
-  closes it unless you turn `close_desktop_steam` off. A DualSense it opens at
-  any time, the others when they appear while it runs.
+- A running desktop Steam also takes input from the session's Xbox, Switch,
+  DualSense and virtual pads; a session start closes it unless you turn
+  `close_desktop_steam` off. A DualSense it opens at any time, the others when
+  they appear while it runs.
 - Otherwise treat games with the same trust you would on the desktop.
 - Sandboxes hold logged-in Steam credentials. Do not share or publish them.
 

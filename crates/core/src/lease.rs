@@ -52,8 +52,9 @@ use std::fs;
 use std::hash::BuildHasher;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
+use podstage_proto::api::limits;
 use podstage_proto::{Blocker, Code, Sid};
 use serde::{Deserialize, Serialize};
 
@@ -64,7 +65,7 @@ use crate::run::Ctx;
 use crate::steam::{Fact, procs};
 
 /// How long a lease waits for its Steam: `HostLoginLaunch.lease_wait_s`.
-pub const WAIT: Duration = Duration::from_secs(120);
+pub const WAIT: Duration = Duration::from_secs(limits::LEASE_WAIT_S);
 
 /// What a take or an end waits for another one of the same sandbox.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
@@ -123,7 +124,7 @@ struct Record {
 /// file that is no lease, `Code::Internal` for one that cannot be read:
 /// neither is "no lease", a caller that gates treats it as waiting.
 pub fn read(ctx: &Ctx, sid: &Sid, steam: Fact) -> Result<State> {
-    let now = now(ctx);
+    let now = ctx.unix_secs();
     let (state, record) = judge(load(ctx, sid)?, now, steam);
     if record.is_none() {
         return Ok(state);
@@ -181,14 +182,14 @@ pub fn steam_use(ctx: &Ctx, sid: &Sid, home: Option<&Path>) -> SteamUse {
 /// ended, or a file that cannot be used, is replaced. `Code::Busy` while
 /// another take or end of `sid` holds the lease lock for 2 s.
 pub fn take(ctx: &Ctx, sid: &Sid, steam: Fact) -> Result<Lease> {
-    if !locks::held_here(Some(sid)) {
+    if !locks::held_here(sid) {
         return Err(Error::new(
             Code::Internal,
             format!("a host login lease of {sid} is taken outside its session lock"),
         ));
     }
     let _lock = locks::file_lock_ranked(&lock_path(ctx, sid), LOCK_WAIT, locks::Rank::Leaf)?;
-    let now = now(ctx);
+    let now = ctx.unix_secs();
     let current = match load(ctx, sid) {
         Ok(record) => {
             let (state, seen) = judge(record, now, steam);
@@ -306,13 +307,6 @@ fn judge(record: Option<Record>, now: u64, steam: Fact) -> (State, Option<Record
         }
         Fact::No | Fact::Unknown => (State::Waiting { id, until }, None),
     }
-}
-
-fn now(ctx: &Ctx) -> u64 {
-    ctx.clock
-        .now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 /// 32 hex digits from the per-process random keys of std's hasher. Unique,

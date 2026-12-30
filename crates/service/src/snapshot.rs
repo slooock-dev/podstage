@@ -122,6 +122,14 @@ impl Snapshot {
         *self.built_at.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Drops the cached state: the next read builds anew. For a change no
+    /// route or job made, which a state cached before it would hide for as
+    /// long as nothing else ages it. Waits for a build that runs, which may
+    /// have read from before the change.
+    pub(crate) fn invalidate(&self) {
+        *self.cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     /// The current state as the host reads it. Blocks: reads the config file and may build.
     /// Callers at the same time wait for one build and share it. Crate only:
     /// a reader outside goes through [`Snapshot::for_reader`].

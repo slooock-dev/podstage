@@ -78,14 +78,7 @@ pub(crate) fn merge(
     let open_vault = |name: &str| -> io::Result<Option<Folder>> {
         match saves.open_below(&[OsStr::new(name), gid], false) {
             Ok(f) => Ok(Some(f)),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
-            {
-                Ok(None)
-            }
+            Err(e) if crate::fsx::absent(&e) => Ok(None),
             Err(e) => Err(e),
         }
     };

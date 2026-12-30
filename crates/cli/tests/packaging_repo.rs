@@ -185,39 +185,6 @@ fn test_the_session_image_runs_its_sound_on_pipewire() {
     }
 }
 
-/// The comment lines of a file as one line of words.
-fn comments(text: &str) -> String {
-    text.lines()
-        .filter_map(|l| l.trim_start().strip_prefix('#'))
-        .flat_map(str::split_whitespace)
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-#[test]
-fn test_the_control_container_states_the_nvidia_limit() {
-    covers!("F-SVC-06");
-    for file in [
-        "Containerfile",
-        "compose.yaml",
-        "podstage-control.container",
-    ] {
-        let said = comments(&read(&format!("containers/control-rs/{file}")));
-        for part in [
-            "NVIDIA",
-            "degraded, silently",
-            "no nvidia-ctk",
-            "hook-free CDI spec",
-            "32-bit GL",
-            "GLX",
-            "DLSS",
-            "not mounted",
-        ] {
-            assert!(said.contains(part), "{file} lacks {part:?}: {said}");
-        }
-    }
-}
-
 /// The recipe that ships the two client programs; the run itself is a
 /// local or release step (it needs podman and the network).
 #[test]

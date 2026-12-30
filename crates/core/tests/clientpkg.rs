@@ -10,7 +10,7 @@ use podstage_core::paths::Paths;
 use podstage_core::run::{Cmd, Outcome};
 use podstage_core::setup::clientpkg::{self, Packages, Source};
 use podstage_proto::Code;
-use podstage_testkit::{World, covers};
+use podstage_testkit::{World, covers, put};
 use sha2::{Digest, Sha256};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -20,11 +20,6 @@ fn sha(bytes: &[u8]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-fn put(path: &Path, bytes: &[u8]) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, bytes).unwrap();
 }
 
 fn asset() -> String {
@@ -46,7 +41,7 @@ fn fetched(world: &World, bytes: &[u8], sum: &str) -> PathBuf {
     let file = clientpkg::fetch_dir(&world.paths()).join(asset());
     put(&file, bytes);
     put(
-        &file.with_extension("AppImage.sha256"),
+        file.with_extension("AppImage.sha256"),
         format!("{sum}\n").as_bytes(),
     );
     file
@@ -84,14 +79,14 @@ fn test_locate_takes_the_running_then_the_checkout_then_the_fetched_release() {
     covers!("F-UPD-01");
     let world = World::new();
     let checkout = world.root().join("checkout");
-    put(&checkout.join("Cargo.toml"), b"[workspace]\n");
+    put(checkout.join("Cargo.toml"), b"[workspace]\n");
     let mut paths = world.paths();
     paths.exe = Some(checkout.join("target/x86_64-unknown-linux-musl/release/podstage"));
     let packages = Packages::default();
     assert!(packages.locate(&paths).is_none());
     fetched(&world, b"release", &sha(b"release"));
     assert_eq!(packages.locate(&paths).unwrap().source, Source::Fetched);
-    put(&checkout.join("dist").join(asset()), b"built");
+    put(checkout.join("dist").join(asset()), b"built");
     assert_eq!(packages.locate(&paths).unwrap().source, Source::Checkout);
     paths.appimage = running(&world, &asset(), b"running").appimage;
     assert_eq!(packages.locate(&paths).unwrap().source, Source::Running);
@@ -175,8 +170,8 @@ fn test_fetch_stores_the_release_and_its_checksum() {
     covers!("F-CLI-14", "F-PKG-04");
     let world = World::new();
     let dir = clientpkg::fetch_dir(&world.paths());
-    put(&dir.join("podstage-0.0.1-x86_64.AppImage"), b"old");
-    put(&dir.join(".podstage-9-x86_64.AppImage.1.part"), b"half");
+    put(dir.join("podstage-0.0.1-x86_64.AppImage"), b"old");
+    put(dir.join(".podstage-9-x86_64.AppImage.1.part"), b"half");
     curl(&world, format!("{}  x\n", sha(b"release")), b"release");
     let done = clientpkg::fetch(&world.ctx(), VERSION).unwrap();
     assert_eq!(done, dir.join(asset()));

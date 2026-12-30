@@ -48,6 +48,10 @@ pub struct ProcStat {
     pub state: u8,
     /// Field 4.
     pub ppid: u32,
+    /// Field 5, the process group.
+    pub group: i32,
+    /// Field 6, the session.
+    pub session: i32,
     /// Field 22, clock ticks since boot, equal in every pid namespace. A
     /// pid plus its start time names one process; a reused pid has another.
     pub start_time: u64,
@@ -104,9 +108,9 @@ pub trait Procs: Send + Sync {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    /// Whether `port` is held on this host (see `sys::port_held`). Only
-    /// [`SystemProcs`] binds a socket; any other table answers free unless
-    /// it answers itself, so a test table never binds a port of the
+    /// Whether `port` is held on this host. Only [`SystemProcs`] binds a
+    /// socket (as pasta binds a published port); any other table answers
+    /// free unless it answers itself, so a test table never binds a port of the
     /// machine: a default port such a bind found taken by a sibling test
     /// or a live install would turn the check's answer, silently.
     fn port_held(&self, port: Port) -> Result<bool> {
@@ -280,25 +284,31 @@ fn unreadable<T>(e: &io::Error) -> ProcRead<T> {
     }
 }
 
-/// Parses `stat` as bytes, after the last `)`: the command name before it
-/// may hold spaces, parentheses and any byte (prctl). Decoded as text, a
-/// name that is no UTF-8 fails the read and ends a parent walk early.
+/// The fields of a `stat` line. Read as bytes, after the last `)`: the
+/// name before it may hold spaces, parentheses and any byte (prctl).
+/// Decoded as text, a name that is no UTF-8 fails the read and ends a
+/// parent walk early.
 fn parse_stat(bytes: &[u8]) -> Option<ProcStat> {
     let close = bytes.iter().rposition(|b| *b == b')')?;
     let open = bytes
         .iter()
         .position(|b| *b == b'(')
         .filter(|o| *o < close)?;
+    let name = &bytes[open + 1..close];
     let mut fields = bytes[close + 1..]
         .split(|b| b.is_ascii_whitespace())
         .filter(|f| !f.is_empty());
     let state = *fields.next()?.first()?;
     let ppid = number(fields.next()?)?;
-    let start_time = number(fields.nth(17)?)?;
+    let group = number(fields.next()?)?;
+    let session = number(fields.next()?)?;
+    let start_time = number(fields.nth(15)?)?;
     Some(ProcStat {
-        name: bytes[open + 1..close].to_vec(),
+        name: name.to_vec(),
         state,
         ppid,
+        group,
+        session,
         start_time,
     })
 }

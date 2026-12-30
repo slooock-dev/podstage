@@ -70,7 +70,6 @@ fn parse(src: &str) -> Result<Vec<Token>, String> {
                     && value[1..].chars().all(|c| c.is_ascii_hexdigit())
             }
             "font" => !value.is_empty() && !value.contains('"') && !value.contains('\\'),
-            "alpha" => value.parse::<f32>().is_ok_and(|v| (0.0..=1.0).contains(&v)),
             _ => value.parse::<u16>().is_ok(),
         };
         if !valid {
@@ -90,11 +89,13 @@ fn parse(src: &str) -> Result<Vec<Token>, String> {
 
 const HEADER: &str = "generated from design/tokens.toml by `cargo xtask tokens`; do not edit";
 
+/// The custom properties of the web UI. The `console-*` colours are left
+/// out: only the SDL surfaces use them, from the source.
 fn css(tokens: &[Token]) -> String {
     let mut s = format!("/* {HEADER} */\n:root {{\n");
-    for t in tokens {
+    for t in tokens.iter().filter(|t| !t.key.starts_with("console-")) {
         let value = match t.section.as_str() {
-            "color" | "font" | "alpha" => t.value.clone(),
+            "color" | "font" => t.value.clone(),
             _ => format!("{}px", t.value),
         };
         s.push_str(&format!("  --ps-{}-{}: {value};\n", t.section, t.key));
@@ -165,6 +166,16 @@ mod tests {
         std::fs::write(dir.join(CSS), generate(&dir).unwrap()[0].1.clone()).unwrap();
         check_at(&dir).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The `console-*` colours are the SDL surfaces' (crates/sdlui reads
+    /// them from the source); no stylesheet uses them.
+    #[test]
+    fn test_console_colors_stay_out_of_the_css() {
+        let tokens = parse("[color]\ncard = \"#1a1d21\"\nconsole-text = \"#f1f3f6\"\n").unwrap();
+        let out = css(&tokens);
+        assert!(out.contains("  --ps-color-card: #1a1d21;\n"), "{out}");
+        assert!(!out.contains("console"), "{out}");
     }
 
     #[test]

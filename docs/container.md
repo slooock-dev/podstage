@@ -6,9 +6,12 @@ host's podman through the user's podman socket, which is the user account.
 Anything that can reach the web port acts as that user, same as without the
 container.
 
-**NVIDIA**: a session started from this container is degraded, silently: it has
-no `nvidia-ctk`, so nested sandboxes such as Proton's runtime break, and the
-32-bit GL, GLX and DLSS files are not mounted. Use the user unit on NVIDIA.
+**NVIDIA**: a session started from this container is degraded, silently. The
+container has no `nvidia-ctk`, so no hook-free CDI spec is generated (the one in
+the data folder is removed) and the host's spec with its hook applies, which
+breaks nested sandboxes such as Proton's runtime. The 32-bit GL, the GLX module
+and the DLSS files are looked up in the container's own `/usr`, which has none,
+so they are not mounted. Use the user unit on NVIDIA.
 
 ## Build
 

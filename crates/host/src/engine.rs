@@ -66,8 +66,8 @@ pub struct Link {
     /// connected.
     pub round_trip: Option<Duration>,
     /// Video frames the client reported lost since the streams started
-    /// (its reference frame invalidations, each frame once; a key frame
-    /// request counts none).
+    /// (its reference frame invalidations, each frame once, or, where it
+    /// sends none, the frames it drops for each key frame request).
     pub frames_lost: u64,
     /// Video packets the client reported missing since the streams started
     /// (its frame FEC status: every packet of a dropped block, the gaps of

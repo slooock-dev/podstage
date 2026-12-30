@@ -1,16 +1,10 @@
 //! `settings.quit`: what refuses it, the sessions it stops first, and the
 //! jobs lock it holds from its checks until the process ends.
 
-mod common;
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use common::jobs::{held, session, sid, wait_done};
-use common::local_session::wait_for;
-use common::manage::{CONFIG, job_of, programs, running, sample, serve, serve_with};
-use common::{Request, local, opts, unix};
 use podstage_core::locks;
 use podstage_core::run::Outcome;
 use podstage_proto::api::JobState;
@@ -19,6 +13,11 @@ use podstage_service::routes::{Answer, Reply, Req};
 use podstage_service::{ServeOpts, Shared};
 use podstage_testkit::{World, covers, wait};
 use serde_json::json;
+
+use crate::common::jobs::{held, session, sid, wait_done};
+use crate::common::local_session::wait_for;
+use crate::common::manage::{CONFIG, job_of, programs, running, sample, serve, serve_with};
+use crate::common::{Request, local, opts, unix};
 
 const QUIT: &str = "/api/v1/service/quit";
 

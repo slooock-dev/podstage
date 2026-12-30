@@ -105,7 +105,7 @@ pub(crate) async fn run(shared: Arc<Shared>, opts: TrayOpts) {
     let item = || {
         Item::new(
             &paths.instance,
-            paths.symbolic_icon_name(),
+            [paths.symbolic_icon_name(), paths.badged_icon_name()],
             first.clone(),
             events_tx.clone(),
         )

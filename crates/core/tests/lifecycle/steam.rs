@@ -17,8 +17,8 @@ use podstage_proto::Code;
 use podstage_proto::api::Surface;
 use podstage_testkit::{FakeProcs, covers};
 
-use crate::scene::*;
-use crate::start::blocker_codes;
+use super::scene::*;
+use super::start::blocker_codes;
 
 const SHUTDOWN: [&str; 1] = ["-shutdown"];
 const SANDBOX_STEAM: u32 = 3001;
@@ -28,7 +28,7 @@ const DESKTOP_STEAM: u32 = 3002;
 fn helper(procs: &FakeProcs, pid: u32, home: &Path) {
     procs
         .add_complete(pid, "steamwebhelper")
-        .environ([("HOME", home.to_str().unwrap())]);
+        .home(home.to_str().unwrap());
 }
 
 fn home_of(cmd: &Cmd) -> Option<PathBuf> {

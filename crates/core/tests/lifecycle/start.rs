@@ -16,7 +16,7 @@ use podstage_proto::api::{PlayStatus, SessionStatus};
 use podstage_proto::{Blocker, Code};
 use podstage_testkit::covers;
 
-use crate::scene::*;
+use super::scene::*;
 
 /// Whether a file named `name` lies anywhere below `dir`.
 fn has_file(dir: &Path, name: &str) -> bool {
@@ -69,7 +69,7 @@ fn test_start_order() {
         // Everything before the run happened under the session lock, the
         // session files and the shortcuts are written, and the state names
         // the kept games of this start.
-        assert!(locks::held_here(Some(&sid("stream-a"))));
+        assert!(locks::held_here(&sid("stream-a")));
         assert!(games.is_file(), "the games list before the run");
         assert!(
             has_file(&home, "shortcuts.vdf"),
@@ -132,9 +132,7 @@ fn test_start_order() {
     assert_eq!(state.sandboxes[0].status, PlayStatus::Running);
     assert_eq!(state.sandboxes[1].status, PlayStatus::Ready);
     assert_eq!(
-        lifecycle::status_all(&s.ctx).unwrap()[0]
-            .container
-            .as_deref(),
+        lifecycle::listing(&s.ctx).0[0].container.as_deref(),
         Some(container_id(1).as_str())
     );
 }
@@ -460,7 +458,7 @@ fn test_a_save_pair_out_of_the_session_leaves_its_game_out() {
     let s = scene(55200);
     let root = s.root();
     let host = root.join("host-saves/racer");
-    put(&host.join("slot.sav"), b"host");
+    put(host.join("slot.sav"), b"host");
     let pair = |host: &Path, game: &str| {
         format!(
             "[[game.saves]]\nhost = \"{}\"\nsandbox = \"~/.local/share/{game}\"\n",

@@ -124,6 +124,7 @@ fn test_procs_facts_are_built_and_each_can_be_gone_or_unreadable() {
         .environ([("HOME", "/h"), ("A", "b=c")])
         .start(500)
         .ppid(7)
+        .group(100, 7)
         .ns(4026532000)
         .inner_pid(100);
     procs
@@ -153,6 +154,7 @@ fn test_procs_facts_are_built_and_each_can_be_gone_or_unreadable() {
         (stat.name.as_slice(), stat.start_time, stat.ppid),
         (&b"steam"[..], 500, 7)
     );
+    assert_eq!((stat.group, stat.session), (100, 7));
     assert_eq!(procs.ppid(100), ProcRead::Found(7));
     assert_eq!(procs.pid_ns(100), ProcRead::Found(4026532000));
     assert_eq!(procs.environ(200), ProcRead::Unknown);
@@ -162,9 +164,8 @@ fn test_procs_facts_are_built_and_each_can_be_gone_or_unreadable() {
     // The owner defaults to the program's own user.
     assert_eq!(procs.uid(100), ProcRead::Found(procs.own_uid()));
     assert_eq!(procs.uid(200), ProcRead::Found(0));
-    procs.set_own_uid(4242);
     procs.add_child(300, 100, "child");
-    assert_eq!(procs.uid(300), ProcRead::Found(4242));
+    assert_eq!(procs.uid(300), ProcRead::Found(procs.own_uid()));
     assert_eq!(procs.ppid(300), ProcRead::Found(100));
 
     procs.add_complete(100, "steam").gone(Facet::Stat).start(9);
@@ -365,35 +366,6 @@ fn test_lines_of_both_streams_reach_the_callback_before_the_outcome() {
 }
 
 #[test]
-fn test_an_interleaved_declaration_sets_the_line_order() {
-    let run = FakeRun::new();
-    run.on("tool", ["mix"]).interleaved(
-        0,
-        &[(Stream::Out, "1"), (Stream::Err, "2"), (Stream::Out, "3")],
-    );
-    let (lines, out) = lines_of(&run, &Cmd::new("tool").arg("mix"));
-    let order: Vec<_> = lines.iter().map(|(s, l)| (*s, l.clone())).collect();
-    assert_eq!(
-        order,
-        [
-            (Stream::Out, b"1".to_vec()),
-            (Stream::Err, b"2".to_vec()),
-            (Stream::Out, b"3".to_vec())
-        ]
-    );
-    assert_eq!(out, ran_full(0, "1\n3\n", "2\n"));
-}
-
-fn ran_full(status: i32, out: &str, err: &str) -> Outcome {
-    Outcome::Ran {
-        status,
-        out: out.into(),
-        err: err.into(),
-        truncated: false,
-    }
-}
-
-#[test]
 fn test_a_long_line_goes_out_cut_once_and_lines_pass_the_output_cap() {
     let run = FakeRun::new();
     let mut long = vec![b'x'; LINE_MAX + 10];
@@ -468,4 +440,28 @@ fn test_a_child_starts_after_its_parent() {
     };
     assert!(start(11) > start(10));
     assert_eq!(procs.ppid(11), ProcRead::Found(10));
+}
+
+#[test]
+fn test_a_process_added_by_its_argv_is_named_like_its_program_and_homed() {
+    let procs = FakeProcs::of(|p| {
+        p.add_argv(10, &[b"/opt/steam/steam", b"-silent"]);
+        p.add_argv(11, &[]).home("/srv/desktop-user");
+    });
+    assert_eq!(procs.pids().unwrap(), [10, 11]);
+    assert_eq!(
+        procs.cmdline(10),
+        ProcRead::Found(vec![b"/opt/steam/steam".to_vec(), b"-silent".to_vec()])
+    );
+    let name = |pid| match procs.stat(pid) {
+        ProcRead::Found(s) => s.name,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(name(10), b"steam");
+    assert_eq!(name(11), b"");
+    assert_eq!(procs.environ(10), ProcRead::Found(Vec::new()));
+    assert_eq!(
+        procs.environ(11),
+        ProcRead::Found(vec![(b"HOME".to_vec(), b"/srv/desktop-user".to_vec())])
+    );
 }

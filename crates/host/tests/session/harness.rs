@@ -54,8 +54,6 @@ pub struct Book {
     pub cancels: usize,
     pub closed: bool,
     pub fail_launch: Option<Failed>,
-    /// How long a launch takes.
-    pub launch_time: Duration,
     /// While set, a launch does not return.
     pub launch_held: bool,
     /// The engine calls in their order: `launch`, `launched` (the launch
@@ -145,7 +143,7 @@ impl Engine for FakeEngine {
     }
 
     async fn launch(&self, launch: Launch) -> Result<(), Failed> {
-        let time = {
+        {
             let mut book = self.book();
             book.calls.push("launch");
             book.launches.push(launch);
@@ -158,11 +156,9 @@ impl Engine for FakeEngine {
             if let Some(failed) = book.fail_launch.clone() {
                 return Err(failed);
             }
-            book.launch_time
-        };
+        }
         // The library holds no session while the compositor and the app
         // start: no status, and a cancel finds nothing to stop.
-        tokio::time::sleep(time).await;
         while self.book().launch_held {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -327,6 +323,20 @@ impl Harness {
         let file = session_file(dir.path(), timeout);
         let h = Harness::start_with(dir, file, hold, Some(probe));
         (h, Refreshes(refreshes))
+    }
+
+    /// A streamer that reports on the receiver each `cancel` it has counted
+    /// and not yet run.
+    pub fn start_cancelling(timeout: u64) -> (Harness, std::sync::mpsc::Receiver<()>) {
+        let (arrived, arrivals) = std::sync::mpsc::channel();
+        let arrived = Mutex::new(arrived);
+        let probe: Probe = Arc::new(move |point| {
+            if let Point::Cancelling = point {
+                let sender = arrived.lock().unwrap_or_else(PoisonError::into_inner);
+                let _ = sender.send(());
+            }
+        });
+        (Harness::start_probed(timeout, probe), arrivals)
     }
 
     /// A streamer that calls `probe` at its probe points.

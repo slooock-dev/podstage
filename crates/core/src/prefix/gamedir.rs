@@ -6,7 +6,7 @@
 
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -161,12 +161,9 @@ pub(crate) fn read_in(folder: &Folder, name: &str, limit: u64) -> Got {
             if meta.len() > limit {
                 return Got::Refused(format!("is larger than {limit} bytes"));
             }
-            let mut bytes = Vec::new();
-            match file.take(limit + 1).read_to_end(&mut bytes) {
-                Ok(_) if bytes.len() as u64 > limit => {
-                    Got::Refused(format!("is larger than {limit} bytes"))
-                }
-                Ok(_) => Got::Bytes(bytes),
+            match crate::fsx::read_capped(file, limit) {
+                Ok(Some(bytes)) => Got::Bytes(bytes),
+                Ok(None) => Got::Refused(format!("is larger than {limit} bytes")),
                 Err(e) => Got::Refused(format!("cannot be read ({e})")),
             }
         }

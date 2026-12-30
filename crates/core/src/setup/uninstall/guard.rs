@@ -25,7 +25,7 @@ use super::super::invalid;
 use crate::config;
 use crate::error::{Error, Result};
 use crate::locks;
-use crate::podman::calls::{self, Inspect, OLD_CONTAINER, PsRow};
+use crate::podman::calls::{self, Inspect, OLD_CONTAINER};
 use crate::run::Ctx;
 use crate::sandbox;
 use crate::session::lifecycle::{self, StopReport};
@@ -134,18 +134,7 @@ pub(super) fn running(
 /// runs".
 pub(super) fn live(ctx: &Ctx) -> Result<Vec<Sid>> {
     starts(ctx)?;
-    let listed = calls::ps_sessions(ctx).map_err(|e| match e.code {
-        Code::NotFound => Error::new(
-            Code::NoAnswer,
-            "podman is not installed; whether a session runs cannot be told",
-        ),
-        _ => e,
-    })?;
-    Ok(listed
-        .into_iter()
-        .filter(PsRow::live)
-        .map(|r| r.sid)
-        .collect())
+    Ok(calls::running_or_no_answer(ctx)?.sids())
 }
 
 /// [`live`] that refuses a running session too (`Code::SessionRunning`,
@@ -155,12 +144,7 @@ pub(super) fn live(ctx: &Ctx) -> Result<Vec<Sid>> {
 pub(super) fn idle(ctx: &Ctx) -> Result<()> {
     let sids = live(ctx)?;
     if !sids.is_empty() {
-        let sids: Vec<&str> = sids.iter().map(Sid::as_str).collect();
-        return Err(Error::new(
-            Code::SessionRunning,
-            format!("a session runs ({}); stop it first", sids.join(", ")),
-        )
-        .with("sandboxes", sids));
+        return Err(calls::session_running(&sids, "stop it first"));
     }
     Ok(())
 }
@@ -260,7 +244,7 @@ pub(super) fn sandboxes(ctx: &Ctx, confirmed: &[Sid], sessions: Live) -> Result<
     let mut sids = Vec::new();
     for sc in cfg.sandboxes.iter().filter(|s| confirmed.contains(&s.name)) {
         let checked = match sessions {
-            Live::Stops => sandbox::check_delete_before_stop(ctx, &sc.name, true),
+            Live::Stops => sandbox::check_delete_before_stop(ctx, &sc.name),
             Live::Refuses => sandbox::check_delete(ctx, &sc.name, true),
         };
         match checked {

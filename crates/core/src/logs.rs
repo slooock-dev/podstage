@@ -12,7 +12,6 @@ use podstage_proto::{Code, Sid};
 use serde_json::Value;
 
 use crate::error::{Error, Result};
-use crate::podman::calls::{self, Inspect};
 use crate::run::{Cmd, Ctx, Outcome, Stream};
 use crate::saves::text::iso_utc;
 use crate::session::state;
@@ -148,17 +147,12 @@ pub fn follow(
 /// state names this start and its container lives or podman is silent. A
 /// state that does not read leaves the container's name to decide.
 fn still_runs(ctx: &Ctx, sid: &Sid, started: u64) -> bool {
-    let container = match state::load(ctx, sid) {
-        Ok(Some(record)) if record.started == started => record
-            .container
-            .unwrap_or_else(|| ctx.paths.container_name(sid)),
+    let record = match state::load(ctx, sid) {
+        Ok(Some(record)) if record.started == started => Some(record),
         Ok(_) => return false,
-        Err(_) => ctx.paths.container_name(sid),
+        Err(_) => None,
     };
-    !matches!(
-        calls::inspect(ctx, &container, FOLLOW_INSPECT),
-        Inspect::Dead | Inspect::Absent
-    )
+    state::container_lives(ctx, sid, record.as_ref(), FOLLOW_INSPECT)
 }
 
 /// One `-o json` entry of a session in `names`; None for any other text.

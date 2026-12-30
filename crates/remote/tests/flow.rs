@@ -1,6 +1,9 @@
 //! The connect flow against a fake host and a stand-in `podstage-play`.
 
 mod support;
+// The login session: its finish and the continue into the library.
+#[path = "flow/login.rs"]
+mod login;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -10,8 +13,9 @@ use podstage_proto::api::StreamMode;
 use podstage_proto::{Code, Sid};
 use podstage_remote::flow::{self, Outcome, Question, Reply, Request, Status};
 use podstage_remote::play::{End, Event};
+use podstage_remote::screens::status_text;
 use podstage_remote::state::Pointer;
-use podstage_remote::stream::StreamSettings;
+use podstage_remote::stream::{Codec, StreamSettings};
 use podstage_testkit::covers;
 use serde_json::json;
 use support::*;
@@ -52,18 +56,9 @@ fn request(login: bool) -> Request {
         pointer: Pointer::Game,
         stream: StreamSettings::default(),
         retry_pause: PAUSE,
+        notice_pause: PAUSE,
         login_settle: PAUSE * 5,
         login_poll: PAUSE * 2,
-    }
-}
-
-/// [`request`] with a settle no player outlasts: a signed-in login stream
-/// ends on its own. With the short one a slow stand-in is stopped as signed
-/// in, and while the host keeps the login the flow streams again.
-fn unsettled() -> Request {
-    Request {
-        login_settle: Duration::from_secs(60),
-        ..request(false)
     }
 }
 
@@ -208,206 +203,6 @@ fn test_a_busy_ticket_names_the_holder() {
     }
 }
 
-/// A host with a login session of `stream-a`: `finish` answers
-/// `finish-login` by its count, `login` `sandboxes.list` by its count.
-fn login_host(
-    finish: impl Fn(usize) -> Answer + Send + Sync + 'static,
-    login: impl Fn(usize) -> &'static str + Send + Sync + 'static,
-) -> FakeHost {
-    let (finished, listed) = (AtomicUsize::new(0), AtomicUsize::new(0));
-    let routes = login_plain(move || finish(finished.fetch_add(1, Ordering::Relaxed)));
-    FakeHost::start(move |r: &Req| match r.path.as_str() {
-        "/api/v1/sandboxes" => ok(sandboxes(login(listed.fetch_add(1, Ordering::Relaxed)))),
-        _ => routes(r),
-    })
-}
-
-fn no_login() -> Answer {
-    refuse(
-        409,
-        "blocked",
-        json!({"blockers": [{"code": "no_login", "detail": "", "answers": []}]}),
-    )
-}
-
-fn regular() -> Answer {
-    refuse(409, "not_running", json!({}))
-}
-
-#[test]
-fn test_a_login_is_finished_after_the_disconnect() {
-    covers!("F-CLT-06", "F-RMT-06");
-    // Signed in by the time of the disconnect: the job replaces the login.
-    let host = login_host(
-        |n| match n {
-            0 => no_login(),
-            1 => reply(202, json!({"job": "j1"})),
-            _ => regular(),
-        },
-        |_| "logged_in",
-    );
-    let home = Home::new(&ends("user"));
-    let mut ui = Script::default();
-    assert_eq!(
-        connect(&host, &home, &unsettled(), &mut ui),
-        Outcome::Returned
-    );
-    assert_eq!(
-        host.count("/api/v1/session/stream"),
-        1,
-        "the user left: the library is not streamed"
-    );
-    assert_eq!(host.count(FINISH), 2);
-    assert!(ui.seen.contains(&Status::FinishingLogin));
-}
-
-#[test]
-fn test_a_login_without_sign_in_says_so() {
-    covers!("F-RMT-06");
-    let host = login_host(|_| no_login(), |_| "bootstrapped");
-    let home = Home::new(&ends("user"));
-    let mut ui = Script::default();
-    assert_eq!(
-        connect(&host, &home, &request(false), &mut ui),
-        Outcome::Returned
-    );
-    assert_eq!(ui.seen.last(), Some(&Status::NotSignedIn));
-}
-
-#[test]
-fn test_a_regular_disconnect_says_nothing() {
-    covers!("F-RMT-06", "F-CLT-06");
-    // A regular session is never asked to finish: the state marks no
-    // login, whatever finish-login would answer.
-    for code in ["not_running", "busy"] {
-        let host = FakeHost::start(move |r: &Req| match r.path.as_str() {
-            FINISH => refuse(409, code, json!({})),
-            _ => plain(true)(r),
-        });
-        let mut ui = Script::default();
-        let end = connect(&host, &Home::new(&ends("user")), &request(false), &mut ui);
-        assert_eq!(end, Outcome::Returned);
-        assert_eq!(
-            ui.seen,
-            vec![Status::Connecting, Status::Streaming],
-            "{code}"
-        );
-        assert_eq!(host.count(FINISH), 0, "{code}");
-        assert_eq!(host.count("/api/v1/sandboxes"), 0, "{code}");
-    }
-    // A login session another surface already continued: the host says so.
-    for code in ["not_running", "busy"] {
-        let host = login_host(move |_| refuse(409, code, json!({})), |_| "logged_in");
-        let mut ui = Script::default();
-        let end = connect(&host, &Home::new(&ends("user")), &unsettled(), &mut ui);
-        assert_eq!(end, Outcome::Returned);
-        assert!(!ui.seen.contains(&Status::NotSignedIn), "{code}");
-    }
-}
-
-/// The host's refusal of a finish while another device holds the login
-/// stream.
-fn held_by_tablet() -> Answer {
-    refuse(409, "busy", json!({"in_use_by": "tablet"}))
-}
-
-#[test]
-fn test_another_holder_after_the_own_disconnect_says_nothing() {
-    covers!("F-RMT-06", "F-CLT-06");
-    // Not signed in at the connect; after this device's disconnect another
-    // device resumed the login stream in its grace.
-    let host = login_host(
-        |n| match n {
-            0 => no_login(),
-            _ => held_by_tablet(),
-        },
-        |_| "bootstrapped",
-    );
-    let mut ui = Script::default();
-    let end = connect(&host, &Home::new(&ends("user")), &request(false), &mut ui);
-    assert_eq!(end, Outcome::Returned);
-    assert_eq!(ui.seen, vec![Status::Connecting, Status::Streaming]);
-    assert_eq!(
-        host.count(FINISH),
-        2,
-        "asked once more after the disconnect"
-    );
-    assert_eq!(host.count("/api/v1/session/stream"), 1);
-}
-
-#[test]
-fn test_another_holder_is_named_when_the_continue_was_asked() {
-    covers!("F-RMT-06", "F-RMT-05");
-    let host = login_host(|_| held_by_tablet(), |_| "logged_in");
-    let mut ui = Script::default();
-    let end = connect(&host, &Home::new(&ends("user")), &request(false), &mut ui);
-    assert_eq!(end, Outcome::Blocked);
-    assert_eq!(ui.seen, vec![Status::InUse("tablet".to_owned())]);
-    assert_eq!(host.count("/api/v1/session/stream"), 0, "nothing streamed");
-    // The lock of another caller (busy without a holder) stays quiet.
-    let locked = login_host(|_| refuse(409, "busy", json!({})), |_| "logged_in");
-    let mut ui = Script::default();
-    let end = connect(&locked, &Home::new(&ends("user")), &unsettled(), &mut ui);
-    assert_eq!(end, Outcome::Returned);
-    assert!(!ui.seen.iter().any(|s| matches!(s, Status::InUse(_))));
-}
-
-#[test]
-fn test_a_signed_in_login_is_continued_without_a_stream_of_it() {
-    covers!("F-RMT-06");
-    let host = login_host(
-        |n| match n {
-            0 => reply(202, json!({"job": "j1"})),
-            _ => regular(),
-        },
-        |_| "logged_in",
-    );
-    let mut ui = Script::default();
-    let end = connect(&host, &Home::new(&ends("user")), &request(false), &mut ui);
-    assert_eq!(end, Outcome::Returned);
-    assert_eq!(
-        ui.seen,
-        vec![
-            Status::FinishingLogin,
-            Status::Connecting,
-            Status::Streaming
-        ]
-    );
-}
-
-#[test]
-fn test_a_sign_in_during_the_stream_ends_it_and_continues() {
-    covers!("F-RMT-06", "F-CLT-06");
-    // The second look sees the sign-in; the login stream never ends itself.
-    // The host's continue, not the player, marks the second stream: the stop
-    // of the first may come before its script ran a line.
-    let home = Home::new(&format!(
-        "if [ -e \"$dir/second\" ]; then\n{}else\nexec sleep 60\nfi\n",
-        ends("user")
-    ));
-    let second = home.run().join("second");
-    let host = login_host(
-        move |n| match n {
-            0 => no_login(),
-            1 => {
-                std::fs::write(&second, "").expect("mark");
-                reply(202, json!({"job": "j1"}))
-            }
-            _ => regular(),
-        },
-        |n| if n == 0 { "bootstrapped" } else { "logged_in" },
-    );
-    let mut ui = Script::default();
-    let began = std::time::Instant::now();
-    assert_eq!(
-        connect(&host, &home, &request(false), &mut ui),
-        Outcome::Returned
-    );
-    assert!(began.elapsed() < Duration::from_secs(15));
-    assert_eq!(host.count("/api/v1/session/stream"), 2);
-    assert!(ui.seen.contains(&Status::FinishingLogin), "{:?}", ui.seen);
-}
-
 #[test]
 fn test_the_ticket_is_removed_after_every_error_exit() {
     covers!("R-CLT-05", "F-RMT-01");
@@ -532,4 +327,205 @@ fn test_no_call_lies_between_the_ticket_and_the_player() {
     let end = connect(&host, &Home::new(&ends("host")), &request(false), &mut ui);
     assert_eq!(end, Outcome::Ended);
     assert!(issued.load(Ordering::Acquire));
+}
+
+/// A host whose `stream-a` runs a stream in `codec`, waiting in grace.
+fn running_in(codec: &'static str) -> impl Fn(&Req) -> Answer + Send + Sync + 'static {
+    running_as("grace", codec)
+}
+
+fn running_as(
+    phase: &'static str,
+    codec: &'static str,
+) -> impl Fn(&Req) -> Answer + Send + Sync + 'static {
+    let other = plain(true);
+    move |r| match r.path.as_str() {
+        "/api/v1/state" => {
+            let mut entry = session("stream-a");
+            entry["stream"] = json!({
+                "state": phase, "device": "tablet", "since": 1,
+                "mode": {"width": 1280, "height": 800, "fps": 60}, "codec": codec,
+            });
+            ok(state(
+                vec![entry],
+                vec![sandbox("stream-a", true, json!([]))],
+            ))
+        }
+        _ => other(r),
+    }
+}
+
+/// Connects with `chosen` to a stream running in `running` from a device
+/// that decodes `decoders`: the flow and `podstage-play`'s arguments,
+/// empty when it did not start.
+fn resume(chosen: Codec, running: &'static str, decoders: &str) -> (Outcome, Vec<Status>, String) {
+    let host = FakeHost::start(running_in(running));
+    let home = Home::new(&format!("echo \"$@\" > \"$dir/args\"\n{}", ends("user")));
+    std::fs::write(
+        home.run().join("decoders.sh"),
+        format!("echo '{{\"event\":\"decoders\",\"codecs\":{decoders}}}'\n"),
+    )
+    .expect("decoders script");
+    let mut req = request(false);
+    req.stream.codec = chosen;
+    let mut ui = Script::default();
+    let outcome = connect(&host, &home, &req, &mut ui);
+    (outcome, ui.seen, home.read("args"))
+}
+
+const BOTH: &str = r#"["h264","hevc"]"#;
+
+#[test]
+fn test_another_codec_resumes_in_the_running_one_and_says_so() {
+    covers!("F-CLT-06", "F-RMT-09");
+    let (outcome, seen, args) = resume(Codec::Hevc, "h264", BOTH);
+    assert_eq!(outcome, Outcome::Returned);
+    assert_eq!(
+        seen,
+        vec![
+            Status::Connecting,
+            Status::OtherCodec(Codec::H264),
+            Status::Streaming
+        ]
+    );
+    assert!(args.contains("--codec h264"), "{args}");
+}
+
+#[test]
+fn test_the_running_codec_is_asked_without_a_line_when_nothing_differs() {
+    covers!("F-CLT-06", "F-RMT-09");
+    for chosen in [Codec::Auto, Codec::H264] {
+        let (_, seen, args) = resume(chosen, "h264", BOTH);
+        assert_eq!(seen, vec![Status::Connecting, Status::Streaming]);
+        assert!(args.contains("--codec h264"), "{args}");
+    }
+}
+
+#[test]
+fn test_a_running_codec_the_device_cannot_decode_ends_the_connect() {
+    covers!("F-CLT-06", "F-RMT-09");
+    let (outcome, seen, args) = resume(Codec::Auto, "hevc", r#"["h264"]"#);
+    assert_eq!(outcome, Outcome::Failed);
+    assert_eq!(
+        seen,
+        vec![Status::Connecting, Status::CodecLocked(Codec::Hevc)]
+    );
+    assert_eq!(args, "", "podstage-play does not start");
+    let sandbox = Sid::parse("stream-a").expect("sid");
+    let (line, _) = status_text("en", &sandbox, &seen[1]);
+    assert_eq!(
+        line,
+        "This device cannot decode the running HEVC stream. End the session to change the codec."
+    );
+}
+
+#[test]
+fn test_an_undecodable_running_codec_asks_for_no_ticket() {
+    covers!("F-CLT-06", "F-RMT-09");
+    // A ticket would hold the session for this device, and another one that
+    // decodes the stream would be refused meanwhile.
+    let host = FakeHost::start(running_in("hevc"));
+    let home = Home::new("");
+    std::fs::write(
+        home.run().join("decoders.sh"),
+        "echo '{\"event\":\"decoders\",\"codecs\":[\"h264\"]}'\n",
+    )
+    .expect("decoders script");
+    let mut ui = Script::default();
+    let outcome = connect(&host, &home, &request(false), &mut ui);
+    assert_eq!(outcome, Outcome::Failed);
+    assert_eq!(ui.seen.last(), Some(&Status::CodecLocked(Codec::Hevc)));
+    assert_eq!(host.count("/api/v1/session/stream"), 0);
+}
+
+#[test]
+fn test_a_stream_another_device_plays_reads_as_in_use_not_as_codec_locked() {
+    covers!("F-CLT-06", "F-RMT-09");
+    let playing = running_as("streaming", "hevc");
+    let host = FakeHost::start(move |r: &Req| match r.path.as_str() {
+        "/api/v1/session/stream" => refuse(409, "busy", json!({"in_use_by": "tablet"})),
+        _ => playing(r),
+    });
+    let home = Home::new("");
+    std::fs::write(
+        home.run().join("decoders.sh"),
+        "echo '{\"event\":\"decoders\",\"codecs\":[\"h264\"]}'\n",
+    )
+    .expect("decoders script");
+    let mut ui = Script::default();
+    let outcome = connect(&host, &home, &request(false), &mut ui);
+    assert_eq!(outcome, Outcome::Blocked);
+    assert_eq!(ui.seen.last(), Some(&Status::InUse("tablet".to_owned())));
+    assert_eq!(host.count("/api/v1/session/stream"), 1);
+    // A ticket the host grants while it streams is this device's own stream.
+    let host = FakeHost::start(running_as("streaming", "hevc"));
+    let mut ui = Script::default();
+    assert_eq!(
+        connect(&host, &home, &request(false), &mut ui),
+        Outcome::Failed
+    );
+    assert_eq!(ui.seen.last(), Some(&Status::CodecLocked(Codec::Hevc)));
+    assert_eq!(host.count("/api/v1/session/stream"), 1);
+}
+
+/// `podstage-play` whose RTSP handshake the host answers with 500.
+const HANDSHAKE_500: &str = "echo '{\"event\":\"ended\",\"reason\":\"error\",\
+    \"detail\":\"stage RTSP handshake failed (500)\"}'\nexit 2\n";
+
+/// The line of the last status of a connect to `host` that fails so.
+fn refused_line(host: FakeHost) -> (String, Option<Status>) {
+    let home = Home::new(HANDSHAKE_500);
+    let mut ui = Script::default();
+    assert_eq!(
+        connect(&host, &home, &request(false), &mut ui),
+        Outcome::Failed
+    );
+    let sandbox = Sid::parse("stream-a").expect("sid");
+    let last = ui.seen.last().cloned();
+    let line = last.as_ref().map(|s| status_text("en", &sandbox, s).0);
+    (line.unwrap_or_default(), last)
+}
+
+#[test]
+fn test_a_refused_resume_says_to_end_the_session() {
+    covers!("F-CLT-06");
+    // An HDR stream resumed by a client that asks 8 bit: every try fails.
+    let (line, _) = refused_line(FakeHost::start(running_in("hevc")));
+    assert_eq!(
+        line,
+        "The running stream does not fit this client. End the session and connect again."
+    );
+    // A fresh launch fails for other reasons: the detail stays.
+    let (_, last) = refused_line(FakeHost::start(plain(false)));
+    assert_eq!(
+        last,
+        Some(Status::PlayFailed {
+            exit: 2,
+            detail: "stage RTSP handshake failed (500)".to_owned(),
+        })
+    );
+}
+
+/// The host's refusal of a ticket for an SDR client on an HDR stream, in the
+/// streamer's words.
+const RANGE_REFUSAL: &str = "the streamer refused prepare: The running session streams HDR, \
+    and this client asks for SDR. Stop the session first, or change the client's HDR setting.";
+
+#[test]
+fn test_a_refused_dynamic_range_reads_as_a_refused_resume() {
+    covers!("F-CLT-06");
+    let last = |detail: &'static str| {
+        let host = FakeHost::start(move |r: &Req| match r.path.as_str() {
+            "/api/v1/session/stream" => refuse(500, "internal", json!({"detail": detail})),
+            _ => running_in("hevc")(r),
+        });
+        let mut ui = Script::default();
+        let outcome = connect(&host, &Home::new(""), &request(false), &mut ui);
+        assert_eq!(outcome, Outcome::Failed);
+        ui.seen.last().cloned()
+    };
+    assert_eq!(last(RANGE_REFUSAL), Some(Status::ResumeRefused));
+    // Another wording is shown as the host's refusal.
+    let other = "the streamer refused prepare: The running session streams HDR.";
+    assert_eq!(last(other), Some(Status::Refused(other.to_owned())));
 }

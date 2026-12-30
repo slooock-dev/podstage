@@ -2,23 +2,11 @@
 //! scripted process table, and what the start gates make of it. Only the
 //! tests that run through the start gates name a feature id.
 
-#[path = "support/fake_procs.rs"]
-mod fake_procs;
-#[path = "support/podman.rs"]
-mod fixtures;
-#[path = "gates/scene.rs"]
-mod scene;
-#[path = "support/steam_fixture.rs"]
-mod steam_fixture;
-mod support;
-
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
 
-use fake_procs::{FakeProcs, Proc};
 use podstage_core::error::Result;
 use podstage_core::lease::{self, Ended, Lease, State};
 use podstage_core::locks;
@@ -26,41 +14,21 @@ use podstage_core::paths::Paths;
 use podstage_core::run::{Caller, Ctx};
 use podstage_core::steam::Fact;
 use podstage_core::steam::procs;
-use podstage_core::sys::Clock;
 use podstage_proto::{ApiError, Code, Sid};
-use podstage_testkit::covers;
-use scene::{Machine, bytes, request};
-use support::FakeRunner;
+use podstage_testkit::{Facet, FakeProcs, FakeRun, FixedClock, covers};
 
 use podstage_proto::api::StartAnswer::CloseSandboxSteam;
 
+use crate::gates::scene::{Machine, bytes, request};
+
 const CLIENT: &[u8] = b"/opt/steam/ubuntu12_32/steam";
-
-/// A wall clock that moves only when told.
-struct FakeClock {
-    now: Mutex<SystemTime>,
-}
-
-impl Clock for FakeClock {
-    fn now(&self) -> SystemTime {
-        *self.now.lock().unwrap()
-    }
-
-    fn monotonic(&self) -> Instant {
-        Instant::now()
-    }
-
-    fn sleep(&self, d: Duration) {
-        *self.now.lock().unwrap() += d;
-    }
-}
 
 /// A temp root with the HOME of `stream-a`, one clock and the process
 /// table of the moment.
 struct Scene {
     _dir: tempfile::TempDir,
     paths: Paths,
-    clock: Arc<FakeClock>,
+    clock: Arc<FixedClock>,
     sid: Sid,
 }
 
@@ -75,9 +43,7 @@ impl Scene {
         Scene {
             _dir: dir,
             paths,
-            clock: Arc::new(FakeClock {
-                now: Mutex::new(UNIX_EPOCH + Duration::from_secs(T0)),
-            }),
+            clock: Arc::new(FixedClock::at(T0)),
             sid: Sid::parse("stream-a").unwrap(),
         }
     }
@@ -87,29 +53,27 @@ impl Scene {
     }
 
     fn at(&self, secs: u64) {
-        *self.clock.now.lock().unwrap() = UNIX_EPOCH + Duration::from_secs(T0 + secs);
+        self.clock.set_wall(T0 + secs);
     }
 
     /// A context whose `/proc` holds `procs`.
-    fn ctx(&self, procs: Vec<Proc>) -> Ctx {
+    fn ctx(&self, procs: FakeProcs) -> Ctx {
         Ctx {
             paths: self.paths.clone(),
-            run: FakeRunner::new(),
-            procs: Arc::new(FakeProcs {
-                procs,
-                listing_fails: false,
-            }),
+            run: Arc::new(FakeRun::new()),
+            procs: Arc::new(procs),
             clock: self.clock.clone(),
         }
     }
 
     /// The Steam client of the HOME runs (`true`) or nothing does.
     fn steam(&self, runs: bool) -> (Ctx, Fact) {
-        let procs = if runs {
-            vec![Proc::new(40, &[CLIENT, b"-silent"]).home(bytes(&self.home()))]
-        } else {
-            Vec::new()
-        };
+        let procs = FakeProcs::new();
+        if runs {
+            procs
+                .add_argv(40, &[CLIENT, b"-silent"])
+                .home(bytes(&self.home()));
+        }
         let ctx = self.ctx(procs);
         let fact = procs::sandbox_steam_open(&ctx, &self.home());
         (ctx, fact)
@@ -117,12 +81,13 @@ impl Scene {
 
     /// The process table cannot be read whole.
     fn blind(&self) -> (Ctx, Fact) {
-        let ctx = self.ctx(vec![
-            Proc::new(41, &[CLIENT])
-                .cmdline(podstage_core::sys::ProcRead::Unknown)
-                .name(b"steam")
-                .environ(podstage_core::sys::ProcRead::Unknown),
-        ]);
+        let procs = FakeProcs::new();
+        procs
+            .add_argv(41, &[CLIENT])
+            .unreadable(Facet::Cmdline)
+            .name(b"steam")
+            .unreadable(Facet::Environ);
+        let ctx = self.ctx(procs);
         let fact = procs::sandbox_steam_open(&ctx, &self.home());
         assert_eq!(fact, Fact::Unknown);
         (ctx, fact)
@@ -144,7 +109,7 @@ impl Scene {
     }
 
     fn file(&self) -> PathBuf {
-        lease::path(&self.ctx(Vec::new()), &self.sid)
+        lease::path(&self.ctx(FakeProcs::new()), &self.sid)
     }
 }
 
@@ -324,7 +289,7 @@ fn test_unusable_lease_file_clears() {
 }
 
 /// The gates of a start of `stream-a` on `machine` with `procs` running.
-fn gate(machine: &Machine, procs: Vec<Proc>, close: bool) -> Vec<podstage_proto::Blocker> {
+fn gate(machine: &Machine, procs: FakeProcs, close: bool) -> Vec<podstage_proto::Blocker> {
     let mut req = request("stream-a");
     req.close_sandbox_steam = close;
     machine.check(procs, Caller::Local, &req)
@@ -332,14 +297,16 @@ fn gate(machine: &Machine, procs: Vec<Proc>, close: bool) -> Vec<podstage_proto:
 
 /// A host login of `stream-a` on `machine` takes its lease.
 fn take(machine: &Machine) -> Lease {
-    let ctx = machine.ctx(Vec::new());
+    let ctx = machine.ctx(FakeProcs::new());
     let sid = Sid::parse("stream-a").unwrap();
     let _lock = locks::sandbox(&ctx, &sid, locks::SESSION_WAIT).unwrap();
     lease::take(&ctx, &sid, Fact::No).unwrap()
 }
 
-fn steam_of(home: &Path) -> Vec<Proc> {
-    vec![Proc::new(50, &[CLIENT]).home(bytes(home))]
+fn steam_of(home: &Path) -> FakeProcs {
+    let procs = FakeProcs::new();
+    procs.add_argv(50, &[CLIENT]).home(bytes(home));
+    procs
 }
 
 #[test]
@@ -351,7 +318,7 @@ fn test_waiting_lease_blocks_a_start_that_would_close_the_sandbox_steam() {
     take(&machine);
     // Waiting: in the way without an answer, close_sandbox_steam or not.
     for close in [false, true] {
-        let blockers = gate(&machine, Vec::new(), close);
+        let blockers = gate(&machine, FakeProcs::new(), close);
         assert_eq!(blockers.len(), 1, "{blockers:?}");
         assert_eq!(blockers[0].code, Code::SandboxSteamOpen);
         assert_eq!(blockers[0].answers, []);
@@ -362,11 +329,11 @@ fn test_waiting_lease_blocks_a_start_that_would_close_the_sandbox_steam() {
     assert_eq!(blockers[0].answers, [CloseSandboxSteam]);
     assert_eq!(gate(&machine, steam_of(&home), true), []);
     // Its Steam has exited: nothing in the way.
-    assert_eq!(gate(&machine, Vec::new(), false), []);
+    assert_eq!(gate(&machine, FakeProcs::new(), false), []);
     // A lease that cannot be read is in the way as a waiting one, and its
     // detail names what clears it: a new host login replaces it.
-    fs::write(lease::path(&machine.ctx(Vec::new()), &sid), "[]").unwrap();
-    let blockers = gate(&machine, Vec::new(), true);
+    fs::write(lease::path(&machine.ctx(FakeProcs::new()), &sid), "[]").unwrap();
+    let blockers = gate(&machine, FakeProcs::new(), true);
     assert_eq!(blockers.len(), 1, "{blockers:?}");
     assert_eq!(blockers[0].answers, []);
     let detail = &blockers[0].detail;
@@ -375,11 +342,11 @@ fn test_waiting_lease_blocks_a_start_that_would_close_the_sandbox_steam() {
         "{detail}"
     );
     take(&machine);
-    let blockers = gate(&machine, Vec::new(), true);
+    let blockers = gate(&machine, FakeProcs::new(), true);
     assert!(
         blockers[0].detail.contains("waits for its Steam"),
         "{blockers:?}"
     );
-    assert!(lease::end(&machine.ctx(Vec::new()), &sid, None).unwrap());
-    assert_eq!(gate(&machine, Vec::new(), true), []);
+    assert!(lease::end(&machine.ctx(FakeProcs::new()), &sid, None).unwrap());
+    assert_eq!(gate(&machine, FakeProcs::new(), true), []);
 }

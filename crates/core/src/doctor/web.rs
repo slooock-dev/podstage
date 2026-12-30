@@ -28,7 +28,7 @@ pub(super) fn web_port(env: &Env) -> Finding {
         Ok(()) => Finding::ok(format!("{port}/tcp free")),
         Err(e) if e.code == Code::PortBusy => {
             let unit = env.unit_name();
-            match unit_state(env, &unit, true) {
+            match unit_state(env, &unit) {
                 Err(f) => f,
                 Ok(state) if state.active => Finding::ok(format!("{port}/tcp held by {unit}")),
                 Ok(_) => Finding::warn(format!(
@@ -84,7 +84,7 @@ pub(super) fn unit(env: &Env) -> Finding {
             Starts::Unsure => {}
         }
     }
-    let state = match unit_state(env, &name, true) {
+    let state = match unit_state(env, &name) {
         Ok(state) => state,
         Err(f) => return f,
     };

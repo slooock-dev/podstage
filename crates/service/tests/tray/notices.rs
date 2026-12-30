@@ -1,6 +1,11 @@
 //! What the tray says on its own, and when.
 
+use podstage_core::error::Error;
+use podstage_proto::Code;
+use podstage_service::tray::run::Checked;
+
 use super::*;
+use crate::common::jobs::spec;
 
 #[test]
 fn test_notice_only_for_stops_nobody_asked_for() {
@@ -74,9 +79,9 @@ fn test_start_outcomes() {
         "The start of 'stream-b' failed: The streaming image is not built. Build it first."
     );
 
-    // A blocked start of the tray's own opens the Session page.
+    // A blocked start of the tray's own opens the Sessions page.
     scene.click(&format!("{START}:stream-c"));
-    wait("the session page", || scene.opened().len() == 1);
+    wait("the Sessions page", || scene.opened().len() == 1);
     assert_eq!(page_of(&scene, &scene.opened()[0]), "/#session");
 
     // A start that is done says nothing, nor does a reserved session that
@@ -94,6 +99,38 @@ fn test_start_outcomes() {
     scene.next(state(ready(&["stream-a", "stream-b", "stream-c"]), vec![]));
     assert_eq!(scene.notices().len(), 1, "{:?}", scene.notices());
     assert_eq!(scene.opened().len(), 1);
+}
+
+/// With the notices off, a start the person clicked in the tray still
+/// reports its failure; one made elsewhere does not.
+#[test]
+fn test_a_failed_start_from_the_tray_is_told_with_the_notices_off() {
+    covers!("F-TRY-01", "T-TRY-02");
+    let off = "schema = 1\n\n[web]\nlan = false\n\n[app]\nnotifications = false\n";
+    let first = state(ready(&["stream-a", "stream-b"]), vec![]);
+    let scene = Scene::with("en", first, off, Checked::default());
+    // A start of another surface that fails.
+    let shared = scene.shared();
+    shared
+        .jobs
+        .start(
+            spec("play.start", Some("stream-a")),
+            || Ok(()),
+            |_| Err::<(), _>(Error::new(Code::ImageMissing, "no image")),
+        )
+        .unwrap();
+    wait("its end", || scene.shared().jobs.running().is_empty());
+    scene.next(state(ready(&["stream-a", "stream-b"]), vec![]));
+    assert!(scene.notices().is_empty(), "{:?}", scene.notices());
+
+    scene.click(&format!("{START}:stream-b"));
+    wait("the failed start's notice", || !scene.notices().is_empty());
+    let n = scene.notices();
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert!(
+        n[0].body.starts_with("The start of 'stream-b' failed"),
+        "{n:?}"
+    );
 }
 
 #[test]

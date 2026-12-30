@@ -4,6 +4,30 @@ All notable changes to podstage are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.1] - 2026-12-30
+
+### Changed
+
+- **Setup shows problems first.** Blockers, warnings and notes stand at the top, the passed checks fold into one line, and a long detail opens on *Details*.
+- **Setup is tidier.** Notes with nothing to press fold with the passed checks, all cards share one width without stray gaps, and the desktop Steam hint about session controllers is shorter.
+
+### Fixed
+
+- **Sessions page keeps its place.** A tab change elsewhere no longer drops the focus onto a disabled "+", and why "+" adds nothing stands on a line of its own.
+- **Devices page holds still.** A late host answer no longer moves Remove, and the lines of a card stand close together.
+- **Host name can be reset.** An empty name in Setup or `podstage config host-name ""` goes back to the machine's name.
+- **Tray notices.** A stream start is told once, not again on a resume, and a start after a told drop always is. A failed start from the tray is reported with notifications off too.
+- **Tray state.** The menu line and tooltip follow a stream change without opening the menu, and a built image is no longer reported missing. The state badge sits in its own cut of the mark, installed beside the menu entry.
+- **Loss figure with H.264.** The loss figure no longer reads 0 % for a client that repairs losses with key frames: each request counts the frames the client drops until the key frame.
+- **Stream settings match the stream.** The Automatic bitrate figure follows a running stream's mode, and an unknown value in `client.json` costs only its own setting.
+- **Codec of a running stream.** The client resumes in the running codec and says so, or asks to end the session when the device cannot decode the stream, instead of failing with RTSP 500. A stream that does not fit otherwise, such as an HDR stream joined by this SDR client, gets the same advice, and the session keeps showing as running.
+- **No stale session lines.** "Continue playing" and end or failure lines go with their session, and `podstage-play --ticket` takes any path.
+- **Lutris import messages.** A missing game config, an unreadable file and a failed Proton lookup are reported separately.
+- **Save sync time.** "Synced" moves forward only when a save pair was compared.
+- **Uninstall beside a running setup.** The uninstall holds the setup lock, so a starting copy cannot write the unit or menu entries back while it runs. A held lock says that nothing was removed.
+- **Shared prefix lock.** A save path that leaves a shared prefix through `..` no longer drops the prefix lock or lists the shared prefix as a host folder.
+- **Clicks during a list change.** A click held while the launcher's games or the client's found hosts or sandboxes change reaches what was pressed, or nothing once it is gone.
+
 ## [0.11.0] - 2026-12-29
 
 ### Added

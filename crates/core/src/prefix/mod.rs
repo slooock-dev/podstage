@@ -48,6 +48,7 @@ use serde::Serialize;
 use crate::error::{Error, Result};
 use crate::fsx::{self, Folder};
 use crate::run::{Ctx, Progress};
+use crate::saves::text;
 
 pub use checks::outside_pair;
 pub(crate) use folders::PREFIX;
@@ -170,39 +171,6 @@ fn json<T: Serialize>(value: &T) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Seconds since the epoch, from the context's clock.
-fn now_secs(ctx: &Ctx) -> u64 {
-    ctx.clock
-        .now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
-/// `(year, month, day, hour, minute, second)` in UTC of `secs`.
-fn civil(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
-    let days = i64::try_from(secs / 86_400).unwrap_or(0);
-    let rest = secs % 86_400;
-    // Days to a civil date (proleptic Gregorian), H. Hinnant's algorithm.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    let part = |v: u64| u32::try_from(v).unwrap_or(0);
-    (
-        year,
-        u32::try_from(month).unwrap_or(1),
-        u32::try_from(day).unwrap_or(1),
-        part(rest / 3600),
-        part(rest / 60 % 60),
-        part(rest % 60),
-    )
-}
-
 /// Seconds since the epoch of `iso`, a time [`now_iso`] wrote
 /// (`YYYY-MM-DDTHH:MM:SS+00:00`, `Z` for the offset accepted); None for
 /// any other text or a time before 1970.
@@ -230,28 +198,19 @@ pub(crate) fn epoch_of(iso: &str) -> Option<u64> {
     if h > 23 || mi > 59 || se > 60 {
         return None;
     }
-    // A civil date to days (proleptic Gregorian), H. Hinnant's algorithm.
-    let y = if mo <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let mp = if mo > 2 { mo - 3 } else { mo + 9 };
-    let doy = (153 * mp + 2) / 5 + da - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
+    let days = text::days(y, u32::try_from(mo).ok()?, u32::try_from(da).ok()?);
     u64::try_from(days * 86_400 + h * 3600 + mi * 60 + se).ok()
 }
 
 /// A change's stamp, `%Y%m%dT%H%M%SZ` in UTC: the journal's and the one
 /// of every aside name it makes.
 fn stamp(ctx: &Ctx) -> String {
-    let (y, mo, d, h, mi, s) = civil(now_secs(ctx));
-    format!("{y:04}{mo:02}{d:02}T{h:02}{mi:02}{s:02}Z")
+    text::snapshot_stamp(text::unix_secs_i64(ctx.clock.now()))
 }
 
 /// The time of a journal or a size, ISO 8601 in UTC with its offset.
 fn now_iso(ctx: &Ctx) -> String {
-    let (y, mo, d, h, mi, s) = civil(now_secs(ctx));
-    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}+00:00")
+    text::iso_utc(text::unix_secs_i64(ctx.clock.now()), "+00:00")
 }
 
 /// The kind as a journal names it.
@@ -273,7 +232,7 @@ fn micro_stamp(ctx: &Ctx) -> String {
         .now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.subsec_micros());
-    let (y, mo, d, h, mi, s) = civil(now_secs(ctx));
+    let (y, mo, d, h, mi, s) = text::fields(text::unix_secs_i64(ctx.clock.now()));
     format!("{y:04}{mo:02}{d:02}T{h:02}{mi:02}{s:02}{micros:06}Z")
 }
 
@@ -286,14 +245,7 @@ fn say(progress: &dyn Progress, game: &GameId, text: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{civil, epoch_of};
-
-    #[test]
-    fn test_civil_dates() {
-        assert_eq!(civil(0), (1970, 1, 1, 0, 0, 0));
-        assert_eq!(civil(981_173_106), (2001, 2, 3, 4, 5, 6));
-        assert_eq!(civil(951_782_400), (2000, 2, 29, 0, 0, 0));
-    }
+    use super::epoch_of;
 
     #[test]
     fn test_epoch_of_reads_what_now_iso_writes() {

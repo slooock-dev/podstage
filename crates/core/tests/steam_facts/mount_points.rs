@@ -11,10 +11,10 @@ use std::rc::Rc;
 
 use podstage_core::fsx::failpoint;
 use podstage_core::steam::libraries::{self, Libraries, Missing};
-use podstage_testkit::covers;
+use podstage_testkit::{covers, put};
 
-use crate::steam_fixture::{Fixture, write};
-use crate::{Restore, lock_out, two_app_library};
+use super::unreadable::{Restore, lock_out, two_app_library};
+use crate::steam_fixture::Fixture;
 
 /// Steam's marker file of a library it added.
 const MARKER: &str = "libraryfolder.vdf";
@@ -68,7 +68,7 @@ fn test_marked_library_without_apps_is_read() {
     covers!("F-PRV-11", "F-SBX-08");
     let fx = Fixture::new();
     let other = two_app_library(&fx);
-    write(&other.join(MARKER), MARKER_TEXT);
+    put(other.join(MARKER), MARKER_TEXT);
     let steamapps = other.join("steamapps");
     fs::rename(&steamapps, fx.root().join("disk-a")).unwrap();
     let libs = libraries::host(&fx.ctx()).unwrap();
@@ -85,7 +85,7 @@ fn test_marked_library_with_manifests_over_no_games_is_read() {
     covers!("F-PRV-11", "F-SBX-08");
     let fx = Fixture::new();
     let other = two_app_library(&fx);
-    write(&other.join(MARKER), MARKER_TEXT);
+    put(other.join(MARKER), MARKER_TEXT);
     let common = other.join("steamapps/common");
     fs::rename(&common, fx.root().join("disk-a")).unwrap();
     let libs = libraries::host(&fx.ctx()).unwrap();
@@ -106,7 +106,7 @@ fn test_marker_that_is_a_link_or_a_folder_does_not_count() {
         let marker = other.join(MARKER);
         if kind == "link" {
             let file = fx.root().join("marker-elsewhere.vdf");
-            write(&file, MARKER_TEXT);
+            put(&file, MARKER_TEXT);
             symlink(&file, &marker).unwrap();
         } else {
             fs::create_dir(&marker).unwrap();

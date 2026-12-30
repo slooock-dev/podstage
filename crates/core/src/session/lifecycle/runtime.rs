@@ -36,7 +36,7 @@ use crate::session::files;
 
 use super::super::state::{self, Record};
 use super::super::{Kind, gates};
-use super::{begin, listed, new_owner, now};
+use super::{begin, listed, new_owner};
 
 /// How long an attached start holds the session lock at most while its
 /// container does not run yet (R-RUN-08).
@@ -125,7 +125,7 @@ pub fn runtime_on(
         leave_out_taken_over: false,
     };
     let facts = gates::facts(ctx, &cfg, sid, &req, caller)?;
-    let since = now(ctx);
+    let since = ctx.unix_secs();
     let record = Record {
         owner: owner.clone(),
         started: since,

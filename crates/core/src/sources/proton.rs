@@ -23,7 +23,9 @@ use crate::config::SANDBOX_HOME;
 use crate::error::{Error, Result};
 use crate::fsx::{self, Kind as Entry};
 use crate::games::model::{Game, Kind};
+use crate::paths::steam_home;
 use crate::run::Ctx;
+use crate::sandbox::compat::DEFAULT_TOOL;
 use crate::steam::acf::Manifest;
 use crate::steam::libraries::{self, InstalledApp, Libraries};
 use crate::steam::vdf::Doc;
@@ -38,8 +40,6 @@ const OFFICIAL_FOLDERS: [(&str, &str); 5] = [
     ("proton_10", "Proton 10.0"),
     ("proton_9", "Proton 9.0 (Beta)"),
 ];
-/// The pin of a new shared game when the host Steam names none.
-pub(crate) const DEFAULT_TOOL: &str = "proton_experimental";
 const COMPAT: [&str; 5] = [
     "InstallConfigStore",
     "Software",
@@ -78,7 +78,7 @@ const UNKNOWN: &str = "Proton {tool} could not be looked up: a Steam library can
 
 /// Steam inside the session.
 fn steam() -> String {
-    format!("{SANDBOX_HOME}/.local/share/Steam")
+    format!("{SANDBOX_HOME}/{}", steam_home::ROOT)
 }
 
 /// No answer: a file or folder that decides cannot be read. It is not
@@ -152,15 +152,14 @@ fn read(path: &Path, limit: u64, role: &str) -> Result<Option<Vec<u8>>> {
     super::read_bounded(path, limit).map_err(|why| no_answer(role, why))
 }
 
-/// File `rel` below `base`, a session place, as bytes through
-/// [`fsx::beneath`]; `None` when it does not exist, an error naming `role`
-/// otherwise (a link on the way or at the file, no regular file).
-fn read_beneath(base: &Path, rel: &str, limit: u64, role: &str) -> Result<Option<Vec<u8>>> {
-    fsx::beneath::read(base, Path::new(rel), limit).map_err(|e| no_answer(role, e))
+/// The Steam config (`steam_home::CONFIG`) below `home`, a sandbox HOME,
+/// as bytes through [`fsx::beneath`]; `None` when it does not exist, an
+/// error naming `role` otherwise (a link on the way or at the file, no
+/// regular file).
+fn read_sandbox_config(home: &Path, role: &str) -> Result<Option<Vec<u8>>> {
+    fsx::beneath::read(home, Path::new(steam_home::CONFIG), MAX_CONFIG_BYTES)
+        .map_err(|e| no_answer(role, e))
 }
-
-/// The sandbox Steam's settings below a HOME.
-const SANDBOX_CONFIG: &str = ".local/share/Steam/config/config.vdf";
 
 /// `{app id: tool name}` of the `CompatToolMapping` in the Steam config
 /// `bytes` (None: no file, an empty mapping).
@@ -321,7 +320,7 @@ pub fn default_tool(ctx: &Ctx, sandbox_home: &Path) -> Result<String> {
 
 fn default_for(host: &Host, sandbox_home: &Path) -> Result<String> {
     let role = "the sandbox Steam's tool mapping";
-    let bytes = read_beneath(sandbox_home, SANDBOX_CONFIG, MAX_CONFIG_BYTES, role)?;
+    let bytes = read_sandbox_config(sandbox_home, role)?;
     match mapping(bytes, role)?.remove("0") {
         Some(tool) => Ok(tool),
         None => pin(host),
@@ -333,7 +332,7 @@ fn default_for(host: &Host, sandbox_home: &Path) -> Result<String> {
 /// host): its name below `steamapps/common`.
 fn sandbox_own_tool(home: &Path, tool: &str) -> Result<Option<String>> {
     let list_role = "the sandbox Steam's app list";
-    let steamapps = match fsx::beneath::find_dir(home, Path::new(".local/share/Steam/steamapps")) {
+    let steamapps = match fsx::beneath::find_dir(home, Path::new(steam_home::STEAMAPPS)) {
         Ok(Some(folder)) => folder,
         Ok(None) => return Ok(None),
         Err(e) => return Err(no_answer(list_role, e)),
@@ -494,7 +493,7 @@ pub(crate) fn host_has(ctx: &Ctx, tool: &str) -> Result<bool> {
 /// with a `/`, `.` or `..` is no tool of a library and reads as none.
 pub(crate) fn mapped_tool(home: &Path, appid: u32) -> Result<String> {
     let role = "the sandbox Steam's tool mapping";
-    let bytes = read_beneath(home, SANDBOX_CONFIG, MAX_CONFIG_BYTES, role)?;
+    let bytes = read_sandbox_config(home, role)?;
     let tool = mapping(bytes, role)?
         .remove(&appid.to_string())
         .unwrap_or_default();
@@ -552,7 +551,7 @@ pub(crate) fn tool_build(
     if let Some(dir) = sandbox_own_tool(home, tool)? {
         return Ok(read_build(
             home,
-            &Path::new(".local/share/Steam/steamapps/common").join(dir),
+            &Path::new(steam_home::STEAMAPPS).join("common").join(dir),
         ));
     }
     let Some((app, common)) = host.official(tool) else {

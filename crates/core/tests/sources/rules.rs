@@ -26,8 +26,8 @@ fn test_registry_and_entry_rules() {
     let exe = home(&w).join("games/run.sh");
     script(&exe);
     write(
-        &root.join("sideload_apps/library.json"),
-        &json!({"games": [
+        root.join("sideload_apps/library.json"),
+        json!({"games": [
             {"app_name": "ok", "title": "Demo Racer",
              "install": {"executable": exe, "platform": "linux"}},
             {"app_name": "bad", "title": "Bad\u{7}Name",
@@ -263,9 +263,9 @@ fn test_every_unblocked_row_passes_the_entry_rules() {
     heroic_tree(&w);
     lutris_tree(&w);
     scan_config(&w, "");
-    write(&home(&w).join("Games/Example Game/a.exe"), "MZ");
+    write(home(&w).join("Games/Example Game/a.exe"), "MZ");
     script(&home(&w).join("Games/Demo Racer/run.sh"));
-    write(&home(&w).join("Games/Sample Quest/setup.exe"), "MZ");
+    write(home(&w).join("Games/Sample Quest/setup.exe"), "MZ");
     let ctx = w.ctx();
     for source in ["heroic", "lutris", "scan"] {
         all.extend(sources::rows(&ctx, source).unwrap());

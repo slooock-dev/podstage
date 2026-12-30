@@ -8,10 +8,10 @@ fn test_a_rename_failed_at_any_step_is_undone_or_finished_by_the_config() {
     let w = world();
     w.sandboxes(&[("stream-a", 47989, "")]);
     let homes = w.homes();
-    put(&homes.join("stream-a/f"), "a");
+    put(homes.join("stream-a/f"), "a");
     let store = |home: &Path| overlay::root(&w.ctx, home).join("slot/upper/u");
-    put(&store(&homes.join("stream-a")), "u");
-    put(&w.data().join("saves/stream-a/example-game/s.sav"), "save");
+    put(store(&homes.join("stream-a")), "u");
+    put(w.data().join("saves/stream-a/example-game/s.sav"), "save");
     let look = || {
         (
             tree(&homes),
@@ -79,7 +79,7 @@ fn test_a_config_unreadable_after_a_failed_write_keeps_the_move_record() {
     let w = world();
     w.sandboxes(&[("stream-a", 47989, "")]);
     let homes = w.homes();
-    put(&homes.join("stream-a/f"), "a");
+    put(homes.join("stream-a/f"), "a");
     let config = w.ctx.paths.config_file();
     // Step 1 moves the HOME; 2 to 5 write the config up to its rename, 6
     // syncs its folder and fails. Then the config cannot be read.
@@ -115,7 +115,7 @@ fn test_cross_device_move_syncs_the_copy_before_the_source_goes() {
     let w = world();
     w.sandboxes(&[("stream-a", 47989, "")]);
     let home = w.homes().join("stream-a");
-    put(&home.join("f"), "a");
+    put(home.join("f"), "a");
     let target = target_of(&w);
     let copy = target.join("stream-a");
     // The sync fails (the step right after the copy): the copy goes, the

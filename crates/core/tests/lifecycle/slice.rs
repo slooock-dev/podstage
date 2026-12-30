@@ -5,7 +5,7 @@ use std::time::Duration;
 use log::Level;
 use podstage_testkit::{covers, logs};
 
-use crate::scene::*;
+use super::scene::*;
 
 const WEIGH: [&str; 5] = [
     "--user",

@@ -8,7 +8,7 @@ use std::path::Path;
 use podstage_core::prefix::desktop::{self, Via};
 use podstage_testkit::covers;
 
-use crate::support::*;
+use super::support::*;
 
 const RACER: &str = r#"
 [[game]]

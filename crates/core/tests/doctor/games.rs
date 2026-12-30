@@ -10,10 +10,9 @@ use podstage_core::doctor::Row;
 use podstage_core::games::model::{self, Roots};
 use podstage_core::run::Outcome;
 use podstage_proto::api::CheckStatus::{Info, Ok, Warn};
-use podstage_testkit::{Chmod, covers};
+use podstage_testkit::{Chmod, FakeProcs, covers};
 
-use crate::fake_procs::{FakeProcs, Proc};
-use crate::world::{World, ran, snapshot};
+use super::world::{World, ran, snapshot};
 
 pub(crate) const EXISTS: &str = "podman image exists localhost/podstage-session:latest";
 pub(crate) const INSPECT: &str =
@@ -79,11 +78,13 @@ pub(crate) fn assert_lacks(row: &Row, text: &str) {
     assert!(!row.detail.contains(text), "{}", row.detail);
 }
 
-pub(crate) fn set_procs(w: &mut World, procs: Vec<Proc>) {
-    w.ctx.procs = Arc::new(FakeProcs {
-        procs,
-        listing_fails: false,
-    });
+/// The processes of the host: one per argv, pid `4242` on.
+pub(crate) fn set_procs(w: &mut World, argvs: &[&[u8]]) {
+    let procs = FakeProcs::new();
+    for (pid, argv) in (4242..).zip(argvs) {
+        procs.add_argv(pid, &[*argv]);
+    }
+    w.ctx.procs = Arc::new(procs);
 }
 
 pub(crate) fn logins(account: u64) -> String {
@@ -443,7 +444,7 @@ fn test_a_game_that_runs_on_the_desktop_is_reported() {
     covers!("F-DOC-09");
     let mut w = World::new();
     write_config(&w, "", &plain(&w, "host_lock = \"racer-desktop\"\n"));
-    set_procs(&mut w, vec![Proc::new(4242, &[b"/opt/racer-desktop"])]);
+    set_procs(&mut w, &[b"/opt/racer-desktop"]);
     let got = row(&w);
     assert_eq!(got.status, Warn);
     assert_has(

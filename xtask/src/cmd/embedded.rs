@@ -38,14 +38,7 @@ const MANIFEST_DIR: &str = "$CARGO_MANIFEST_DIR/";
 
 /// `cargo xtask embedded [--root PATH]`.
 pub fn run(args: &[String]) -> Result<(), String> {
-    let mut root = PathBuf::from(".");
-    let mut it = args.iter();
-    while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "--root" => root = PathBuf::from(it.next().ok_or("--root needs a path")?),
-            other => return Err(format!("unknown option {other}")),
-        }
-    }
+    let root = super::root_arg(args)?;
     let findings = check(&root)?;
     for finding in &findings {
         eprintln!("{finding}");
@@ -54,11 +47,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
         0 => Ok(()),
         n => Err(format!("embedded: {n} file(s) would ship untracked")),
     }
-}
-
-/// The gate step.
-pub fn run_gate() -> Result<(), String> {
-    run(&[])
 }
 
 /// One line per file in an embedded folder that git does not track, and per

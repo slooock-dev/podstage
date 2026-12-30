@@ -19,11 +19,7 @@ use podstage_proto::host::{Codec, Open, StreamPhase};
 use podstage_testkit::covers;
 use serde_json::json;
 
-#[path = "monitor/scene.rs"]
-#[allow(dead_code)]
-mod scene;
-
-use scene::*;
+use crate::monitor::scene::*;
 
 const CERT: &str = "-----BEGIN CERTIFICATE-----\n\
                     cG9kc3RhZ2UgdGVzdCBjZXJ0aWZpY2F0ZSBhIAAB/v8=\n\
@@ -138,7 +134,7 @@ fn test_loss_the_client_does_not_report_reads_as_none() {
 /// A running session of `name`; the scene's clock is [`NOW`].
 fn write_share(s: &Scene, name: &str, file: &str, text: &str) {
     let dir = s.w.paths().share_dir(&sid(name));
-    put(&dir.join(file), text.as_bytes());
+    put(dir.join(file), text.as_bytes());
 }
 
 /// The state as `caller` reads it, the host read from the scene's tree.
@@ -241,7 +237,7 @@ fn held(s: &Scene, file: &Path) -> lock::Held {
 
 fn refused(s: &Scene, name: &str, since: u64) {
     put(
-        &s.home(name).join(".cache/podstage/refused.json"),
+        s.home(name).join(".cache/podstage/refused.json"),
         json!({"game": "example-game", "since": since})
             .to_string()
             .as_bytes(),
@@ -275,7 +271,7 @@ fn test_refused_shows_for_60_s() {
     assert!(entry(&state(&s), "stream-a").refused.is_empty());
     // A game the sandbox does not show is not named.
     put(
-        &s.home("stream-a").join(".cache/podstage/refused.json"),
+        s.home("stream-a").join(".cache/podstage/refused.json"),
         json!({"game": "demo-racer", "since": NOW})
             .to_string()
             .as_bytes(),
@@ -291,7 +287,7 @@ fn test_saves_elsewhere_reaches_the_state() {
     let _lock = held(&s, &s.w.paths().locks_dir().join("save-example-game.lock"));
     let notice = |started: u64| {
         put(
-            &s.home("stream-a")
+            s.home("stream-a")
                 .join(".cache/podstage/saves-elsewhere.json"),
             json!({"example-game": {"since": NOW - 5, "started": started}})
                 .to_string()

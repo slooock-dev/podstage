@@ -12,14 +12,14 @@ use podstage_core::session::{
 };
 use podstage_core::steam::Fact;
 use podstage_proto::api::{BLOCKERS, StartAnswer};
-use podstage_proto::{Code, DeviceId, Sid};
-use podstage_testkit::covers;
+use podstage_proto::{Code, Sid};
+use podstage_testkit::{FakeProcs, covers};
 
-use crate::scene::{
+use super::scene::{
     Case, Machine, every_answer, live, nothing_held, request, sandbox, sid, steam_id,
 };
 use crate::steam_fixture::ID_A;
-use crate::support::ran;
+use podstage_testkit::fake_run::ran;
 
 use StartAnswer::{
     AlwaysCloseDesktopSteam, CloseSandboxSteam, ConfirmDesktopSteam, Force, LeaveOutTakenOver,
@@ -494,7 +494,7 @@ fn test_foreign_session_blocks_every_start() {
             serde_json::json!({}),
         )]),
     ));
-    let ctx = machine.ctx(Vec::new());
+    let ctx = machine.ctx(FakeProcs::new());
     let req = request("stream-a");
     let blockers = gates::check_with(&ctx, Caller::Local, &req, nothing_held).unwrap();
     let codes: Vec<Code> = blockers.iter().map(|b| b.code).collect();
@@ -520,7 +520,7 @@ fn test_no_request_field_overrides_an_admission_code() {
     // admission code still holds.
     let machine = Machine::new();
     machine.expect_image();
-    let ctx = machine.ctx(Vec::new());
+    let ctx = machine.ctx(FakeProcs::new());
     let cfg = config::load(&ctx).unwrap();
     let mut req = request("stream-a");
     req.resolution = Some("1080p60".into());
@@ -530,7 +530,7 @@ fn test_no_request_field_overrides_an_admission_code() {
     req.confirm_desktop_steam = true;
     req.always_close_desktop_steam = true;
     req.leave_out_taken_over = true;
-    let device = Caller::Device(DeviceId::parse("0a1b2c3d").unwrap());
+    let device = podstage_testkit::device();
     let mut facts = gates::facts(&ctx, &cfg, &sid("stream-a"), &req, device).unwrap();
     machine.fake.finish();
     nothing_held(&cfg, &mut facts).unwrap();

@@ -6,25 +6,21 @@
 //! together show: sign-in and caller class, two devices at once, real key
 //! and mouse events, and pages without console errors.
 
-mod common;
-mod routes_support;
-#[path = "../../core/tests/lifecycle/scene.rs"]
-mod scene;
-
-use common::local_session::{host_of, origin, ticket};
-use common::manage::programs;
-use common::{LAN_ON, Request, local, opts, start_with, token};
 use podstage_core::run::Outcome;
 use podstage_core::saves::engine;
 use podstage_core::saves::vault::Vault;
 use podstage_proto::session_files::VaultPair;
 use podstage_service::Running;
 use podstage_testkit::browser::{self, Page};
-use podstage_testkit::{World, covers};
+use podstage_testkit::{World, covers, session_scene as scene};
 
-use routes_support::{Fix, SHARED, heroic_sideload, put};
 use std::fs;
 use std::sync::atomic::Ordering;
+
+use crate::common::local_session::{host_of, origin, ticket};
+use crate::common::manage::programs;
+use crate::common::{LAN_ON, Request, local, opts, start_with, token};
+use crate::routes_support::{Fix, SHARED, heroic_sideload, put};
 
 const GAME: &str = r#"
 [[sandbox]]
@@ -476,7 +472,7 @@ fn test_resolve_a_save_conflict() {
         fix.world.root().join("bound/host"),
         fix.world.root().join("bound/sandbox"),
     );
-    put(&vault.join("lock"), "");
+    put(vault.join("lock"), "");
     let pair = VaultPair {
         host: desktop.display().to_string(),
         sandbox: sandbox.display().to_string(),
@@ -484,11 +480,11 @@ fn test_resolve_a_save_conflict() {
         lock: None,
     };
     put(
-        &vault.join("pairs.json"),
-        &serde_json::to_string(&[pair]).expect("pairs"),
+        vault.join("pairs.json"),
+        serde_json::to_string(&[pair]).expect("pairs"),
     );
-    put(&desktop.join("a.sav"), "host");
-    put(&sandbox.join("a.sav"), "sandbox");
+    put(desktop.join("a.sav"), "host");
+    put(sandbox.join("a.sav"), "sandbox");
     engine::pre(
         &fix.world.ctx(),
         &Vault::open(&vault).expect("vault"),

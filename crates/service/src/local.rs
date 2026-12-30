@@ -25,6 +25,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use hyper::HeaderMap;
 use podstage_core::error::{Error, Result};
+use podstage_core::fsx;
 use podstage_core::run::Ctx;
 use podstage_proto::api::WebPage;
 use podstage_proto::api::limits::{LOCAL_SESSIONS_MAX, LOCAL_TICKET_S, LOCAL_TICKETS_MAX};
@@ -152,15 +153,11 @@ impl Tickets {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A new ticket naming `page`. Tickets older than `LOCAL_TICKET_S` on
-    /// the context's monotonic clock are dropped first; past
+    /// A new ticket naming `page`, and `sandbox` for a link to one
+    /// sandbox's tab of it. Tickets older than `LOCAL_TICKET_S` on the
+    /// context's monotonic clock are dropped first; past
     /// `LOCAL_TICKETS_MAX` open ones the oldest leaves.
-    pub fn issue(&self, ctx: &Ctx, page: Option<WebPage>) -> Result<Ticket> {
-        self.issue_on(ctx, page, None)
-    }
-
-    /// [`Tickets::issue`] for a link to one sandbox's tab of `page`.
-    fn issue_on(&self, ctx: &Ctx, page: Option<WebPage>, sandbox: Option<Sid>) -> Result<Ticket> {
+    pub fn issue(&self, ctx: &Ctx, page: Option<WebPage>, sandbox: Option<Sid>) -> Result<Ticket> {
         let secret = random()?;
         let now = ctx.clock.monotonic();
         let mut inner = self.inner();
@@ -174,7 +171,9 @@ impl Tickets {
             page,
             sandbox,
         });
-        Ok(Ticket { text: hex(&secret) })
+        Ok(Ticket {
+            text: fsx::hex(&secret),
+        })
     }
 
     /// Trades `ticket` for a new session. The request must be one that
@@ -201,7 +200,7 @@ impl Tickets {
             return Err(refused());
         }
         guards::local_request(headers, host, false).map_err(|_| refused())?;
-        let presented = unhex(ticket);
+        let presented = fsx::unhex::<SECRET_BYTES>(ticket);
         let now = ctx.clock.monotonic();
         let value = random().map_err(Refusal::from)?;
         let mut inner = self.inner();
@@ -229,7 +228,7 @@ impl Tickets {
             traded_wall: wall,
         });
         Ok(LocalSession {
-            value: hex(&value),
+            value: fsx::hex(&value),
             page: open.page,
             sandbox: open.sandbox,
         })
@@ -241,7 +240,7 @@ impl Tickets {
     /// dropped first. Every stored session is compared with every value in
     /// constant time.
     pub fn live<'a>(&self, ctx: &Ctx, values: impl IntoIterator<Item = &'a str>) -> bool {
-        let presented: Vec<Secret> = values.into_iter().filter_map(unhex).collect();
+        let presented: Vec<Secret> = values.into_iter().filter_map(fsx::unhex).collect();
         let now = ctx.clock.monotonic();
         let wall = ctx.clock.now();
         let mut inner = self.inner();
@@ -267,40 +266,8 @@ fn prune(tickets: &mut VecDeque<Open>, now: Instant) {
 
 fn random() -> Result<Secret> {
     let mut bytes = [0u8; SECRET_BYTES];
-    getrandom::fill(&mut bytes).map_err(|e| {
-        Error::new(
-            Code::Internal,
-            format!("the system random source failed: {e}"),
-        )
-    })?;
+    podstage_core::auth::random(&mut bytes)?;
     Ok(bytes)
-}
-
-fn hex(bytes: &Secret) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(SECRET_BYTES * 2);
-    for b in bytes {
-        out.push(char::from(DIGITS[usize::from(b >> 4)]));
-        out.push(char::from(DIGITS[usize::from(b & 0xf)]));
-    }
-    out
-}
-
-fn unhex(text: &str) -> Option<Secret> {
-    let digit = |c: u8| match c {
-        b'0'..=b'9' => Some(c - b'0'),
-        b'a'..=b'f' => Some(c - b'a' + 10),
-        _ => None,
-    };
-    let bytes = text.as_bytes();
-    if bytes.len() != SECRET_BYTES * 2 {
-        return None;
-    }
-    let mut out = [0u8; SECRET_BYTES];
-    for (i, byte) in out.iter_mut().enumerate() {
-        *byte = (digit(bytes[2 * i])? << 4) | digit(bytes[2 * i + 1])?;
-    }
-    Some(out)
 }
 
 /// The address `podstage open` and the tray open: the ticket on the
@@ -329,7 +296,7 @@ pub(crate) fn open_url_on(
             "the service has no TCP listener, so no address to open",
         )
     })?;
-    let ticket = shared.local.issue_on(&shared.ctx, page, sandbox)?;
+    let ticket = shared.local.issue(&shared.ctx, page, sandbox)?;
     let url = url(port, &ticket);
     Ok((ticket, url))
 }
@@ -489,13 +456,16 @@ mod tests {
     #[test]
     fn test_secrets_round_trip_and_print_nothing() {
         let secret = [0xabu8; SECRET_BYTES];
-        assert_eq!(unhex(&hex(&secret)), Some(secret));
+        let unhex = fsx::unhex::<SECRET_BYTES>;
+        assert_eq!(unhex(&fsx::hex(&secret)), Some(secret));
         assert_eq!(unhex("ab"), None);
         assert_eq!(unhex(&"AB".repeat(SECRET_BYTES)), None);
-        let ticket = Ticket { text: hex(&secret) };
+        let ticket = Ticket {
+            text: fsx::hex(&secret),
+        };
         assert_eq!(format!("{ticket:?}"), "Ticket(..)");
         let session = LocalSession {
-            value: hex(&secret),
+            value: fsx::hex(&secret),
             page: None,
             sandbox: None,
         };

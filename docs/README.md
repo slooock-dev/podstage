@@ -48,7 +48,6 @@ to a game on a Steam Deck, step by step.
 | [container.md](container.md) | `podstage serve` in a container |
 | [android.md](android.md) | the experimental Android app: build, install, limits |
 | [migrating-with-an-agent.md](migrating-with-an-agent.md) | carrying a 0.9.5 or 0.10 config over |
-| [research/](research/2026-11-gpu-keep-id.md) | research notes behind design decisions |
 
 ## What each surface can do
 

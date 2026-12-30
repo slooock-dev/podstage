@@ -10,7 +10,7 @@ use podstage_core::games::own;
 use podstage_proto::Code;
 use podstage_testkit::covers;
 
-use crate::fix::*;
+use super::fix::*;
 
 /// `stream-b` writes the folder that holds the game's folder: its session
 /// can swap the game's folder for a link, and `stream-a`'s own file is

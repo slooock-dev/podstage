@@ -21,7 +21,7 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -42,6 +42,10 @@ pub(crate) mod copy;
 
 /// The slots of a game's [`Art`], in the order the editors show them.
 pub const SLOTS: [&str; 5] = ["grid", "wide", "hero", "logo", "icon"];
+
+/// The file endings of an art picture: the types Steam reads from its
+/// `grid` folder.
+pub const ART_EXTS: [&str; 3] = [".png", ".jpg", ".jpeg"];
 
 /// A staged upload nobody saved is deleted after this.
 pub const STAGED_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -284,17 +288,13 @@ fn store_one(shared: &Folder, game: &GameId, slot: &str, ext: &str) -> Result<Op
     if meta.len() > ART_BYTES_MAX {
         return Ok(None);
     }
-    let mut data = Vec::new();
-    file.take(ART_BYTES_MAX + 1)
-        .read_to_end(&mut data)
-        .map_err(failed)?;
-    if data.len() as u64 > ART_BYTES_MAX || image_ext(&data) != Some(ext) {
+    let Some(data) = fsx::read_capped(file, ART_BYTES_MAX).map_err(failed)? else {
+        return Ok(None);
+    };
+    if image_ext(&data) != Some(ext) {
         return Ok(None);
     }
-    let digest: String = Sha256::digest(&data)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let digest = fsx::hex(&Sha256::digest(&data));
     let stored = format!("{game}-{slot}-{}.{ext}", &digest[..12]);
     let have = shared.lstat(OsStr::new(&stored)).map_err(failed)?;
     if !matches!(have, Some(m) if m.kind == Kind::Regular) {
@@ -351,18 +351,14 @@ pub fn serve(
     if meta.len() > BODY_IMAGE_BYTES {
         return Err(none());
     }
-    let mut data = Vec::new();
-    file.take(BODY_IMAGE_BYTES + 1)
-        .read_to_end(&mut data)
-        .map_err(|_| none())?;
+    let data = fsx::read_capped(file, BODY_IMAGE_BYTES)
+        .map_err(|_| none())?
+        .ok_or_else(none)?;
     let mime = match image_ext(&data) {
         Some("png") => "image/png",
         Some(_) => "image/jpeg",
         None => return Err(none()),
     };
-    if data.len() as u64 > BODY_IMAGE_BYTES {
-        return Err(none());
-    }
     let etag = format!("\"{:x}-{:x}\"", mtime_ns(&meta), meta.len());
     Ok(Served { data, mime, etag })
 }

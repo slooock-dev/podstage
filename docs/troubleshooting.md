@@ -20,7 +20,12 @@ time, round trip and loss, and name the one part that does not keep up.
 | *The network drops packets.* / *Packets get lost on the way.* | 2 % loss or more | lower the bitrate on the device or improve the network |
 | *This device decodes too slowly.* | decoding a frame takes longer than its frame time | lower the resolution or the frame rate on the device |
 
-Loss is *not measured* for the browser stream of the Android app.
+Loss on these screens is the network's, packets the client repaired included.
+The player's statistics overlay shows the frames that did not arrive after
+repair, so it can read 0 while the screens show loss. With H.264 a client asks
+for a whole new picture after a loss and drops the frames until it comes; the
+screens count those too, as an estimate. Loss is *not measured*
+for the browser stream of the Android app.
 
 ## Streaming and input
 
@@ -33,9 +38,9 @@ Loss is *not measured* for the browser stream of the Android app.
   loaded: they give the session its devices. Install them from the Setup page.
   If `/dev/uinput` stays unwritable afterwards, run
   `sudo udevadm trigger --sysname-match=uinput`.
-- **Stream input also drives the desktop.** A desktop Steam that runs beside a
-  session opens the session's Xbox, Switch, DualSense and app-made pads. Keep *Close the desktop Steam when a
-  session starts* on, or do not start it during a session.
+- **Stream input also drives the desktop.** A running desktop Steam also
+  reacts to the session's controllers. Keep *Close the desktop Steam when a
+  session starts* on, and do not start it during a session.
 - **Another streaming host on the machine has no keyboard or mouse.** A udev
   rule left over from 0.9.x moves its virtual devices off the desktop. Delete
   `/etc/udev/rules.d/99-podstage-virtual-inputs.rules`, run
@@ -78,6 +83,10 @@ Loss is *not measured* for the browser stream of the Android app.
   a confirmation in Steam.** Steam holds the launch at a confirmation that the
   stream does not show (first launch of a shortcut or after a compat tool
   change). Start the game once in Big Picture.
+- **A Proton log fills the disk.** `PROTON_LOG=1` on Unreal Engine 5 titles
+  writes gigabytes within a minute. Name a narrow channel list with it:
+  `PROTON_LOG=1 WINEDEBUG=-all,+seh,+loaddll %command%` in the game's Steam
+  launch options.
 
 ## Tray and login start
 

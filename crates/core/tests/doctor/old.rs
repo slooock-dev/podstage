@@ -5,7 +5,7 @@ use podstage_proto::api::CheckStatus::{Info, Ok, Warn};
 use podstage_testkit::covers;
 use serde_json::json;
 
-use crate::world::{World, failed, ran};
+use super::world::{World, failed, ran};
 
 const SHOW: &str =
     "systemctl --user show podstage-web.service --property=LoadState,ActiveState,UnitFileState";

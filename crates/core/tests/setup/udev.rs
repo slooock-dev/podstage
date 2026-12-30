@@ -9,18 +9,16 @@ use podstage_core::run::Caller;
 use podstage_core::setup::udev::Need;
 use podstage_core::setup::{fix, udev, uninstall};
 use podstage_proto::api::{CheckStatus, UninstallRequest};
-use podstage_testkit::{World, covers};
+use podstage_testkit::{World, covers, golden};
 
-use crate::{confirmed, ctx, host, login, report, row, system_file};
+use super::{confirmed, ctx, host, login, report, row, system_file};
 
 const STATIC_RULE: &str = "/etc/udev/rules.d/99-podstage-virtual-inputs.rules";
 
 /// The recording of 0.10 for the user `player1`, with the names of the
 /// stream implementations the recorder replaced put back.
 fn recorded(name: &str) -> String {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/golden/udev/player1/expected/tree/data/setup")
-        .join(name);
+    let path = golden::path("udev/player1/expected/tree/data/setup").join(name);
     fs::read_to_string(&path)
         .unwrap()
         .replace("Impl-A", "Sunshine")
@@ -29,10 +27,7 @@ fn recorded(name: &str) -> String {
 }
 
 fn recorded_commands() -> Vec<String> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/golden/udev/player1/expected/result.json");
-    let result: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let result = golden::json(golden::path("udev/player1/expected/result.json"));
     result["install_commands"]
         .as_array()
         .unwrap()
@@ -170,7 +165,7 @@ fn test_static_seat_rules_are_left_alone() {
 
     // Not required: the doctor takes the owner rule and the modules file
     // without it, and with it gone as well.
-    let rules = udev::generate(crate::USER).unwrap();
+    let rules = udev::generate(super::USER).unwrap();
     system_file(&w, udev::OWNER_RULE, &rules.owner_rule);
     system_file(&w, udev::MODULES_FILE, &rules.modules);
     let row = doctor::run_on(&ctx, &host, "udev-rules").unwrap();

@@ -1,19 +1,18 @@
 //! The fixture of the game and save route tests: a service on a world with
 //! sandboxes `stream-a` and `stream-b`, the contract, and the calls.
 
-#![allow(dead_code)] // each test binary uses a part of it
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use podstage_core::steam::binvdf::{BinDoc, Field, Value as Vdf};
-use podstage_proto::api::{Method, ROUTES};
-use podstage_proto::contract::{Contract, check_sample};
+use podstage_proto::contract::check_sample;
 use podstage_service::Running;
-use podstage_testkit::{ACCOUNTS, World, wait};
+use podstage_testkit::{ACCOUNTS, World, contract, wait};
 use serde_json::Value;
 
 use crate::common::{Answer, Request, local, send, start, token};
+
+pub use podstage_testkit::put;
 
 pub const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -21,7 +20,6 @@ pub struct Fix {
     pub world: World,
     pub svc: Running,
     pub token: String,
-    contract: Contract,
 }
 
 /// A game in the config without any file on disk: a proton game with a
@@ -81,14 +79,7 @@ impl Fix {
     /// The fixture of a service a test started itself.
     pub fn around(world: World, svc: Running) -> Fix {
         let token = token(&world);
-        let contract =
-            Contract::load(include_str!("../../../../contracts/client-v2.json")).unwrap();
-        Fix {
-            world,
-            svc,
-            token,
-            contract,
-        }
+        Fix { world, svc, token }
     }
 
     pub fn config(&self, games: &str) {
@@ -185,7 +176,7 @@ impl Fix {
             String::from_utf8_lossy(&answer.body)
         );
         let json = answer.json();
-        check_sample(&self.contract, object, &json).unwrap_or_else(|e| panic!("{object}: {e}"));
+        check_sample(contract::client(), object, &json).unwrap_or_else(|e| panic!("{object}: {e}"));
         json
     }
 
@@ -206,7 +197,8 @@ impl Fix {
         let job = self.job(answer);
         assert_eq!(job["state"], "done", "{job}");
         let result = job["result"].clone();
-        check_sample(&self.contract, object, &result).unwrap_or_else(|e| panic!("{object}: {e}"));
+        check_sample(contract::client(), object, &result)
+            .unwrap_or_else(|e| panic!("{object}: {e}"));
         result
     }
 
@@ -229,35 +221,6 @@ pub fn request(method: &str, path: &str, body: Option<&Value>) -> Request {
     }
 }
 
-/// Every route of `ids`, with its captures filled.
-pub fn routes_of(ids: &[&str]) -> Vec<(&'static str, &'static str, String)> {
-    ROUTES
-        .iter()
-        .filter(|r| ids.contains(&r.id))
-        .map(|r| {
-            let path = r
-                .path
-                .replace("{sid}", "stream-a")
-                .replace("{game}", "example-game")
-                .replace("{index}", "0")
-                .replace("{slot}", "grid")
-                .replace("{source}", "scan");
-            let method = match r.method {
-                Method::Get => "GET",
-                Method::Post => "POST",
-                Method::Patch => "PATCH",
-                Method::Delete => "DELETE",
-            };
-            (r.id, method, path)
-        })
-        .collect()
-}
-
-pub fn put(path: &Path, text: &str) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
-}
-
 /// A Wine prefix in `dir`: `pfx/system.reg` and `drive_c/users`.
 pub fn make_prefix(dir: &Path) {
     fs::create_dir_all(dir.join("pfx/drive_c/users/steamuser")).unwrap();
@@ -277,8 +240,8 @@ pub fn heroic_sideload(f: &Fix) {
     make_prefix(&prefix);
     let root = home.join(".config/heroic");
     put(
-        &root.join("sideload_apps/library.json"),
-        &serde_json::json!({"games": [{"app_name": "side1", "title": "Sample Quest",
+        root.join("sideload_apps/library.json"),
+        serde_json::json!({"games": [{"app_name": "side1", "title": "Sample Quest",
             "install": {"executable": exe, "platform": "Windows"}}]})
         .to_string(),
     );
@@ -289,8 +252,8 @@ pub fn heroic_sideload(f: &Fix) {
 /// Rewrites the sideload's settings with launcher arguments `args`.
 pub fn heroic_args(f: &Fix, args: &str, bin: &Path, prefix: &Path) {
     put(
-        &f.host_home().join(".config/heroic/GamesConfig/side1.json"),
-        &serde_json::json!({"side1": {"winePrefix": prefix, "launcherArgs": args,
+        f.host_home().join(".config/heroic/GamesConfig/side1.json"),
+        serde_json::json!({"side1": {"winePrefix": prefix, "launcherArgs": args,
             "wineVersion": {"bin": bin, "type": "proton"}}})
         .to_string(),
     );

@@ -11,13 +11,13 @@ use podstage_proto::api::JobState;
 use podstage_proto::host::{CONTRACT, Peer};
 use podstage_service::static_files::Files;
 use podstage_testkit::fake_streamer::{BROWSER_CERT_HASH, BROWSER_TOKEN, Options, Streamer};
-use podstage_testkit::{covers, logs};
+use podstage_testkit::{contract, covers, logs};
 use serde_json::{Value, json};
 
+use super::scene::{Scene, bare, scene};
+use super::{job_id, post, sample, serve};
 use crate::common::jobs::wait_done;
 use crate::common::{Request, local, send, token};
-use crate::scene::{Scene, bare, scene};
-use crate::{contract, job_id, post, sample, serve};
 
 const IP_ADDR: [&str; 6] = ["-4", "-o", "addr", "show", "scope", "global"];
 
@@ -59,7 +59,7 @@ fn test_ticket_route_answers_at_once_and_logs_no_key() {
     ask("stream-b", &deck).refused(409, "not_running");
     // 200 with the ticket itself: no job holds it for jobs.get.
     let answer = ask("stream-a", &deck);
-    let ticket = sample("NativeTicket", &answer);
+    let ticket = sample(&answer, "NativeTicket");
     let tcp = svc.tcp_addr().unwrap().ip().to_canonical().to_string();
     assert_eq!(ticket["address"], json!(tcp));
     assert_eq!(ticket["sandbox"], "stream-a");
@@ -88,11 +88,11 @@ fn test_ticket_route_answers_at_once_and_logs_no_key() {
     // On the socket: the host's own address.
     s.start("stream-b").unwrap();
     let mine = sample(
-        "NativeTicket",
         &local(
             &svc,
             &post("/api/v1/session/stream", stream_body("stream-b")),
         ),
+        "NativeTicket",
     );
     assert_eq!(mine["address"], "127.0.0.1");
     assert_ne!(mine["keys"]["key"], ticket["keys"]["key"]);
@@ -115,11 +115,11 @@ fn test_ticket_route_answers_at_once_and_logs_no_key() {
         streamers.insert(1, Streamer::start(opts));
     }
     let routed = sample(
-        "NativeTicket",
         &local(
             &svc,
             &post("/api/v1/session/stream", stream_body("stream-b")),
         ),
+        "NativeTicket",
     );
     assert_eq!(routed["address"], "192.168.1.50");
     assert_eq!(peer(1), Peer::Host);
@@ -128,7 +128,7 @@ fn test_ticket_route_answers_at_once_and_logs_no_key() {
     let mut local_page = stream_body("stream-b");
     local_page["kind"] = json!("browser");
     let answer = local(&svc, &post("/api/v1/session/stream", local_page));
-    sample("BrowserTicket", &answer);
+    sample(&answer, "BrowserTicket");
     let sent = s.streamers.lock().unwrap()[1].browsers();
     assert_eq!(sent[0].peer, Peer::Loopback);
     assert_eq!(sent[0].host.to_string(), "127.0.0.1");
@@ -143,7 +143,7 @@ fn test_ticket_route_answers_at_once_and_logs_no_key() {
         )
     };
     let answer = page(&deck);
-    let ticket = sample("BrowserTicket", &answer);
+    let ticket = sample(&answer, "BrowserTicket");
     assert_eq!(
         (ticket["token"].as_str(), ticket["cert_hash"].as_str()),
         (Some(BROWSER_TOKEN), Some(BROWSER_CERT_HASH))
@@ -203,7 +203,7 @@ fn test_connect_route_names_the_arrival_address_first() {
         &svc,
         &post("/api/v1/session/connect", body.clone()).bearer(&deck),
     );
-    let info = sample("ConnectInfo", &answer);
+    let info = sample(&answer, "ConnectInfo");
     let tcp = svc.tcp_addr().unwrap().ip().to_canonical();
     let mut want = Vec::new();
     if !tcp.is_loopback() {
@@ -218,8 +218,8 @@ fn test_connect_route_names_the_arrival_address_first() {
     assert_eq!(info["app"], "stream-a");
     // On the socket: the LAN's addresses.
     let info = sample(
-        "ConnectInfo",
         &local(&svc, &post("/api/v1/session/connect", body)),
+        "ConnectInfo",
     );
     assert_eq!(info["addresses"], json!(["192.168.1.50"]));
     local(
@@ -255,7 +255,7 @@ fn test_login_and_finish_login_run_as_jobs() {
     let job = wait_done(svc.jobs(), &id);
     assert_eq!(job.state, JobState::Done, "{job:?}");
     let started = Value::Object(job.result.unwrap());
-    podstage_proto::contract::check_sample(&contract(), "Started", &started).unwrap();
+    podstage_proto::contract::check_sample(contract::client(), "Started", &started).unwrap();
     let record = s.record("stream-a").unwrap();
     assert_eq!(record.kind, Kind::Login);
     // The checked login makes way for the regular session.

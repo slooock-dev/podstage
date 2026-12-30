@@ -14,7 +14,6 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -28,7 +27,7 @@ use podstage_proto::session_files::paths::{APP_SHARE, PERF, PLAYING};
 use podstage_proto::session_files::{PerfFile, PlayingFile};
 
 use crate::config::{self, Config, SandboxConfig, Surface};
-use crate::fsx::{Opened, beneath};
+use crate::fsx::{self, Opened, beneath};
 use crate::games::model::{self, Roots};
 use crate::podman::calls::{self, Inspect, PsRow};
 use crate::prefix::desktop;
@@ -228,7 +227,7 @@ impl Monitor {
             Surface::Bigpicture => launched(ctx, &sid, record, init),
         };
         out.perf = perf(ctx, &sid, record.started);
-        out.quality = quality::read(&ctx.paths.share_dir(&sid), record.started, unix_now(ctx));
+        out.quality = quality::read(&ctx.paths.share_dir(&sid), record.started, ctx.unix_secs());
         (out.refused, out.saves_elsewhere) = notices::read(ctx, cfg, &sid, record);
         let Some(sandbox) = cfg.sandboxes.iter().find(|s| s.name == sid) else {
             return;
@@ -347,10 +346,7 @@ fn launched(ctx: &Ctx, sid: &Sid, record: &Record, init: Option<u32>) -> Option<
     let init = match init {
         Some(pid) => pid,
         None => {
-            let container = record
-                .container
-                .clone()
-                .unwrap_or_else(|| ctx.paths.container_name(sid));
+            let container = record.container_or_name(&ctx.paths, sid);
             calls::init_pid(ctx, &container)?
         }
     };
@@ -417,13 +413,6 @@ fn perf(ctx: &Ctx, sid: &Sid, started: u64) -> Option<Perf> {
         fps: file.fps.filter(|f| *f > 0.0),
         samples: u32::try_from(file.samples).unwrap_or(u32::MAX),
     })
-}
-
-fn unix_now(ctx: &Ctx) -> u64 {
-    ctx.clock
-        .now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 /// How long ago `written` was; zero for a time ahead of the clock.
@@ -498,11 +487,7 @@ pub fn preview(ctx: &Ctx, sid: &Sid) -> Option<Vec<u8>> {
         .ok()??;
     let frame = frame(ctx, &cfg, sandbox, &record);
     let file = frame.file.filter(|_| frame.state == PreviewState::Ready)?;
-    let mut bytes = Vec::new();
-    file.take(PREVIEW_BYTES_MAX + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    (bytes.len() as u64 <= PREVIEW_BYTES_MAX).then_some(bytes)
+    fsx::read_capped(file, PREVIEW_BYTES_MAX).ok().flatten()
 }
 
 /// Whether the desktop Steam runs on an account the Steam of `home` logs

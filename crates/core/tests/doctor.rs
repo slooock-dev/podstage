@@ -9,8 +9,6 @@
 #[path = "support/doctor_world.rs"]
 mod world;
 
-#[path = "support/fake_procs.rs"]
-mod fake_procs;
 #[path = "doctor/firewall.rs"]
 mod firewall;
 #[path = "doctor/games.rs"]
@@ -33,11 +31,12 @@ mod web;
 use std::collections::BTreeSet;
 
 use podstage_core::doctor::{
-    self, CALL_TIMEOUT_MAX, CHECK_CALLS_MAX, CHECKS, Check, Env, FIXES, Finding, Report,
+    self, CALL_TIMEOUT_MAX, CHECK_CALLS_MAX, CHECKS, Check, Env, Finding, Report,
 };
+use podstage_core::setup::udev;
 use podstage_proto::api::{CheckGroup, CheckStatus, DoctorReport};
-use podstage_testkit::covers;
-use world::{Lines, World, snapshot};
+use podstage_testkit::{Lines, covers};
+use world::{World, snapshot};
 
 #[test]
 fn test_every_check_has_a_unique_id_and_a_group() {
@@ -109,36 +108,24 @@ fn test_every_check_has_a_unique_id_and_a_group() {
 #[test]
 fn test_fix_ids_exist() {
     covers!("F-DOC-01", "F-DOC-09");
-    let fix_ids: BTreeSet<&str> = FIXES.iter().map(|f| f.id).collect();
-    assert_eq!(fix_ids.len(), FIXES.len(), "fix ids repeat");
-    let mut used = BTreeSet::new();
-    for check in CHECKS {
-        if let Some(fix) = &check.fix {
-            assert!(
-                FIXES.iter().any(|f| f == fix),
-                "{} names the fix {} that FIXES does not list",
-                check.id,
-                fix.id
-            );
-            used.insert(fix.id);
-        }
+    // The fixes the checks name: one fix per id.
+    let fixes: Vec<_> = CHECKS.iter().filter_map(|c| c.fix).collect();
+    for f in &fixes {
+        assert!(
+            fixes.iter().all(|g| g.id != f.id || g == f),
+            "the fix id {} names two fixes",
+            f.id
+        );
     }
-    assert_eq!(
-        used, fix_ids,
-        "a fix no check offers, or a check without its fix"
-    );
-
-    let fix = |id: &str| FIXES.iter().find(|f| f.id == id).unwrap();
+    let fix = |id: &str| *fixes.iter().find(|f| f.id == id).unwrap();
     // What needs root, and what the older version's fixes may not join.
-    for id in [
+    let root = [
         "udev.install",
         "firewall.open",
         "ntsync.load",
         "avahi.enable",
-    ] {
-        assert!(fix(id).root, "{id} runs as root");
-    }
-    for id in [
+    ];
+    let user = [
         "image.build",
         "image.prune",
         "unit.install",
@@ -146,7 +133,17 @@ fn test_fix_ids_exist() {
         "desktop.refresh",
         "old-unit.disable",
         "old-images.remove",
-    ] {
+    ];
+    let fix_ids: BTreeSet<&str> = fixes.iter().map(|f| f.id).collect();
+    assert_eq!(
+        fix_ids,
+        root.into_iter().chain(user).collect::<BTreeSet<_>>(),
+        "a fix no check offers, or a check without its fix"
+    );
+    for id in root {
+        assert!(fix(id).root, "{id} runs as root");
+    }
+    for id in user {
         assert!(!fix(id).root, "{id} runs as the user");
     }
     // Fix all skips the long in-process work, the optional and the
@@ -505,7 +502,12 @@ fn test_details_name_neither_the_user_nor_a_home_path() {
     ];
     let mut shown = 0;
     for row in w.run_all().rows {
-        let matches = doctor::owner_rule_name_matches();
+        // The device-name patterns of the rule lines: the quoted matches
+        // with a `*`.
+        let matches: Vec<&str> = udev::rules()
+            .flat_map(|r| r.line.split('"'))
+            .filter(|part| part.contains('*'))
+            .collect();
         assert_eq!(matches.len(), 8, "{matches:?}");
         for text in spellings
             .iter()

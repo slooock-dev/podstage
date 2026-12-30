@@ -67,8 +67,6 @@ mod tools;
 pub(super) const FULLY_INSTALLED: u32 = 4;
 /// `StateFlags`: an update is required, running, paused or started.
 pub(super) const UPDATE_PENDING: u32 = 2 | 256 | 512 | 1024;
-/// The sandbox Steam's `steamapps`, below the HOME.
-const STEAMAPPS: &str = ".local/share/Steam/steamapps";
 /// The most an app manifest is read to.
 pub(super) const MANIFEST_BYTES_MAX: u64 = 16 << 20;
 
@@ -324,7 +322,7 @@ fn guarded(
     sid: &Sid,
     listed: Option<&Running>,
 ) -> Result<(Option<SandboxGuard>, PathBuf, Vec<u32>)> {
-    let lock = if locks::held_here(Some(sid)) {
+    let lock = if locks::held_here(sid) {
         None
     } else {
         Some(locks::sandbox(ctx, sid, locks::SESSION_WAIT)?)
@@ -361,17 +359,10 @@ impl Target {
     /// `Code::Invalid` when a folder provisioning writes leads out of the
     /// HOME through a link: the write would land in another Steam.
     fn new(home: &Path) -> Result<Target> {
-        let steamapps = home.join(STEAMAPPS);
+        let steamapps = home.join(paths::steam_home::STEAMAPPS);
         let present = match fs::symlink_metadata(&steamapps) {
             Ok(_) => true,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
-            {
-                false
-            }
+            Err(e) if crate::fsx::absent(&e) => false,
             Err(e) => return Err(Error::io("look at", &steamapps, &e)),
         };
         if !present {
@@ -418,7 +409,7 @@ impl Target {
     /// opened without following a link ([`fsx::beneath`]); `create` makes
     /// what is missing.
     pub(super) fn dir(&self, rel: &str, create: bool) -> Result<Folder> {
-        let path = Path::new(STEAMAPPS).join(rel);
+        let path = Path::new(paths::steam_home::STEAMAPPS).join(rel);
         fsx::beneath::open_dir(&self.home, &path, create)
             .map_err(|e| Error::io("open", &self.steamapps.join(rel), &e))
     }
@@ -517,20 +508,15 @@ fn share(
 /// The bytes of the open manifest `file` at `path`, at most
 /// [`MANIFEST_BYTES_MAX`].
 fn bounded(file: fs::File, path: &Path) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    io::Read::read_to_end(
-        &mut io::Read::take(file, MANIFEST_BYTES_MAX + 1),
-        &mut bytes,
-    )
-    .map_err(|e| Error::io("read", path, &e))?;
-    if bytes.len() as u64 > MANIFEST_BYTES_MAX {
+    let read =
+        fsx::read_capped(file, MANIFEST_BYTES_MAX).map_err(|e| Error::io("read", path, &e))?;
+    read.ok_or_else(|| {
         let e = io::Error::new(
             io::ErrorKind::InvalidData,
             format!("larger than {MANIFEST_BYTES_MAX} bytes"),
         );
-        return Err(Error::io("read", path, &e));
-    }
-    Ok(bytes)
+        Error::io("read", path, &e)
+    })
 }
 
 /// The desktop's manifest of `app` (`host`) is ahead of the sandbox's

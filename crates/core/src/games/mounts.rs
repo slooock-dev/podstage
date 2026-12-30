@@ -248,17 +248,6 @@ pub fn owned_prefix(game: &Game) -> bool {
     game.prefix().host_folder().is_some_and(|h| h.owned())
 }
 
-/// [`rows`] without podstage's own folders (the lock folder, the folder of
-/// an owned prefix): the folders the entry's own paths name, as the
-/// editors list them.
-pub fn entry_rows(game: &Game) -> Vec<MountRow> {
-    let owned = owned_prefix(game);
-    rows(game)
-        .into_iter()
-        .filter(|r| r.origin != Origin::Lock && !(owned && r.origin == Origin::Prefix))
-        .collect()
-}
-
 /// `rows` once per folder, sorted by path, writable if any row is. A
 /// folder inside another one is dropped when the outer one gives the same
 /// or more access; a writable folder inside a read-only one stays, as its

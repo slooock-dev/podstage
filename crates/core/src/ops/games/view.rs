@@ -67,11 +67,7 @@ impl View {
         let mut seats = Vec::new();
         for sc in &cfg.sandboxes {
             let home = cfg.home_dir(&ctx.paths, sc)?;
-            let shown: Vec<Game> = parsed
-                .iter()
-                .filter(|g| !sc.hidden_games.contains(&g.id))
-                .cloned()
-                .collect();
+            let shown: Vec<Game> = parsed.iter().filter(|g| sc.shows(&g.id)).cloned().collect();
             let mut at = Facts::new(
                 fsx::canonicalize_lax(&home),
                 homes_root.clone(),
@@ -224,7 +220,7 @@ fn has_source(raw: &RawGame) -> bool {
 }
 
 /// The source of the desktop Steam's shortcuts.
-const DESKTOP: &str = "desktop-steam";
+const DESKTOP: &str = GameSource::DesktopSteam.as_str();
 
 fn art_map(raw: &RawGame) -> BTreeMap<String, String> {
     let a = &raw.art;

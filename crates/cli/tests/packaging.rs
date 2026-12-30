@@ -194,6 +194,7 @@ fn test_the_image_holds_the_host_and_the_client_programs() {
         "usr/bin/podstage-play".to_owned(),
         "usr/bin/podstage-remote".to_owned(),
         "usr/share/icons/hicolor/scalable/apps/podstage.svg".to_owned(),
+        "usr/share/icons/hicolor/symbolic/apps/podstage-badged-symbolic.svg".to_owned(),
         "usr/share/icons/hicolor/symbolic/apps/podstage-symbolic.svg".to_owned(),
         "usr/share/metainfo/io.github.slooock_dev.podstage.appdata.xml".to_owned(),
     ];

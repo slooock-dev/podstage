@@ -13,22 +13,21 @@ use podstage_core::session::{Facts, GameWrites, Kind, Listing, admission, gates,
 use podstage_proto::api::StartAnswer::{
     AlwaysCloseDesktopSteam, ConfirmDesktopSteam, LeaveOutTakenOver,
 };
-use podstage_proto::{ApiError, Code, DeviceId};
-use podstage_testkit::covers;
+use podstage_proto::{ApiError, Code};
+use podstage_testkit::{FakeProcs, covers, device, put};
 
-use crate::fake_procs::Proc;
-use crate::scene::{Machine, live_as_read, request, sid};
-use crate::steam_fixture::{ID_A, ID_B, loginusers, user, write};
+use super::scene::{Machine, live_as_read, request, sid};
+use crate::steam_fixture::{ID_A, ID_B, loginusers, user};
 
 const WEB: &[u8] = b"/opt/steam/ubuntu12_64/steamwebhelper";
 
 /// The desktop's own Steam: a helper whose HOME is no sandbox's.
-fn desktop() -> Vec<Proc> {
-    vec![Proc::new(30, &[WEB, b"--lang=en_US"]).home(b"/srv/desktop-user")]
-}
-
-fn device() -> Caller {
-    Caller::Device(DeviceId::parse("0a1b2c3d").unwrap())
+fn desktop() -> FakeProcs {
+    let procs = FakeProcs::new();
+    procs
+        .add_argv(30, &[WEB, b"--lang=en_US"])
+        .home("/srv/desktop-user");
+    procs
 }
 
 /// A game in the desktop Steam's prefix; its folder below the host home.
@@ -59,7 +58,7 @@ fn test_desktop_steam_gate_only_for_device_callers() {
     confirmed.confirm_desktop_steam = true;
     assert_eq!(machine.check(desktop(), device(), &confirmed), []);
     // No desktop Steam: nothing to ask.
-    assert_eq!(machine.check(Vec::new(), device(), &start), []);
+    assert_eq!(machine.check(FakeProcs::new(), device(), &start), []);
     // The setting off: nothing closes the desktop Steam, nothing is asked;
     // the remembered answer: closed without asking.
     for setting in [
@@ -90,7 +89,7 @@ fn test_desktop_account_is_the_strict_pick_of_the_desktop_steam_root() {
         .unwrap()
         .join(".local/share/Steam");
     let login_file = root.join("config/loginusers.vdf");
-    let desktop_logs_into = |users: &[String]| write(&login_file, &loginusers(users));
+    let desktop_logs_into = |users: &[String]| put(&login_file, loginusers(users));
     let start = request("stream-a");
     // The desktop Steam runs with the account of stream-a.
     desktop_logs_into(&[user(ID_A, "player-desktop", true)]);
@@ -99,7 +98,7 @@ fn test_desktop_account_is_the_strict_pick_of_the_desktop_steam_root() {
     assert_eq!(same[0].code, Code::DesktopSteamAccount);
     assert_eq!(same[0].answers, [ConfirmDesktopSteam, LeaveOutTakenOver]);
     // Not while the desktop Steam is closed.
-    assert_eq!(machine.check(Vec::new(), Caller::Local, &start), []);
+    assert_eq!(machine.check(FakeProcs::new(), Caller::Local, &start), []);
     // Another account.
     desktop_logs_into(&[user(ID_B, "player-desktop", true)]);
     assert_eq!(machine.check(desktop(), Caller::Local, &start), []);
@@ -111,7 +110,7 @@ fn test_desktop_account_is_the_strict_pick_of_the_desktop_steam_root() {
     ]);
     assert_eq!(machine.check(desktop(), Caller::Local, &start), []);
     // A login file that does not parse, and none at all: not known either.
-    write(&login_file, b"\"users\" {");
+    put(&login_file, b"\"users\" {");
     assert_eq!(machine.check(desktop(), Caller::Local, &start), []);
     fs::remove_file(&login_file).unwrap();
     assert_eq!(machine.check(desktop(), Caller::Local, &start), []);
@@ -157,7 +156,7 @@ fn test_writes_read_from_the_config() {
     let b = writes("stream-b");
     assert!(b.contains(&root.join("link/sub")), "{b:?}");
     assert!(b.contains(&home_a.join("sub")), "{b:?}");
-    let ctx = machine.ctx(Vec::new());
+    let ctx = machine.ctx(FakeProcs::new());
     let cfg = config::load(&ctx).unwrap();
     let codes = |other: &str| -> Vec<Code> {
         let running = [live_as_read(other, &facts)];
@@ -201,7 +200,7 @@ fn test_unread_game_facts_refuse_the_check_and_the_admission() {
     let start = request("stream-a");
     // `check` reads neither the games held nor the game mounts.
     machine.expect_check();
-    let ctx = machine.ctx(Vec::new());
+    let ctx = machine.ctx(FakeProcs::new());
     let blockers = gates::check(&ctx, Caller::Local, &start).unwrap();
     machine.fake.finish();
     assert_eq!(blockers.len(), 1, "{blockers:?}");
@@ -240,7 +239,7 @@ fn test_game_writes_are_the_own_mounts_and_the_lock_guarded_prefixes() {
     let root = machine.dir.path().canonicalize().unwrap();
     let own = root.join("srv/x");
     fs::create_dir_all(&own).unwrap();
-    let ctx = machine.ctx(Vec::new());
+    let ctx = machine.ctx(FakeProcs::new());
     let filled = |name: &str| {
         let mut facts = machine.facts(name);
         let cfg = config::load(&ctx).unwrap();

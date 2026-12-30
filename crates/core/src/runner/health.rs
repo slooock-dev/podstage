@@ -11,6 +11,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use podstage_proto::api::{SCM_AV1_MAIN8, SCM_H264, SCM_HEVC};
 use podstage_proto::host::Capabilities;
 use rustix::fs::{Access, access};
 use rustix::io::Errno;
@@ -32,10 +33,10 @@ const ENCODER_INTERFACE: &str = "vulkan-video";
 
 /// The GameStream codec bits of `Capabilities.codecs`, with their names.
 const CODECS: &[(u32, &str)] = &[
-    (0x0000_0001, "H.264"),
-    (0x0000_0100, "HEVC"),
+    (SCM_H264, "H.264"),
+    (SCM_HEVC, "HEVC"),
     (0x0000_0200, "HEVC Main10"),
-    (0x0001_0000, "AV1"),
+    (SCM_AV1_MAIN8, "AV1"),
     (0x0002_0000, "AV1 Main10"),
     (0x0004_0000, "H.264 4:4:4"),
     (0x0008_0000, "HEVC 4:4:4"),

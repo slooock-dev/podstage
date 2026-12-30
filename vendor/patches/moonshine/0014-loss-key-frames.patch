@@ -1,0 +1,363 @@
+Why: a client that repairs losses with key frames only (moonlight-qt and the player with H.264) sends no other loss report, so its losses read as none. After a loss it asks for a key frame and drops every frame until it comes; a client that invalidates reports each of those frames. Each counted request is two frames, the lost one and the one at which moonlight-common-c asks, and the video send path counts every frame it sends until the key frame.
+diff --git a/src/session/mod.rs b/src/session/mod.rs
+index 242acfa..f6cc3f6 100644
+--- a/src/session/mod.rs
++++ b/src/session/mod.rs
+@@ -406,7 +406,7 @@ impl LaunchedSession {
+ 			input: control_stream.input_handler(),
+ 			keepalive: KeepAlive::new(),
+ 			kick_gamestream: Arc::new(AtomicBool::new(false)),
+-			link: crate::session::stream::control::LinkStats::new(),
++			link: crate::session::stream::control::LinkStats::following(video_handle.key_frame_wait()),
+ 			guests: GuestLinks::default(),
+ 			quick_suspend: Arc::new(quick_suspend::QuickSuspend::new(application.suspender())),
+ 		};
+diff --git a/src/session/stream/control/link.rs b/src/session/stream/control/link.rs
+index 331a0b9..bc0b215 100644
+--- a/src/session/stream/control/link.rs
++++ b/src/session/stream/control/link.rs
+@@ -15,9 +15,12 @@ pub struct LinkReport {
+ 	/// ENet's measured round trip to the connected client. `None` while no client is connected.
+ 	pub round_trip: Option<Duration>,
+ 	/// Video frames the client reported lost since the streams started: the frames of its
+-	/// reference frame invalidations, each frame once. A frame of which no packet came sends no
+-	/// FEC status, so this is the only count of it. A key frame request counts none: the client
+-	/// also sends one without a loss, when its decoder starts over.
++	/// reference frame invalidations, each frame once. For a client that sends no invalidation,
++	/// for each key frame request the frames it drops: two up to the request and every frame
++	/// sent until the key frame. A frame of which no packet came sends no FEC status, so this is
++	/// the only count of it. A request names no frame, so of a longer run of lost frames only
++	/// two count before it, and a request without a loss (the client's decoder starting over)
++	/// counts the same as one with a loss.
+ 	pub frames_lost: u64,
+ 	/// Video packets the client reported missing since the streams started, from the frame FEC
+ 	/// status it sends for each frame block it recovered or dropped: for a dropped block every
+@@ -25,15 +28,26 @@ pub struct LinkReport {
+ 	pub packets_missing: u64,
+ }
+ 
++/// The frames a key frame client has dropped when its request arrives: the lost one, and the
++/// complete one after it, at which moonlight-common-c asks.
++const DROPPED_AT_REQUEST: u64 = 2;
++
+ /// The range the control stream's parser gives a reference frame invalidation too short to name
+ /// one: every frame, so that the encoder sends a key frame.
+ const UNNAMED_RANGE: (u32, u32) = (0, u32::MAX);
+ 
+-/// The report and the last frame an invalidation counted.
++/// The report, the last frame an invalidation counted and what the connected client showed of
++/// its way to repair a loss.
+ #[derive(Debug, Default)]
+ struct Link {
+ 	report: LinkReport,
+ 	invalidated: Option<u32>,
++	/// The client started its streams (StartB). Its key frame request before that opens the
++	/// stream.
++	started: bool,
++	/// The client repairs losses by invalidation: its key frame requests follow losses already
++	/// counted, or none.
++	invalidates: bool,
+ }
+ 
+ impl Link {
+@@ -53,29 +67,90 @@ impl Link {
+ 	}
+ }
+ 
++/// The frames a client drops while it waits for the key frame it asked for, as the video send
++/// path sends them.
++#[derive(Clone, Debug, Default)]
++pub(crate) struct KeyFrameWait(Arc<std::sync::Mutex<Wait>>);
++
++#[derive(Debug, Default)]
++struct Wait {
++	open: bool,
++	frames: u64,
++}
++
++impl KeyFrameWait {
++	/// A frame went out: a key frame ends the wait, any other one during it is dropped by the
++	/// client.
++	pub(crate) fn sent(&self, key_frame: bool) {
++		let mut wait = self.lock();
++		if key_frame {
++			wait.open = false;
++		} else if wait.open {
++			wait.frames = wait.frames.saturating_add(1);
++		}
++	}
++
++	/// The client asked for a key frame. False while one is due already.
++	fn start(&self) -> bool {
++		!std::mem::replace(&mut self.lock().open, true)
++	}
++
++	fn stop(&self) {
++		self.lock().open = false;
++	}
++
++	fn frames(&self) -> u64 {
++		self.lock().frames
++	}
++
++	fn lock(&self) -> std::sync::MutexGuard<'_, Wait> {
++		self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
++	}
++}
++
+ /// Where the control stream publishes the [`LinkReport`].
+ #[derive(Clone, Debug, Default)]
+-pub(crate) struct LinkStats(Arc<std::sync::Mutex<Link>>);
++pub(crate) struct LinkStats(Arc<std::sync::Mutex<Link>>, KeyFrameWait);
+ 
+ impl LinkStats {
+-	pub fn new() -> Self {
+-		Self::default()
++	/// For the stream whose video send path counts in `wait`.
++	pub fn following(wait: KeyFrameWait) -> Self {
++		Self(Default::default(), wait)
+ 	}
+ 
+ 	/// The link now.
+ 	pub fn report(&self) -> LinkReport {
+-		self.lock().report
++		let mut report = self.lock().report;
++		report.frames_lost = report.frames_lost.saturating_add(self.1.frames());
++		report
+ 	}
+ 
+ 	fn lock(&self) -> std::sync::MutexGuard<'_, Link> {
+ 		self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+ 	}
+ 
++	/// The owner's device connected: what it repairs losses with is not known yet, and its
++	/// streams have not started.
++	pub(super) fn connected(&self) {
++		self.1.stop();
++		let mut link = self.lock();
++		link.started = false;
++		link.invalidates = false;
++	}
++
+ 	/// Counts the frames or packets a loss report of the client names.
+ 	pub(super) fn note(&self, message: &ControlMessage) {
+ 		match message {
++			ControlMessage::StartB => self.lock().started = true,
++			ControlMessage::RequestIdrFrame => {
++				let mut link = self.lock();
++				if link.started && !link.invalidates && self.1.start() {
++					link.report.frames_lost = link.report.frames_lost.saturating_add(DROPPED_AT_REQUEST);
++				}
++			},
+ 			ControlMessage::InvalidateReferenceFrames { first, last } => {
+ 				let mut link = self.lock();
++				link.invalidates = true;
+ 				let lost = link.invalidated(*first, *last);
+ 				link.report.frames_lost = link.report.frames_lost.saturating_add(lost);
+ 			},
+@@ -159,7 +234,7 @@ mod tests {
+ 	/// counts its frames; other messages count nothing.
+ 	#[test]
+ 	fn loss_report_is_published() {
+-		let link = LinkStats::new();
++		let link = LinkStats::default();
+ 		let status = link.clone();
+ 		assert_eq!(status.report(), LinkReport::default());
+ 
+@@ -173,12 +248,11 @@ mod tests {
+ 
+ 	/// Each lost frame counts once: a range Moonlight sends again with a later end while it waits
+ 	/// for its recovery frame counts only its new frames (none when it is the same range), a key
+-	/// frame request counts none (the client also asks for one without a loss), a range too short
+-	/// to name its frames counts one, and a range after the frame numbers started over counts
+-	/// whole.
++	/// frame request of a client that invalidates counts none, a range too short to name its
++	/// frames counts one, and a range after the frame numbers started over counts whole.
+ 	#[test]
+ 	fn each_lost_frame_counts_once() {
+-		let link = LinkStats::new();
++		let link = LinkStats::default();
+ 		let note = |bytes: &[u8]| link.note(&ControlMessage::from_bytes(bytes).unwrap());
+ 		note(&invalidation(176, 177));
+ 		assert_eq!(link.report().frames_lost, 2);
+@@ -201,11 +275,62 @@ mod tests {
+ 		assert_eq!(link.report().packets_missing, 0);
+ 	}
+ 
++	/// A client that repairs losses with key frames only (H.264 in Moonlight and the player)
++	/// sends no other loss report. It drops the lost frame, the next one, at which it asks, and
++	/// every frame up to the key frame, as many as a client that invalidates reports. The
++	/// request that opens the stream, before StartB, and those of a client that invalidates
++	/// count none.
++	#[test]
++	fn key_frame_requests_of_a_client_without_invalidation_count() {
++		let link = LinkStats::default();
++		let video = link.1.clone();
++		let note = |bytes: &[u8]| link.note(&ControlMessage::from_bytes(bytes).unwrap());
++		let request = message(ControlMessageType::RequestIdrFrame as u16, &[0, 0]);
++		let start = message(ControlMessageType::StartB as u16, &[0]);
++		link.connected();
++		note(&request);
++		note(&start);
++		video.sent(false);
++		assert_eq!(link.report().frames_lost, 0);
++
++		// Two frames leave before the key frame, and a second request while it is due.
++		note(&request);
++		video.sent(false);
++		note(&request);
++		video.sent(false);
++		video.sent(true);
++		assert_eq!(link.report().frames_lost, 4);
++		video.sent(false);
++		assert_eq!(link.report().frames_lost, 4);
++
++		// The key frame can be the next one.
++		note(&request);
++		video.sent(true);
++		video.sent(false);
++		assert_eq!(link.report().frames_lost, 6);
++
++		// From its first invalidation on, a request follows losses already counted.
++		note(&invalidation(20, 20));
++		note(&request);
++		video.sent(false);
++		assert_eq!(link.report().frames_lost, 7);
++
++		// A wait ends with its client: the next one's frames and opening request count none.
++		link.connected();
++		note(&start);
++		note(&request);
++		assert_eq!(link.report().frames_lost, 9);
++		link.connected();
++		video.sent(false);
++		note(&request);
++		assert_eq!(link.report().frames_lost, 9);
++	}
++
+ 	/// The client's frame FEC status counts the packets it is missing: a dropped block every
+ 	/// packet that never came, a recovered one its gaps. A short 0x5502 counts nothing.
+ 	#[test]
+ 	fn missing_packets_are_published() {
+-		let link = LinkStats::new();
++		let link = LinkStats::default();
+ 		let recovered = fec_status(2, 10, 4, 8, 2);
+ 		link.note(&ControlMessage::from_bytes(&recovered).unwrap());
+ 		assert_eq!(link.report().packets_missing, 2);
+@@ -250,7 +375,7 @@ mod tests {
+ 	/// a measurement would show. Without a connected client it is absent.
+ 	#[tokio::test]
+ 	async fn round_trip_is_published() {
+-		let link = LinkStats::new();
++		let link = LinkStats::default();
+ 		let (server, _client, peer, _) = connected().await;
+ 		link.publish_round_trip(&server, None);
+ 		assert_eq!(link.report().round_trip, None);
+@@ -267,7 +392,7 @@ mod tests {
+ 	#[tokio::test]
+ 	async fn fec_statuses_past_the_first_window_are_counted() {
+ 		let (mut server, mut client, _, to_server) = connected().await;
+-		let link = LinkStats::new();
++		let link = LinkStats::default();
+ 		// 50 per flush: more than the 32 commands a datagram takes.
+ 		let (batch, total) = (50u32, 1100u32);
+ 		let mut received = 0;
+diff --git a/src/session/stream/control/mod.rs b/src/session/stream/control/mod.rs
+index 7f16916..aee2a6b 100644
+--- a/src/session/stream/control/mod.rs
++++ b/src/session/stream/control/mod.rs
+@@ -15,7 +15,7 @@ use client::Client;
+ use guests::{ConnectedGuest, ConnectedGuests, GuestLinks};
+ pub use guests::{GuestJoin, GuestPermission};
+ pub use link::LinkReport;
+-pub(crate) use link::LinkStats;
++pub(crate) use link::{KeyFrameWait, LinkStats};
+ use owner::OwnerFeatures;
+ 
+ use self::input::gamepad::GamepadConfig;
+@@ -748,7 +748,9 @@ fn owner_connected(
+ 	peer_id: tokio_enet::PeerId,
+ 	features: &mut OwnerFeatures,
+ 	guest_links: &GuestLinks,
++	link: &LinkStats,
+ ) {
++	link.connected();
+ 	owner.peer = Some(peer_id);
+ 	owner.repeat_input.connected();
+ 	features.connected();
+@@ -960,7 +962,7 @@ async fn run_control_loop(
+ 						unproven.insert(peer_id);
+ 					},
+ 					(Joined::Owner, _) => {
+-						owner_connected(&mut owner, peer_id, &mut features, &guest_links);
++						owner_connected(&mut owner, peer_id, &mut features, &guest_links, &link);
+ 					},
+ 					(Joined::Guest, Some(link)) => {
+ 						tracing::info!("Guest {} connected to the control stream.", link.name);
+@@ -1055,7 +1057,7 @@ async fn run_control_loop(
+ 					continue;
+ 				};
+ 				if unproven.remove(&peer_id) {
+-					owner_connected(&mut owner, peer_id, &mut features, &guest_links);
++					owner_connected(&mut owner, peer_id, &mut features, &guest_links, &link);
+ 				}
+ 				// A message of a connection the client left would count for the one it has now.
+ 				if owner.peer != Some(peer_id) {
+diff --git a/src/session/stream/video/live.rs b/src/session/stream/video/live.rs
+index 94d1596..76db1c0 100644
+--- a/src/session/stream/video/live.rs
++++ b/src/session/stream/video/live.rs
+@@ -4,6 +4,8 @@
+ 
+ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+ 
++use crate::session::stream::control::KeyFrameWait;
++
+ use super::host_timing::HostTiming;
+ use super::pipeline_rates::PipelineCounters;
+ 
+@@ -13,6 +15,8 @@ pub(crate) struct LiveVideo {
+ 	pub counters: PipelineCounters,
+ 	/// The times of the stream's pictures on the host.
+ 	pub timing: HostTiming,
++	/// The frames sent while the client waits for a key frame it asked for.
++	pub key_frame_wait: KeyFrameWait,
+ 	/// The stream's share of video FEC, in percent of the data.
+ 	fec_percent: AtomicU8,
+ 	/// Whether the client is away: its encoder skips the captures until it is back, and then
+diff --git a/src/session/stream/video/mod.rs b/src/session/stream/video/mod.rs
+index 0486bb8..3ddf4d3 100644
+--- a/src/session/stream/video/mod.rs
++++ b/src/session/stream/video/mod.rs
+@@ -10,6 +10,7 @@ use crate::session::SessionKeysReceiver;
+ use crate::session::compositor::CompositorFrames;
+ use crate::session::compositor::frame::HdrModeState;
+ use crate::session::manager::SessionShutdownReason;
++use crate::session::stream::control::KeyFrameWait;
+ use crate::session::stream::ping_routes::{ClientAddress, PingRoutes, Port, Routed};
+ use crate::session::stream::{StartSignal, StartWaiter};
+ use frame_hub::FrameHub;
+@@ -661,6 +662,11 @@ impl VideoStreamHandle {
+ 		let _ = self.idr_tx.send(());
+ 	}
+ 
++	/// Where the send path counts the frames sent while a client waits for a key frame.
++	pub(crate) fn key_frame_wait(&self) -> KeyFrameWait {
++		self.live.key_frame_wait.clone()
++	}
++
+ 	/// Request reference frame invalidation for the inclusive client frame-index
+ 	/// range `[first, last]` the client reported it could not decode.
+ 	///
+diff --git a/src/session/stream/video/pipeline/mod.rs b/src/session/stream/video/pipeline/mod.rs
+index 52f8326..8979fed 100644
+--- a/src/session/stream/video/pipeline/mod.rs
++++ b/src/session/stream/video/pipeline/mod.rs
+@@ -652,6 +652,7 @@ async fn run_packet_consumer(
+ 			break;
+ 		}
+ 		live.counters.sent();
++		live.key_frame_wait.sent(is_key_frame);
+ 
+ 		let t_sent = std::time::Instant::now();
+ 

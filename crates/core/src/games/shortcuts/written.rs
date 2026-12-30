@@ -10,7 +10,7 @@ use podstage_proto::Code;
 
 use crate::error::{Error, Result};
 use crate::games::carry::{read_home_file, write_home_file};
-use crate::saves::text::json_indent1;
+use crate::pyjson::json_indent1;
 
 /// Below the sandbox HOME, beside its other records.
 const FILE: &str = ".local/share/podstage/compat-written.json";

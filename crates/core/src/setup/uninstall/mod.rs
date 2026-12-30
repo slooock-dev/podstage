@@ -119,6 +119,19 @@ pub struct Removed {
     pub gone: Vec<String>,
 }
 
+/// The refusal of a held files lock with what holds it and what to do: on
+/// the service's path the root part has run by now, and this line is all
+/// the journal says. Another error passes as it is.
+fn lock_held(mut e: Error) -> Error {
+    if e.code == Code::Busy {
+        "another podstage copy is writing the unit or the menu entries (a start, setup \
+         or a settings change); nothing of the user part was removed, run the uninstall \
+         again once it ended"
+            .clone_into(&mut e.detail);
+    }
+    e
+}
+
 /// The data folder and the config, kept when they exist: both are shared
 /// with the version before this one and with every other instance.
 fn kept_folders(ctx: &Ctx) -> [UninstallItem; 2] {
@@ -226,6 +239,11 @@ impl Inventory {
     }
 }
 
+/// Holds the lock of the unit and the entries (`setup::files_lock`) from
+/// the first look to the end: a start's takeover or a settings patch would
+/// else write them back, silently. A holder is waited for 30 s, then the
+/// run refuses with `Code::Busy` and nothing was removed by it.
+///
 /// Applies the hand-off's guards again (`guard::sessions`, and with
 /// `sandboxes` `guard::sandboxes` of the confirmed ones), stops every
 /// session (`guard::stop_sessions`), then removes exactly the rows of
@@ -252,6 +270,7 @@ pub fn run(
     progress: &dyn Progress,
 ) -> Result<Removed> {
     let confirmed = guard::confirmed(req)?;
+    let _files = super::files_lock(ctx).map_err(lock_held)?;
     guard::sessions(ctx, req, root::removes_rules(ctx, host), Live::Stops)?;
     let inventory = inventory(ctx, host, req)?;
     if let Some(ids) = confirmed {
@@ -450,5 +469,28 @@ fn remove_desktop(ctx: &Ctx, files: &[PathBuf], row: &UninstallItem, done: &mut 
             detail: went.join(", "),
             ..row.clone()
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use podstage_proto::Code;
+    use podstage_testkit::covers;
+
+    use super::{Error, lock_held};
+
+    #[test]
+    fn test_a_held_files_lock_says_nothing_was_removed_and_to_run_again() {
+        covers!("F-SET-07");
+        let held = Error::new(Code::Busy, "a file is locked").with("path", "/data/lock");
+        let e = lock_held(held);
+        assert_eq!(e.code, Code::Busy);
+        assert_eq!(
+            e.detail,
+            "another podstage copy is writing the unit or the menu entries (a start, setup \
+             or a settings change); nothing of the user part was removed, run the uninstall \
+             again once it ended"
+        );
+        assert_eq!(e.extra["path"], "/data/lock");
     }
 }

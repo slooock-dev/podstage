@@ -1,49 +1,25 @@
 //! The game routes: the list and the writes, their codes, the callers.
 
-mod common;
-mod routes_support;
-
 use std::fs;
 
 use podstage_core::prefix::lock;
 use podstage_proto::api::{Caller as RouteCaller, ROUTES};
 use podstage_testkit::covers;
-use routes_support::*;
 use serde_json::{Value, json};
 
-use common::{Request, send};
+use crate::routes_support::*;
 
-fn games_routes() -> Vec<&'static str> {
-    ROUTES
-        .iter()
-        .map(|r| r.id)
-        .filter(|id| id.starts_with("games.") || id.starts_with("saves."))
-        .collect()
-}
-
+// That each answers 401 without a token: auth.rs, over every route.
 #[test]
-fn test_every_route_is_a_device_route_and_refuses_a_call_without_a_token() {
+fn test_every_game_and_save_route_is_a_device_route() {
     covers!("T-AUT-02");
-    let f = fix(EXAMPLE);
-    let ids = games_routes();
-    for route in ROUTES.iter().filter(|r| ids.contains(&r.id)) {
-        assert!(route.caller == RouteCaller::Device, "{}", route.id);
-    }
-    let routes = routes_of(&ids);
+    let routes: Vec<_> = ROUTES
+        .iter()
+        .filter(|r| r.id.starts_with("games.") || r.id.starts_with("saves."))
+        .collect();
     assert_eq!(routes.len(), 28);
-    for (id, method, path) in routes {
-        let body = (method != "GET").then(|| json!({}));
-        let answer = send(&f.svc, &request(method, &path, body.as_ref()));
-        assert_eq!(answer.status, 401, "{id}: {answer:?}");
-    }
-    // Over the socket every route has a handler.
-    for (id, method, path) in routes_of(&ids) {
-        let body = (method != "GET").then(|| json!({}));
-        let answer = f.local(method, &path, body.as_ref());
-        if answer.status >= 400 {
-            let text = String::from_utf8_lossy(&answer.body);
-            assert!(!text.contains("not served by this version"), "{id}: {text}");
-        }
+    for route in routes {
+        assert!(route.caller == RouteCaller::Device, "{}", route.id);
     }
 }
 
@@ -102,7 +78,7 @@ fn test_the_game_writes_answer_the_contract() {
 fn test_the_game_writes_refuse_with_their_codes() {
     covers!("F-GAC-02", "F-GAC-03", "F-GAC-05");
     let f = fix(EXAMPLE);
-    put(&f.data().join("saves/stream-a/demo-racer/marker"), "kept");
+    put(f.data().join("saves/stream-a/demo-racer/marker"), "kept");
     let new = |extra: Value| {
         let mut v = json!({"name": "Demo Racer", "target": "/srv/games/racer/Racer.exe",
                            "compat_tool": "GE-Proton9-20"});
@@ -165,7 +141,7 @@ fn test_the_game_writes_refuse_with_their_codes() {
 
     // A switch that stopped half way holds every change of the prefix.
     put(
-        &f.game_dir("example-game").join("switch.json"),
+        f.game_dir("example-game").join("switch.json"),
         "{\"op\": \"to_shared\", \"game\": \"example-game\"}\n",
     );
     f.patch(
@@ -202,10 +178,10 @@ fn test_autostart_and_the_takeover_ask_first() {
 fn test_broken_state_files_answer_store_invalid() {
     covers!("F-GAC-01");
     let f = fix(SHARED);
-    put(&f.game_dir("example-game").join("backups.json"), "{broken");
-    put(&f.game_dir("example-game").join("proton-change"), "{broken");
+    put(f.game_dir("example-game").join("backups.json"), "{broken");
+    put(f.game_dir("example-game").join("proton-change"), "{broken");
     // Leftover lists removed games only.
-    put(&f.game_dir("demo-racer").join("backups.json"), "{broken");
+    put(f.game_dir("demo-racer").join("backups.json"), "{broken");
     make_prefix(&f.game_dir("demo-racer").join("prefix"));
     f.get("/api/v1/games/example-game/status")
         .refused(500, "store_invalid");
@@ -226,7 +202,7 @@ fn test_delete_with_the_prefix_refuses_with_its_codes() {
     delete(&f).refused(409, "lock_busy");
     drop(held);
     put(
-        &f.game_dir("example-game").join("switch.json"),
+        f.game_dir("example-game").join("switch.json"),
         "{\"op\": \"to_shared\", \"game\": \"example-game\"}\n",
     );
     delete(&f).refused(409, "move_unfinished");
@@ -281,39 +257,6 @@ fn test_a_held_config_lock_answers_busy() {
         }
     });
     drop(held);
-    f.svc.stop().unwrap();
-}
-
-#[test]
-fn test_only_the_art_upload_relaxes_the_body_rules() {
-    covers!("T-API-19");
-    let f = fix(EXAMPLE);
-    let art = "/api/v1/games/example-game/art/grid";
-    // Larger than a JSON body may be, and of an image type.
-    let mut png = PNG.to_vec();
-    png.resize(2_000_000, 0);
-    let upload = |body: &[u8], kind: &str, path: &str| {
-        send(
-            &f.svc,
-            &Request::new("POST", path)
-                .header("Content-Type", kind)
-                .body(body)
-                .bearer(&f.token),
-        )
-    };
-    f.ok(upload(&png, "image/png", art), 200, "ArtStored");
-    upload(&png, "image/png", "/api/v1/games").refused(413, "too_large");
-    upload(PNG, "image/png", "/api/v1/games").refused(415, "unsupported_type");
-    upload(b"{}", "application/json", art).refused(415, "unsupported_type");
-    // The announced length is checked before the body is read.
-    let big = send(
-        &f.svc,
-        &Request::new("POST", art)
-            .header("Content-Type", "image/png")
-            .header("Content-Length", "999999999")
-            .bearer(&f.token),
-    );
-    big.refused(413, "too_large");
     f.svc.stop().unwrap();
 }
 

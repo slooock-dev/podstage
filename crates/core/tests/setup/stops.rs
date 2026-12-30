@@ -14,8 +14,8 @@ use podstage_proto::Code;
 use podstage_proto::api::UninstallRequest;
 use podstage_testkit::{PodmanFake, World, covers};
 
-use crate::guard::{CONFIG, IMAGE_ID, in_place, installed, keep, run, with_sandboxes};
-use crate::{Quiet, host, lines, system_file};
+use super::guard::{CONFIG, IMAGE_ID, in_place, installed, keep, run, with_sandboxes};
+use super::{Quiet, host, lines, system_file};
 
 pub(crate) const CONTAINER: &str = "podstage-session-stream-a";
 const CONTAINER_ID: &str = "5e5000000001";

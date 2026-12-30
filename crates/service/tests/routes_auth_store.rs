@@ -1,15 +1,14 @@
 //! What the auth and device routes answer when a store is held or corrupt.
 
-mod common;
-
 use std::fs;
 
-use common::{Request, local, send, start, token};
 use podstage_core::auth::requests;
 use podstage_proto::Code;
 use podstage_proto::api::{COMMON_CODES, ROUTES};
 use podstage_testkit::{World, covers};
 use serde_json::json;
+
+use crate::common::{Request, local, send, start, token};
 
 /// The contract lists `code` for route `id`, itself or as a code every
 /// route may answer.

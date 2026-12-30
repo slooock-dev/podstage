@@ -14,18 +14,16 @@
 //! on a login runs; a fifo would hold the read.
 
 use std::fs;
-use std::io;
 use std::path::Path;
 
 use podstage_proto::Code;
 
 use crate::error::{Error, Result};
-use crate::fsx;
+use crate::fsx::{self, absent};
+use crate::paths::steam_home;
 use crate::steam::Fact;
 use crate::steam::vdf::Doc;
 
-/// Steam's data folder below a HOME.
-const STEAM_BELOW_HOME: &str = ".local/share/Steam";
 /// The login file below a Steam root.
 const LOGIN_FILE: &str = "config/loginusers.vdf";
 /// The most the login file is read to.
@@ -96,7 +94,7 @@ pub fn candidates(accounts: &[Account]) -> Vec<u64> {
 /// order. Empty when it has no `loginusers.vdf`; `Err` when the file cannot
 /// be read or does not parse completely.
 pub fn accounts(home: &Path) -> Result<Vec<Account>> {
-    read_accounts(home, &Path::new(STEAM_BELOW_HOME).join(LOGIN_FILE))
+    read_accounts(home, &Path::new(steam_home::ROOT).join(LOGIN_FILE))
 }
 
 /// [`accounts`] for a Steam root itself (the desktop's).
@@ -152,17 +150,9 @@ pub fn logged_in(home: &Path) -> Fact {
 /// Whether Steam ran in `home` once: its `steamapps` folder exists. Any
 /// failure of the lookup other than "not there" is `Unknown`.
 pub fn bootstrapped(home: &Path) -> Fact {
-    match fs::metadata(home.join(STEAM_BELOW_HOME).join("steamapps")) {
+    match fs::metadata(home.join(steam_home::STEAMAPPS)) {
         Ok(_) => Fact::Yes,
         Err(e) if absent(&e) => Fact::No,
         Err(_) => Fact::Unknown,
     }
-}
-
-/// The path names nothing: a missing entry, or a parent that is no folder.
-fn absent(e: &io::Error) -> bool {
-    matches!(
-        e.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-    )
 }

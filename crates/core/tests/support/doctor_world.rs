@@ -5,9 +5,6 @@
 //! started. A command the test did not script answers `NotFound`, and is
 //! listed in [`Sim::unscripted`].
 
-// Each test binary uses a part of this module.
-#![allow(dead_code)]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,9 +14,10 @@ use podstage_core::config::{self, Config, SandboxConfig};
 use podstage_core::doctor::{Host, Report, Row};
 use podstage_core::error::{Error, Result};
 use podstage_core::paths::Paths;
-use podstage_core::run::{Cmd, Ctx, Outcome, Progress, Runner, Stream};
+use podstage_core::run::{Cmd, Ctx, Outcome, Runner, Stream};
 use podstage_core::sys::{Port, ProcRead, ProcStat, Procs, Proto, SystemClock, SystemProcs};
 use podstage_proto::{Code, Sid};
+use podstage_testkit::Lines;
 
 /// The user name the scripted `id -un` answers; the tests assert it never
 /// reaches a detail string.
@@ -121,22 +119,6 @@ pub fn failed(status: i32, err: &str) -> Outcome {
         out: String::new(),
         err: err.to_owned(),
         truncated: false,
-    }
-}
-
-/// Progress lines of a run, in order.
-#[derive(Default)]
-pub struct Lines(Mutex<Vec<String>>);
-
-impl Lines {
-    pub fn all(&self) -> Vec<String> {
-        self.0.lock().unwrap().clone()
-    }
-}
-
-impl Progress for Lines {
-    fn step(&self, line: &str) {
-        self.0.lock().unwrap().push(line.to_owned());
     }
 }
 
