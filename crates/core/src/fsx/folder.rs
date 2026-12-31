@@ -17,6 +17,7 @@ use rustix::io::Errno;
 use super::failpoint;
 
 mod list;
+mod marks;
 mod remove;
 
 pub use list::Entries;

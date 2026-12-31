@@ -2,6 +2,7 @@
 //! the preview, the pointer and surface switches, Stop on a hold, and what
 //! runs beside the session.
 
+use podstage_core::i18n::blocker_sentence;
 use podstage_proto::api::{
     GameNotice, Hint, JobKind, JobState, PlaySandbox, SandboxPatch, SessionEntry, State, Surface,
 };
@@ -157,7 +158,8 @@ impl Session {
     }
 }
 
-/// One line per refused game and per game whose saves sync elsewhere.
+/// One line per refused game, per game whose saves sync elsewhere, and for
+/// a LAN the session could not join.
 pub fn notices(lang: &str, entry: &SessionEntry) -> Vec<String> {
     let line = |key_refused: bool, n: &GameNotice| {
         let holder = n
@@ -179,11 +181,20 @@ pub fn notices(lang: &str, entry: &SessionEntry) -> Vec<String> {
             )
         }
     };
+    // None: it was not to join a LAN, which is no fault.
+    let lan = (entry.lan == Some(false)).then(|| {
+        tr(
+            lang,
+            "LAN games do not find this session. The host's log names the cause.",
+            &[],
+        )
+    });
     entry
         .refused
         .iter()
         .map(|n| line(true, n))
         .chain(entry.saves_elsewhere.iter().map(|n| line(false, n)))
+        .chain(lan)
         .collect()
 }
 
@@ -211,7 +222,6 @@ pub fn quality_lines(
     }
     let host = entry.quality.as_ref().and_then(|q| q.hint);
     match host {
-        Some(Hint::Network) => lines.push(tr(lang, "The network drops packets.", &[])),
         Some(Hint::Host) => lines.push(tr(lang, "The host GPU cannot keep up.", &[])),
         _ if decode_ms.is_some_and(|ms| ms > 1000.0 / f64::from(fps.max(1))) => {
             lines.push(tr(lang, "This device decodes too slowly.", &[]));
@@ -266,7 +276,9 @@ impl App {
             let (_, main) = screen_for(state, sandbox, &local, self.busy_with(sid));
             rows.extend(main.map(Row::Main));
             rows.push(Row::Pointer);
-            if sandbox.steam {
+            // A setting of the sandbox: a device that only plays starts it
+            // as it is.
+            if sandbox.steam && self.manages() {
                 rows.push(Row::Surface);
             }
         }
@@ -438,7 +450,11 @@ impl App {
                     .blockers
                     .iter()
                     .filter(|b| b.answers.is_empty())
-                    .map(|b| (blocker_text(lang, b.code, &b.detail), color::WARNING)),
+                    .map(|b| {
+                        let text = blocker_sentence(lang, b)
+                            .unwrap_or_else(|| blocker_text(lang, b.code, &b.detail));
+                        (text, color::WARNING)
+                    }),
             );
         }
         let entry = self.entry_of(sid);

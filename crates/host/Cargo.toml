@@ -7,8 +7,8 @@ publish.workspace = true
 
 [dependencies]
 moonshine = { path = "../../vendor/src/moonshine", default-features = false }
-# The browser stream's WebTransport server (patch 0008 makes it usable
-# without the library's control panel).
+# The browser stream's WebTransport server (the browser-token patch makes
+# it usable without the library's control panel).
 moonshine-ui = { path = "../../vendor/src/moonshine/ui" }
 podstage-core.workspace = true
 podstage-proto.workspace = true

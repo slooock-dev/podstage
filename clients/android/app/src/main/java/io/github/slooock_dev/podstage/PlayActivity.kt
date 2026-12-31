@@ -104,7 +104,7 @@ class PlayActivity : Activity() {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { back() }
         }
         view.requestFocus()
-        view.loadUrl("$ORIGIN/assets/play/index.html")
+        view.loadUrl("$ORIGIN/assets/play/index.html?hz=${displayHz()}")
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

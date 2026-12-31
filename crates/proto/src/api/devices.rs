@@ -12,7 +12,8 @@ pub struct DeviceList {
 }
 
 /// `last_seen` is none before the first call or launch the register
-/// noted; `sandboxes` none means every sandbox, also one added later.
+/// noted; `sandboxes` none means every sandbox, also one added later;
+/// `right` is manage where a service without rights leaves it out.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Device {
     pub id: DeviceId,
@@ -22,6 +23,33 @@ pub struct Device {
     pub kind: DeviceKind,
     pub last_seen: Option<u64>,
     pub sandboxes: Option<Vec<Sid>>,
+    #[serde(
+        default = "DeviceRight::absent",
+        deserialize_with = "crate::unknown::read"
+    )]
+    pub right: DeviceRight,
+}
+
+str_enum! {
+    /// What a signed-in device may do. `play`: the routes of
+    /// [`super::Caller::Device`]. `manage`: also those of
+    /// [`super::Caller::Manage`].
+    DeviceRight {
+        Play = "play",
+        Manage = "manage",
+    }
+}
+
+impl DeviceRight {
+    /// Of a service without rights: there every device manages.
+    pub(super) fn absent() -> DeviceRight {
+        DeviceRight::Manage
+    }
+
+    /// A right of a newer service is not this one.
+    pub fn manages(self) -> bool {
+        self == DeviceRight::Manage
+    }
 }
 
 str_enum! {
@@ -35,6 +63,7 @@ str_enum! {
 
 /// Fields to change; an absent one keeps its value. `sandboxes` null
 /// opens every sandbox, also one added later; a list opens only those.
+/// `right` manage is taken from a local caller only.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DevicePatch {
@@ -46,15 +75,40 @@ pub struct DevicePatch {
         skip_serializing_if = "Option::is_none"
     )]
     pub sandboxes: Option<Option<Vec<Sid>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<DeviceRight>,
+}
+
+/// `right` of the new device, play without it; manage is taken from a
+/// local caller only. `sandboxes` as in [`DevicePatch`], for a device that
+/// only plays; absent, it opens what the caller opens.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AllowRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<DeviceRight>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sandboxes: Option<Option<Vec<Sid>>>,
 }
 
 /// The four digits a Moonlight shows while it waits to pair, and the
-/// request they were typed for ([`PendingPairing::request`]).
+/// request they were typed for ([`PendingPairing::request`]). `sandboxes`
+/// as in [`AllowRequest`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PinRequest {
     pub request: String,
     pub pin: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sandboxes: Option<Option<Vec<Sid>>>,
 }
 
 /// The Moonlight pairings that wait for a PIN.

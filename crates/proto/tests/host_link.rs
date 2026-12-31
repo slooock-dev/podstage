@@ -16,7 +16,7 @@ use podstage_testkit::covers;
 use serde_json::{Value, json};
 
 fn contract() -> Contract {
-    Contract::load(include_str!("../../../contracts/host-v2.json")).unwrap()
+    Contract::load(include_str!("../../../contracts/host-v3.json")).unwrap()
 }
 
 fn note<'a>(c: &'a Contract, start: &str) -> &'a str {

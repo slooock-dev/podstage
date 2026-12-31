@@ -32,8 +32,8 @@
 #                          failure
 #   shell [ARGS...]        exec bash [ARGS...]; `shell -c CMD` runs CMD
 #   launcher [ARGS...]     the podstage launcher of the running session,
-#                          restarted after every exit; gamescope's direct
-#                          child, so its end blacks the stream. Gives up
+#                          restarted after every exit; the app of the
+#                          stream, so its end blacks the stream. Gives up
 #                          with exit 1 on the sixth start within 60 s, at
 #                          once without the program. Touches nothing of the
 #                          session: no runtime dir, no share dir
@@ -191,7 +191,7 @@ case $mode in
     *) usage "unknown mode '$mode'" ;;
 esac
 
-# Steam, gamescope and audio need a private runtime dir. /run/user may not
+# Steam, the compositor and audio need a private runtime dir. /run/user may not
 # be writable for this user in a rootless container. A mode never runs
 # without one: Steam and the audio stack fail later with errors that do not
 # name it.

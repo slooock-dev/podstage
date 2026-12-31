@@ -8,8 +8,9 @@ use std::net::{IpAddr, Ipv4Addr};
 use hyper::StatusCode;
 use hyper::header::{CACHE_CONTROL, HeaderValue, LOCATION, REFERRER_POLICY, SET_COOKIE};
 use podstage_core::auth::requests::AccessState as Picked;
+use podstage_core::auth::rights::Sandboxes;
 use podstage_core::config;
-use podstage_core::ops::devices;
+use podstage_core::ops::devices::{self, Ask};
 use podstage_proto::api::{
     AccessAsk, AccessCancel, AccessPoll, AccessPollState, AccessState, AccessTicket, Empty, Invite,
     InviteRequest, LocalTicket, LocalTicketRequest, PairRequest, Token, WebPage,
@@ -96,18 +97,15 @@ pub fn request_cancel(shared: &Shared, req: Req) -> Answer {
     Reply::ok(&Empty {})
 }
 
-/// `POST /api/v1/auth/invite`. A link invite adds to the calling device,
-/// whose id comes from its token and never from the body (R-AUT-07).
+/// `POST /api/v1/auth/invite`. A device's invite lets the new one play; a
+/// link invite is refused to every caller (`ops::devices`).
 pub fn invite(shared: &Shared, req: Req) -> Answer {
     let ask: InviteRequest = req.json()?;
-    let made = devices::invite(&shared.ctx, req.caller()?, ask.link).map_err(|e| {
-        // Revoked between the token check and here: the sign-in is gone.
-        if e.code == Code::BadDevice {
-            Refusal::new(Code::Unauthorized, "this device was revoked")
-        } else {
-            e.into()
-        }
-    })?;
+    let wants = Ask {
+        right: ask.right,
+        sandboxes: ask.sandboxes.map(Sandboxes::from_listed),
+    };
+    let made = devices::invite(&shared.ctx, req.caller()?, ask.link, wants)?;
     let code = made.code.as_str().to_owned();
     let bases = served_urls(shared);
     let urls: Vec<String> = bases.iter().map(|b| format!("{b}/i/{code}")).collect();

@@ -6,14 +6,14 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use podstage_proto::api::BITRATE_KBPS;
+use podstage_proto::api::{BITRATE_KBPS, Surface};
 use podstage_proto::stream::AudioLayout;
 
 use crate::conn::StreamOptions;
 use crate::events::Codec;
 
 pub const USAGE: &str = "usage: podstage-play --ticket FILE [--fullscreen] [--stats] \
-[--absolute-mouse] [--bitrate KBPS] [--codec auto|h264|hevc|av1] \
+[--absolute-mouse] [--surface bigpicture|podstage] [--bitrate KBPS] [--codec auto|h264|hevc|av1] \
 [--audio stereo|5.1|7.1] [--vsync], or podstage-play --decoders";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +31,8 @@ pub struct Args {
     /// The pointer goes to the host as a position (desktop use), not as
     /// movement (games).
     pub absolute_mouse: bool,
+    /// What the session shows, where the caller knows it.
+    pub surface: Option<Surface>,
     /// A picture waits for the display's refresh: no tearing, up to one
     /// refresh more latency.
     pub vsync: bool,
@@ -72,11 +74,19 @@ fn audio(text: &str) -> Result<u8, String> {
         .ok_or_else(|| format!("--audio is stereo, 5.1 or 7.1, not {text:?}"))
 }
 
+fn surface(text: &str) -> Result<Surface, String> {
+    match text {
+        "bigpicture" => Ok(Surface::Bigpicture),
+        "podstage" => Ok(Surface::Podstage),
+        _ => Err(format!("--surface is bigpicture or podstage, not {text:?}")),
+    }
+}
+
 pub fn parse(args: &[OsString]) -> Result<Command, String> {
     if args.len() == 1 && args[0].to_str() == Some("--decoders") {
         return Ok(Command::Decoders);
     }
-    let mut ticket = None;
+    let (mut ticket, mut shows) = (None, None);
     let (mut fullscreen, mut stats, mut absolute_mouse, mut vsync) = (false, false, false, false);
     let mut options = StreamOptions::default();
     let mut it = args.iter();
@@ -93,6 +103,7 @@ pub fn parse(args: &[OsString]) -> Result<Command, String> {
             Some("--stats") => stats = true,
             Some("--absolute-mouse") => absolute_mouse = true,
             Some("--vsync") => vsync = true,
+            Some("--surface") => shows = Some(surface(value(&mut it, "--surface")?)?),
             Some("--bitrate") => {
                 options.bitrate_kbps = Some(bitrate(value(&mut it, "--bitrate")?)?)
             }
@@ -107,6 +118,7 @@ pub fn parse(args: &[OsString]) -> Result<Command, String> {
         fullscreen,
         stats,
         absolute_mouse,
+        surface: shows,
         vsync,
         options,
     }))

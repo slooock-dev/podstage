@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub const CONTRACT: &str = include_str!("../../../../contracts/session-files-v1.json");
-pub const HOST_CONTRACT: &str = include_str!("../../../../contracts/host-v2.json");
+pub const HOST_CONTRACT: &str = include_str!("../../../../contracts/host-v3.json");
 
 pub fn contract() -> Contract {
     Contract::load(CONTRACT).unwrap()

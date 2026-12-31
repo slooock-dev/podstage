@@ -15,7 +15,7 @@ ARG FAKE_STREAMER
 # The host contract the fake streamer answers in `hello`. The label carries
 # the same value, read by the start gate before any container runs; one
 # argument for both keeps them equal.
-ARG HOST_CONTRACT=2
+ARG HOST_CONTRACT=3
 
 COPY --chmod=755 ${FAKE_STREAMER} /usr/local/bin/fake-streamer
 

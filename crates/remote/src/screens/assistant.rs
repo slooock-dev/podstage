@@ -1,5 +1,7 @@
 //! The first-run assistant (F-CLT-03): place the client, sign in (the
-//! sign-in page), create the Steam shortcut. A client Steam started never shows it
+//! sign-in page), create the Steam shortcut. It makes no sandbox: its end
+//! offers those of the host, or says that a device that only plays has none
+//! yet. A client Steam started never shows it
 //! ([`crate::args::start_mode`]): its shortcut step closes Steam.
 
 mod answers;
@@ -259,8 +261,10 @@ impl App {
             ),
         };
         let mut buttons = Vec::new();
-        if self.client.is_some() {
+        if let Some(client) = self.client() {
             buttons.push(Button::Continue);
+            // Whether there is a sandbox to play in, see `no_sandbox`.
+            self.call(move || Msg::State(client.play_state()));
         }
         if steam_closed {
             buttons.push(Button::StartSteam);
@@ -358,6 +362,9 @@ impl App {
         if a.step == Step::Done {
             for (_, line) in &a.lines {
                 y = paragraph(f, y, line, color::SECONDARY);
+            }
+            if let Some(line) = self.no_sandbox() {
+                y = paragraph(f, y, &line, color::WARNING);
             }
         }
         if a.failed {

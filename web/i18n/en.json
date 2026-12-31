@@ -1,6 +1,7 @@
 {
   "blocker_labels": {
     "busy": "busy",
+    "desktop_steam": "Steam open on the desktop",
     "host_lock": "game runs on the desktop",
     "image_missing": "image missing",
     "launcher_image": "launcher missing",
@@ -17,10 +18,11 @@
     "gpu_unknown": "No GPU of a known vendor was found.",
     "host_lock": "A game of this sandbox runs on the desktop. Quit it or start anyway.",
     "host_offline": "The host does not answer Moonlight. Try again shortly.",
-    "image_missing": "The streaming image is not built. Build it first.",
+    "image_missing": "The streaming image is missing or outdated. Build it, then start the session again.",
     "launcher_image": "The streaming image has no podstage launcher. Rebuild it.",
     "library_rw_exclusive": "A session with a writable game library runs alone.",
     "local_only": "This can only be changed on the host.",
+    "manage_only": "This device may only play. Only the host can let it manage.",
     "max_sessions": "The limit of sessions at once is reached. Stop one first.",
     "no_answer": "A check got no answer. Try again.",
     "no_login": "No Steam login yet.",

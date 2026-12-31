@@ -73,6 +73,11 @@ moves to the new file and restarts once no start, stop or job runs, and
 running sessions stay up. *Build image* again when Setup says the update needs
 a new image.
 
+**Way back to 0.11**: it does not read a device list with a device that only
+plays, and then no device gets in. Remove those devices first, or set them to
+manage (`podstage device list`, `podstage device right <name> manage`), and
+leave no code open: under 0.11 it lets a device in that manages.
+
 ## Update the client
 
 <p align="center">

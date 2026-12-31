@@ -9,6 +9,10 @@
 
 #[path = "provision/desktop.rs"]
 mod desktop;
+#[path = "provision/equal.rs"]
+mod equal;
+#[path = "provision/equal_view.rs"]
+mod equal_view;
 #[path = "provision/guards.rs"]
 mod guards;
 #[path = "provision/login.rs"]

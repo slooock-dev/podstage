@@ -16,6 +16,7 @@ use podstage_core::ops::idle::IdleWatch;
 use podstage_core::podman::argv;
 use podstage_core::podman::image::{self, FACTS_AGE};
 use podstage_core::run::{Cmd, Outcome};
+use podstage_core::session::CONTRACT_LABEL;
 use podstage_core::session::apps;
 use podstage_core::session::headlink::{self, Head};
 use podstage_proto::Code;
@@ -301,6 +302,7 @@ fn test_caps_refresh_on_image_change() {
     s.pod
         .image(rebuilt)
         .name(&s.ctx.paths.session_image())
+        .label(CONTRACT_LABEL, &CONTRACT.to_string())
         .add();
     start_caps(&s).unwrap();
     assert_eq!(probes.load(Ordering::SeqCst), 2);
@@ -467,15 +469,26 @@ fn test_a_head_start_names_the_slice_only_under_the_systemd_cgroup_manager() {
     }
 }
 
+/// No image, and the image of 0.11, whose head this build cannot talk to:
+/// started, it would be started again for good.
 #[test]
-fn test_start_head_refuses_without_the_image_and_runs_no_podman() {
+fn test_start_head_refuses_without_a_fitting_image_and_runs_no_podman() {
     covers!("F-HST-23", "F-HST-24");
     let s = scene(41600);
-    s.pod.remove_image(IMAGE);
-    let e = host::start_head(&s.ctx, &image::Cache::new(FACTS_AGE)).unwrap_err();
-    assert_eq!(e.code, Code::ImageMissing, "{e}");
-    assert!(e.detail.contains("podstage runtime build"), "{e}");
-    // Only the look at the image: nothing runs, stops or removes.
-    let calls = s.podman_calls();
-    assert!(calls.iter().all(|c| c[0] == "image"), "{calls:?}");
+    for contract in [None, Some("2")] {
+        s.pod.remove_image(IMAGE);
+        if let Some(contract) = contract {
+            s.pod
+                .image(IMAGE)
+                .name(&s.ctx.paths.session_image())
+                .label(CONTRACT_LABEL, contract)
+                .add();
+        }
+        let e = host::start_head(&s.ctx, &image::Cache::new(FACTS_AGE)).unwrap_err();
+        assert_eq!(e.code, Code::ImageMissing, "{contract:?}: {e}");
+        assert!(e.detail.contains("podstage runtime build"), "{e}");
+        // Only the look at the image: nothing runs, stops or removes.
+        let calls = s.podman_calls();
+        assert!(calls.iter().all(|c| c[0] == "image"), "{calls:?}");
+    }
 }

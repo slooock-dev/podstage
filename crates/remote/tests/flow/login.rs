@@ -21,15 +21,15 @@ fn unsettled() -> Request {
 }
 
 /// A host with a login session of `stream-a`: `finish` answers
-/// `finish-login` by its count, `login` `sandboxes.list` by its count.
+/// `finish-login` by its count, `signed_in` `play.check` by its count.
 fn login_host(
     finish: impl Fn(usize) -> Answer + Send + Sync + 'static,
-    login: impl Fn(usize) -> &'static str + Send + Sync + 'static,
+    signed_in: impl Fn(usize) -> bool + Send + Sync + 'static,
 ) -> FakeHost {
-    let (finished, listed) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let (finished, looked) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let routes = login_plain(move || finish(finished.fetch_add(1, Ordering::Relaxed)));
     FakeHost::start(move |r: &Req| match r.path.as_str() {
-        "/api/v1/sandboxes" => ok(sandboxes(login(listed.fetch_add(1, Ordering::Relaxed)))),
+        CHECK => ok(check(signed_in(looked.fetch_add(1, Ordering::Relaxed)))),
         _ => routes(r),
     })
 }
@@ -56,7 +56,7 @@ fn test_a_login_is_finished_after_the_disconnect() {
             1 => reply(202, json!({"job": "j1"})),
             _ => regular(),
         },
-        |_| "logged_in",
+        |_| true,
     );
     let home = Home::new(&ends("user"));
     let mut ui = Script::default();
@@ -76,7 +76,7 @@ fn test_a_login_is_finished_after_the_disconnect() {
 #[test]
 fn test_a_login_without_sign_in_says_so() {
     covers!("F-RMT-06");
-    let host = login_host(|_| no_login(), |_| "bootstrapped");
+    let host = login_host(|_| no_login(), |_| false);
     let home = Home::new(&ends("user"));
     let mut ui = Script::default();
     assert_eq!(
@@ -105,11 +105,11 @@ fn test_a_regular_disconnect_says_nothing() {
             "{code}"
         );
         assert_eq!(host.count(FINISH), 0, "{code}");
-        assert_eq!(host.count("/api/v1/sandboxes"), 0, "{code}");
+        assert_eq!(host.count(CHECK), 0, "{code}");
     }
     // A login session another surface already continued: the host says so.
     for code in ["not_running", "busy"] {
-        let host = login_host(move |_| refuse(409, code, json!({})), |_| "logged_in");
+        let host = login_host(move |_| refuse(409, code, json!({})), |_| true);
         let mut ui = Script::default();
         let end = connect(&host, &Home::new(&ends("user")), &unsettled(), &mut ui);
         assert_eq!(end, Outcome::Returned);
@@ -133,7 +133,7 @@ fn test_another_holder_after_the_own_disconnect_says_nothing() {
             0 => no_login(),
             _ => held_by_tablet(),
         },
-        |_| "bootstrapped",
+        |_| false,
     );
     let mut ui = Script::default();
     let end = connect(&host, &Home::new(&ends("user")), &request(false), &mut ui);
@@ -150,14 +150,14 @@ fn test_another_holder_after_the_own_disconnect_says_nothing() {
 #[test]
 fn test_another_holder_is_named_when_the_continue_was_asked() {
     covers!("F-RMT-06", "F-RMT-05");
-    let host = login_host(|_| held_by_tablet(), |_| "logged_in");
+    let host = login_host(|_| held_by_tablet(), |_| true);
     let mut ui = Script::default();
     let end = connect(&host, &Home::new(&ends("user")), &request(false), &mut ui);
     assert_eq!(end, Outcome::Blocked);
     assert_eq!(ui.seen, vec![Status::InUse("tablet".to_owned())]);
     assert_eq!(host.count("/api/v1/session/stream"), 0, "nothing streamed");
     // The lock of another caller (busy without a holder) stays quiet.
-    let locked = login_host(|_| refuse(409, "busy", json!({})), |_| "logged_in");
+    let locked = login_host(|_| refuse(409, "busy", json!({})), |_| true);
     let mut ui = Script::default();
     let end = connect(&locked, &Home::new(&ends("user")), &unsettled(), &mut ui);
     assert_eq!(end, Outcome::Returned);
@@ -172,7 +172,7 @@ fn test_a_signed_in_login_is_continued_without_a_stream_of_it() {
             0 => reply(202, json!({"job": "j1"})),
             _ => regular(),
         },
-        |_| "logged_in",
+        |_| true,
     );
     let mut ui = Script::default();
     let end = connect(&host, &Home::new(&ends("user")), &request(false), &mut ui);
@@ -207,7 +207,7 @@ fn test_a_sign_in_during_the_stream_ends_it_and_continues() {
             }
             _ => regular(),
         },
-        |n| if n == 0 { "bootstrapped" } else { "logged_in" },
+        |n| n > 0,
     );
     let mut ui = Script::default();
     let began = std::time::Instant::now();

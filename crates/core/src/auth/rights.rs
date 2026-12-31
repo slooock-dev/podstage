@@ -1,24 +1,32 @@
-//! Which sandboxes a device may open (design 6.6). Rights are a play
-//! filter, not a security boundary: they decide what Play, the client and
-//! the head offer and what a play route answers, never what Manage shows
-//! or changes; every device may change every device's rights there. The
-//! local caller (the CLI, the unix socket, a local web session) is no
-//! device and opens every sandbox.
+//! What a device may do: its right (play, or play and manage) and the
+//! sandboxes it may open. The right decides which routes answer it: the
+//! route table names the caller of each (`podstage_proto::api::Caller`)
+//! and the service's pipeline compares the two before a handler runs, the
+//! one place that does. The sandboxes decide what a play route answers.
+//! For a device that only plays both are limits; a managing device may
+//! change the sandboxes of every device, its own included, so for it they
+//! only order what Play shows. Nobody but the local caller (the CLI, the
+//! unix socket, a local web session) raises a device to manage
+//! (`ops::devices`); it is no device and opens every sandbox.
 //!
 //! A device opens every sandbox, also one added later, or the sandboxes
 //! of a list. A list follows a renamed sandbox, drops a removed one and
 //! never holds the name of a sandbox being added (`devices::rename_sandbox`,
 //! `devices::drop_sandbox`, `devices::forget_unknown`); an empty list
-//! opens none, and dropping its last name never widens it to all. An id
+//! opens none, and dropping its last name never widens it to all. The list
+//! an invite or an allowed request holds for its device ([`Grant`]) follows
+//! the same way until the device picks it up, and ends when a device that
+//! manages goes or gets less (`devices::end_grants`). An id
 //! no record holds (a revoked device, the synthetic caller the shared
 //! state build judges the gates as) opens none: a check inside that build
 //! would blank every device's blockers, so rights are checked where a
 //! request enters, never in the build.
 
-use podstage_proto::{Code, Sid};
+use podstage_proto::api::DeviceRight;
+use podstage_proto::{Code, DeviceId, Sid};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::devices;
+use super::devices::{self, Device};
 use crate::error::{Error, Result};
 use crate::run::{Caller, Ctx};
 
@@ -34,10 +42,34 @@ pub enum Sandboxes {
 }
 
 impl Sandboxes {
+    pub fn is_all(&self) -> bool {
+        *self == Sandboxes::All
+    }
+
     pub fn allows(&self, sid: &Sid) -> bool {
         match self {
             Sandboxes::All => true,
             Sandboxes::Only(list) => list.contains(sid),
+        }
+    }
+
+    /// Whether these open everything `other` opens.
+    pub fn covers(&self, other: &Sandboxes) -> bool {
+        match (self, other) {
+            (Sandboxes::All, _) => true,
+            (Sandboxes::Only(_), Sandboxes::All) => false,
+            (Sandboxes::Only(_), Sandboxes::Only(list)) => list.iter().all(|sid| self.allows(sid)),
+        }
+    }
+
+    /// Those of these that `bound` allows too.
+    pub fn within(&self, bound: &Sandboxes) -> Sandboxes {
+        match (self, bound) {
+            (_, Sandboxes::All) => self.clone(),
+            (Sandboxes::All, Sandboxes::Only(_)) => bound.clone(),
+            (Sandboxes::Only(list), Sandboxes::Only(_)) => {
+                Sandboxes::Only(list.iter().filter(|s| bound.allows(s)).cloned().collect())
+            }
         }
     }
 
@@ -82,23 +114,94 @@ impl<'de> Deserialize<'de> for Sandboxes {
     }
 }
 
-/// The rights of `caller`: every sandbox for the local caller, the
-/// register's for a device, none for an id the register does not hold.
-/// Reads the register without a lock; a register that cannot be read is
-/// its error, never "none" or "all".
-pub fn of(ctx: &Ctx, caller: &Caller) -> Result<Sandboxes> {
-    match caller {
-        Caller::Local => Ok(Sandboxes::All),
-        Caller::Device(id) => {
-            Ok(devices::find(ctx, id)?.map_or(Sandboxes::Only(Vec::new()), |d| d.sandboxes))
+/// What a new device gets, chosen where it is let in (`ops::devices`): with
+/// the right to manage every sandbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grant {
+    pub right: DeviceRight,
+    pub sandboxes: Sandboxes,
+    /// The device that gives it; None for the host. Looked up again where
+    /// the grant is written ([`devices::may_grant`]), never stored.
+    pub by: Option<DeviceId>,
+}
+
+impl Grant {
+    /// `right` with every sandbox.
+    pub fn of(right: DeviceRight) -> Grant {
+        Grant {
+            right,
+            sandboxes: Sandboxes::All,
+            by: None,
         }
     }
 }
 
-/// Whether `caller` may open `sandbox` ([`of`]). The local caller always
-/// may; a device by its rights, also for a name that is no sandbox.
+/// What a caller may do, from one read of the register.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Access {
+    pub right: DeviceRight,
+    pub sandboxes: Sandboxes,
+}
+
+impl Access {
+    /// Of the local caller: everything.
+    pub fn local() -> Access {
+        Access {
+            right: DeviceRight::Manage,
+            sandboxes: Sandboxes::All,
+        }
+    }
+
+    /// Of an id the register does not hold: nothing but playing, in no
+    /// sandbox.
+    pub fn none() -> Access {
+        Access {
+            right: DeviceRight::Play,
+            sandboxes: Sandboxes::Only(Vec::new()),
+        }
+    }
+
+    /// The answers of a play route leave out what is not this caller's.
+    pub fn plays_only(&self) -> bool {
+        !self.right.manages()
+    }
+
+    /// Whether this caller may open `sandbox`. The runtime session is no
+    /// sandbox to play in: it opens to who manages alone.
+    pub fn opens(&self, sandbox: &Sid) -> bool {
+        self.sandboxes.allows(sandbox) && (self.right.manages() || *sandbox != Sid::RUNTIME)
+    }
+}
+
+impl From<Device> for Access {
+    fn from(device: Device) -> Access {
+        Access {
+            right: device.right,
+            sandboxes: device.sandboxes,
+        }
+    }
+}
+
+/// What `caller` may do: everything for the local caller, the register's
+/// record for a device, [`Access::none`] for an id the register does not
+/// hold. Reads the register without a lock; a register that cannot be
+/// read is its error, never "nothing" or "everything".
+pub fn access(ctx: &Ctx, caller: &Caller) -> Result<Access> {
+    match caller {
+        Caller::Local => Ok(Access::local()),
+        Caller::Device(id) => Ok(devices::find(ctx, id)?.map_or_else(Access::none, Access::from)),
+    }
+}
+
+/// The sandboxes of [`access`].
+pub fn of(ctx: &Ctx, caller: &Caller) -> Result<Sandboxes> {
+    Ok(access(ctx, caller)?.sandboxes)
+}
+
+/// Whether `caller` may open `sandbox` ([`Access::opens`]). The local
+/// caller always may; a device also for a name that is no sandbox.
 pub fn may_open(ctx: &Ctx, caller: &Caller, sandbox: &Sid) -> Result<bool> {
-    Ok(of(ctx, caller)?.allows(sandbox))
+    Ok(access(ctx, caller)?.opens(sandbox))
 }
 
 /// `Code::Forbidden` (no extra) unless `caller` may open `sandbox`. Every

@@ -438,6 +438,19 @@ impl SessionReach {
                 .iter()
                 .any(|folder| path.starts_with(session_path(folder, link)))
     }
+
+    /// The folder the session mounts that holds the session path `path`,
+    /// with the rest of the path below it; None outside them, below the
+    /// sandbox HOME, and when the reach is unknown.
+    pub(crate) fn mounted(&self, path: &Path) -> Option<(PathBuf, PathBuf)> {
+        let link = self.link.as_ref();
+        let path = session_path(path, link);
+        self.folders.as_ref()?.iter().find_map(|folder| {
+            let folder = session_path(folder, link);
+            let rest = path.strip_prefix(&folder).ok()?.to_path_buf();
+            Some((folder, rest))
+        })
+    }
 }
 
 /// A [`SessionReach`] made on first need. Below the sandbox HOME the

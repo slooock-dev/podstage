@@ -50,7 +50,6 @@ fn test_in_session_roles_hidden_outside_a_session() {
         "saves",
         "healthcheck",
         "perf-probe",
-        "touch-pin",
         "launch-when-ready",
     ] {
         assert!(!outside.contains(role), "{role} listed outside:\n{outside}");

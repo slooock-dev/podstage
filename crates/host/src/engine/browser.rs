@@ -262,12 +262,14 @@ mod tests {
             app: AppCommand {
                 title: "Steam Big Picture".into(),
                 command: vec!["/usr/local/bin/podstage-session-app".into()],
+                steam_integration: true,
             },
             app_id: 7,
             mode: Mode {
                 width: 1281,
                 height: 721,
                 fps: 60,
+                fps_millihz: None,
             },
         }
     }
@@ -276,6 +278,7 @@ mod tests {
         codecs: healthcheck::CODEC_H264 | healthcheck::CODEC_HEVC,
         hdr: false,
         pyrowave: false,
+        fps_millihz: false,
     };
 
     #[test]

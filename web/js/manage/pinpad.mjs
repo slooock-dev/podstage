@@ -1,13 +1,15 @@
 // The PIN pad of "Pair Moonlight device": the waiting request first, then
 // its digits by touch, mouse or keys. The PIN goes with that request alone,
 // so nothing is chosen for the user: a request of another device may be the
-// only one waiting (it gets the focus, not the selection). The list is asked
+// only one waiting (it gets the focus, not the selection). The digits wait
+// for the sandboxes the device gets, since the fourth sends. The list is asked
 // every POLL_MS while the pad is open; a line says why it is empty.
 
 import { api, sleep } from "../api.mjs";
 import { el } from "../dom.mjs";
-import { focus } from "../focus.mjs";
+import { focus, focusables } from "../focus.mjs";
 import { t } from "../i18n.mjs";
+import { accessRefusal, chooseText, sandboxList } from "./access.mjs";
 import { closeDialog, openDialog } from "./shell.mjs";
 import { button, refusal } from "./util.mjs";
 
@@ -31,8 +33,9 @@ function refused(err) {
 }
 
 // host: the name Moonlight lists. paired(device) runs after a pairing.
-// chosen: the waiting request the pad opens for, or null.
-export function openPinPad(host, paired, chosen) {
+// chosen: the waiting request the pad opens for, or null. known: the names
+// of the sandboxes and the devices, for the choice of what it opens.
+export function openPinPad(host, paired, chosen, known) {
   let selected = chosen || null;
   let waiting = [];
   let listed = "";
@@ -54,9 +57,11 @@ export function openPinPad(host, paired, chosen) {
   let layer = null;
   const close = button(t("Close"), "", () => closeDialog(layer), { "data-back": true });
 
+  const pick = sandboxList({ ...known, device: selected ? selected.name : "", changed: () => show() });
   const show = () => {
     cells.forEach((cell, i) => { cell.textContent = digits[i] || ""; });
-    for (const k of keys) k.disabled = busy || !selected;
+    const open = pick.ready() && !busy && Boolean(selected);
+    for (const k of keys) k.disabled = !open;
     for (const b of list.children) {
       b.disabled = busy;
       b.setAttribute("aria-pressed", String(Boolean(selected) && b.dataset.request === selected.request));
@@ -70,14 +75,16 @@ export function openPinPad(host, paired, chosen) {
     if (pollError) why = pollError;
     else if (answered && !waiting.length) why = t("Start pairing in Moonlight on the device first.");
     else if (answered && !selected) why = t("Choose your device. Check its address.");
+    else if (selected && !pick.ready()) why = chooseText();
     if (note.textContent !== why) note.textContent = why;
   };
   const choose = (p) => {
     selected = p;
     digits = "";
     status.textContent = "";
+    pick.suggest(p.name);
     show();
-    focus(keys[0]);
+    focus(pick.ready() ? keys[0] : focusables(pick.node)[0]);
   };
   // The buttons are rebuilt only when the list changed, so focus stays.
   const offer = () => {
@@ -124,7 +131,7 @@ export function openPinPad(host, paired, chosen) {
   }
 
   const press = (d) => {
-    if (busy || !selected || digits.length >= 4) return;
+    if (busy || !selected || !pick.ready() || digits.length >= 4) return;
     digits += d;
     show();
     if (digits.length === 4) send();
@@ -140,15 +147,18 @@ export function openPinPad(host, paired, chosen) {
     status.textContent = t("Pairing …");
     show();
     try {
-      const device = await api.post("auth/devices/pair", { request: selected.request, pin: digits },
+      const sandboxes = await pick.settle();
+      const device = await api.post("auth/devices/pair", { request: selected.request, pin: digits, sandboxes },
         { signal: abort.signal });
       closeDialog(layer);
       paired(device);
       return;
     } catch (err) {
       if (err.name === "AbortError") return;
-      status.textContent = err.code === "invalid" ? t("Enter the four digits Moonlight shows.")
-        : refused(err);
+      const fields = err.fields || {};
+      if (fields.name || fields.sandboxes) status.textContent = accessRefusal(err);
+      else if (err.code === "invalid") status.textContent = t("Enter the four digits Moonlight shows.");
+      else status.textContent = refused(err);
       // The head ended that request: it takes no second PIN.
       if (err.code === "no_pending" || err.code === "pair_failed") selected = null;
     }
@@ -170,7 +180,9 @@ export function openPinPad(host, paired, chosen) {
     key(t("Delete"), "delete", erase, "m-pin-wide"));
 
   const onKey = (event) => {
-    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    // A digit typed into the name of a new sandbox is part of that name.
+    const typing = event.target instanceof HTMLInputElement && event.target.type === "text";
+    if (typing || event.altKey || event.ctrlKey || event.metaKey) return;
     if (/^[0-9]$/.test(event.key)) {
       event.preventDefault();
       press(event.key);
@@ -187,6 +199,7 @@ export function openPinPad(host, paired, chosen) {
     note,
     list,
     target,
+    pick.node,
     el("div", { class: "m-pin-cells" }, cells),
     pad,
     status,
@@ -197,6 +210,7 @@ export function openPinPad(host, paired, chosen) {
     document.removeEventListener("keydown", onKey);
   });
   show();
-  focus(selected ? keys[0] : close);
+  if (selected) focus(pick.ready() ? keys[0] : focusables(pick.node)[0]);
+  else focus(close);
   poll();
 }

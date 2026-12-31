@@ -43,7 +43,7 @@ enum Command {
     /// Create a sandbox, or adopt an existing folder with --home.
     Add {
         name: String,
-        /// Preset or `WxH@R`, or `ask` to choose at start.
+        /// Preset or `WxH@R`, or `ask` to choose at the start.
         #[arg(long, default_value = "1080p60")]
         resolution: String,
         /// The first port of the block; the first free one without it.
@@ -256,11 +256,16 @@ fn list(env: &Env) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The words the web UI and the client use for the two settings that name no
+/// resolution.
+const FROM_DEVICE: &str = "Automatic (from the device)";
+const AT_START: &str = "Choose at the start";
+
 fn row(s: &Sandbox) -> String {
     let res = if s.dynamic_resolution {
-        "client (auto)".to_owned()
+        FROM_DEVICE.to_owned()
     } else if s.resolution == "ask" {
-        "pick at startup".to_owned()
+        AT_START.to_owned()
     } else {
         s.resolution.clone()
     };
@@ -272,7 +277,7 @@ fn row(s: &Sandbox) -> String {
     };
     let state = if s.running { "running" } else { "stopped" };
     format!(
-        "  {:10} {state:8} {res:16}  {library}  port={}",
+        "  {:10} {state:8} {res:27}  {library}  port={}",
         s.name.as_str(),
         s.port_base
     )
@@ -283,9 +288,9 @@ fn add(env: &Env, new: SandboxNew) -> Result<ExitCode> {
     let steam = new.steam != Some(false);
     let made = ops::sandboxes::add(&env.ctx, Caller::Local, new)?;
     let note = if made.resolution == "ask" {
-        "chosen at start".to_owned()
+        AT_START.to_owned()
     } else if dynamic {
-        format!("client-driven, fallback {}", made.resolution)
+        format!("{FROM_DEVICE}, otherwise {}", made.resolution)
     } else {
         made.resolution.clone()
     };

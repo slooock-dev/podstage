@@ -1,13 +1,14 @@
 # podstage session image: the container one session runs in, and the head
 # container of the host.
 #
-# It carries software, not session logic: Steam, gamescope, the Vulkan and
+# It carries software, not session logic: Steam, Xwayland, the Vulkan and
 # VA-API userspace, audio, D-Bus, umu-run and the stream host
-# (/usr/local/bin/podstage-host). The NVIDIA userspace comes in at run time
-# through CDI, so it always matches the host driver. The host binds its own
-# static binary read-only into every session (/run/podstage-bin/podstage)
-# and writes a copy into the sandbox HOME for the app sandbox, so the rules
-# inside a session are the host's and an image never holds them.
+# (/usr/local/bin/podstage-host), whose compositor shows every app. The
+# NVIDIA userspace comes in at run time through CDI, so it always matches the
+# host driver. The host binds its own static binary read-only into every
+# session (/run/podstage-bin/podstage) and writes a copy into the sandbox
+# HOME for the app sandbox, so the rules inside a session are the host's and
+# an image never holds them.
 #
 # Modes and their arguments: entrypoint.sh.
 #
@@ -16,40 +17,68 @@
 # SRC_HASH. A plain `podman build` of this folder in a checkout fails: it
 # has no source/. Containerfile.fake builds a development variant on top of
 # this image.
+#
+# HOST_BUILD names the stage the stream host, the launcher and the Vulkan
+# layer come from: host-source compiles them, host-prebuilt takes the files
+# tools/build_appimage.sh compiled in host-source and the AppImage carries.
+# podman builds the named one alone, so a prebuilt build installs no
+# compiler. `podstage runtime build` picks it (podman/image/prebuilt.rs).
 
-# Pinned digest: build cache and audit anchor, of both stages. The first RUN
-# of each upgrades to the current repositories, so the digest fixes the
-# starting point, not the package versions.
-ARG BASE=docker.io/library/archlinux:latest@sha256:2ae190ae22928877ca9c8c3b6f4843db3462597fea2c376958402e05715f731c
+# The base image and the day of the package archive fix every package of the
+# image. They change together, and the archive's day is the base's or a later
+# one (stage arch checks it).
+ARG BASE=docker.io/library/archlinux:base-20261227.0.654923@sha256:2ae190ae22928877ca9c8c3b6f4843db3462597fea2c376958402e05715f731c
+ARG ARCH_DATE=2026/12/27
+ARG HOST_BUILD=source
+
+# ---- Arch as it was on ARCH_DATE -------------------------------------------
+
+# With an archive older than the base the transaction would mix the base's
+# newer packages with older ones. podman goes by the digest of BASE, so the
+# base's own os-release is asked for its day, not the tag.
+#
+# gpg judges every signature as of the end of the archive's day. The keyring is
+# of that day too, so with today's clock a signing key that has expired since
+# makes pacman refuse its packages, for good: the build works for months and
+# then never again, and nothing before tells. The signature check itself stays
+# on: an unknown or revoked key and a wrong signature fail as before.
+FROM ${BASE} AS arch
+ARG ARCH_DATE
+RUN set -e; \
+    day=$(echo "$ARCH_DATE" | tr -d /); \
+    base=$(sed -n 's/^VERSION_ID="\{0,1\}\([0-9]*\)\..*/\1/p' /etc/os-release); \
+    [ "${base:-99999999}" -le "$day" ] || { \
+        echo "podstage: the base image is of day '$base', the package archive of the older $day" >&2; \
+        exit 1; \
+    }; \
+    echo "Server = https://archive.archlinux.org/repos/${ARCH_DATE}/\$repo/os/\$arch" \
+        > /etc/pacman.d/mirrorlist; \
+    echo "faked-system-time ${day}T235959!" >> /etc/pacman.d/gnupg/gpg.conf
+COPY --chmod=755 arch-install.sh /usr/local/bin/arch-install
 
 # ---- the stream host and the launcher: compiled from the source bundle -----
 
-FROM ${BASE} AS host-build
+FROM arch AS host-source
 
 # Its own pacman transaction, for the reason the session stage gives. The
 # launcher links sdl3 and sdl3_ttf. Of the other libraries named here the
-# stream host links libevdev, opus,
-# libxkbcommon and mesa's libgbm; the session stage installs each of them
-# again (see there), or the binary does not start.
+# stream host links opus, libxkbcommon and mesa's libgbm; the session stage
+# installs each of them again (see there), or the binary does not start.
 #
 #   base-devel, clang, cmake,    the C and C++ builds of the dependency
 #   nasm, perl, python           graph: SQLite, aws-lc, the shader compiler
 #                                (built from its sources, so no shaderc
-#                                package here), inputtino; clang is
-#                                bindgen's libclang
+#                                package here); clang is bindgen's libclang
 #   git                          fetch_vendor.sh fetches the pinned trees
 #   rustup                       the toolchain rust-toolchain.toml names
-#   libc++, libevdev             inputtino (virtual pads)
 #   libpipewire                  headers and .pc files for the session audio
 #   opus, libxkbcommon, wayland, audio encoder, the compositor
 #   mesa, vulkan-icd-loader
 #   sdl3, sdl3_ttf, pkgconf     the launcher, found through pkg-config
-RUN pacman -Sy --noconfirm archlinux-keyring && \
-    pacman -Su --noconfirm --needed \
+RUN arch-install \
         base-devel clang cmake nasm perl python git rustup \
-        libc++ libevdev libpipewire opus libxkbcommon wayland mesa vulkan-icd-loader \
-        sdl3 sdl3_ttf pkgconf && \
-    yes | pacman -Scc
+        libpipewire opus libxkbcommon wayland mesa vulkan-icd-loader \
+        sdl3 sdl3_ttf pkgconf
 
 WORKDIR /build
 
@@ -61,36 +90,54 @@ RUN rustup toolchain install && rustc --version
 # The bundle: the workspace manifests and lock, the sources of the crates
 # built here, vendor/pins.toml with the patch series and its fetch script.
 # It holds no file of this folder, and no other COPY of this stage reads
-# one: an edit of the recipe or its scripts must not rerun the cargo build.
+# one: an edit of the entrypoint or the healthcheck must not rerun the cargo
+# build.
 # The core embeds this folder (include_dir!), so the build creates it
 # empty; the core in this binary never stages an image.
 # fetch_vendor.sh --image fetches every pin the image builds and applies
 # its patches; --locked holds the dependency graph to the bundle's lock.
-# Network is needed for both. One layer, and the target folder and caches
-# go in it: only the binary is kept.
+# Network is needed for both. ferriscope's Vulkan layer comes from its own
+# workspace and lock, built with this stage's toolchain, not the one its
+# tree names; upstream has it in 64-bit only. One layer, and the target
+# folder and caches go in it: only the binaries are kept.
 COPY source/ /build/
 RUN export CARGO_HOME=/tmp/cargo CARGO_TARGET_DIR=/tmp/target && \
     mkdir -p containers/session && \
     sh tools/fetch_vendor.sh --image && \
     cargo build --locked --release -p podstage-host -p podstage-launcher && \
+    RUSTUP_TOOLCHAIN=$(rustup show active-toolchain | cut -d' ' -f1) && \
+    export RUSTUP_TOOLCHAIN && \
+    (cd vendor/src/ferriscope && \
+        cargo build --locked --release -p ferriscope-wsi && \
+        DESTDIR=/out/wsi tools/install-wsi.sh --prefix /usr) && \
     install -Dm755 /tmp/target/release/podstage-host /out/podstage-host && \
     install -Dm755 /tmp/target/release/podstage-launcher /out/podstage-launcher && \
     rm -rf /tmp/cargo /tmp/target vendor/src
 
+# ---- the same files, compiled before ---------------------------------------
+
+# Each file by name with its mode: a folder's COPY takes the modes of the
+# stage, and one made under a strict umask gives a layer the session user
+# cannot read, silently.
+FROM scratch AS host-prebuilt
+COPY --chmod=755 prebuilt/podstage-host prebuilt/podstage-launcher /out/
+COPY --chmod=755 prebuilt/wsi/usr/lib/ferriscope/libferriscope_wsi.so \
+    /out/wsi/usr/lib/ferriscope/
+COPY --chmod=644 prebuilt/wsi/usr/share/vulkan/implicit_layer.d/VkLayer_FERRISCOPE_wsi.x86_64.json \
+    /out/wsi/usr/share/vulkan/implicit_layer.d/
+
+FROM host-${HOST_BUILD} AS host-bin
+
 # ---- the session image --------------------------------------------------
 
-FROM ${BASE}
+FROM arch
 
-# Every package in one pacman transaction against one sync database: a
-# later `pacman -S` over a cached older layer resolves against a stale
-# database (404 on download), a later `-Sy` leaves a partial upgrade. The
-# keyring goes first so packages signed by new keys verify. The package
-# cache is emptied in the same layer with `yes | pacman -Scc`:
-# `--noconfirm` answers N to that question and keeps every downloaded
-# package in the image, silently.
+# Every package in one transaction (arch-install.sh): a later `pacman -S`
+# would leave a partial upgrade.
 #
 #   steam                        the session's Steam; 32-bit, hence multilib
-#   gamescope, xorg-xwayland     Steam's compositor and its X server
+#   xorg-xwayland                the X server of the streamer's compositor:
+#                                Steam and most games are X11 clients
 #   bubblewrap                   application sandboxes and pressure-vessel;
 #                                named so a dependency change cannot drop it
 #   vulkan-*, mesa, libglvnd     Vulkan loader, Mesa ICDs (RADV, ANV and the
@@ -112,23 +159,24 @@ FROM ${BASE}
 #   dbus                         session bus: Steam crash-loops without one
 #   python                       runs the umu-run zipapp and the
 #                                healthcheck's kcmp probe
-#   ffmpeg                       preview image of a running stream session
 #   catatonit                    the init, see ENTRYPOINT
 #   adwaita-cursors              cursor theme Steam's CEF looks up by name
-#   xdotool, xorg-xwininfo,      X11 pointer and window inspection in a live
-#   xorg-xprop                   session
+#   xorg-xprop, xorg-xwininfo    the shown app for the frame rate probe, the
+#                                launcher's look for a game's window
+#   xdotool                      pointer and keys by hand in a live session;
+#                                no program of the image runs it
 #   sdl3, sdl3_ttf, libpulse     the launcher's window and text, and the
 #                                pactl its volume setting runs
-#   libevdev, opus, libxkbcommon what the stream host links beyond glibc,
-#                                gcc-libs and mesa (host-build stage);
+#   sdl2-compat                  SDL2 for a native game that brings none
+#   opus, libxkbcommon           what the stream host links beyond glibc,
+#                                gcc-libs and mesa (host-source stage);
 #                                named so a dependency change cannot drop
 #                                one. The check after its COPY fails the
 #                                build on a missing one
 RUN printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf && \
-    pacman -Sy --noconfirm archlinux-keyring && \
-    pacman -Su --noconfirm --needed \
+    arch-install \
         steam \
-        gamescope xorg-xwayland bubblewrap \
+        xorg-xwayland bubblewrap \
         vulkan-icd-loader lib32-vulkan-icd-loader vulkan-tools \
         vulkan-mesa-layers lib32-vulkan-mesa-layers \
         vulkan-swrast lib32-vulkan-swrast \
@@ -138,12 +186,11 @@ RUN printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.c
         intel-media-driver libva-mesa-driver lib32-libva-mesa-driver libva-utils \
         pipewire pipewire-audio pipewire-pulse pipewire-alsa wireplumber \
         lib32-pipewire lib32-alsa-plugins lib32-libpulse \
-        dbus python ffmpeg adwaita-cursors catatonit \
+        dbus python adwaita-cursors catatonit \
         xdotool xorg-xwininfo xorg-xprop \
-        libevdev opus libxkbcommon \
-        sdl3 sdl3_ttf libpulse \
-        bash coreutils procps-ng curl && \
-    yes | pacman -Scc
+        opus libxkbcommon \
+        sdl3 sdl3_ttf libpulse sdl2-compat \
+        bash coreutils procps-ng curl
 
 # A missing part of the sound is silence in a session and no error anywhere:
 # it fails the build here instead.
@@ -204,6 +251,8 @@ RUN useradd -u 1000 -m -s /bin/bash player
 
 COPY --chmod=755 entrypoint.sh /usr/local/bin/podstage-entrypoint
 COPY --chmod=755 healthcheck.sh /usr/local/bin/podstage-healthcheck
+# The frame rate probe under the name ferriscope looks up (the file says why).
+COPY --chmod=755 mangoapp.sh /usr/local/bin/mangoapp
 # The config of the session D-Bus and the system bus stub: no service
 # activation (the file says why).
 COPY --chmod=644 session-bus.conf /usr/local/share/podstage/session-bus.conf
@@ -220,15 +269,23 @@ RUN install -d -m 0755 /usr/local/lib/podstage-host
 # `identity` in the host's short containers. A library it links that this
 # stage lacks makes every start fail with a loader error; ldd names it here
 # instead.
-COPY --from=host-build --chmod=755 /out/podstage-host /usr/local/bin/podstage-host
+COPY --from=host-bin --chmod=755 /out/podstage-host /usr/local/bin/podstage-host
 # The podstage surface: `podstage-entrypoint launcher` runs it.
-COPY --from=host-build --chmod=755 /out/podstage-launcher /usr/local/bin/podstage-launcher
+COPY --from=host-bin --chmod=755 /out/podstage-launcher /usr/local/bin/podstage-launcher
 RUN for bin in podstage-host podstage-launcher; do \
         if ldd "/usr/local/bin/$bin" | grep 'not found'; then \
             echo "$bin links a library this image lacks" >&2; \
             exit 1; \
         fi; \
     done
+
+# ferriscope's Vulkan layer: a 64-bit game presents through it to the
+# streamer's compositor. Without it a game presents through Xwayland,
+# silently: a missing part fails the build here.
+COPY --from=host-bin /out/wsi/usr/ /usr/
+RUN test -s /usr/share/vulkan/implicit_layer.d/VkLayer_FERRISCOPE_wsi.x86_64.json && \
+    test -x /usr/lib/ferriscope/libferriscope_wsi.so && \
+    if ldd /usr/lib/ferriscope/libferriscope_wsi.so | grep 'not found'; then exit 1; fi
 
 USER player
 ENV HOME=/home/player \
@@ -245,11 +302,15 @@ ENTRYPOINT ["/usr/bin/catatonit", "--", "/usr/local/bin/podstage-entrypoint"]
 # it before any container runs: without it, or with another value, a start
 # is refused as image_missing. No EXPOSE: each session publishes its own
 # ports, the head runs on the host network.
-LABEL io.podstage.host-contract=2
+LABEL io.podstage.host-contract=3
 
 # The image has the podstage launcher: without this label the start of a
 # sandbox on the podstage surface is refused (launcher_image).
 LABEL io.podstage.launcher=1
+
+# How the stream host got here; the doctor shows it.
+ARG HOST_BUILD
+LABEL io.podstage.host-build=${HOST_BUILD}
 
 # Last, so a changed hash rebuilds only this layer. Built without the
 # argument the label is empty, and the host reads the image as stale.

@@ -27,6 +27,11 @@ import androidx.webkit.WebViewFeature
 import org.json.JSONException
 import org.json.JSONObject
 
+/** The refresh rate of the activity's display mode in Hz, 0 where it has no display. */
+@Suppress("DEPRECATION")
+internal fun Activity.displayHz(): Float =
+    (if (Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay)?.mode?.refreshRate ?: 0f
+
 /**
  * The host's web UI in a WebView, plus what a browser cannot do: play the
  * browser stream in [PlayActivity] (the page needs a secure context, which
@@ -209,7 +214,7 @@ class MainActivity : Activity() {
                 return
             }
             if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                WebViewCompat.addDocumentStartJavaScript(view, playBridge(canPlay()), setOf(host))
+                WebViewCompat.addDocumentStartJavaScript(view, playBridge(canPlay(), displayHz()), setOf(host))
             }
         }
         root.addView(view, MATCH_PARENT, MATCH_PARENT)
@@ -380,9 +385,10 @@ class MainActivity : Activity() {
         private const val MIN_PLAY_WEBVIEW = 100
 
         /** Runs before the page's scripts, after the bridge object exists. */
-        private fun playBridge(canPlay: Boolean) = "(() => { const port = window.$BRIDGE; " +
+        private fun playBridge(canPlay: Boolean, hz: Float) = "(() => { const port = window.$BRIDGE; " +
             "if (!port || window !== window.top) return; " +
             "window.$BRIDGE = { postMessage: (m) => port.postMessage(m), canPlay: () => $canPlay, " +
+            "refreshRate: () => $hz, " +
             "play: (ticket) => port.postMessage(JSON.stringify({ play: String(ticket) })) }; })()"
         private const val PAGE_BACK = "(() => { const e = new KeyboardEvent('keydown', " +
             "{ key: 'Escape', bubbles: true, cancelable: true }); " +

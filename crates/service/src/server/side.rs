@@ -1,7 +1,8 @@
 //! What runs beside the listeners: the watch over the requests of running
-//! sessions, always, and the mDNS record, the tray and the companion, each
-//! optional (`ServeOpts.discovery`, `ServeOpts.tray`,
-//! `ServeOpts.companion`) and off by default. None of them can stop the
+//! sessions, always, and the mDNS record, the tray, the companion and the
+//! hold on automatic sleep, each optional (`ServeOpts.discovery`,
+//! `ServeOpts.tray`, `ServeOpts.companion`, `ServeOpts.awake`) and off by
+//! default. None of them can stop the
 //! service from serving: a failure is one log line.
 
 use std::sync::Arc;
@@ -11,6 +12,7 @@ use tokio::task::JoinHandle;
 use zbus::Connection;
 
 use super::Shared;
+use crate::awake;
 use crate::companion::{self, CompanionOpts};
 use crate::discovery::{self, Ended};
 use crate::requests_watch;
@@ -66,11 +68,23 @@ pub struct DiscoveryOpts {
     pub node: Option<std::ffi::OsString>,
 }
 
+/// The hold on automatic sleep while a device streams ([`crate::awake`]).
+pub struct AwakeOpts {
+    /// Where the desktop's own inhibit interface is asked first.
+    pub session: Bus,
+    /// Where logind lives, asked without such a desktop.
+    pub system: Bus,
+    /// The environment's language, for a config that says `auto`: the
+    /// reason the desktop shows.
+    pub lang: String,
+}
+
 /// What `serve` starts beside the listeners.
 pub(crate) struct Beside {
     pub(crate) discovery: Option<DiscoveryOpts>,
     pub(crate) tray: Option<TrayOpts>,
     pub(crate) companion: Option<CompanionOpts>,
+    pub(crate) awake: Option<AwakeOpts>,
 }
 
 pub(crate) fn spawn(shared: &Arc<Shared>, beside: Beside) -> Vec<JoinHandle<()>> {
@@ -80,6 +94,9 @@ pub(crate) fn spawn(shared: &Arc<Shared>, beside: Beside) -> Vec<JoinHandle<()>>
     }
     if let Some(opts) = beside.tray {
         tasks.push(tokio::spawn(tray::run(shared.clone(), opts)));
+    }
+    if let Some(opts) = beside.awake {
+        tasks.push(tokio::spawn(awake::run(shared.clone(), opts)));
     }
     if let Some(opts) = beside.companion {
         tasks.extend(companion::spawn(shared, opts));

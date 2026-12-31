@@ -225,6 +225,7 @@ fn test_args_of_a_recorded_spec_match_the_recording() {
             cdi_dir: cdi.then(|| PathBuf::from("/fix/data/setup/cdi")),
             seccomp: "/fix/data/setup/seccomp-kcmp.json".into(),
             cgroup_parent: true,
+            device_group: false,
             home: home.clone(),
             share_dir: fixed.share_dir(&sid("stream-a")),
             session_bin: fixed.session_binary(),
@@ -238,6 +239,7 @@ fn test_args_of_a_recorded_spec_match_the_recording() {
             nvidia,
             devices: Devices::default(),
             left_out: Vec::new(),
+            lan: None,
         };
 
         // Ours without the -e pairs, the image and the mode, as recorded.

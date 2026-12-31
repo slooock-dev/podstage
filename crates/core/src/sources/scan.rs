@@ -8,14 +8,16 @@
 //! lists that shortcut's row instead (`desktop-steam`), unless it cannot be
 //! taken over; [`one`] reads only the scan's own row.
 //!
-//! The walk lists folders only (it opens no file but the first four bytes
-//! of an executable candidate and a `.desktop` file of at most 64 KiB,
-//! both under a byte budget of [`MAX_SCAN_READ_BYTES`] for the call). It
-//! follows no link: a symbolic link is neither entered nor read as
-//! a file, so no link leads out of the folders named. It does not stop at a
-//! file system boundary: a mount inside a game folder is walked, as a
-//! folder is. Nothing inside a sandbox HOME or the sandbox root is listed
-//! or walked: a HOME holds Steam's credentials and its own executables.
+//! The walk lists folders only (it opens no file but the first bytes of an
+//! executable candidate and a `.desktop` file of at most 64 KiB, both under
+//! a byte budget of [`MAX_SCAN_READ_BYTES`] for the call; what is left of it
+//! reads the start scripts of the rows, [`super::links`]). It follows no
+//! link: a symbolic link is neither entered nor read as a file, so no link
+//! leads out of the folders named, and none is offered as a start file. It
+//! does not stop at a file system boundary: a mount inside a game folder is
+//! walked, as a folder is. Nothing inside a sandbox HOME or the sandbox root
+//! is listed or walked: a HOME holds Steam's credentials and its own
+//! executables.
 //! Depth is [`SCAN_DEPTH`]. The entries listed and the bytes read are
 //! bounded per call, the game folders per named folder; a scan past a
 //! bound is `SourceUnreadable`. A folder inside a game folder that cannot
@@ -31,20 +33,24 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::desktop_steam::{self, Listed};
+use super::links::{self, Lead};
 use super::probe::{Budget, Patterns, Start, start_of};
-use super::{
-    Cand, LINUX, MAX_SCAN_FOLDERS, SCAN_DEPTH, home_relative, note, plain, unreadable, within,
-};
-use podstage_proto::api::{GameSource, SourceRef};
+use super::{Cand, LINUX, MAX_SCAN_FOLDERS, SCAN_DEPTH, home_relative, note, plain, unreadable};
+use podstage_proto::api::{GameSource, SourceRef, StartKind};
 
 use crate::config::{self, GameKind};
 use crate::error::{Error, Result};
 use crate::fsx;
 use crate::games::art::ART_EXTS;
 use crate::games::model::Roots;
+use crate::games::mounts::HomeLink;
+use crate::games::places;
 use crate::run::Ctx;
 use podstage_proto::Code;
+
+mod desktop;
+
+use desktop::swap_desktop;
 
 const NAME: &str = GameSource::Scan.as_str();
 /// Art is taken from this depth and above.
@@ -74,12 +80,13 @@ const HINT_INSTALLER: &str = crate::tr_key!("looks like an installer");
 const HINT_LINUX: &str = crate::tr_key!("also a Linux build here");
 const MORE_EXE: &str = crate::tr_key!("{n} more exe");
 const HINT_PARTIAL: &str = crate::tr_key!("a folder inside could not be read");
-const DESKTOP_UNUSED: &str = crate::tr_key!("desktop shortcut not used: {reason}");
 
 struct Suggestion {
     folder: PathBuf,
     name: String,
     starts: Vec<Start>,
+    /// The symbolic links the walk met.
+    links: Vec<PathBuf>,
     art: BTreeMap<String, PathBuf>,
     /// A folder below this one could not be listed.
     partial: bool,
@@ -129,81 +136,18 @@ pub(super) fn candidates(ctx: &Ctx, dirs: Option<&[PathBuf]>) -> Result<Vec<Cand
     let mut budget = Budget::new();
     let mut found = scan(&pats, &dirs, &fence, &mut budget)?;
     found.retain(|s| !s.starts.is_empty());
-    let mut out: Vec<Cand> = found.iter().map(|s| cand(s, &pin, &roots)).collect();
+    let home = places::home_link_here(ctx);
+    let mut out: Vec<Cand> = found
+        .iter()
+        .map(|s| {
+            let leads = leads(s, &roots, home.as_ref(), &mut budget);
+            cand(s, &pin, &roots, leads)
+        })
+        .collect();
     if !out.is_empty() {
-        swap_desktop(ctx, &found, &mut out);
+        swap_desktop(ctx, &roots, &found, &mut out);
     }
     Ok(out)
-}
-
-/// A folder a desktop shortcut starts from lists that shortcut's row
-/// (source `desktop-steam`): added from the scan, the game would start on
-/// an empty prefix, the desktop's prefix and its saves left behind, and a
-/// later take-over of the shortcut would not read as a duplicate, all
-/// silently. A shortcut that cannot be taken over leaves the scan row with
-/// why in its note. A desktop source that cannot be read leaves every
-/// scan row (the desktop source names why).
-fn swap_desktop(ctx: &Ctx, found: &[Suggestion], out: &mut [Cand]) {
-    let desk = match desktop_steam::listed(ctx) {
-        Ok(desk) => desk,
-        Err(e) => {
-            log::info!("scan: the desktop shortcuts are not read: {}", e.detail);
-            return;
-        }
-    };
-    let pairs = matched(found, &desk);
-    let mut desk: Vec<Option<Listed>> = desk.into_iter().map(Some).collect();
-    for (i, j) in pairs {
-        let (Some(row), Some(l)) = (out.get_mut(i), desk.get_mut(j).and_then(Option::take)) else {
-            continue;
-        };
-        match &l.cand.blocked {
-            None => {
-                *row = Cand {
-                    source: Some(GameSource::DesktopSteam),
-                    ..l.cand
-                };
-            }
-            Some(why) => row
-                .notes
-                .push(within(plain(DESKTOP_UNUSED), "reason", why.clone())),
-        }
-    }
-}
-
-/// `(folder, shortcut)` index pairs, each side at most once (two rows
-/// taking over one shortcut would both be added): a start file inside the
-/// folder beats a start folder inside it, then the deeper folder wins.
-/// Both sides are compared resolved: the scan may name the `/home`
-/// spelling of a folder the shortcut names resolved.
-fn matched(found: &[Suggestion], desk: &[Listed]) -> Vec<(usize, usize)> {
-    let mut pairs = Vec::new();
-    for (i, s) in found.iter().enumerate() {
-        let real = fsx::canonicalize_lax(&s.folder);
-        let depth = real.components().count();
-        for (j, l) in desk.iter().enumerate() {
-            let rank = if fsx::canonicalize_lax(&l.exe).starts_with(&real) {
-                2
-            } else if l
-                .start
-                .as_deref()
-                .is_some_and(|d| fsx::canonicalize_lax(d).starts_with(&real))
-            {
-                1
-            } else {
-                continue;
-            };
-            pairs.push((Reverse(rank), Reverse(depth), i, j));
-        }
-    }
-    pairs.sort();
-    let mut out: Vec<(usize, usize)> = Vec::new();
-    for (_, _, i, j) in pairs {
-        if out.iter().all(|(a, b)| *a != i && *b != j) {
-            out.push((i, j));
-        }
-    }
-    out
 }
 
 /// The row `r#ref` (folder and start file) names, read again from its own
@@ -264,14 +208,33 @@ pub(super) fn one(ctx: &Ctx, r: &SourceRef) -> Result<Option<Cand>> {
     };
     // The reference's start file leads, as it did when the row was listed.
     sug.starts.swap(0, at);
-    let mut c = cand(&sug, &pin_of(ctx), &roots);
+    let home = places::home_link_here(ctx);
+    let leads = leads(&sug, &roots, home.as_ref(), &mut budget);
+    let mut c = cand(&sug, &pin_of(ctx), &roots, leads);
     c.place = Some((folder.to_owned(), target.to_owned()));
     Ok(Some(c))
 }
 
-fn cand(s: &Suggestion, pin: &str, roots: &Roots) -> Cand {
+/// The links the first start file of `s` depends on.
+fn leads(s: &Suggestion, roots: &Roots, home: Option<&HomeLink>, budget: &mut Budget) -> Vec<Lead> {
+    links::leads(&s.folder, &s.starts[0], &s.links, roots, home, budget)
+}
+
+/// `file` below the game folder `folder`, both compared resolved too; a
+/// file outside it by its own path.
+fn below(roots: &Roots, folder: &Path, file: &Path) -> String {
+    let real = fsx::canonicalize_lax(folder);
+    match file.strip_prefix(folder).or(file.strip_prefix(&real)) {
+        Ok(rel) => rel.to_string_lossy().into_owned(),
+        Err(_) => home_relative(roots, file),
+    }
+}
+
+fn cand(s: &Suggestion, pin: &str, roots: &Roots, leads: Vec<Lead>) -> Cand {
     let best = &s.starts[0];
     let mut c = Cand::new("", &s.name, best.kind);
+    c.start = Some((below(roots, &s.folder, &best.path), best.form));
+    c.leads = leads;
     c.target = home_relative(roots, &best.path);
     if best.path.parent() != Some(s.folder.as_path()) {
         // The exe sits in a subfolder; the game needs all of its folder.
@@ -407,6 +370,7 @@ fn walk_folder(
         folder: folder.to_path_buf(),
         name,
         starts: Vec::new(),
+        links: Vec::new(),
         art: BTreeMap::new(),
         partial: false,
         unlisted: false,
@@ -455,14 +419,16 @@ impl Walk<'_> {
         };
         let mut dirs = Vec::new();
         let mut files = Vec::new();
+        let mut links = Vec::new();
         for entry in entries {
             budget.entry()?;
             let entry = entry.map_err(|e| unreadable(NAME, "folders", e))?;
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            // Links, fifos, sockets and devices are neither entered nor read.
-            if !kind.is_dir() && !kind.is_file() {
+            // Links, fifos, sockets and devices are neither entered nor
+            // read; a link is kept by its name.
+            if !kind.is_dir() && !kind.is_file() && !kind.is_symlink() {
                 continue;
             }
             let Ok(name) = entry.file_name().into_string() else {
@@ -471,10 +437,14 @@ impl Walk<'_> {
             };
             if kind.is_dir() {
                 dirs.push(name);
-            } else {
+            } else if kind.is_file() {
                 files.push(name);
+            } else {
+                links.push(dir.join(name));
             }
         }
+        links.sort();
+        sug.links.append(&mut links);
         files.sort();
         for f in &files {
             let path = dir.join(f);
@@ -497,10 +467,12 @@ impl Walk<'_> {
             if budget.left_out > before {
                 sug.partial = true;
             }
-            if let Some(start) = start
-                && !sug.starts.iter().any(|s| s.path == start.path)
-            {
-                sug.starts.push(start);
+            let Some(start) = start else { continue };
+            match sug.starts.iter_mut().find(|s| s.path == start.path) {
+                // Found by itself too: the file says what it is.
+                Some(known) if known.form == StartKind::DesktopEntry => known.form = start.form,
+                Some(_) => {}
+                None => sug.starts.push(start),
             }
         }
         if depth >= self.max_depth {
@@ -535,60 +507,4 @@ fn rank(pats: &Patterns, s: &Start) -> (bool, bool, usize, bool, bool, Reverse<u
         !script,
         Reverse(s.size),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-    use std::path::PathBuf;
-
-    use super::{Listed, Suggestion, matched};
-    use crate::config::GameKind;
-    use crate::sources::Cand;
-
-    fn folder(path: &str) -> Suggestion {
-        Suggestion {
-            folder: PathBuf::from(path),
-            name: path.to_owned(),
-            starts: Vec::new(),
-            art: BTreeMap::new(),
-            partial: false,
-            unlisted: false,
-        }
-    }
-
-    fn shortcut(exe: &str, start: Option<&str>) -> Listed {
-        Listed {
-            exe: PathBuf::from(exe),
-            start: start.map(PathBuf::from),
-            cand: Cand::new("1", "Example Game", GameKind::Proton),
-        }
-    }
-
-    /// The folder holding the start file wins over one holding only the
-    /// start folder, of two nested folders the deeper one, and two
-    /// shortcuts of one folder swap one row.
-    #[test]
-    fn test_a_shortcut_goes_to_one_folder_exe_before_start_dir_then_the_deeper() {
-        podstage_testkit::covers!("F-SRC-05", "F-GAC-15");
-        // The pairs name the folder by its place in the slice.
-        let by_exe = matched(
-            &[folder("/g/start"), folder("/g/exe")],
-            &[shortcut("/g/exe/a.exe", Some("/g/start"))],
-        );
-        assert_eq!(by_exe, [(1, 0)]);
-        let deeper = matched(
-            &[folder("/g/outer"), folder("/g/outer/inner")],
-            &[shortcut("/g/outer/inner/a.exe", None)],
-        );
-        assert_eq!(deeper, [(1, 0)]);
-        let one_row = matched(
-            &[folder("/g/one")],
-            &[
-                shortcut("/g/one/a.exe", None),
-                shortcut("/g/one/b.exe", None),
-            ],
-        );
-        assert_eq!(one_row, [(0, 0)]);
-    }
 }

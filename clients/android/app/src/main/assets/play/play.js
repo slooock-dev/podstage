@@ -1,12 +1,16 @@
-// The stream page of the Android app. It asks the app for the ticket, plays
-// it, and says why the stream ended. The app's object is `podstagePlayer`,
-// the only channel: messages {type: "ready" | "ended" | "close"}.
+// The stream page, of the Android app and of a desktop browser. It asks for
+// the ticket, plays it, and says why the stream ended. The app's object is
+// `podstagePlayer`, the only channel there: messages {type: "ready" | "ended" |
+// "close"}. In a browser the web UI behind the tab takes its place (opener.js).
 
+import { desk } from "./desk.js";
 import { loadCatalog, t } from "./i18n.js";
+import { bitrateKbps, streamFps } from "./mode.js";
+import { openerChannel } from "./opener.js";
 import { Player } from "./stream.js";
 import { readTicket } from "./ticket.js";
 
-const app = window.podstagePlayer;
+const app = window.podstagePlayer || openerChannel();
 let player = null;
 
 const say = (type) => app.postMessage(JSON.stringify({ type }));
@@ -15,12 +19,11 @@ const say = (type) => app.postMessage(JSON.stringify({ type }));
 function screenMode() {
   const ratio = window.devicePixelRatio || 1;
   const sides = [window.screen.width, window.screen.height].map((side) => Math.round(side * ratio) & ~1);
-  return { width: Math.max(...sides), height: Math.min(...sides), fps: 60 };
+  // The app names the display's rate in the page's address; a browser names
+  // none, there it is measured.
+  const fps = streamFps(app.browser ? app.hz : new URLSearchParams(location.search).get("hz"));
+  return { width: Math.max(...sides), height: Math.min(...sides), fps };
 }
-
-// About 20 Mbit/s at 1920x1080 and 60 fps.
-const bitrate = ({ width, height, fps }) =>
-  Math.max(5000, Math.min(80000, Math.round((width * height * fps) / 6200)));
 
 function ended(message) {
   player = null;
@@ -40,10 +43,11 @@ function ended(message) {
 function start(json) {
   if (player) return;
   const ticket = readTicket(json);
-  if (!ticket) return ended(t("The app handed over no stream ticket."));
+  if (!ticket) return ended(t("podstage handed over no stream ticket."));
   const mode = screenMode();
   player = new Player({
-    ticket, title: ticket.sandbox, ...mode, bitrateKbps: bitrate(mode), onClose: (message) => ended(message),
+    ticket, title: ticket.sandbox, ...mode, bitrateKbps: bitrateKbps(mode), onClose: (message) => ended(message),
+    desk: app.browser ? desk : null,
   });
   player.open().catch(() => player?.fail(t("The stream could not be started.")));
 }

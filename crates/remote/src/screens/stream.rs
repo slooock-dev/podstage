@@ -18,8 +18,9 @@ use crate::stream::{
 
 /// The width of a row's name.
 const LABEL_W: f32 = 180.0;
-/// The width of a row's value with its arrows, at the row's right end.
-const VALUE_W: f32 = 300.0;
+/// The width of a row's value with its arrows, at the row's right end:
+/// "Automatic (from the device)" fits between them.
+const VALUE_W: f32 = 340.0;
 
 pub struct StreamPage {
     pub focus: usize,
@@ -87,7 +88,7 @@ impl App {
         };
         let mut tiles = stream.tiles;
         let selected = tiles.selected();
-        tiles.select(selected.as_ref(), &self.shown());
+        tiles.select(selected.as_ref(), &self.shown(), self.manages());
         self.go(Page::Tiles(tiles));
         self.polled_ms = None;
     }
@@ -182,9 +183,22 @@ impl App {
         no_common_codec(device, self.settings().host_codecs).then(|| no_codec_text(self.lang()))
     }
 
+    /// The line of the open Stream screen for a Deck whose controller only
+    /// Steam reads.
+    pub fn stream_note(&self) -> Option<String> {
+        let shown = matches!(self.page, Page::Stream(_)) && self.env.steams_pad;
+        shown.then(|| {
+            tr(
+                self.lang(),
+                "Trackpads, back buttons and gyro reach the session with Steam Input off for podstage.",
+                &[],
+            )
+        })
+    }
+
     fn field_value(&self, field: Field, s: &StreamSettings, decoders: Option<&[Codec]>) -> String {
         let lang = self.lang();
-        let device = || tr(lang, "Automatic (device)", &[]);
+        let device = || tr(lang, "Automatic (from the device)", &[]);
         match field {
             Field::Resolution => match s.resolution {
                 Resolution::Auto => device(),
@@ -235,6 +249,9 @@ impl App {
             y = paragraph(f, y, &note, color::SECONDARY) + S8;
             if let Some(none) = self.stream_warning() {
                 y = paragraph(f, y, &none, color::DANGER) + S8;
+            }
+            if let Some(note) = self.stream_note() {
+                y = paragraph(f, y, &note, color::SECONDARY) + S8;
             }
             for (i, (field, name, value)) in rows.iter().enumerate() {
                 let row = Rect::new(left(f), y, column(f), SECONDARY_H);

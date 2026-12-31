@@ -34,6 +34,9 @@ COPY contracts contracts
 COPY containers/session containers/session
 # The core embeds files of it (the icons).
 COPY packaging packaging
+# The service embeds the stream page and the licence a link of it names.
+COPY clients/android/app/src/main/assets/play clients/android/app/src/main/assets/play
+COPY LICENSES LICENSES
 RUN cargo build --release --locked --config profile.release.strip=true \
         --target x86_64-unknown-linux-musl -p podstage-cli --bin podstage
 

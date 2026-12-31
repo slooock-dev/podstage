@@ -99,9 +99,12 @@ fn test_rights_edit_racing_a_rename_or_delete_keeps_no_stale_name() {
         devices::set_sandboxes(ctx, deck.id.as_str(), only(&["stream-a"])).unwrap();
         w.idle();
         let web = ctx.paths.state_dir().join("web");
-        let edit = locks::file_lock(&web.join("auth.lock"), Duration::from_secs(5)).unwrap();
-        let (noted, reached) = mpsc::channel();
+        // It holds nothing: the op stops at the store lock until this test
+        // takes the note.
+        let (noted, reached) = mpsc::sync_channel(0);
         thread::scope(|s| {
+            // Goes with a failure in here, which lets the op run on.
+            let reached = reached;
             let op = s.spawn(move || {
                 // The verdict waits on this test, not on the lock's 5 s.
                 lock_wait::set(Some(wait::LIVENESS));
@@ -112,17 +115,20 @@ fn test_rights_edit_racing_a_rename_or_delete_keeps_no_stale_name() {
                     sandbox::delete(ctx, &sid("stream-b"), false, &Lines::default()).map(drop)
                 }
             });
-            reached
-                .recv_timeout(wait::LIVENESS)
-                .expect("the op reaches the store lock");
-            assert!(
-                !config::load(ctx)
-                    .unwrap()
-                    .sandboxes
-                    .iter()
-                    .any(|c| c.name.as_str() == "stream-b"),
-                "renamed {renamed}: the config is written before the register"
-            );
+            let at_the_lock = || {
+                let noted = reached.recv_timeout(wait::LIVENESS);
+                noted.expect("the op reaches the store lock");
+            };
+            // The rename drops its new name from the lists before it starts.
+            if renamed {
+                at_the_lock();
+            }
+            wait::until("the config is written before the register", || {
+                let cfg = config::load(ctx).unwrap();
+                cfg.sandboxes.iter().all(|c| c.name.as_str() != "stream-b")
+            });
+            let edit = locks::file_lock(&web.join("auth.lock"), Duration::from_secs(5)).unwrap();
+            at_the_lock();
             assert!(
                 !op.is_finished(),
                 "renamed {renamed}: the register was not waited for"
@@ -162,5 +168,29 @@ fn test_add_drops_its_name_from_every_list() {
 
     add(ctx, "stream-a").unwrap_err();
     assert_eq!(rights_of(ctx, &deck), only(&["stream-a"]));
+    w.fake.finish();
+}
+
+/// As an add: a name a list still holds opens nothing once a sandbox takes
+/// it by a rename.
+#[test]
+fn test_rename_drops_its_new_name_from_every_list() {
+    covers!("F-DEV-04");
+    let w = world();
+    w.sandboxes(&[("stream-a", 47989, ""), ("stream-b", 48289, "")]);
+    let ctx = &w.ctx;
+    let (deck, _) = sign_in(ctx, "steamdeck");
+    let (tablet, _) = sign_in(ctx, "tablet");
+    devices::set_sandboxes(ctx, deck.id.as_str(), only(&["stream-a"])).unwrap();
+    write_list(ctx, &deck, &["stream-a", "stream-c"]);
+    devices::set_sandboxes(ctx, tablet.id.as_str(), only(&["stream-b"])).unwrap();
+    write_list(ctx, &tablet, &["stream-b", "stream-c"]);
+
+    w.idle();
+    sandbox::rename(ctx, &sid("stream-b"), &sid("stream-c")).unwrap();
+    assert_eq!(rights_of(ctx, &deck), only(&["stream-a"]));
+    assert!(!rights::may_open(ctx, &as_device(&deck), &sid("stream-c")).unwrap());
+    // The list that names the renamed sandbox follows it, once.
+    assert_eq!(rights_of(ctx, &tablet), only(&["stream-c"]));
     w.fake.finish();
 }

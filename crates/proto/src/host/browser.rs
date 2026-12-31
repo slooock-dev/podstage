@@ -29,6 +29,7 @@ pub fn browser_mode_fits(mode: &Mode) -> bool {
     BROWSER_WIDTH.contains(&mode.width)
         && BROWSER_HEIGHT.contains(&mode.height)
         && BROWSER_FPS.contains(&mode.fps)
+        && (BROWSER_FPS.start() * 1000..=BROWSER_FPS.end() * 1000).contains(&mode.millihz())
 }
 
 /// `browser.prepare`: the browser stream of the session for `device`. A

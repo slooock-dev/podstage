@@ -93,6 +93,17 @@ export function codeText(code, detail) {
   return sentence === undefined ? detail || code : t(sentence);
 }
 
+// The sentence of a start's blocker. A Steam of the desktop that this reader
+// has no answer to close is left to somebody at the PC, as in the core
+// (i18n.rs blocker_sentence).
+export function blockerText(blocker) {
+  const steam = blocker.code === "desktop_steam" || blocker.code === "desktop_steam_account";
+  if (steam && !blocker.answers.includes("confirm_desktop_steam")) {
+    return t("Desktop Steam is open. Someone at the PC has to close it.");
+  }
+  return codeText(blocker.code, blocker.detail);
+}
+
 // The few words a tile shows for a blocker code; "blocked" for a code
 // without them.
 export function blockerLabel(code) {

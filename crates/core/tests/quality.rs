@@ -5,8 +5,9 @@ use std::fs::{self, File};
 use std::path::Path;
 use std::time::Duration;
 
-use podstage_core::auth::devices;
-use podstage_core::auth::rights::Sandboxes;
+use podstage_core::auth::devices::{self, Change};
+use podstage_core::auth::invite;
+use podstage_core::auth::rights::{self, Grant, Sandboxes};
 use podstage_core::config::Surface;
 use podstage_core::games::model::{self, Roots};
 use podstage_core::monitor::Monitor;
@@ -14,12 +15,15 @@ use podstage_core::ops::{host, play};
 use podstage_core::prefix::lock::{self, Holder};
 use podstage_core::quality::{self, Hint, Quality};
 use podstage_core::run::Caller;
-use podstage_proto::api::{SessionEntry, State};
+use podstage_proto::api::{DeviceRight, SessionEntry, State};
 use podstage_proto::host::{Codec, Open, StreamPhase};
 use podstage_testkit::covers;
 use serde_json::json;
 
 use crate::monitor::scene::*;
+
+#[path = "quality/reader.rs"]
+mod reader;
 
 const CERT: &str = "-----BEGIN CERTIFICATE-----\n\
                     cG9kc3RhZ2UgdGVzdCBjZXJ0aWZpY2F0ZSBhIAAB/v8=\n\
@@ -50,13 +54,10 @@ fn stats(at: u64, loss: f64, rtt: Option<f64>) -> String {
 }
 
 #[test]
-fn test_loss_of_two_percent_names_the_network() {
+fn test_lost_packets_give_no_hint() {
     covers!("F-QLT-01");
-    assert_eq!(
-        quality::hint(&figures(Some(2.0), 1.0), 60.0),
-        Some(Hint::Network)
-    );
-    assert_eq!(quality::hint(&figures(Some(1.9), 1.0), 60.0), None);
+    assert_eq!(quality::hint(&figures(Some(50.0), 1.0), 60.0), None);
+    assert_eq!(quality::sentence(Hint::Network), None);
 }
 
 #[test]
@@ -72,11 +73,11 @@ fn test_an_encode_over_the_frame_time_names_the_host() {
 }
 
 #[test]
-fn test_rule_order() {
+fn test_a_slow_encode_is_named_beside_lost_packets() {
     covers!("F-QLT-01");
     assert_eq!(
         quality::hint(&figures(Some(5.0), 40.0), 60.0),
-        Some(Hint::Network)
+        Some(Hint::Host)
     );
 }
 
@@ -123,12 +124,10 @@ fn test_loss_the_client_does_not_report_reads_as_none() {
     fs::write(&path, file.to_string()).unwrap();
     let measured = quality::read(dir.path(), 100, 200).unwrap();
     assert_eq!(measured.loss_percent, Some(5.0));
-    assert_eq!(measured.hint, Some(Hint::Network));
     file["loss_unmeasured"] = json!(true);
     fs::write(&path, file.to_string()).unwrap();
     let unmeasured = quality::read(dir.path(), 100, 200).unwrap();
     assert_eq!(unmeasured.loss_percent, None);
-    assert_eq!(unmeasured.hint, None);
 }
 
 /// A running session of `name`; the scene's clock is [`NOW`].
@@ -141,7 +140,7 @@ fn write_share(s: &Scene, name: &str, file: &str, text: &str) {
 fn state_of(s: &Scene, caller: Caller) -> State {
     let mut monitor = Monitor::at(&s.root());
     let mut state = play::state_with(&s.ctx, caller.clone(), Vec::new(), &mut monitor).unwrap();
-    play::mark_allowed(&s.ctx, &caller, &mut state).unwrap();
+    play::reader::state(&mut state, &rights::access(&s.ctx, &caller).unwrap());
     state
 }
 
@@ -165,7 +164,7 @@ fn test_round_trip_reaches_the_quality() {
     write_share(&s, "stream-a", "stats.json", &stats(NOW, 3.0, Some(7.5)));
     let quality = entry(&state(&s), "stream-a").quality.clone().unwrap();
     assert_eq!(quality.round_trip_ms, Some(7.5));
-    assert_eq!(quality.hint, Some(Hint::Network));
+    assert_eq!(quality.loss_percent, Some(3.0));
 }
 
 #[test]
@@ -233,6 +232,21 @@ fn held(s: &Scene, file: &Path) -> lock::Held {
         since: "2027-01-15T08:00:00+00:00".into(),
     };
     lock::hold(&s.ctx, file, &holder, Duration::from_millis(100)).unwrap()
+}
+
+/// A web device named `name` with the right `right`.
+fn web_device(s: &Scene, name: &str, right: DeviceRight) -> devices::Device {
+    let inv = invite::create(&s.ctx, None, Grant::of(right)).unwrap();
+    let token = invite::redeem(&s.ctx, inv.code.as_str(), name).unwrap();
+    devices::verify(&s.ctx, token.as_str()).unwrap().unwrap()
+}
+
+fn open_only(s: &Scene, device: &devices::Device, names: &[&str]) {
+    let change = Change {
+        sandboxes: Some(Sandboxes::Only(names.iter().map(|n| sid(n)).collect())),
+        ..Change::default()
+    };
+    devices::patch(&s.ctx, &device.id, change).unwrap();
 }
 
 fn refused(s: &Scene, name: &str, since: u64) {
@@ -318,25 +332,19 @@ fn test_a_device_sees_the_session_of_a_forbidden_sandbox_marked_not_allowed() {
         .to_string(),
     );
     refused(&s, "stream-a", NOW);
-    let device = devices::add_moonlight(&s.ctx, "tablet", CERT).unwrap();
+    let device = web_device(&s, "tablet", DeviceRight::Manage);
     let caller = Caller::Device(device.id.clone());
     let open = state_of(&s, caller.clone());
     let a = entry(&open, "stream-a");
     assert!(a.stream.is_some() && a.quality.is_some() && !a.refused.is_empty());
-    devices::patch(
-        &s.ctx,
-        &device.id,
-        None,
-        Some(Sandboxes::Only(vec![sid("stream-b")])),
-    )
-    .unwrap();
+    open_only(&s, &device, &["stream-b"]);
     let closed = state_of(&s, caller);
     let sandbox = closed
         .sandboxes
         .iter()
         .find(|p| p.name == sid("stream-a"))
         .unwrap();
-    // Rights are a play filter: the session shows as before.
+    // A device that manages reads every session as before.
     assert!(!sandbox.allowed);
     assert_eq!(entry(&closed, "stream-a"), entry(&open, "stream-a"));
 }

@@ -1,6 +1,7 @@
 //! The overlay upper of a shared app: purged once it went stale (the
 //! desktop's manifest overtook the sandbox's, or the desktop uninstalled
-//! the app), never through a link.
+//! the app), and rid of what the desktop has too while both have the same
+//! version ([`equal`]), never through a link.
 //!
 //! A process in the session container can make `upper/common` a link. A
 //! removal through it would land outside the overlay storage, so the purge
@@ -18,6 +19,8 @@ use crate::fsx;
 use crate::run::Ctx;
 
 use super::overlay;
+
+pub(super) mod equal;
 
 /// The extra of [`refusal`]: the library whose overlay upper is reached
 /// through a link. A caller tells this refusal by the extra, never by the

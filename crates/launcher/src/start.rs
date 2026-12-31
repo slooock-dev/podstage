@@ -1,8 +1,10 @@
 //! The game cycle: one game at a time, started through its stub. The window
 //! hides once the game's window maps and shows again when the game is gone.
 //!
-//! gamescope focuses the newest mapped window and falls back to the other on
-//! unmap, so only one of launcher and game is mapped while a game shows.
+//! The compositor focuses the newest mapped window and falls back to the
+//! other on unmap, so only one of launcher and game is mapped while a game
+//! shows. An X11 window is seen in the display's list of windows; no list
+//! holds a Wayland window, which takes the keyboard focus of the launcher.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -43,10 +45,26 @@ pub enum Event {
     None,
     /// The game is gone; [`Flow::line`] holds its exit line.
     Ended(GameId),
-    /// The game's window mapped.
+    /// The game's window mapped, or took the launcher's keyboard focus.
     Window,
     /// The start passed [`SLOW_MS`] without a window.
     Slow,
+}
+
+/// The keyboard focus of the launcher's window.
+#[derive(Debug, Default, Clone, Copy)]
+struct Focus {
+    /// Had it since the start of the game, or since the running overlay
+    /// opened over it: a window that maps has none yet.
+    had: bool,
+    has: bool,
+}
+
+impl Focus {
+    /// Another window took it.
+    fn lost(self) -> bool {
+        self.had && !self.has
+    }
 }
 
 pub struct Flow {
@@ -66,6 +84,7 @@ pub struct Flow {
     /// The windows when the running overlay opened: a new one is the game
     /// taking the focus back.
     watch: Option<BTreeSet<String>>,
+    focus: Focus,
     reaper: Reaper,
 }
 
@@ -89,6 +108,7 @@ impl Flow {
             line: String::new(),
             said: Vec::new(),
             watch: None,
+            focus: Focus::default(),
             reaper: Reaper::default(),
         }
     }
@@ -137,6 +157,7 @@ impl Flow {
             window: false,
             slow: false,
         });
+        self.focus = Focus::default();
         self.line.clear();
         Ok(())
     }
@@ -180,6 +201,15 @@ impl Flow {
         }
     }
 
+    /// Whether the launcher's window has the keyboard focus now, told in
+    /// each round of its loop. A focus lost while a game starts, or under
+    /// the running overlay, is the game's window, seen at the next
+    /// [`Flow::tick`]; at any other time it means nothing.
+    pub fn focus(&mut self, has: bool) {
+        self.focus.has = has;
+        self.focus.had |= has;
+    }
+
     pub fn tick(&mut self, now: u64) -> Event {
         self.reaper.sweep(self.procs.as_ref());
         let Some(run) = &mut self.run else {
@@ -196,7 +226,7 @@ impl Flow {
             return Event::Ended(id);
         }
         if let Some(watch) = &self.watch {
-            if (self.windows)().difference(watch).next().is_some() {
+            if self.focus.lost() || (self.windows)().difference(watch).next().is_some() {
                 self.watch = None;
                 run.window = true;
                 return Event::Window;
@@ -206,7 +236,7 @@ impl Flow {
         if run.window {
             return Event::None;
         }
-        if (self.windows)().difference(&run.before).next().is_some() {
+        if self.focus.lost() || (self.windows)().difference(&run.before).next().is_some() {
             run.window = true;
             return Event::Window;
         }
@@ -221,6 +251,7 @@ impl Flow {
     /// under it. Left up, the overlay's pad grab would leave the game deaf.
     pub fn watch_windows(&mut self) {
         self.watch = Some((self.windows)());
+        self.focus.had = false;
     }
 
     pub fn unwatch_windows(&mut self) {

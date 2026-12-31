@@ -24,20 +24,22 @@ fn test_podman_verdicts() {
         (row.status, row.detail.as_str()),
         (Fail, "podman not found, sessions run in podman containers")
     );
-    // Too old: the overlay volume options need podman 4.
-    w.sim
-        .on("podman --version", ran(0, "podman version 3.4.4\n"));
-    let row = w.row("podman");
-    assert_eq!(row.status, Fail);
-    assert!(row.detail.contains("podman 4"), "{}", row.detail);
+    // Too old: the overlay volume options need podman 4, the image build
+    // 4.2.
+    for version in ["3.4.4", "4.0.3", "4.1.1-dev"] {
+        let line = format!("podman version {version}\n");
+        w.sim.on("podman --version", ran(0, &line));
+        let row = w.row("podman");
+        assert_eq!(row.status, Fail, "{version}");
+        assert!(row.detail.contains("podman 4.2 or newer"), "{}", row.detail);
+    }
     // Fine.
-    w.sim
-        .on("podman --version", ran(0, "podman version 5.3.1\n"));
-    let row = w.row("podman");
-    assert_eq!(
-        (row.status, row.detail.as_str()),
-        (Ok, "podman version 5.3.1")
-    );
+    for version in ["4.2.0", "4.10.1", "5.0.0", "5.3.1"] {
+        let line = format!("podman version {version}");
+        w.sim.on("podman --version", ran(0, &format!("{line}\n")));
+        let row = w.row("podman");
+        assert_eq!((row.status, row.detail.as_str()), (Ok, line.as_str()));
+    }
     // Failing, and silent.
     w.sim.on("podman --version", failed(125, "boom"));
     assert_eq!(w.row("podman").status, Fail);
@@ -63,6 +65,42 @@ fn test_pasta_is_what_sessions_publish_their_ports_through() {
     assert!(row.fix.is_none(), "a package is not a podstage fix");
     w.sim.on("pasta --version", ran(0, "pasta 2025_01_08\n"));
     assert_eq!(w.row("pasta").status, Ok);
+}
+
+/// `ip` and `nsenter` put a session on the LAN: named with their packages,
+/// never a blocker, and a warning only while a session would join.
+#[test]
+fn test_the_session_lan_check_names_what_is_missing_and_never_blocks() {
+    covers!("F-SES-10", "F-DOC-02");
+    let w = World::new();
+    w.bases(&[47989, 48989]);
+    let both = "ip (package iproute2) and nsenter (package util-linux) not found";
+    let row = w.row("session-lan");
+    assert_eq!(row.status, Warn);
+    assert!(row.detail.starts_with(both), "{}", row.detail);
+    assert!(row.fix.is_none(), "a package is not a podstage fix");
+    w.sim.on("ip -V", ran(0, "ip utility, iproute2-6.17.0\n"));
+    let row = w.row("session-lan");
+    assert_eq!(row.status, Warn);
+    assert!(
+        row.detail
+            .starts_with("nsenter (package util-linux) not found")
+    );
+    // No session would join: worth a note, no warning.
+    w.config(|c| c.host.session_lan = false);
+    assert_eq!(w.row("session-lan").status, Info);
+    w.config(|c| c.host.session_lan = true);
+    w.bases(&[47989]);
+    assert_eq!(w.row("session-lan").status, Info);
+    w.bases(&[47989, 48989]);
+    w.sim
+        .on("nsenter --version", podstage_core::run::Outcome::NoAnswer);
+    assert_eq!(w.row("session-lan").status, Info);
+    w.sim.on(
+        "nsenter --version",
+        ran(0, "nsenter from util-linux 2.41\n"),
+    );
+    assert_eq!(w.row("session-lan").status, Ok);
 }
 
 #[test]

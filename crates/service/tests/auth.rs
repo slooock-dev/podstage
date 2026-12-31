@@ -12,7 +12,7 @@ use crate::common::{Request, local, send, start, token};
 
 /// A concrete path for a route pattern: every capture filled with a valid
 /// value of its kind.
-fn concrete(pattern: &str) -> String {
+pub fn concrete(pattern: &str) -> String {
     pattern
         .split('/')
         .map(|segment| match segment {
@@ -27,7 +27,7 @@ fn concrete(pattern: &str) -> String {
         .join("/")
 }
 
-fn request_for(method: Method, path: &str) -> Request {
+pub fn request_for(method: Method, path: &str) -> Request {
     match method {
         Method::Get => Request::get(path),
         _ => {

@@ -195,7 +195,7 @@ export async function openEditor({ sb, local, running, done, onClose }) {
   const presets = Object.keys(RESOLUTION_PRESETS);
   const resolution = el("select", { "data-focus": true },
     presets.map((p) => el("option", { value: p }, p)),
-    el("option", { value: ASK }, t("Pick at startup")),
+    el("option", { value: ASK }, t("Choose at the start")),
     el("option", { value: CUSTOM }, t("custom")));
   const custom = textInput("", { placeholder: t("WidthxHeight@Hz, e.g. 1920x1080@60"),
     "aria-label": t("custom") });

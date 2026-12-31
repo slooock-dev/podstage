@@ -253,3 +253,88 @@ fn test_a_play_task_outside_the_install_folder_blocks_the_row() {
     assert_eq!(row(), "could not be read");
     assert!(root.is_dir());
 }
+
+/// Heroic's image cache names a picture by the SHA-256 of its address,
+/// without an extension.
+fn cached(root: &Path, url: &str, data: &[u8]) -> PathBuf {
+    let digest = fsx::sha256(&mut url.as_bytes()).unwrap();
+    let file = root.join("images-cache").join(fsx::hex(&digest));
+    write(&file, data);
+    file
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfixture";
+const SQUARE: &str = "https://images.example.com/square.jpg";
+const COVER: &str = "https://images.example.com/cover.jpg";
+
+/// The rows bring the pictures Heroic has on disk, from either install; one
+/// that is missing, no picture or unreadable leaves its slot empty.
+#[test]
+fn test_heroic_rows_bring_the_cached_covers() {
+    covers!("F-SRC-02");
+    for rel in [
+        ".config/heroic",
+        ".var/app/com.heroicgameslauncher.hgl/config/heroic",
+    ] {
+        let w = World::new();
+        let root = home(&w).join(rel);
+        let run = home(&w).join("games/run.sh");
+        script(&run);
+        let install = home(&w).join("games/Example Game");
+        script(&install.join("start.sh"));
+        write(
+            root.join("gog_store/installed.json"),
+            json!({"installed": [
+                {"appName": "1001", "platform": "linux", "install_path": install}]})
+            .to_string(),
+        );
+        write(
+            root.join("store_cache/gog_library.json"),
+            json!({"games": [{"app_name": "1001", "title": "Example Game",
+                "art_square": SQUARE, "art_cover": COVER}]})
+            .to_string(),
+        );
+        write(
+            root.join("sideload_apps/library.json"),
+            json!({"games": [{"app_name": "side1", "title": "Sample Quest",
+                "art_square": "https://images.example.com/other.jpg", "art_cover": "",
+                "install": {"executable": run, "platform": "linux"}}]})
+            .to_string(),
+        );
+        let ctx = w.ctx();
+        let art = |name: &str| {
+            let rows = sources::rows(&ctx, "heroic").unwrap();
+            let row = by_name(&rows, name);
+            assert_eq!(row.blocked, "", "{row:?}");
+            row.entry.art.clone().unwrap_or_default()
+        };
+        assert!(art("Example Game").is_empty(), "nothing is on disk yet");
+
+        let square = cached(&root, SQUARE, PNG);
+        let cover = cached(&root, COVER, b"\xff\xd8\xff fixture");
+        let shown = |p: &Path| format!("~/{}", p.strip_prefix(home(&w)).unwrap().display());
+        let got = art("Example Game");
+        assert_eq!(got["grid"], shown(&square), "{got:?}");
+        assert_eq!(got["wide"], shown(&cover), "{got:?}");
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(art("Sample Quest").is_empty(), "no picture of another game");
+
+        // The icon Heroic saves for a shortcut stands in for the portrait
+        // picture only.
+        let icon = root.join("icons/1001.png");
+        write(&icon, PNG);
+        write(root.join("icons/side1.jpg"), b"\xff\xd8\xff fixture");
+        assert_eq!(art("Example Game")["grid"], shown(&square));
+        assert_eq!(
+            art("Sample Quest")["grid"],
+            shown(&root.join("icons/side1.jpg"))
+        );
+        write(&square, "<html>not a picture</html>");
+        assert_eq!(art("Example Game")["grid"], shown(&icon));
+        let closed = Chmod::set(&cover, 0);
+        assert!(!art("Example Game").contains_key("wide"));
+        drop(closed);
+        fs::remove_file(&icon).unwrap();
+        assert!(!art("Example Game").contains_key("grid"));
+    }
+}

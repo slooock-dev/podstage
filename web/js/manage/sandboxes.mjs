@@ -18,6 +18,7 @@ import { el } from "../dom.mjs";
 import { deliberate, focus, focusables } from "../focus.mjs";
 import { t } from "../i18n.mjs";
 import { sessionOf } from "../play_state.mjs";
+import { resolutionLabel } from "../play_view.mjs";
 import { openEditor, openRename } from "./sandbox_editor.mjs";
 import { sentences } from "./startgate.mjs";
 import { ask, closeDialog, every, openDialog, registerPage } from "./shell.mjs";
@@ -66,11 +67,6 @@ function loginLabel(login) {
   if (login === "logged_in") return t("✓ logged in");
   if (login === "bootstrapped") return t("✗ no login");
   return t("empty");
-}
-
-function resolutionLabel(sb) {
-  if (sb.dynamic_resolution) return t("Client (auto)");
-  return sb.resolution === ASK ? t("Pick at startup") : sb.resolution;
 }
 
 function jobLabel(kind) {

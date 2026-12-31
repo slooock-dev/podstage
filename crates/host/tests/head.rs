@@ -201,7 +201,10 @@ fn caps_without_encode_queue_lists_no_codec() {
     );
     let stdout = String::from_utf8(out.stdout).unwrap();
     let caps: Value = serde_json::from_str(stdout.trim()).unwrap();
-    assert_eq!(caps, json!({"codecs": 0, "hdr": false, "pyrowave": false}));
+    assert_eq!(
+        caps,
+        json!({"codecs": 0, "hdr": false, "pyrowave": false, "fps_millihz": true})
+    );
     let read: podstage_proto::host::Capabilities = serde_json::from_str(&stdout).unwrap();
     assert_eq!(read.codecs, 0);
 }
@@ -377,14 +380,14 @@ fn head_sock_needs_hello_first_and_keeps_framing() {
         .read_line(podstage_testkit::wait::LIVENESS)
         .unwrap();
     assert_eq!(answer["error"]["code"], "contract_mismatch", "{answer}");
-    assert_eq!(answer["contract"], 2);
+    assert_eq!(answer["contract"], 3);
     assert!(mismatch.closed(podstage_testkit::wait::LIVENESS));
 
     let mut svc = Service::connect(&t.socket());
-    let hello = svc.request("hello", json!({"contract": 2}));
+    let hello = svc.request("hello", json!({"contract": 3}));
     assert_eq!(
         hello["capabilities"],
-        json!({"codecs": 257, "hdr": false, "pyrowave": false})
+        json!({"codecs": 257, "hdr": false, "pyrowave": false, "fps_millihz": false})
     );
     svc.send_line("no json");
     let answer = svc.read_line(podstage_testkit::wait::LIVENESS).unwrap();

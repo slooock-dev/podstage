@@ -37,6 +37,22 @@ fn the_sandbox_rows_show_the_login_and_lock_what_runs() {
 }
 
 #[test]
+fn the_sandbox_rows_name_the_resolution_setting() {
+    if !present() {
+        return;
+    }
+    covers!("F-WEB-08");
+    let s = site();
+    let mut list = fixture(THREE, "sandboxes");
+    list["sandboxes"][1]["dynamic_resolution"] = json!(true);
+    list["sandboxes"][2]["resolution"] = json!("ask");
+    s.answer("GET", "/api/v1/sandboxes", 200, list);
+    let dom = page(&s, "sandboxes", 3000);
+    assert!(dom.contains(">Automatic (from the device)</span>"), "{dom}");
+    assert!(dom.contains(">Choose at the start</span>"), "{dom}");
+}
+
+#[test]
 fn a_device_sees_no_host_login() {
     if !present() {
         return;

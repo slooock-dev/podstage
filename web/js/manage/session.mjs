@@ -1,6 +1,6 @@
 // Sessions page: the sandbox, its state with Start and Stop, the game, the
-// stream, preview and load (session_perf.mjs), and the stream settings of the
-// sandbox. The tab row (session_tabs.mjs) always shows. Its first tab is the
+// stream with its course (session_history.mjs), preview and load
+// (session_perf.mjs), and the stream settings of the sandbox. The tab row (session_tabs.mjs) always shows. Its first tab is the
 // standard sandbox: the one stored, else one that runs, else the first; only
 // the sandbox choice on that tab moves it. "+" shows the same view for another
 // sandbox without a session.
@@ -18,9 +18,11 @@ import { el } from "../dom.mjs";
 import { codeText, surfaceText, t } from "../i18n.mjs";
 import { drawPreview } from "../preview.mjs";
 import { foreignSessions, sessionJob, sessionOf, surfaceRow } from "../play_state.mjs";
+import { resolutionLabel } from "../play_view.mjs";
 import {
   desktopLines, inputValues, noticeLines, previewText, qualityHint, qualityValues, streamValues,
 } from "../session_lines.mjs";
+import { historyChart, record } from "./session_history.mjs";
 import { perfCard } from "./session_perf.mjs";
 import { tabRow } from "./session_tabs.mjs";
 import { every, registerPage } from "./shell.mjs";
@@ -134,12 +136,15 @@ function build() {
   f.previewBox = el("div", { class: "m-preview", hidden: true }, f.canvas, f.previewMsg);
 
   f.perf = perfCard();
+  f.history = historyChart();
 
   const sessionCard = card(t("Session"),
     el("div", { class: "m-row" }, f.select, f.start, f.stop, f.check),
     f.state, f.detail, f.hostDown, f.qualityHint, f.warning, f.notices, f.limit,
-    el("div", { class: "m-grid" },
-      info(t("Game"), f.game), info(t("Resolution"), f.resolution), rows, f.surfaceField));
+    el("div", { class: "m-live" },
+      el("div", { class: "m-grid" },
+        info(t("Game"), f.game), info(t("Resolution"), f.resolution), rows, f.surfaceField),
+      f.history.node));
   const previewCard = card(t("Preview"),
     el("div", { class: "m-row" }, field(t("Refresh every"), f.interval, "s")),
     f.previewBox);
@@ -191,6 +196,7 @@ function pickStandard() {
 async function refresh() {
   try {
     ui.state = await api.get("state");
+    record(ui.state);
     if (ui.state.config_rev !== ui.rev) {
       await loadList();
       ui.rev = ui.state.config_rev;
@@ -340,7 +346,9 @@ function updateNotices(s) {
   }
   line(f.qualityHint, qualityHint(s && s.quality));
   line(f.warning, desktopLines(s).join(" "));
-  f.notices.replaceChildren(...noticeLines(s).map((text) => el("p", { class: "warn" }, text)));
+  const notices = noticeLines(s);
+  f.notices.hidden = !notices.length;
+  f.notices.replaceChildren(...notices.map((text) => el("p", { class: "warn" }, text)));
   const limits = ui.state && ui.state.limits;
   f.limit.hidden = !limits || ui.list.size < 2;
   if (limits) f.limit.textContent = t("{n} of {max} sessions", { n: limits.running, max: limits.max_sessions });
@@ -387,6 +395,7 @@ function update() {
   f.hint.className = `m-hint ${ui.hint && ui.hintError ? "error" : "muted"}`;
   updateNotices(s);
   f.perf.update(ui.state, s);
+  f.history.update(s);
   if (!s || s.preview !== "ready") showPreviewMessage(previewText(s));
 }
 
@@ -395,13 +404,11 @@ function update() {
 function resolutionText(sb, s) {
   const mode = s && s.stream && s.stream.mode;
   if (mode) return `${mode.width}x${mode.height}`;
-  if (sb.dynamic_resolution) {
-    return sb.resolution && sb.resolution !== "ask"
-      ? t("follows the device, otherwise {resolution}", { resolution: sb.resolution })
-      : t("follows the device");
+  if (sb.dynamic_resolution && sb.resolution && sb.resolution !== "ask") {
+    return t("Automatic (from the device), otherwise {resolution}", { resolution: sb.resolution });
   }
-  if (s && s.resolution) return s.resolution;
-  return sb.resolution === "ask" ? t("chosen at start") : sb.resolution;
+  if (!sb.dynamic_resolution && s && s.resolution) return s.resolution;
+  return resolutionLabel(sb);
 }
 
 // -- saving --------------------------------------------------------------------
@@ -480,7 +487,7 @@ async function checkAgain() {
   ui.error = "";
   try {
     const { blockers } = await api.post("session/check", { sandbox: name });
-    ui.error = blockers.map((b) => codeText(b.code, b.detail)).join(" ");
+    ui.error = sentences(blockers);
   } catch (err) {
     ui.error = errorText(err);
   }

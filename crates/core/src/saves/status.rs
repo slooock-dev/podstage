@@ -144,7 +144,7 @@ fn snapshot(name: String, held: &BTreeSet<String>) -> Snapshot {
 /// session path, the verdict on a host folder that is no folder and the
 /// pair's status (`new` while the recorded identity is another), and the
 /// holder of the save lock. A vault state that does not read is a problem
-/// line, never an empty state that would read as "new". A pair with a
+/// line and `problem`, never an empty state read as "new". A pair with a
 /// problem is `problem`, and so is the whole unless it is `conflict`: the
 /// vault's last word would say "synced" for a pair that syncs nothing.
 /// `reach` is what a session of `sid` has of the game; it is made only
@@ -207,7 +207,7 @@ pub struct VaultView {
 /// the overall word over the entries of the pairs `pairs.json` lists, the
 /// open conflicts, the snapshots with the ones a conflict holds, the
 /// pending resolution and the running marker. A folder or state that does
-/// not read is a problem line.
+/// not read is a problem line, and the word is `problem`.
 pub fn vault_view(dir: Option<&Path>) -> VaultView {
     let mut problems = Vec::new();
     let vault = match dir.map(Vault::open) {
@@ -250,7 +250,11 @@ pub fn vault_view(dir: Option<&Path>) -> VaultView {
     names.sort();
     names.reverse();
     VaultView {
-        status: overall(&entries),
+        status: if problems.is_empty() {
+            overall(&entries)
+        } else {
+            VaultStatus::Problem
+        },
         last_sync: state.last_sync.and_then(secs),
         pending_resolution: state.pending_resolution.as_deref().and_then(side),
         running: state.running.as_ref().and_then(|m| {

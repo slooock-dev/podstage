@@ -12,8 +12,8 @@
 //! their age look up anew. A rebuild by the CLI while nothing reads
 //! restarts the head only at the next such look.
 //!
-//! Without the session image nothing starts and nothing backs off: the
-//! keeper waits until a look finds the image ([`wait_for_image`]).
+//! Without a session image of this version nothing starts and nothing backs
+//! off: the keeper waits until a look finds one ([`wait_for_image`]).
 //!
 //! A failure is one log line per new reason: the service serves on
 //! without the head, Moonlight sees no host until it runs.
@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use podstage_core::config;
 use podstage_core::error::{Error, Result};
 use podstage_core::ops::host;
+use podstage_core::podman::image::Facts;
 use podstage_core::session::apps;
 use podstage_core::session::headlink::Head;
 use podstage_proto::Code;
@@ -87,7 +88,7 @@ enum End {
     Lost(String),
     /// The session image changed under it.
     Outdated,
-    /// The session image is not built: the reason.
+    /// No session image of this version is built: the reason.
     NoImage(String),
 }
 
@@ -95,12 +96,18 @@ pub(super) async fn run(shared: Arc<Shared>, opts: Arc<CompanionOpts>) {
     let mut stop = shared.stop_signal();
     let mut backoff = Backoff::new(&opts.timing);
     let mut last: Option<String> = None;
+    let mut jobs = shared.jobs.changes();
     loop {
         if *stop.borrow() {
             break;
         }
         let began = Instant::now();
-        let end = keep(&shared, &opts, &mut stop).await;
+        // Before the start's look at the image: a job that ends during or
+        // after it is a change to the waits below, and their look is a new
+        // one. Taken later, a build that ends in between is missed without
+        // a sign until the next look.
+        shared.snapshot.image().note(*jobs.borrow_and_update());
+        let end = keep(&shared, &opts, &mut stop, &mut jobs).await;
         if shared.companion.up() {
             last = None;
         }
@@ -113,7 +120,7 @@ pub(super) async fn run(shared: Arc<Shared>, opts: Arc<CompanionOpts>) {
                     last = Some(why);
                 }
                 set_image_missing(&shared, true);
-                if !wait_for_image(&shared, &opts, &mut stop).await {
+                if !wait_for_image(&shared, &opts, &mut stop, &mut jobs).await {
                     break;
                 }
                 // Built: the start below runs the identity and the caps
@@ -150,8 +157,14 @@ pub(super) async fn run(shared: Arc<Shared>, opts: Arc<CompanionOpts>) {
     }
 }
 
-/// One run of the head, from its start to its end.
-async fn keep(shared: &Arc<Shared>, opts: &CompanionOpts, stop: &mut watch::Receiver<bool>) -> End {
+/// One run of the head, from its start to its end. `jobs` has seen the
+/// changes before the start.
+async fn keep(
+    shared: &Arc<Shared>,
+    opts: &CompanionOpts,
+    stop: &mut watch::Receiver<bool>,
+    jobs: &mut watch::Receiver<u64>,
+) -> End {
     let (ctx, image) = (shared.ctx.clone(), shared.snapshot.image().clone());
     // Awaited to its end: a start cut off by the stop would leave a head
     // the stop below does not see.
@@ -217,7 +230,6 @@ async fn keep(shared: &Arc<Shared>, opts: &CompanionOpts, stop: &mut watch::Rece
     let mut check = tokio::time::interval(opts.timing.tick);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     check.tick().await;
-    let mut jobs = shared.jobs.changes();
     loop {
         tokio::select! {
             call = rx.recv() => match call {
@@ -268,23 +280,25 @@ fn set_image_missing(shared: &Shared, missing: bool) {
     }
 }
 
-/// Returns true once the session image exists, false at the service's
-/// stop. It looks after a job started or ended (a build through
-/// podstage) and every [`Timing::image_poll`] (a build by the CLI); a
-/// look of any other reader counts too.
+/// Returns true once a session image exists that this build can talk to
+/// ([`Facts::unfit`]), false at the service's stop. It looks after a job
+/// started or ended (a build through podstage) and every
+/// [`Timing::image_poll`] (a build by the CLI); a look of any other reader
+/// counts too. `jobs` has seen the changes before the look that found no
+/// image.
 async fn wait_for_image(
     shared: &Arc<Shared>,
     opts: &CompanionOpts,
     stop: &mut watch::Receiver<bool>,
+    jobs: &mut watch::Receiver<u64>,
 ) -> bool {
     let mut check = tokio::time::interval(opts.timing.tick);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut jobs = shared.jobs.changes();
     let mut looked = shared.ctx.clock.monotonic();
     loop {
         let generation = tokio::select! {
             _ = check.tick() => {
-                if shared.snapshot.image().peek().flatten().is_some() {
+                if fits(shared.snapshot.image().peek().flatten()) {
                     return true;
                 }
                 let waited = shared.ctx.clock.monotonic().saturating_duration_since(looked);
@@ -307,11 +321,15 @@ async fn wait_for_image(
         })
         .await;
         match found {
-            Ok(Some(_)) => return true,
-            Ok(None) => {}
+            Ok(facts) if fits(facts.clone()) => return true,
+            Ok(_) => {}
             Err(e) => log::debug!("the session image is not looked up: {e}"),
         }
     }
+}
+
+fn fits(image: Option<Facts>) -> bool {
+    image.is_some_and(|facts| facts.unfit().is_none())
 }
 
 /// The head is down: not up, not announced.

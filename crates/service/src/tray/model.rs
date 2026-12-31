@@ -1,10 +1,11 @@
 //! The tray's picture of one `State`: icon state, tooltip and menu. A pure
 //! function of its inputs; nothing here talks to D-Bus or to the core.
 //!
-//! An entry that needs an answer from the person (a start gate, a device to
-//! allow, a name for a new device, Quit while something runs) opens the web
-//! UI on its page as a local session; it never asks inside the menu. Start,
-//! Stop, Quit and the login switch are routes of the contract: the model
+//! An entry that needs an answer from the person (a start gate, the
+//! sandboxes of a device to allow, a name for a new device, Quit while
+//! something runs) opens the web UI on its page as a local session; it never
+//! asks inside the menu. Start, Stop, Quit, the login switch and the allow
+//! of a device while there is one sandbox to give are routes of the contract: the model
 //! names the route and its body, and the one way into the route table runs
 //! it (`Shared::call_local`). No entry starts a program other than the
 //! browser.
@@ -53,6 +54,9 @@ fn pairing_name(p: &PendingPairing, lang: &str) -> String {
 pub enum Action {
     /// The route `route` of the contract, as the local caller, with `body`.
     Call { route: &'static str, body: Value },
+    /// The access request of this id let in by `devices.allow`, to play in
+    /// this sandbox.
+    Allow { request: String, sandbox: Sid },
     /// The web UI in the browser as a local session, on the page (the
     /// first page for None).
     Open(Option<WebPage>),
@@ -295,9 +299,13 @@ pub fn model(state: &State, extras: &Extras, lang: &str) -> TrayModel {
         &[("n", &(extras.fails + extras.warns).to_string())],
     );
     // A missing image stands for its failed check: the line says what to do.
-    let setup = extras
-        .no_image
-        .then(|| tr(lang, "Setup needed: the session image is not built", &[]));
+    let setup = extras.no_image.then(|| {
+        tr(
+            lang,
+            "Setup needed: the session image is missing or outdated",
+            &[],
+        )
+    });
     // Why the icon shows the attention mark, in the order of priority: a
     // device asking, a pairing waiting, the missing image, then failed
     // checks. Warnings only show the Setup entry.
@@ -340,11 +348,7 @@ pub fn model(state: &State, extras: &Extras, lang: &str) -> TrayModel {
     entries.push(Entry::separator("sep:1"));
     let asked = entries.len();
     for r in &extras.requests {
-        entries.push(Entry::item(
-            format!("{ALLOW}:{}", r.name),
-            tr(lang, "Allow device '{name}' …", &[("name", &r.name)]),
-            Some(Action::Open(Some(WebPage::Devices))),
-        ));
+        entries.push(allow_entry(state, r, lang));
     }
     for p in &extras.pairing {
         entries.push(Entry::item(
@@ -416,6 +420,34 @@ pub fn quit(state: &State) -> Action {
             route: "settings.quit",
             body: json!({}),
         }
+    }
+}
+
+/// The entry of a device that asks for access. With exactly one sandbox a
+/// click lets it in to play there, so the label carries the number to
+/// compare; otherwise the sandboxes are a question for the Devices page. The
+/// key names the request, never the device: two may ask under one name, and
+/// a click on an older menu must not let the other one in.
+fn allow_entry(state: &State, r: &PendingDevice, lang: &str) -> Entry {
+    let key = format!("{ALLOW}:{}", r.id);
+    match state.sandboxes.as_slice() {
+        [only] => Entry::item(
+            key,
+            tr(
+                lang,
+                "Allow device '{name}' if it shows {check}",
+                &[("name", &r.name), ("check", &r.check.to_string())],
+            ),
+            Some(Action::Allow {
+                request: r.id.clone(),
+                sandbox: only.name.clone(),
+            }),
+        ),
+        _ => Entry::item(
+            key,
+            tr(lang, "Allow device '{name}' …", &[("name", &r.name)]),
+            Some(Action::Open(Some(WebPage::Devices))),
+        ),
     }
 }
 

@@ -1,9 +1,11 @@
-//! What a job is, from its route: its kind, lane, sandbox and whether
-//! its route answers only on the socket.
+//! What a job is, from its route: its kind, lane, sandbox, whether its
+//! route answers only on the socket or also a device that only plays, and
+//! which device asked.
 
 use podstage_core::error::{Error, Result};
-use podstage_proto::api::{JobKind, Route};
-use podstage_proto::{Code, Sid};
+use podstage_core::run::Caller;
+use podstage_proto::api::{Caller as RouteCaller, JobKind, Route};
+use podstage_proto::{Code, DeviceId, Sid};
 
 /// The lane a job runs in; one running job per lane.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +36,10 @@ pub struct Spec {
     pub(super) lane: Lane,
     pub(super) sandbox: Option<Sid>,
     pub(super) local_only: bool,
+    /// Its route answers a device that only plays.
+    pub(super) plays: bool,
+    /// The device that asked ([`Spec::by`]).
+    pub(super) owner: Option<DeviceId>,
 }
 
 impl Spec {
@@ -95,7 +101,20 @@ impl Spec {
             lane,
             sandbox,
             local_only: route.caller.refuses_devices(),
+            plays: route.caller == RouteCaller::Device,
+            owner: None,
         })
+    }
+
+    /// Started by `caller`. A device that only plays reads the jobs that
+    /// carry its id and no other: left out on a route for it, it cannot
+    /// follow its own start.
+    pub fn by(mut self, caller: &Caller) -> Spec {
+        self.owner = match caller {
+            Caller::Device(id) => Some(id.clone()),
+            Caller::Local => None,
+        };
+        self
     }
 
     pub fn kind(&self) -> JobKind {

@@ -98,11 +98,13 @@ impl Cache<'_> {
         k: f32,
     ) -> Result<(), Error> {
         let (mesh, b) = mesh_of(shape, k);
+        let opacity = self.opacity;
         let verts: Vec<Vertex> = mesh
             .verts
             .iter()
             .map(|v| {
                 let (c, a) = color_at(fill, b, v.x, v.y);
+                let a = a * opacity;
                 Vertex {
                     position: FPoint::new(v.x, v.y),
                     color: FColor::RGBA(channel(c.0), channel(c.1), channel(c.2), a * v.cover),

@@ -169,7 +169,7 @@ fn test_no_stream_implementation_names_in_the_session_contracts() {
         .map(|p| format!("{p}shine"))
         .collect();
     let files = [
-        ("contracts/host-v2.json", CONTRACT_FILE),
+        ("contracts/host-v3.json", CONTRACT_FILE),
         (
             "contracts/session-files-v1.json",
             include_str!("../../../../contracts/session-files-v1.json"),

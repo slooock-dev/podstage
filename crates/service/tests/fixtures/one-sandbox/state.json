@@ -23,9 +23,11 @@
     "load": null,
     "up": false,
     "port": 47989,
-    "mouse_keyboard": true
+    "mouse_keyboard": true,
+    "fps_millihz": true
   },
   "old_config_present": false,
   "hint": false,
-  "caller": "local"
+  "caller": "local",
+  "right": "manage"
 }

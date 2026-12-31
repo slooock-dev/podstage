@@ -11,14 +11,14 @@ use podstage_proto::api::AppliedRequest;
 use podstage_proto::api::CheckStatus::Warn;
 use podstage_testkit::{World, covers};
 
-use super::{ctx, host, login, report, row};
+use super::{ctx, group, host, report, row};
 
 const CONFIG: &str = "schema = 1\n\n[[sandbox]]\nname = \"stream-a\"\nport_base = 47989\n";
 
 fn world() -> World {
     let w = World::new();
     w.config(CONFIG);
-    login(&w);
+    group(&w);
     w.run().on("firewall-cmd", ["--state"]).ok("running\n");
     w.run().on("firewall-cmd", ["--list-ports"]).ok("\n");
     w.run()

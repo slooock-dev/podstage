@@ -15,9 +15,6 @@ use crate::fsx::beneath;
 /// A `stats.json` older than this says nothing.
 const MAX_AGE_S: u64 = 6;
 
-/// The loss at which the network is named.
-const LOSS_PERCENT: f64 = 2.0;
-
 /// The figures in `share`'s `stats.json` for the session started at
 /// `started`, seen at `now` (Unix seconds); none for a missing or unread
 /// file, one older than 6 s or from before the start, and while no stream
@@ -44,25 +41,23 @@ pub fn read(share: &Path, started: u64, now: u64) -> Option<Quality> {
     Some(quality)
 }
 
-/// The network when packets are lost, else the host when a frame takes
-/// longer to encode than the frame time of `target_fps`, else nothing. The
-/// device's own rule is the client's.
+/// The host when a frame takes longer to encode than the frame time of
+/// `target_fps`, else nothing. Lost packets give no hint, the figure stands
+/// for itself. The device's own rule is the client's.
 pub fn hint(quality: &Quality, target_fps: f64) -> Option<Hint> {
-    if quality.loss_percent.is_some_and(|l| l >= LOSS_PERCENT) {
-        Some(Hint::Network)
-    } else if target_fps > 0.0 && quality.encode_ms > 1000.0 / target_fps {
+    if target_fps > 0.0 && quality.encode_ms > 1000.0 / target_fps {
         Some(Hint::Host)
     } else {
         None
     }
 }
 
-/// The sentence of a hint, a catalog key; none for a hint of a newer host.
+/// The sentence of a hint, a catalog key; none for one this version does
+/// not give.
 pub fn sentence(hint: Hint) -> Option<&'static str> {
     match hint {
-        Hint::Network => Some(crate::tr_key!("The network drops packets.")),
         Hint::Host => Some(crate::tr_key!("The host GPU cannot keep up.")),
-        Hint::Other(_) => None,
+        Hint::Network | Hint::Other(_) => None,
     }
 }
 

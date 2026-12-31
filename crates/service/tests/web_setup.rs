@@ -351,7 +351,7 @@ fn every_setup_control_patches_its_field() {
     if !present() {
         return;
     }
-    covers!("R-UI-10", "F-SET-08");
+    covers!("R-UI-10", "F-SET-08", "F-SES-10");
     let s = site();
     s.answer("PATCH", "/api/v1/settings", 200, settings());
     let table = [
@@ -402,6 +402,11 @@ fn every_setup_control_patches_its_field() {
             json!({"host": {"perf_metrics": true}}),
         ),
         (
+            "session_lan",
+            json!(false),
+            json!({"host": {"session_lan": false}}),
+        ),
+        (
             "guide_hold",
             json!(true),
             json!({"host": {"guide_hold_ms": 2000}}),
@@ -428,6 +433,7 @@ fn every_setup_control_patches_its_field() {
         ),
     );
     let dom = page(&s, "setup", 4000);
+    assert!(dom.contains("Counts from the second sandbox on."), "{dom}");
     let sent = s.sent("PATCH", "/api/v1/settings");
     for (action, _, body) in &table {
         assert!(sent.contains(body), "{action}: {sent:?} {dom}");

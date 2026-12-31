@@ -19,6 +19,7 @@ use crate::input::{Key, PadButton, Raw, StickAxis};
 use crate::paint::Cache;
 use crate::router::{FRAME_MS, Router, Screen};
 use crate::scale::scale;
+use crate::steam::{self, Focus, Gate, Traits};
 
 /// An SDL call that failed.
 #[derive(Debug)]
@@ -55,6 +56,19 @@ pub fn headless() {
         sdl3::hint::set_with_priority(name, value, &Hint::Override);
     }
 }
+
+/// What an owner of the loop adds to a [`Ui::step_with`]; `()` adds nothing.
+pub trait Hook {
+    /// After SDL's events, before time passes: input from outside SDL.
+    fn input(&mut self, _router: &mut Router, _now: u64) {}
+
+    /// Before the frame is drawn. False draws none, for a hidden window.
+    fn ticked(&mut self, _router: &mut Router, _window: &mut sdl3::video::Window) -> bool {
+        true
+    }
+}
+
+impl Hook for () {}
 
 /// The pixels of the window as drawn.
 pub struct Shot(Surface<'static>);
@@ -108,8 +122,12 @@ pub struct Ui {
     canvas: WindowCanvas,
     events: EventPump,
     router: Router,
-    pads: HashMap<u32, Gamepad>,
-    gamepads: sdl3::GamepadSubsystem,
+    pads: HashMap<u32, (Gamepad, Traits)>,
+    /// The Deck's Steam menu takes the pads Steam does not hold back itself.
+    gate: Gate,
+    focus: Focus,
+    /// None: SDL's gamepad subsystem is off.
+    gamepads: Option<sdl3::GamepadSubsystem>,
     keyboard: sdl3::keyboard::TextInputUtil,
     clipboard: sdl3::clipboard::ClipboardUtil,
     typing: bool,
@@ -120,6 +138,16 @@ pub struct Ui {
 
 impl Ui {
     pub fn new(options: Options, screen: Box<dyn Screen>) -> Result<Ui, Error> {
+        Ui::open(options, screen, true)
+    }
+
+    /// Like [`Ui::new`], but SDL reads no gamepad: the owner feeds its own
+    /// through a [`Hook`].
+    pub fn without_gamepads(options: Options, screen: Box<dyn Screen>) -> Result<Ui, Error> {
+        Ui::open(options, screen, false)
+    }
+
+    fn open(options: Options, screen: Box<dyn Screen>, gamepads: bool) -> Result<Ui, Error> {
         let sdl = sdl3::init().map_err(failed)?;
         let video = sdl.video().map_err(failed)?;
         let mut window = video.window(&options.title, options.width, options.height);
@@ -134,7 +162,11 @@ impl Ui {
             events: sdl.event_pump().map_err(failed)?,
             router: Router::new(screen),
             pads: HashMap::new(),
-            gamepads: sdl.gamepad().map_err(failed)?,
+            gate: Gate::open(),
+            focus: Focus::Program,
+            gamepads: gamepads
+                .then(|| sdl.gamepad().map_err(failed))
+                .transpose()?,
             keyboard: video.text_input(),
             clipboard: video.clipboard(),
             typing: false,
@@ -146,6 +178,23 @@ impl Ui {
     /// The window, to hide, show and raise it.
     pub fn window_mut(&mut self) -> &mut sdl3::video::Window {
         self.canvas.window_mut()
+    }
+
+    /// Follows `gate` from here on: Gaming Mode's.
+    pub fn follow(&mut self, gate: Gate) {
+        self.gate = gate;
+    }
+
+    /// [`steam::only_steams`] of the open pads.
+    pub fn only_steams_pad(&self) -> bool {
+        steam::only_steams(self.pads.values().map(|(_, traits)| traits))
+    }
+
+    /// [`steam::heard`] of the pad `which`.
+    fn hears(&self, which: u32) -> bool {
+        let all = self.pads.values().map(|(_, traits)| traits);
+        let pad = self.pads.get(&which);
+        pad.is_none_or(|(_, traits)| steam::heard(traits, all, self.focus))
     }
 
     pub fn router(&mut self) -> &mut Router {
@@ -168,9 +217,19 @@ impl Ui {
     /// Waits a moment for input, passes it on and draws when something
     /// changed. False when the loop is over.
     pub fn step(&mut self, cache: &mut Cache) -> Result<bool, Error> {
+        self.step_with(cache, &mut ())
+    }
+
+    /// [`Ui::step`] with the owner's part in it.
+    pub fn step_with(&mut self, cache: &mut Cache, hook: &mut dyn Hook) -> Result<bool, Error> {
         let mut event = self
             .events
             .wait_event_timeout(Duration::from_millis(FRAME_MS));
+        // Before the events: they are for whoever has the input now.
+        if self.gate.now() != self.focus {
+            self.focus = self.gate.now();
+            self.router.reset();
+        }
         while let Some(e) = event {
             if !self.event(e) {
                 return Ok(false);
@@ -178,6 +237,7 @@ impl Ui {
             event = self.events.poll_event();
         }
         let now = sdl3::timer::ticks();
+        hook.input(&mut self.router, now);
         if !self.router.tick(now) {
             return Ok(false);
         }
@@ -194,7 +254,7 @@ impl Ui {
             cache.clear();
             self.router.invalidate();
         }
-        if self.router.redraw_due(now) {
+        if hook.ticked(&mut self.router, self.canvas.window_mut()) && self.router.redraw_due(now) {
             self.paint(cache, now)?;
             self.canvas.present();
         }
@@ -259,11 +319,13 @@ impl Ui {
             }
             Event::MouseWheel { y, .. } => Some(Raw::Wheel { y }),
             Event::GamepadAdded { which, .. } => {
-                match self.gamepads.open(which) {
-                    Ok(pad) => {
-                        self.pads.insert(u32::from(which), pad);
+                match self.gamepads.as_ref().map(|g| g.open(which)) {
+                    Some(Ok(pad)) => {
+                        let traits = Traits::of(&pad);
+                        self.pads.insert(u32::from(which), (pad, traits));
                     }
-                    Err(e) => log::warn!("gamepad not opened: {e}"),
+                    Some(Err(e)) => log::warn!("gamepad not opened: {e}"),
+                    None => {}
                 }
                 None
             }
@@ -272,6 +334,13 @@ impl Ui {
                 Some(Raw::PadGone {
                     pad: u32::from(which),
                 })
+            }
+            Event::GamepadButtonDown { which, .. }
+            | Event::GamepadButtonUp { which, .. }
+            | Event::GamepadAxisMotion { which, .. }
+                if !self.hears(u32::from(which)) =>
+            {
+                None
             }
             Event::GamepadButtonDown { which, button, .. } => {
                 pad_raw(u32::from(which), button, true)

@@ -12,10 +12,10 @@ use std::path::{Path, PathBuf};
 
 /// The library functions the crate calls; bindgen pulls their types.
 const FUNCTIONS: &str = "Li(StartConnection|StopConnection|InterruptConnection|SetLoggingCallback\
-    |GetStageName|GetEstimatedRttInfo|GetMicroseconds\
+    |GetStageName|GetEstimatedRttInfo|GetMicroseconds|SendExtensionMessage\
     |Initialize(ServerInformation|StreamConfiguration|VideoCallbacks|AudioCallbacks|ConnectionCallbacks)\
     |Send(KeyboardEvent|MouseMoveEvent|MousePositionEvent|MouseButtonEvent|HighResScrollEvent\
-    |HighResHScrollEvent|ControllerArrivalEvent|MultiControllerEvent|TouchEvent))\
+    |HighResHScrollEvent|ControllerArrivalEvent|MultiControllerEvent|TouchEvent|ControllerTouchEvent2|ControllerMotionEvent))\
     |opus_multistream_decoder_(create|destroy)|opus_multistream_decode\
     |avcodec_(find_decoder|find_decoder_by_name|alloc_context3|open2|free_context|send_packet|receive_frame|get_hw_config)\
     |av_(hwdevice_ctx_create|buffer_ref|buffer_unref|packet_alloc|packet_free|frame_alloc|frame_free\
@@ -37,7 +37,7 @@ const CONSTANTS: &str = "VIDEO_FORMAT_.*|SCM_.*|DR_OK|DR_NEED_IDR|FRAME_TYPE_IDR
     |CAPABILITY_REFERENCE_FRAME_INVALIDATION_(AVC|HEVC|AV1)\
     |ML_ERROR_GRACEFUL_TERMINATION|ENCFLG_AUDIO|COLORSPACE_REC_709|COLOR_RANGE_LIMITED\
     |STREAM_CFG_(LOCAL|REMOTE)|KEY_ACTION_(DOWN|UP)|BUTTON_ACTION_(PRESS|RELEASE)|MODIFIER_.*\
-    |LI_ERR_UNSUPPORTED|LI_TOUCH_EVENT_.*|LI_ROT_UNKNOWN|LI_CTYPE_.*|LI_CCAP_.*|CONN_STATUS_POOR\
+    |LI_ERR_UNSUPPORTED|LI_TOUCH_EVENT_.*|LI_ROT_UNKNOWN|LI_MOTION_TYPE_.*|LI_CTYPE_.*|LI_CCAP_.*|CONN_STATUS_POOR\
     |AV_CODEC_FLAG_LOW_DELAY|AV_CODEC_FLAG2_SHOW_ALL|AV_EF_EXPLODE|AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX\
     |AV_PKT_FLAG_KEY|AV_LOG_WARNING|AV_INPUT_BUFFER_PADDING_SIZE|FF_THREAD_SLICE|AV_HWFRAME_MAP_READ";
 

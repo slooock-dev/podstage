@@ -47,7 +47,7 @@ fn installed(w: &World) -> (Ctx, PodmanFake) {
     w.run().on("update-desktop-database", [""; 0]).ok("");
     system_file(w, "/usr/sbin/ufw", "");
     system_file(w, "/etc/ufw/ufw.conf", "ENABLED=yes\n");
-    system_file(w, udev::OWNER_RULE, "rule");
+    system_file(w, udev::SESSION_RULE, "rule");
     let p = w.run().podman();
     let ctx = ctx(w);
     fs::create_dir_all(&ctx.paths.data_dir).unwrap();
@@ -164,7 +164,7 @@ fn test_the_run_removes_exactly_what_the_inventory_answers_removed() {
         let root = done.root.join("\n");
         let homes = ctx.paths.data_dir.join("homes");
         let proof = [
-            (UninstallKey::Udev, root.contains(udev::OWNER_RULE)),
+            (UninstallKey::Udev, root.contains(udev::SESSION_RULE)),
             (
                 UninstallKey::Ports,
                 root.contains("ufw delete allow 47989/tcp"),

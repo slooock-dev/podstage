@@ -166,6 +166,45 @@ fn test_a_signed_in_client_keeps_its_host_and_may_skip() {
     assert!(app.quit);
 }
 
+/// The assistant makes no sandbox: its end goes on to those of the host.
+/// Without one a device that only plays is told where one comes from.
+#[test]
+fn test_the_end_offers_the_sandboxes_or_says_where_to_get_one() {
+    covers!("F-CLT-03", "F-DEV-13");
+    for (right, own, told) in [
+        ("play", true, false),
+        ("play", false, true),
+        ("manage", false, false),
+    ] {
+        let host = FakeHost::start(move |r: &Req| match r.path.as_str() {
+            "/api/v1/state" => {
+                let own = own.then(|| sandbox("stream-a", true, json!([])));
+                let mut state = state(vec![], own.into_iter().collect());
+                state["right"] = json!(right);
+                ok(state)
+            }
+            _ => plain(false)(r),
+        });
+        let mut s = Setup::new();
+        let state = ClientState {
+            host: host.base.clone(),
+            token: "test-token".to_owned(),
+            ..ClientState::default()
+        };
+        let mut app = s.app(state, "", "");
+        s.until(&mut app, "the shortcut step", |a| {
+            at(a, SetupStep::Shortcut)
+        });
+        press(&mut app, SetupButton::Skip);
+        s.until(&mut app, "the host's state", |a| a.host_state.is_some());
+        assert!(at(&app, SetupStep::Done));
+        assert_eq!(app.no_sandbox().is_some(), told, "{right} {own}");
+        press(&mut app, SetupButton::Continue);
+        assert!(matches!(app.page, Page::Tiles(_)));
+        assert_eq!(app.shown().len(), usize::from(own));
+    }
+}
+
 fn package_host(version: &'static str, api: u32, body: &'static [u8]) -> FakeHost {
     let sha: String = Sha256::digest(body)
         .iter()

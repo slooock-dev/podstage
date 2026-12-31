@@ -10,9 +10,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use podstage_client::{Client, ClientError};
-use podstage_proto::api::{FinishLogin, LoginState, State};
+use podstage_proto::api::{FinishLogin, StartRequest, State, Surface};
 use podstage_proto::host::StreamPhase;
-use podstage_proto::{Code, Sid};
+use podstage_proto::{Blocker, Code, Sid};
 
 use super::{Answers, Outcome, Request, Status, Ui, answer, failed_job, refusal};
 use crate::play::End;
@@ -118,12 +118,23 @@ pub(super) fn finish_login(
     }
 }
 
-/// The sandbox's Steam sign-in; none while the host does not say.
-pub(super) fn login_state(client: &Client, sandbox: &Sid) -> Option<LoginState> {
-    let all = client.sandboxes_list().ok()?.sandboxes;
-    all.into_iter()
-        .find(|s| &s.name == sandbox)
-        .map(|s| s.login)
+/// Whether the sandbox's Steam is signed in; none while the host does not
+/// say. Read off what a start on Big Picture meets: a device that only plays
+/// reads no list of the sandboxes.
+fn signed_in(client: &Client, sandbox: &Sid) -> Option<bool> {
+    let start = StartRequest {
+        sandbox: sandbox.clone(),
+        resolution: None,
+        surface: Some(Surface::Bigpicture),
+        force: false,
+        close_sandbox_steam: false,
+        confirm_desktop_steam: false,
+        always_close_desktop_steam: false,
+        leave_out_taken_over: false,
+    };
+    let found = client.play_check(&start).ok()?.blockers;
+    let missing = |b: &Blocker| matches!(b.code, Code::NoLogin | Code::NotSetUp);
+    Some(!found.iter().any(missing))
 }
 
 /// Looks at the sign-in of `sandbox` every `pause` until `over`, on a thread
@@ -134,7 +145,7 @@ fn watch_login(
     sandbox: &Sid,
     pause: Duration,
     over: Arc<AtomicBool>,
-) -> mpsc::Receiver<LoginState> {
+) -> mpsc::Receiver<bool> {
     let (tx, rx) = mpsc::channel();
     let (client, sandbox) = (client.clone(), sandbox.clone());
     let started = thread::Builder::new()
@@ -148,7 +159,7 @@ fn watch_login(
                     }
                     thread::sleep(WATCH_STEP);
                 }
-                if let Some(login) = login_state(&client, &sandbox)
+                if let Some(login) = signed_in(&client, &sandbox)
                     && tx.send(login).is_err()
                 {
                     return;
@@ -172,20 +183,20 @@ pub(super) fn stream_until_signed_in(
     stream: &mut dyn FnMut(&AtomicBool) -> End,
 ) -> (End, bool) {
     let stop = AtomicBool::new(false);
-    let signed_in = AtomicBool::new(false);
+    let landed = AtomicBool::new(false);
     let over = Arc::new(AtomicBool::new(false));
     let seen = watch_login(client, &req.sandbox, req.login_poll, over.clone());
     let end = thread::scope(|scope| {
         // No call on this thread: a quit reaches the player at once.
-        let (stop_it, landed_it, ended) = (&stop, &signed_in, &over);
+        let (stop_it, landed_it, ended) = (&stop, &landed, &over);
         scope.spawn(move || {
             let mut since: Option<Instant> = None;
             while !ended.load(Ordering::Acquire) {
                 match seen.recv_timeout(WATCH_STEP) {
-                    Ok(LoginState::LoggedIn) => {
+                    Ok(true) => {
                         since.get_or_insert_with(Instant::now);
                     }
-                    Ok(_) => since = None,
+                    Ok(false) => since = None,
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => thread::sleep(WATCH_STEP),
                 }
@@ -202,6 +213,6 @@ pub(super) fn stream_until_signed_in(
         end
     });
     let ended_for_it =
-        end == End::Stopped && signed_in.load(Ordering::Acquire) && !quit.load(Ordering::Acquire);
+        end == End::Stopped && landed.load(Ordering::Acquire) && !quit.load(Ordering::Acquire);
     (end, ended_for_it)
 }

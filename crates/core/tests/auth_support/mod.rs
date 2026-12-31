@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use podstage_core::auth::requests::{self, AccessState, AccessTicket};
+use podstage_core::auth::rights::Grant;
 use podstage_core::auth::{devices, invite};
 use podstage_core::config;
 use podstage_core::error::Error;
@@ -16,6 +17,7 @@ use podstage_core::ops::settings::{self, SettingsPatch, WebPatch};
 use podstage_core::paths::Paths;
 use podstage_core::run::{Caller, Ctx};
 use podstage_proto::Code;
+use podstage_proto::api::DeviceRight;
 use podstage_testkit::FixedClock;
 use sha2::{Digest, Sha256};
 
@@ -114,7 +116,7 @@ impl World {
     /// A new device named `name` through an invite: the device and its
     /// token.
     pub fn sign_in(&self, name: &str) -> (devices::Device, String) {
-        let inv = invite::create(&self.ctx, None).unwrap();
+        let inv = invite::create(&self.ctx, None, Grant::of(DeviceRight::Play)).unwrap();
         let token = invite::redeem(&self.ctx, inv.code.as_str(), name)
             .unwrap()
             .into_string();

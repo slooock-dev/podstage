@@ -13,13 +13,16 @@ use std::time::Duration;
 
 use podstage_core::run::SystemRunner;
 use podstage_proto::api::StreamMode;
+use podstage_proto::i18n::env_lang;
 use podstage_remote::args::{self, Command, Missing, Start, StartMode, USAGE};
 use podstage_remote::mdns;
 use podstage_remote::paths::Dirs;
 use podstage_remote::play::{self, Player};
 use podstage_remote::screens::{App, Env, OWN_VERSION, Shell};
 use podstage_remote::state::ClientState;
+use podstage_remote::stream::display_rate;
 use podstage_remote::{setup, update};
+use podstage_sdlui::steam::{self, Gate};
 use podstage_sdlui::{Cache, Options, Ui};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
@@ -27,19 +30,6 @@ const DEFAULT_MODE: (u32, u32, u32) = (1280, 800, 60);
 
 fn var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
-}
-
-/// The language of the first locale variable set, as in POSIX.
-fn lang() -> String {
-    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
-        .iter()
-        .find_map(|v| var(v))
-        .unwrap_or_default();
-    let lang = locale.split(['_', '.', '@']).next().unwrap_or_default();
-    match lang {
-        "" | "C" | "POSIX" => "en".to_owned(),
-        other => other.to_owned(),
-    }
 }
 
 fn steamos() -> bool {
@@ -144,7 +134,7 @@ fn run(host: String, code: String) -> Result<Option<PathBuf>, String> {
     let binary = play::find(exe_dir.as_deref(), std::env::var_os("PATH").as_deref());
     // Gaming Mode runs the client under gamescope, which shows one window
     // fullscreen.
-    let gaming = var("XDG_CURRENT_DESKTOP").is_some_and(|d| d.eq_ignore_ascii_case("gamescope"));
+    let gaming = steam::gaming(var);
     let by_steam = args::by_launcher(var("PODSTAGE_LAUNCHER").as_deref()) || gaming;
     let runner = Arc::new(SystemRunner);
     let on_steamos = steamos();
@@ -186,7 +176,8 @@ fn run(host: String, code: String) -> Result<Option<PathBuf>, String> {
         runner: runner.clone(),
         player: Player::new(binary, runner, dirs.runtime.clone()),
         mode: StreamMode { width, height, fps },
-        lang: lang(),
+        fps_millihz: None,
+        lang: env_lang(var).to_owned(),
         device_name: if on_steamos { "steamdeck" } else { "client" }.to_owned(),
         pause: Duration::from_millis(500),
         dirs,
@@ -194,9 +185,11 @@ fn run(host: String, code: String) -> Result<Option<PathBuf>, String> {
         appimage,
         applications,
         by_steam,
+        steams_pad: false,
         mdns: Some(mdns::GROUP),
     };
     let app = Rc::new(RefCell::new(App::new(env, state, mode, &host, &code)));
+    steam::show_deck(var);
     let mut ui = Ui::new(
         Options {
             title: "podstage".to_owned(),
@@ -207,8 +200,17 @@ fn run(host: String, code: String) -> Result<Option<PathBuf>, String> {
         Box::new(Shell::new(app.clone())),
     )
     .map_err(|e| format!("no window: {e}"))?;
-    if let Some(mode) = device_mode(&mut ui) {
-        app.borrow_mut().env.mode = mode;
+    if let Some((mode, fps_millihz)) = device_mode(&mut ui) {
+        let env = &mut app.borrow_mut().env;
+        (env.mode, env.fps_millihz) = (mode, fps_millihz);
+    }
+
+    if gaming {
+        // Steam's display is gamescope's first; the client has another.
+        let displays = std::iter::once(":0".to_owned()).chain(var("DISPLAY"));
+        ui.follow(Gate::watch(displays.collect(), |focus, why| {
+            log::info!("the input is with {focus:?} ({why})");
+        }));
     }
 
     let creator = ui.textures();
@@ -225,6 +227,7 @@ fn run(host: String, code: String) -> Result<Option<PathBuf>, String> {
         }
         // `podstage-play` shows the stream; hiding and showing gives the
         // focus back afterwards.
+        app.borrow_mut().env.steams_pad = gaming && ui.only_steams_pad();
         let streaming = app.borrow().streaming();
         if streaming != hidden {
             hidden = streaming;
@@ -244,15 +247,21 @@ fn run(host: String, code: String) -> Result<Option<PathBuf>, String> {
     Ok(exec)
 }
 
-/// The mode of the window's display, which the stream asks for.
-fn device_mode(ui: &mut Ui) -> Option<StreamMode> {
+/// The mode of the window's display, which the stream asks for, and the
+/// exact rate where the display's is no whole one.
+fn device_mode(ui: &mut Ui) -> Option<(StreamMode, Option<u32>)> {
     let mode = ui.window_mut().get_display().ok()?.get_mode().ok()?;
-    let fps = mode.refresh_rate.round() as u32;
-    Some(StreamMode {
+    let (fps, fps_millihz) = display_rate(
+        mode.refresh_rate_numerator,
+        mode.refresh_rate_denominator,
+        mode.refresh_rate,
+    );
+    let mode = StreamMode {
         width: u32::try_from(mode.w).ok()?,
         height: u32::try_from(mode.h).ok()?,
         fps: if fps == 0 { DEFAULT_MODE.2 } else { fps },
-    })
+    };
+    Some((mode, fps_millihz))
 }
 
 fn log_missing(mode: &StartMode) {

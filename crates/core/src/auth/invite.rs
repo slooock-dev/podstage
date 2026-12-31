@@ -6,15 +6,17 @@
 //! no invite: a redeem answers `no_invite` and removes it, a new invite
 //! replaces it. Nobody is let in by a file that cannot be read.
 
-use podstage_proto::api::limits;
+use podstage_proto::api::{DeviceRight, limits};
 use podstage_proto::{Code, DeviceId};
 use serde::{Deserialize, Serialize};
 
-use super::{Hash, SCHEMA, Secret, devices};
+use super::devices::{self, ListChange, in_list};
+use super::rights::{Grant, Sandboxes};
+use super::{Hash, SCHEMA, Secret};
 use crate::error::{Error, Result};
 use crate::run::Ctx;
 
-const FILE: &str = "invite.json";
+pub(super) const FILE: &str = "invite.json";
 
 /// Life of an invite, seconds: the contract's `invite_ttl_s`.
 const TTL: u64 = limits::INVITE_TTL_S;
@@ -47,6 +49,13 @@ struct Record {
     tries: u32,
     /// The device a link invite adds a token to.
     link: Option<DeviceId>,
+    /// Written for an invite that lets a device manage; None, also in a
+    /// file of 0.11, lets it play.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    right: Option<DeviceRight>,
+    /// The sandboxes of the new device; written for a list only.
+    #[serde(default, skip_serializing_if = "Sandboxes::is_all")]
+    sandboxes: Sandboxes,
 }
 
 fn no_invite(detail: &str) -> Error {
@@ -77,11 +86,16 @@ fn normalise(code: &str) -> String {
 /// the id of the device it authenticated, never one from a request body,
 /// which would hand that device's access to whoever holds the code.
 /// `Code::BadDevice` when no device has the id; a store that cannot be
-/// read refuses a link invite.
-pub fn create(ctx: &Ctx, link: Option<&DeviceId>) -> Result<Invite> {
+/// read refuses a link invite. `grant` is what a new device gets; the
+/// caller checks who grants manage (`ops::devices`), and a name that is no
+/// sandbox refuses (`Code::Invalid`, field `sandboxes`). A link invite
+/// takes none: its token gets what the device has. A giver that is gone or
+/// only plays by now is refused ([`devices::may_grant`]).
+pub fn create(ctx: &Ctx, link: Option<&DeviceId>, grant: Grant) -> Result<Invite> {
     let code = new_code()?;
     let expires = ctx.unix_secs() + TTL;
     let _lock = super::lock(ctx)?;
+    devices::may_grant(ctx, grant.by.as_ref())?;
     let device = match link {
         Some(id) => Some(
             devices::load(ctx)?
@@ -90,12 +104,15 @@ pub fn create(ctx: &Ctx, link: Option<&DeviceId>) -> Result<Invite> {
         ),
         None => None,
     };
+    let grant = link.map_or(grant, |_| Grant::of(DeviceRight::Play));
     let record = Record {
         schema: SCHEMA,
         hash: Hash::of(&code),
         expires,
         tries: 0,
         link: link.cloned(),
+        right: grant.right.manages().then_some(grant.right),
+        sandboxes: devices::configured(ctx, grant.sandboxes)?,
     };
     super::write(ctx, FILE, &record)?;
     Ok(Invite {
@@ -113,7 +130,8 @@ pub fn create(ctx: &Ctx, link: Option<&DeviceId>) -> Result<Invite> {
 /// looked at, so it spends no try either. A wrong code spends a try
 /// (`bad_code`); a missing, expired or unreadable invite is `no_invite`.
 /// Success deletes the invite, and so does a link invite whose device is
-/// gone (`no_invite`). The token is in the answer and nowhere else.
+/// gone or manages (`no_invite`). The token is in the answer and nowhere
+/// else.
 pub fn redeem(ctx: &Ctx, code: &str, device: &str) -> Result<Secret> {
     let name = devices::valid_name(device)?;
     let _lock = super::lock(ctx)?;
@@ -128,13 +146,38 @@ pub fn redeem(ctx: &Ctx, code: &str, device: &str) -> Result<Secret> {
     match invite.link {
         Some(id) => {
             if !store.link(&id, hash) {
-                return Err(no_invite("the device of this invite was revoked"));
+                return Err(no_invite("the device of this invite takes no sign-in"));
             }
         }
-        None => store.add(&name, hash, now)?,
+        None => {
+            let grant = Grant {
+                right: invite.right.unwrap_or(DeviceRight::Play),
+                sandboxes: invite.sandboxes,
+                by: None,
+            };
+            store.add(&name, hash, now, grant)?;
+        }
     }
     devices::save(ctx, &store)?;
     Ok(token)
+}
+
+/// Ends the live invite, under the store lock its caller holds.
+pub(super) fn end(ctx: &Ctx) -> Result<()> {
+    super::remove(ctx, FILE)
+}
+
+/// Runs `change` on the invite's list, under the store lock its caller
+/// holds. An invite that does not read lets nobody in and is left alone.
+pub(super) fn follow(ctx: &Ctx, change: &ListChange) -> Result<()> {
+    let read = super::read::<Record>(ctx, FILE, |r| r.schema == SCHEMA);
+    let Some(mut invite) = read.ok().flatten() else {
+        return Ok(());
+    };
+    if in_list(&mut invite.sandboxes, change) {
+        super::write(ctx, FILE, &invite)?;
+    }
+    Ok(())
 }
 
 /// Whether `code` is the live invite's. A wrong code spends a try like a

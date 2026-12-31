@@ -241,7 +241,18 @@ fn test_uninstall_finds_every_image_of_this_version() {
         .state("exited")
         .image("aaaaaaaaaaaa0003")
         .add();
+    // Under the name of the session LAN's switch, without its label.
+    let same_name = ctx.paths.lan_container();
+    p.image("b0b000000009")
+        .name("docker.io/library/other:latest")
+        .add();
+    p.container(&same_name)
+        .id("b0b000000002")
+        .state("running")
+        .image("b0b000000009")
+        .add();
     let removed = run(&ctx, &w, &keep());
+    assert!(p.has_container(&same_name), "a container of the user");
     assert!(!p.has_image("ffffffffffff0001"));
     assert!(p.has_image("aaaaaaaaaaaa0003"));
     let images: Vec<&UninstallItem> = removed

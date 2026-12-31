@@ -29,7 +29,7 @@ pub fn settings() -> Value {
         "host": {"name": "podstage", "port_base": 52000, "max_sessions": 2, "same_account": false,
             "close_desktop_steam": true, "close_desktop_steam_remote": false,
             "mouse_keyboard": true, "perf_metrics": false, "guide_hold_ms": 0,
-            "preview_keep_last": false},
+            "preview_keep_last": false, "session_lan": true},
         "web": {"lan": null, "port": 47800, "access_requests": true},
         "app": {"language": "auto", "game_dirs": [], "tray_load": "always", "notifications": true,
             "login_start": "off",
@@ -67,7 +67,7 @@ pub fn site() -> Site {
         "/api/v1/auth/devices",
         200,
         json!({"devices": [{"id": "d1", "name": "tablet", "created": 1800000000, "kind": "web",
-            "last_seen": null, "sandboxes": null}], "current": null}),
+            "last_seen": null, "sandboxes": null, "right": "play"}], "current": null}),
     );
     site.answer(
         "GET",

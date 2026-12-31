@@ -164,12 +164,21 @@ fn test_uninstall_order_and_inventory() {
         .image("aaaaaaaaaaaa0001")
         .state("running")
         .add();
+    // Still up for the last seconds after the sessions.
+    let switch = ctx.paths.lan_container();
+    p.container(&switch)
+        .id("switch0001")
+        .switch()
+        .image("aaaaaaaaaaaa0001")
+        .add();
     installed(&w, &ctx);
-    // The host files: the identity and the probe, the head's socket.
+    // The host files: the identity, the probe and the stream page's
+    // certificate, the head's socket.
     let host_dir = ctx.paths.host_dir();
     fs::create_dir_all(ctx.paths.identity_dir()).unwrap();
     fs::write(ctx.paths.identity_dir().join("cert.pem"), "cert").unwrap();
     fs::write(ctx.paths.caps_file(), "{}").unwrap();
+    fs::write(ctx.paths.stream_page_file(), "{}").unwrap();
     let socket = ctx.paths.head_socket().parent().unwrap().to_path_buf();
     fs::create_dir_all(&socket).unwrap();
     fs::write(ctx.paths.head_socket(), "").unwrap();
@@ -206,7 +215,8 @@ fn test_uninstall_order_and_inventory() {
     assert!(at(UninstallKey::Unit) < at(UninstallKey::Head));
     assert!(at(UninstallKey::Head) < at(UninstallKey::Host));
     assert!(at(UninstallKey::Host) < at(UninstallKey::Desktop));
-    // Sessions have no network: nothing of one is listed.
+    // The switch of the session LAN ends with the sessions: like them it
+    // is no row.
     assert!(
         !format!("{listed:?}").contains("podstage-lan"),
         "{listed:?}"
@@ -228,7 +238,9 @@ fn test_uninstall_order_and_inventory() {
     let image_rm = call("podman image rm");
     assert!(unit_stop < head_stop, "{calls:?}");
     assert!(head_stop < head_rm && head_rm < image_rm, "{calls:?}");
-    assert!(!p.has_container(&head_name));
+    // The image goes: what ran on it went before it.
+    assert!(!p.has_container(&head_name) && !p.has_container(&switch));
+    assert!(!p.has_image("aaaaaaaaaaaa0001"), "{calls:?}");
     assert!(!host_dir.exists() && !socket.exists());
     assert!(outside.join("keep").exists(), "a link was followed");
     assert!(ctx.paths.data_dir.exists(), "the data folder stays");

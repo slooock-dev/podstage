@@ -1,349 +1,233 @@
-//! The generated owner rule and the modules file, their staging under
-//! `data_dir/setup`, and the root steps that install and remove them.
+//! The generated udev rule for session devices and the modules file, their
+//! staging under `data_dir/setup`, and the root steps that install and
+//! remove them.
 //!
-//! The rule file keeps the name and the text of the version before this
-//! one, byte for byte, so that the doctor of either version accepts it;
-//! this version appends its own lines after them ([`Need::Appended`]). The
-//! doctor compares the installed rule lines with [`rules`]. The text names
-//! the stream implementations, in comments and in the device-name and
-//! `phys` matches. This module is the one place they occur, and no sentence
-//! a person sees is built from them: a check names a line by its label.
+//! The rule gives a session's gamepads to root and opens them to one group
+//! that only the session's container is in (`podman::group`), so no program
+//! of the desktop's user opens one, the desktop Steam included. The access
+//! entry is set by `setfacl` in a `RUN`: udev itself takes no owner or
+//! group that is no system account (systemd 258 ignores it, later ones log
+//! it as deprecated). A `RUN` needs an event, so the modules file loads the
+//! modules behind the three static nodes at boot.
 //!
-//! An installed file is never rewritten: staging keeps it byte for byte and
-//! appends the lines it lacks ([`appended`]), so a fix (fix all included)
-//! leaves every line of an older version, a hand edit or a newer version's
-//! addition where it is.
+//! The file is generated as a whole and replaced as a whole. The rule of
+//! podstage 0.11 and older ([`OLD_RULE`]) gave the devices to the user;
+//! the root step removes it when podstage wrote every rule line in it. One
+//! with a line of a person stays, and the new rule wins over it by its
+//! place in the order. The seat rule of 0.9
+//! (`99-podstage-virtual-inputs.rules`) is not written, not required and
+//! not removed here.
 //!
-//! The static seat rule of that version (`99-podstage-virtual-inputs.rules`)
-//! is not written, not required and not removed here.
+//! The text names the stream implementation in its device-name and `phys`
+//! matches. This module is the one place it occurs, and no sentence a
+//! person sees is built from it.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+
+use podstage_proto::Code;
 
 use super::words;
 use crate::doctor::Host;
 use crate::error::{Error, Result};
 use crate::fsx;
+use crate::podman::group;
 use crate::run::Ctx;
 
-/// Where the owner rule is installed.
-pub const OWNER_RULE: &str = "/etc/udev/rules.d/71-podstage-input-owner.rules";
-/// Where the modules file is installed: it loads `cuse` at boot.
+/// Where the rule is installed. The name sorts behind [`OLD_RULE`] and the
+/// distributions' grants (`60-`, `70-`), before `73-seat-late.rules`, which
+/// hands out the access of whoever sits at the seat.
+pub const SESSION_RULE: &str = "/etc/udev/rules.d/71-podstage-session.rules";
+/// The rule of podstage 0.11 and older: it gave the devices to the user.
+pub const OLD_RULE: &str = "/etc/udev/rules.d/71-podstage-input-owner.rules";
+/// Where the modules file is installed.
 pub const MODULES_FILE: &str = "/etc/modules-load.d/podstage.conf";
+/// The program the rule runs. udev takes no search path.
+pub const SETFACL: &str = "/usr/bin/setfacl";
 
-const OWNER_RULE_NAME: &str = "71-podstage-input-owner.rules";
+/// The modules behind the static nodes, and the nodes' names in `/dev`.
+pub const NODES: [&str; 3] = ["uinput", "uhid", "cuse"];
+
+const RULE_NAME: &str = "71-podstage-session.rules";
 const MODULES_NAME: &str = "podstage.conf";
 
-/// The static nodes the rules own; a trigger applies the rules to them.
-const TRIGGER: [&str; 5] = [
+/// A trigger applies the rules to the static nodes; it waits for them, so
+/// a check right after the root step reads the new access.
+const TRIGGER: [&str; 6] = [
     "udevadm",
     "trigger",
+    "--settle",
     "--sysname-match=uinput",
     "--sysname-match=uhid",
     "--sysname-match=cuse",
 ];
 
-/// What a missing rule line breaks, which decides the doctor's verdict.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Need {
-    /// The device stays `root:input` and client input breaks: the doctor
-    /// fails.
-    Core,
-    /// A later addition of the version before (`uhid`, `cuse`): an older
-    /// rule still works for the rest, the doctor warns.
-    Later,
-    /// This version's lines: the streamer's pads and a session DualSense's
-    /// hidraw node (without them a session cannot open its client's pads),
-    /// and the properties that keep session devices from libinput (without
-    /// them a session DualSense's touchpad or an app-made mouse drives the
-    /// desktop). The doctor fails until the root step appends them.
-    Appended,
-}
+/// The rule file, `{gid}` standing for the group. `:=` keeps a later file's
+/// `MODE="0666"` off a session's pads. The group is not final: a stream
+/// server of the same family that is installed on the host by itself gives
+/// its own in a later file. `TAG=` drops every tag an earlier file set;
+/// `TAG-="uaccess"` does not do: up to systemd 260 a removed tag still
+/// matches in the first event of a udev worker, and `73-seat-late.rules`
+/// opens the pad to the seat, silently. The seat of its own, where nobody
+/// sits, holds that off as well when a later file sets the tag again.
+/// The mode stays 0660 because its group bits are the access list's mask.
+const RULE: &str = r#"# podstage: a streaming session's gamepads belong to its container.
+# Written and replaced as a whole by podstage's setup. Put rules of your own
+# into another file.
+#
+# Group {gid} is one of this user's range in /etc/subgid. Only the session's
+# container is in it, so no program of the desktop opens these devices. The
+# entry is set by setfacl, since udev takes no group that is no system group.
+ACTION=="remove", GOTO="podstage_session_end"
 
-/// One rule line of the owner rule, `{user}` standing for the owner.
-/// `label` is what a check says of the line.
-pub struct RuleLine {
-    pub label: &'static str,
-    pub need: Need,
-    pub line: &'static str,
-}
+# What a session makes its devices with. Other grants on them stay.
+SUBSYSTEM=="misc", KERNEL=="uinput|uhid|cuse", OWNER="root", RUN+="/usr/bin/setfacl -m g:{gid}:rw $devnode"
 
-/// A piece of the owner rule file, in file order.
-enum Part {
-    Note(&'static str),
-    Rule(RuleLine),
-}
+# The session's pads, the devices an app in it makes, and its uinput proxy.
+SUBSYSTEM=="cuse", KERNEL=="moonshine-uinput-*", ENV{PODSTAGE_SESSION}="1"
+SUBSYSTEM=="hidraw", ATTRS{uevent}=="*HID_PHYS=moonshine/*", ENV{PODSTAGE_SESSION}="1"
+SUBSYSTEM=="input", ATTRS{uevent}=="*HID_PHYS=moonshine/*", ENV{PODSTAGE_SESSION}="1"
+SUBSYSTEM=="input", ATTRS{name}=="Moonshine * (sandbox)*", ENV{PODSTAGE_SESSION}="1"
+SUBSYSTEM=="input", ATTRS{phys}=="moonshine/*", ENV{PODSTAGE_SESSION}="1"
+ENV{PODSTAGE_SESSION}!="1", GOTO="podstage_session_end"
 
-/// The owner rule file: the text of the version before this one, then this
-/// version's lines. Changing a rule line makes every installed rule read as
-/// outdated; changing a note before the appended part changes nothing the
-/// doctor reads, but the file would no longer be that version's, which the
-/// golden recording pins.
-const FILE: &[Part] = &[
-    Part::Note("# podstage \u{2014} per-user input DAC for the ROOTLESS runtime container."),
-    Part::Note("# Generated by podstage for user {user}; regenerate via `podstage setup` if"),
-    Part::Note("# the user changes. Seat pinning + MODE live in the static rule"),
-    Part::Note("# (99-podstage-virtual-inputs.rules) \u{2014} this file only grants access."),
-    Part::Note("#"),
-    Part::Note("# The container runs with --userns=keep-id, so its processes carry this host"),
-    Part::Note("# uid. Group access does not map through the rootless user namespace \u{2014}"),
-    Part::Note("# owner-uid does."),
-    Part::Note("#"),
-    Part::Note("# Streaming input devices, the same matches as the seat rule. A device no line"),
-    Part::Note("# covers stays root:input and the container cannot open it (no client input)."),
-    Part::Rule(RuleLine {
-        label: "input match 1",
-        need: Need::Core,
-        line: r#"SUBSYSTEMS=="input", ATTRS{name}=="Sunshine*", OWNER="{user}""#,
-    }),
-    Part::Rule(RuleLine {
-        label: "input match 2",
-        need: Need::Core,
-        line: r#"SUBSYSTEMS=="input", ATTRS{name}=="libvirtualhid*", OWNER="{user}""#,
-    }),
-    Part::Rule(RuleLine {
-        label: "input match 3",
-        need: Need::Core,
-        line: r#"SUBSYSTEMS=="input", ATTRS{name}=="*passthrough*", OWNER="{user}""#,
-    }),
-    Part::Rule(RuleLine {
-        label: "Steam pad (vendor 28de)",
-        need: Need::Core,
-        line: r#"SUBSYSTEMS=="input", ATTRS{id/vendor}=="28de", OWNER="{user}""#,
-    }),
-    Part::Note("# sunshine (in the container, as this uid) creates its virtual devices on the"),
-    Part::Note("# REAL /dev/uinput \u{2014} own it so the rootless container can open it."),
-    Part::Rule(RuleLine {
-        label: "uinput",
-        need: Need::Core,
-        line: r#"KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", OWNER="{user}""#,
-    }),
-    Part::Note("# The DualSense feature (gamepad_ds5) additionally creates a kernel HID"),
-    Part::Note("# device through /dev/uhid; some distros (Bazzite) already grant the seated"),
-    Part::Note("# user via ACL, this covers the rest."),
-    Part::Rule(RuleLine {
-        label: "uhid",
-        need: Need::Later,
-        line: r#"KERNEL=="uhid", SUBSYSTEM=="misc", OPTIONS+="static_node=uhid", OWNER="{user}""#,
-    }),
-    Part::Note("# moonshine hides /dev/uinput from its app sandbox and binds a per-session"),
-    Part::Note("# CUSE proxy there instead. Without /dev/cuse the proxy fails, and Steam Input"),
-    Part::Note("# in the stream cannot create its virtual controllers (moonshine only warns)."),
-    Part::Rule(RuleLine {
-        label: "cuse",
-        need: Need::Later,
-        line: r#"KERNEL=="cuse", SUBSYSTEM=="misc", OPTIONS+="static_node=cuse", OWNER="{user}""#,
-    }),
-    Part::Rule(RuleLine {
-        label: "cuse proxy",
-        need: Need::Later,
-        line: r#"SUBSYSTEM=="cuse", KERNEL=="moonshine-uinput-*", OWNER="{user}""#,
-    }),
-    Part::Note("#"),
-    Part::Note("# The session streamer's pads (with a DualSense's touchpad and motion"),
-    Part::Note("# devices) and a session DualSense's hidraw node, which an app opens by"),
-    Part::Note("# path. A session opens them as this uid."),
-    Part::Rule(RuleLine {
-        label: "streamer pads",
-        need: Need::Appended,
-        line: r#"SUBSYSTEMS=="input", ATTRS{name}=="Moonshine * (sandbox)*", OWNER="{user}""#,
-    }),
-    Part::Rule(RuleLine {
-        label: "session DualSense hidraw",
-        need: Need::Appended,
-        line: r#"SUBSYSTEM=="hidraw", ATTRS{uevent}=="*HID_PHYS=moonshine/*", OWNER="{user}""#,
-    }),
-    Part::Note("# libinput (the desktop compositor) skips session pads and the devices an"),
-    Part::Note("# app makes through the session's uinput proxy, and programs that classify"),
-    Part::Note("# input through udev do not take them for joysticks. The desktop Steam"),
-    Part::Note("# still opens a pad that appears while it runs, and every DualSense hidraw"),
-    Part::Note("# node. LIBINPUT_IGNORE_DEVICE stays in the line that clears the joystick"),
-    Part::Note("# tag: libinput skips a pad only for that tag."),
-    Part::Rule(RuleLine {
-        label: "session pads hidden from libinput",
-        need: Need::Appended,
-        line: r#"SUBSYSTEM=="input", ATTRS{name}=="Moonshine * (sandbox)*", ENV{ID_INPUT_JOYSTICK}="", ENV{ID_INPUT_ACCELEROMETER}="", ENV{ID_CLASS}="podstage-session", ENV{LIBINPUT_IGNORE_DEVICE}="1""#,
-    }),
-    Part::Rule(RuleLine {
-        label: "proxy devices hidden from libinput",
-        need: Need::Appended,
-        line: r#"SUBSYSTEM=="input", ATTRS{phys}=="moonshine/*", ENV{ID_INPUT_JOYSTICK}="", ENV{ID_INPUT_ACCELEROMETER}="", ENV{ID_CLASS}="podstage-session", ENV{LIBINPUT_IGNORE_DEVICE}="1""#,
-    }),
+# Nothing on the desktop reads them: no access by seat, no libinput, no joystick.
+ENV{ID_SEAT}="seat-podstage", TAG="podstage-session"
+SUBSYSTEM=="input", ENV{LIBINPUT_IGNORE_DEVICE}="1", ENV{ID_INPUT_JOYSTICK}="", ENV{ID_INPUT_ACCELEROMETER}="", ENV{ID_CLASS}="podstage-session"
+ENV{MAJOR}=="?*", OWNER:="root", GROUP="root", MODE:="0660", RUN+="/usr/bin/setfacl -m g:{gid}:rw $devnode"
+
+LABEL="podstage_session_end"
+"#;
+
+const MODULES: &str = "\
+# podstage: what a session makes its gamepads with. Loaded at boot, because
+# the udev rule opens the devices only when they appear.
+uinput
+uhid
+cuse
+";
+
+/// Every rule line podstage 0.1 to 0.11 wrote into [`OLD_RULE`], the user
+/// left out: `{user}` stands for any login.
+const OLD_LINES: [&str; 13] = [
+    r#"SUBSYSTEMS=="input", ATTRS{name}=="Sunshine*", OWNER="{user}""#,
+    r#"SUBSYSTEMS=="input", ATTRS{name}=="Wolf*", OWNER="{user}""#,
+    r#"SUBSYSTEMS=="input", ATTRS{name}=="libvirtualhid*", OWNER="{user}""#,
+    r#"SUBSYSTEMS=="input", ATTRS{name}=="*passthrough*", OWNER="{user}""#,
+    r#"SUBSYSTEMS=="input", ATTRS{id/vendor}=="28de", OWNER="{user}""#,
+    r#"KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", OWNER="{user}""#,
+    r#"KERNEL=="uhid", SUBSYSTEM=="misc", OPTIONS+="static_node=uhid", OWNER="{user}""#,
+    r#"KERNEL=="cuse", SUBSYSTEM=="misc", OPTIONS+="static_node=cuse", OWNER="{user}""#,
+    r#"SUBSYSTEM=="cuse", KERNEL=="moonshine-uinput-*", OWNER="{user}""#,
+    r#"SUBSYSTEMS=="input", ATTRS{name}=="Moonshine * (sandbox)*", OWNER="{user}""#,
+    r#"SUBSYSTEM=="hidraw", ATTRS{uevent}=="*HID_PHYS=moonshine/*", OWNER="{user}""#,
+    r#"SUBSYSTEM=="input", ATTRS{name}=="Moonshine * (sandbox)*", ENV{ID_INPUT_JOYSTICK}="", ENV{ID_INPUT_ACCELEROMETER}="", ENV{ID_CLASS}="podstage-session", ENV{LIBINPUT_IGNORE_DEVICE}="1""#,
+    r#"SUBSYSTEM=="input", ATTRS{phys}=="moonshine/*", ENV{ID_INPUT_JOYSTICK}="", ENV{ID_INPUT_ACCELEROMETER}="", ENV{ID_CLASS}="podstage-session", ENV{LIBINPUT_IGNORE_DEVICE}="1""#,
 ];
 
-/// The modules file of the version before this one.
-const MODULES: &str = "# podstage: moonshine's per-session uinput proxy is a CUSE device. Without\n\
-                       # the module loaded, /dev/cuse stays root-only (see 71-podstage-input-owner).\n\
-                       cuse\n";
-
-/// The rule lines of the owner rule, in file order.
-pub fn rules() -> impl Iterator<Item = &'static RuleLine> {
-    FILE.iter().filter_map(|part| match part {
-        Part::Rule(rule) => Some(rule),
-        Part::Note(_) => None,
-    })
+/// The rule file that opens session devices to the group `gid`.
+pub fn rule(gid: u32) -> String {
+    RULE.replace("{gid}", &gid.to_string())
 }
 
-/// `rule`'s line for `user`.
-pub fn line_for(rule: &RuleLine, user: &str) -> String {
-    rule.line.replace("{user}", user)
+/// The modules file.
+pub fn modules() -> &'static str {
+    MODULES
 }
 
-/// The lines of `text` that are rules: not blank, not a comment, trimmed.
-/// Comments are no rules, so the notes may differ between versions.
-pub fn rule_lines(text: &str) -> BTreeSet<String> {
+/// The lines of `text` that are rules, in their order: not blank, not a
+/// comment, trimmed. The order counts, a rule jumps over others.
+pub fn rule_lines(text: &str) -> Vec<&str> {
     text.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(str::to_owned)
         .collect()
 }
 
-/// The two generated files.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Rules {
-    pub owner_rule: String,
-    pub modules: String,
+/// The group the installed rule `text` opens session devices to.
+pub fn gid_of(text: &str) -> Option<u32> {
+    let line = rule_lines(text)
+        .into_iter()
+        .find(|l| l.contains("setfacl -m g:"))?;
+    let (_, rest) = line.split_once("setfacl -m g:")?;
+    rest.split_once(':')?.0.parse().ok()
 }
 
-/// The owner rule for `user` and the modules file. `Code::Invalid` for a
-/// name that would end the quoted `OWNER=` value or another rule word:
-/// only `[A-Za-z0-9._-]`, not starting with `-`.
-pub fn generate(user: &str) -> Result<Rules> {
-    let plain = !user.is_empty()
-        && !user.starts_with('-')
-        && user
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
-    if !plain {
-        return Err(super::invalid(
-            "user",
-            "the login name cannot stand in a udev rule",
-        ));
-    }
-    let mut owner_rule = String::new();
-    for part in FILE {
-        let line = match part {
-            Part::Note(text) => text,
-            Part::Rule(rule) => rule.line,
-        };
-        owner_rule.push_str(&line.replace("{user}", user));
-        owner_rule.push('\n');
-    }
-    Ok(Rules {
-        owner_rule,
-        modules: MODULES.to_owned(),
+/// What is installed at [`OLD_RULE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OldRule {
+    Absent,
+    /// Every rule line is one podstage wrote, for any user.
+    Ours,
+    /// So many rule lines are not podstage's: the file stays.
+    Kept(usize),
+}
+
+/// Looks at [`OLD_RULE`] below `host`. A byte that is no UTF-8 stands in a
+/// line podstage did not write or in a comment, which is no rule.
+pub fn old_rule(host: &Host) -> io::Result<OldRule> {
+    let text = match fs::read(host.path(OLD_RULE)) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(OldRule::Absent),
+        Err(e) => return Err(e),
+    };
+    let foreign = rule_lines(&text).iter().filter(|l| !old_line(l)).count();
+    Ok(match foreign {
+        0 => OldRule::Ours,
+        n => OldRule::Kept(n),
     })
 }
 
-/// The owner rule to install over `installed` (the file's bytes as they
-/// are) for `user`: `installed` unchanged, then every rule line of
-/// [`rules`] it lacks. Lines are grouped as the file groups them (a run of
-/// notes and the rules after it); a group with a missing line adds its
-/// notes and its missing lines, in file order. A file of the version
-/// before gets exactly this version's part, so the result equals
-/// [`generate`]'s; a file with every line comes back unchanged. Lines are
-/// compared trimmed and comments are no rules ([`rule_lines`]); a byte
-/// that is no UTF-8 is kept as it is. `Code::Invalid` for a login that
-/// cannot stand in a rule, as [`generate`].
-///
-/// Nothing of `installed` is ever dropped or reordered: a line of an older
-/// version, of a newer one or of a person stays, and udev reads a later
-/// `OWNER=` over an earlier one, so appended owner lines win over a rule
-/// that names another user.
-pub fn appended(installed: &[u8], user: &str) -> Result<Vec<u8>> {
-    generate(user)?;
-    let have = rule_lines(&String::from_utf8_lossy(installed));
-    let mut tail = String::new();
-    for (notes, rules) in groups() {
-        let missing: Vec<String> = rules
-            .iter()
-            .map(|r| line_for(r, user))
-            .filter(|l| !have.contains(l))
-            .collect();
-        if missing.is_empty() {
-            continue;
-        }
-        for line in notes
-            .iter()
-            .map(|n| n.replace("{user}", user))
-            .chain(missing)
-        {
-            tail.push_str(&line);
-            tail.push('\n');
-        }
-    }
-    let mut out = installed.to_vec();
-    if !tail.is_empty() {
-        if !out.is_empty() && !out.ends_with(b"\n") {
-            out.push(b'\n');
-        }
-        out.extend_from_slice(tail.as_bytes());
-    }
-    Ok(out)
-}
-
-/// The parts of [`FILE`] as groups: a run of notes and the rules after it.
-fn groups() -> Vec<(Vec<&'static str>, Vec<&'static RuleLine>)> {
-    let mut groups: Vec<(Vec<&'static str>, Vec<&'static RuleLine>)> = Vec::new();
-    for part in FILE {
-        match part {
-            Part::Note(text) => {
-                if groups.last().is_none_or(|(_, rules)| !rules.is_empty()) {
-                    groups.push((Vec::new(), Vec::new()));
-                }
-                if let Some((notes, _)) = groups.last_mut() {
-                    notes.push(text);
-                }
-            }
-            Part::Rule(rule) => match groups.last_mut() {
-                Some((_, rules)) => rules.push(rule),
-                None => groups.push((Vec::new(), vec![rule])),
-            },
-        }
-    }
-    groups
+/// `line` is one of [`OLD_LINES`] with some login in it.
+fn old_line(line: &str) -> bool {
+    OLD_LINES.iter().any(|old| match old.split_once("{user}") {
+        None => line == *old,
+        Some((head, tail)) => line
+            .strip_prefix(head)
+            .and_then(|l| l.strip_suffix(tail))
+            .is_some_and(|user| !user.is_empty() && !user.contains(['"', ','])),
+    })
 }
 
 /// The staged files: what root copies, never anything of the program's
 /// own files (root cannot read an AppImage mount).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Staged {
-    pub owner_rule: PathBuf,
+    pub rule: PathBuf,
     pub modules: PathBuf,
+    /// The root step removes [`OLD_RULE`]: podstage wrote all of it.
+    pub drop_old: bool,
 }
 
-/// Generates both files for the login (`id -un`) and writes them to
-/// `data_dir/setup` when they differ. The owner rule is the installed one
-/// (below `host`) with the lines it lacks appended ([`appended`]), the
-/// generated one while none is installed; an installed rule that cannot
-/// be read is an error, never a rewrite. Both files are shared by every
-/// instance and by the version before this one.
+/// Writes both files to `data_dir/setup` when they differ, the rule with
+/// the group podman maps now. `Code::Invalid` when it maps none, podman's
+/// own error when it does not answer: a rule without the container's group
+/// would open nothing, silently. An old rule that cannot be read is an
+/// error, never one to remove.
 pub fn stage(ctx: &Ctx, host: &Host) -> Result<Staged> {
-    let user = super::login(ctx)?;
-    let rules = generate(&user)?;
-    let installed = host.path(OWNER_RULE);
-    let owner_rule = match fs::read(&installed) {
-        Ok(bytes) => appended(&bytes, &user)?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => rules.owner_rule.into_bytes(),
-        Err(e) => return Err(Error::io("read", &installed, &e)),
-    };
+    let gid = group::asked(ctx)?.ok_or_else(|| Error::new(Code::Invalid, NO_RANGE))?;
+    let old = old_rule(host).map_err(|e| Error::io("read", &host.path(OLD_RULE), &e))?;
     let dir = ctx.paths.data_dir.join("setup");
     let staged = Staged {
-        owner_rule: dir.join(OWNER_RULE_NAME),
+        rule: dir.join(RULE_NAME),
         modules: dir.join(MODULES_NAME),
+        drop_old: old == OldRule::Ours,
     };
-    fsx::write_if_changed(&staged.owner_rule, &owner_rule)?;
-    fsx::write_if_changed(&staged.modules, rules.modules.as_bytes())?;
+    fsx::write_if_changed(&staged.rule, rule(gid).as_bytes())?;
+    fsx::write_if_changed(&staged.modules, MODULES.as_bytes())?;
     Ok(staged)
 }
 
+/// What a check and a refused root step say of a user podman has no group
+/// range for.
+pub const NO_RANGE: &str = "podman maps no group range for this user, so a session cannot be given its gamepads. Add one (usermod --add-subgids 100000-165535 <user>, a range no other user has in /etc/subgid), then run podman system migrate";
+
 impl Staged {
     /// The root steps, in order: both files installed with mode 644, the
-    /// rules reloaded, `cuse` loaded (a kernel without it is no failure),
-    /// the static nodes triggered.
+    /// old rule removed when podstage wrote all of it, the rules reloaded,
+    /// the modules loaded (a kernel without one is no failure), the static
+    /// nodes triggered.
     pub fn install_steps(&self) -> Vec<Vec<String>> {
         let install = |from: &Path, to: &str| {
             words(&["install", "-m", "644"])
@@ -351,22 +235,51 @@ impl Staged {
                 .chain([from.to_string_lossy().into_owned(), to.to_owned()])
                 .collect()
         };
-        vec![
-            install(&self.owner_rule, OWNER_RULE),
+        let mut steps = vec![
+            install(&self.rule, SESSION_RULE),
             install(&self.modules, MODULES_FILE),
+        ];
+        if self.drop_old {
+            steps.push(words(&["rm", "-f", "--", OLD_RULE]));
+        }
+        steps.extend([
             words(&["udevadm", "control", "--reload"]),
-            words(&["sh", "-c", "modprobe cuse || true"]),
+            words(&["sh", "-c", "modprobe -a uinput uhid cuse || true"]),
             words(&TRIGGER),
-        ]
+        ]);
+        steps
     }
 }
 
-/// The root steps that remove both files and give the static nodes their
-/// distribution's owner back.
-pub fn removal_steps() -> Vec<Vec<String>> {
-    vec![
-        words(&["rm", "-f", "--", OWNER_RULE, MODULES_FILE]),
-        words(&["udevadm", "control", "--reload"]),
-        words(&TRIGGER),
-    ]
+/// The files the removal takes: the rule and the modules file, and
+/// [`OLD_RULE`] when podstage wrote all of it. One that cannot be read
+/// stays.
+pub fn removed_files(host: &Host) -> Vec<&'static str> {
+    let old = matches!(old_rule(host), Ok(OldRule::Ours)).then_some(OLD_RULE);
+    [SESSION_RULE, MODULES_FILE]
+        .into_iter()
+        .chain(old)
+        .collect()
+}
+
+/// The root steps that take podstage's files away and give the static
+/// nodes back: the group's entry leaves them (udev never removes one), a
+/// trigger applies the distribution's rules.
+pub fn removal_steps(host: &Host) -> Vec<Vec<String>> {
+    let files = removed_files(host);
+    let rm = ["rm", "-f", "--"].into_iter().chain(files);
+    let mut steps = vec![rm.map(str::to_owned).collect()];
+    let gid = fs::read_to_string(host.path(SESSION_RULE))
+        .ok()
+        .and_then(|text| gid_of(&text));
+    if let Some(gid) = gid {
+        let nodes = NODES.map(|n| format!("/dev/{n}")).join(" ");
+        steps.push(words(&[
+            "sh",
+            "-c",
+            &format!("{SETFACL} -x g:{gid} {nodes} || true"),
+        ]));
+    }
+    steps.extend([words(&["udevadm", "control", "--reload"]), words(&TRIGGER)]);
+    steps
 }

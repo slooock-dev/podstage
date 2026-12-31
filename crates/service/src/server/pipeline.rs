@@ -10,17 +10,20 @@
 //!    refused (421, 403); everyone else needs a token on every route that
 //!    is not open (401 `unauthorized`; a page sends the browser to
 //!    `/login` instead);
-//! 5. caller: a local route for a caller that is not local is 403
-//!    `local_only`;
+//! 5. what a device may do (`auth::device`): a local route is 403
+//!    `local_only` for every device; a device that only plays
+//!    reaches the routes the table names for it, every other one is 403
+//!    `manage_only`;
 //! 6. query: an `/api/` route takes only declared parameters (400
 //!    `invalid`); pages and files ignore the query;
 //! 7. handler: a route this version does not serve is 404 `not_found`;
 //! 8. body, on a route that takes one: framing, size and type (411, 413,
 //!    415), Origin equal to Host (403 `bad_origin`), then the read (400
 //!    `short_body`, 408 `timeout`) and the JSON object (400 `bad_json`);
-//! 9. the handler, within `handler_s` (408 `timeout`, `opts::handler_limit`;
-//!    job routes and the quit are not bounded): the connection's slot
-//!    comes back in bounded time while the work runs on.
+//! 9. the device once more on a route that read a body (step 5 again);
+//! 10. the handler, within `handler_s` (408 `timeout`, `opts::handler_limit`;
+//!     job routes and the quit are not bounded): the connection's slot
+//!     comes back in bounded time while the work runs on.
 //!
 //! The token is checked before a byte of the body is read, so an
 //! anonymous client cannot make the service buffer a body. A body that is
@@ -46,6 +49,9 @@ use hyper::body::{Body as _, Incoming};
 use hyper::header::{ALLOW, CACHE_CONTROL, CONNECTION, HeaderName, HeaderValue, WWW_AUTHENTICATE};
 use hyper::http::request::Parts;
 use hyper::{Request, Response, StatusCode};
+use podstage_core::auth::devices::Device;
+use podstage_core::auth::rights::Access;
+use podstage_core::ops::play::reader;
 use podstage_core::run::Caller;
 use podstage_proto::Code;
 use podstage_proto::api::{
@@ -58,7 +64,7 @@ use super::{Limits, Shared, Transport, call};
 use crate::auth;
 use crate::guards::{self, Authority, Verdict};
 use crate::routes::request::visible_headers;
-use crate::routes::{self, Body, Found, Refusal, Reply, Req, ReqBody};
+use crate::routes::{self, Body, Found, Handler, Refusal, Reply, Req, ReqBody};
 
 /// The Content-Security-Policy of every answer.
 pub const CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; \
@@ -102,16 +108,12 @@ pub(crate) async fn answer(
     response
 }
 
-async fn guarded(
+/// The request's Host, refused (421 `wrong_host`) unless it names this host:
+/// the DNS rebinding guard, of the stream page too.
+pub(super) async fn named_host(
     shared: &Arc<Shared>,
-    transport: Transport,
-    parts: &Parts,
-    body: &mut Option<Incoming>,
-    cap: &mut u64,
-    route_id: &mut Option<&'static str>,
-) -> Result<Reply, Refusal> {
-    let headers = &parts.headers;
-    guards::header_count(headers, shared.limits.headers_max)?;
+    headers: &hyper::HeaderMap,
+) -> Result<Authority, Refusal> {
     let host = guards::host(headers)?;
     if !guards::is_loopback(&host.name) {
         let (s, name) = (shared.clone(), host.name.clone());
@@ -122,6 +124,20 @@ async fn guarded(
             ));
         }
     }
+    Ok(host)
+}
+
+async fn guarded(
+    shared: &Arc<Shared>,
+    transport: Transport,
+    parts: &Parts,
+    body: &mut Option<Incoming>,
+    cap: &mut u64,
+    route_id: &mut Option<&'static str>,
+) -> Result<Reply, Refusal> {
+    let headers = &parts.headers;
+    guards::header_count(headers, shared.limits.headers_max)?;
+    let host = named_host(shared, headers).await?;
     let (route, handler, captures) =
         match shared.router.find(parts.method.as_str(), parts.uri.path()) {
             Found::Route {
@@ -148,6 +164,9 @@ async fn guarded(
         Transport::Socket => None,
         Transport::Tcp(_) => auth::presented(headers),
     };
+    // The device a request came from, with what it may do; None for a
+    // local caller and on an open route.
+    let mut device = None;
     let caller = match transport {
         Transport::Socket => Some(Caller::Local),
         Transport::Tcp(peer) => {
@@ -162,10 +181,11 @@ async fn guarded(
                 Verdict::Device => {
                     let s = shared.clone();
                     let presented = token.clone();
-                    let device =
-                        blocking(move || auth::device(&s.ctx, presented.as_ref())).await??;
-                    match device {
-                        Some(id) => Some(Caller::Device(id)),
+                    let needs = route.caller;
+                    device =
+                        blocking(move || auth::device(&s.ctx, presented.as_ref(), needs)).await??;
+                    match &device {
+                        Some(found) => Some(Caller::Device(found.id.clone())),
                         None if route.method == Method::Get && route.media == Media::Html => {
                             return Ok(Reply::redirect("/login"));
                         }
@@ -175,12 +195,6 @@ async fn guarded(
             }
         }
     };
-    if route.caller.refuses_devices() && caller != Some(Caller::Local) {
-        return Err(Refusal::new(
-            Code::LocalOnly,
-            "this route answers a local caller only",
-        ));
-    }
     let query = query_for(&route, parts.uri.query())?;
     let req_body = match route.body {
         BodyKind::None => ReqBody::None,
@@ -200,7 +214,7 @@ async fn guarded(
         headers: visible_headers(headers),
     };
     let s = shared.clone();
-    let run = blocking(move || call::run_handler(&s, handler, req));
+    let run = blocking(move || run_admitted(&s, handler, req, device));
     let Some(limit) = handler_limit(&shared.limits, &route) else {
         return run.await?;
     };
@@ -218,6 +232,52 @@ async fn guarded(
             ),
         )
     })??
+}
+
+/// [`call::run_handler`] for a request `device` made (None: a local caller
+/// or an open route). A body is read at the sender's pace, so what the
+/// device may do is looked at again behind it. A refusal for a device that
+/// only plays names nothing of the host (`reader::refusal`); what is cut
+/// from it goes to the log first, where its text sends the reader.
+fn run_admitted(
+    shared: &Shared,
+    handler: Handler,
+    req: Req,
+    device: Option<Device>,
+) -> Result<Reply, Refusal> {
+    let Some(mut device) = device else {
+        return call::run_handler(shared, handler, req);
+    };
+    if req.route.body != BodyKind::None {
+        device = auth::still(&shared.ctx, req.token.as_ref(), req.route.caller)?
+            .ok_or_else(unauthorized)?;
+    }
+    let access = Access::from(device);
+    let route = req.route.id;
+    call::run_handler(shared, handler, req).map_err(|refusal| {
+        if !access.plays_only() {
+            return refusal;
+        }
+        let mut e = refusal.into_inner();
+        let whole = e.detail.clone();
+        reader::refusal(&mut e, &access);
+        if e.code == Code::Internal {
+            // The answer logs and blanks it, for every caller.
+            e.detail = whole;
+        } else if e.detail != whole {
+            let level = if e.detail == reader::SEE_HOST {
+                log::Level::Warn
+            } else {
+                log::Level::Info
+            };
+            let code = e.code.as_str();
+            log::log!(
+                level,
+                "{code} on route {route}, cut for a device that only plays: {whole}"
+            );
+        }
+        e.into()
+    })
 }
 
 /// The query of `route`. Only a GET route with a request object declares

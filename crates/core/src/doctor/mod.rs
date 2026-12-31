@@ -261,6 +261,7 @@ pub struct Env<'a> {
     pub host: &'a Host,
     config: std::result::Result<Config, Code>,
     login: OnceCell<Option<String>>,
+    device_gid: OnceCell<Result<Option<u32>>>,
 }
 
 /// LAN access as the config decides it.
@@ -282,6 +283,7 @@ impl<'a> Env<'a> {
             host,
             config,
             login: OnceCell::new(),
+            device_gid: OnceCell::new(),
         }
     }
 
@@ -324,6 +326,14 @@ impl<'a> Env<'a> {
                 _ => None,
             })
             .as_deref()
+    }
+
+    /// The host's number of the group a session opens its input devices
+    /// with (`podman::group`), asked of podman once per run. `Ok(None)`:
+    /// podman maps none for this user.
+    pub(crate) fn device_gid(&self) -> &Result<Option<u32>> {
+        self.device_gid
+            .get_or_init(|| crate::podman::group::asked(self.ctx))
     }
 
     /// What a program said, for a detail: its first line only, at most

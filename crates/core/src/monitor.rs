@@ -33,6 +33,7 @@ use crate::podman::calls::{self, Inspect, PsRow};
 use crate::prefix::desktop;
 use crate::quality;
 use crate::run::Ctx;
+use crate::session::files::LAUNCHER_APP;
 use crate::session::state::{self, Record};
 use crate::session::{Kind, gates};
 use crate::steam::Fact;
@@ -44,11 +45,16 @@ mod hold;
 mod host;
 mod notices;
 
-/// The frame the session's preview loop writes, below its HOME.
-const THUMB: &str = ".cache/podstage/thumb.png";
+/// The frame of the session's preview, below its HOME: the streamer writes
+/// it.
+pub const THUMB: &str = ".cache/podstage/thumb.png";
 
 /// A frame at least this old, and three capture intervals old, is stale.
 const THUMB_STALE_S: u64 = 45;
+
+/// The streamer repeats a picture that stands still once a second; a
+/// second of its figures can hold two of them.
+const STILL_FPS: f64 = 2.0;
 
 /// A `perf.json` older than this says nothing.
 const PERF_MAX_AGE: Duration = Duration::from_secs(6);
@@ -103,6 +109,8 @@ pub struct SessionSnapshot {
     /// The queued game Steam holds at a confirmation; None while any game
     /// runs.
     pub launch: Option<LaunchHold>,
+    /// See `Record::lan`.
+    pub lan: Option<bool>,
 }
 
 /// [`Monitor::snapshot`] on this host, remembering nothing.
@@ -197,6 +205,7 @@ impl Monitor {
                 saves_elsewhere: Vec::new(),
                 first_frame: None,
                 launch: None,
+                lan: record.as_ref().and_then(|r| r.lan),
             };
             if let Some(record) = record
                 && running != Inspect::Absent
@@ -226,8 +235,13 @@ impl Monitor {
             Surface::Podstage => self.playing(ctx, record),
             Surface::Bigpicture => launched(ctx, &sid, record, init),
         };
-        out.perf = perf(ctx, &sid, record.started);
         out.quality = quality::read(&ctx.paths.share_dir(&sid), record.started, ctx.unix_secs());
+        out.perf = if record.surface == Surface::Podstage {
+            let quality = out.quality.as_ref().filter(|_| cfg.host.perf_metrics);
+            quality.and_then(stream_rate)
+        } else {
+            perf(ctx, &sid, record.started)
+        };
         (out.refused, out.saves_elsewhere) = notices::read(ctx, cfg, &sid, record);
         let Some(sandbox) = cfg.sandboxes.iter().find(|s| s.name == sid) else {
             return;
@@ -368,9 +382,9 @@ fn launched(ctx: &Ctx, sid: &Sid, record: &Record, init: Option<u32>) -> Option<
     })
 }
 
-/// The app id a Steam reaper of the own user names; the frame time probe
-/// keys its stats by it.
-pub(crate) fn app_of(ctx: &Ctx, pid: u32) -> Option<u32> {
+/// The app id a Steam reaper of the own user names. The launcher has a
+/// reaper's arguments and is no game.
+fn app_of(ctx: &Ctx, pid: u32) -> Option<u32> {
     if ctx.procs.uid(pid) != ProcRead::Found(ctx.procs.own_uid()) {
         return None;
     }
@@ -380,7 +394,10 @@ pub(crate) fn app_of(ctx: &Ctx, pid: u32) -> Option<u32> {
     let line = String::from_utf8_lossy(&argv.join(&b' ')).into_owned();
     let (_, rest) = line.split_once(LAUNCH)?;
     let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
-    digits.parse().ok().filter(|id| *id != 0)
+    digits
+        .parse()
+        .ok()
+        .filter(|id| ![0, LAUNCHER_APP].contains(id))
 }
 
 fn below(ctx: &Ctx, mut pid: u32, init: u32) -> bool {
@@ -415,12 +432,24 @@ fn perf(ctx: &Ctx, sid: &Sid, started: u64) -> Option<Perf> {
     })
 }
 
+/// The stream's rate as the frame rate of a session on the launcher, whose
+/// games nothing measures. The streamer sends a picture only when
+/// something changed, so below the stream's rate this is the game's own. A
+/// moving pointer or another window that draws adds to it. None for the
+/// pictures of a screen that stands still ([`STILL_FPS`]).
+fn stream_rate(quality: &Quality) -> Option<Perf> {
+    (quality.fps > STILL_FPS).then_some(Perf {
+        fps: Some(quality.fps),
+        samples: quality.fps as u32,
+    })
+}
+
 /// How long ago `written` was; zero for a time ahead of the clock.
 fn age(ctx: &Ctx, written: SystemTime) -> Duration {
     ctx.clock.now().duration_since(written).unwrap_or_default()
 }
 
-/// The frame of the session's preview loop, opened with no link followed;
+/// The frame of the session's preview, opened with no link followed;
 /// None for a missing file, a link or anything but a regular file.
 fn thumb(home: &Path) -> Option<(File, Metadata)> {
     let path = Path::new(THUMB);

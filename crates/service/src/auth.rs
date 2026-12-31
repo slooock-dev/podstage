@@ -7,15 +7,18 @@
 //! The service compares no secret itself: the core's `verify` hashes the
 //! token and compares in constant time. A token is never logged and never
 //! put into an error detail; [`Token`] prints as `Token(..)`.
+//!
+//! What the found device may call is decided here as well ([`device`]).
 
 use std::fmt;
 
 use hyper::HeaderMap;
 use hyper::header::{AUTHORIZATION, COOKIE};
-use podstage_core::auth::devices;
-use podstage_core::error::Result;
+use podstage_core::auth::devices::{self, Device};
+use podstage_core::error::{Error, Result};
 use podstage_core::run::Ctx;
-use podstage_proto::DeviceId;
+use podstage_proto::Code;
+use podstage_proto::api::Caller as RouteCaller;
 
 /// The cookie a browser sends its token in.
 pub const TOKEN_COOKIE: &str = "podstage_token";
@@ -91,20 +94,50 @@ pub fn local_cookies(headers: &HeaderMap) -> Vec<&str> {
         .collect()
 }
 
-/// The device holding `token`; None for no token or a token no device
-/// holds. A device store that cannot be read is its error, never None.
-/// A found device's `last_seen` is noted (`devices::touch`, at most one
-/// write a minute); a failed note is logged and the call goes on.
-/// Blocks: reads the store.
-pub fn device(ctx: &Ctx, token: Option<&Token>) -> Result<Option<DeviceId>> {
-    let Some(token) = token else {
+/// The device holding `token`, admitted to a route for `needs`; None for
+/// no token or a token no device holds. This is the one place that holds a
+/// device against the route table: `Code::LocalOnly` for every device on a
+/// local route, `Code::ManageOnly` for one that only plays on a route that
+/// is not named for it. A device store that
+/// cannot be read is its error, never None. A found device's `last_seen`
+/// is noted (`devices::touch`, at most one write a minute); a failed note
+/// is logged and the call goes on. Blocks: reads the store.
+pub fn device(ctx: &Ctx, token: Option<&Token>, needs: RouteCaller) -> Result<Option<Device>> {
+    let Some(found) = holder(ctx, token)? else {
         return Ok(None);
     };
-    let Some(found) = devices::verify(ctx, token.as_str())? else {
-        return Ok(None);
-    };
+    admit(&found, needs)?;
     if let Err(e) = devices::touch(ctx, &found.id) {
         log::warn!("last seen of device {} not noted: {e}", found.id);
     }
-    Ok(Some(found.id))
+    Ok(Some(found))
+}
+
+/// [`device`] once more, without the note: for a request whose body took
+/// its time, in which the device can have been revoked or lowered.
+pub fn still(ctx: &Ctx, token: Option<&Token>, needs: RouteCaller) -> Result<Option<Device>> {
+    let found = holder(ctx, token)?;
+    if let Some(device) = &found {
+        admit(device, needs)?;
+    }
+    Ok(found)
+}
+
+fn holder(ctx: &Ctx, token: Option<&Token>) -> Result<Option<Device>> {
+    token.map_or(Ok(None), |t| devices::verify(ctx, t.as_str()))
+}
+
+fn admit(device: &Device, needs: RouteCaller) -> Result<()> {
+    match needs {
+        RouteCaller::Open | RouteCaller::Device => Ok(()),
+        RouteCaller::Manage if device.right.manages() => Ok(()),
+        RouteCaller::Manage => Err(Error::new(
+            Code::ManageOnly,
+            "this device only plays; the host lets it manage",
+        )),
+        RouteCaller::Local | RouteCaller::Socket => Err(Error::new(
+            Code::LocalOnly,
+            "this route answers a local caller only",
+        )),
+    }
 }

@@ -58,21 +58,16 @@ function hostCard(f, save, rename) {
   f.sameAccount = same.box;
   // With one sandbox there is one session: the two settings stay away.
   f.several = el("div", { class: "m-panel" }, field(t("Sessions at once"), f.maxSessions), same.node);
+  const lan = check(t("Sessions find each other for LAN games"), { "data-action": "setup.session_lan" },
+    () => save({ host: { session_lan: f.sessionLan.checked } }, t("Applies at the next session start.")));
+  f.sessionLan = lan.box;
   return card(t("Host"), el("div", { class: "m-row" },
     field(t("Host name"), f.hostName), field(t("Port base"), f.portBase)),
-    el("p", { class: "muted" }, t("Leave the host name empty for the machine's name.")), f.several);
-}
-
-// What a desktop Steam of the same user still gets of the session's input
-// (the doctor's session-pads check).
-function padLimit(closes) {
-  return closes
-    ? t("If the desktop Steam is started again during a session, it also reacts to the session's controllers.")
-    : t("A running desktop Steam also reacts to the session's controllers.");
+    el("p", { class: "muted" }, t("Leave the host name empty for the machine's name.")), f.several,
+    el("div", { class: "m-lines" }, lan.node, el("p", { class: "muted" }, t("Counts from the second sandbox on."))));
 }
 
 function streamingCard(f, save) {
-  f.padLimit = el("p", { class: "muted m-pad-limit" });
   const toggle = (key, label, action) => {
     const item = check(label, action, () => save({ host: { [key]: item.box.checked } },
       t("Applies at the next session start.")));
@@ -91,10 +86,8 @@ function streamingCard(f, save) {
   f.hdr = hdr.box;
   return el("div", { class: "m-cards" },
     card(t("Streaming"),
-      el("div", { class: "m-lines" },
-        toggle("close_desktop_steam", t("Close the desktop Steam when a session starts"),
-          { "data-action": "setup.close_desktop_steam" }),
-        f.padLimit),
+      toggle("close_desktop_steam", t("Close the desktop Steam when a session starts"),
+        { "data-action": "setup.close_desktop_steam" }),
       toggle("close_desktop_steam_remote", t("Also for remote starts, without asking"),
         { "data-action": "setup.close_desktop_steam_remote" }),
       toggle("preview_keep_last", t("Keep the last preview frame during static scenes"),
@@ -273,10 +266,10 @@ export function settingsCards(page) {
     set(f.portBase, host.port_base);
     set(f.maxSessions, host.max_sessions);
     set(f.sameAccount, host.same_account);
+    set(f.sessionLan, host.session_lan);
     f.several.hidden = state.sandboxes.length < 2 && host.max_sessions === 1;
     for (const key of ["close_desktop_steam", "close_desktop_steam_remote", "preview_keep_last",
       "mouse_keyboard", "perf_metrics"]) set(f[key], host[key]);
-    f.padLimit.textContent = padLimit(host.close_desktop_steam);
     set(f.guide, host.guide_hold_ms > 0);
     set(f.guideMs, host.guide_hold_ms || GUIDE_DEFAULT);
     f.guideMs.disabled = !host.guide_hold_ms;

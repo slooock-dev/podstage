@@ -20,7 +20,11 @@ export const OWN_TEXT_MAX = 500 * 1024;
 // The MO2 start list follows a typed start file after this pause.
 export const MO2_DELAY_MS = 400;
 
-const SAID_BY_CODE = ["local_only", "host_offline", "no_pending", "pair_failed", "not_running"];
+const SAID_BY_CODE = ["local_only", "manage_only", "host_offline", "no_pending", "pair_failed", "not_running"];
+
+// The detail of a refusal whose own one names something of the host, as a
+// device that only plays reads it (SEE_HOST, core ops/play/reader.rs).
+const SEE_HOST = "The log on the host names the reason.";
 
 export function enc(name) {
   return encodeURIComponent(name);
@@ -49,6 +53,7 @@ export function refusal(err) {
   if (err && SAID_BY_CODE.includes(err.code)) return codeText(err.code, err.detail);
   if (err && err.code === "busy") return t("The host is busy with another job. Try again when it ends.");
   if (err && err.code === "conversion_unsaved") return conversionUnsavedText(err.extra);
+  if (err && err.detail === SEE_HOST) return t("The log on the host names the reason.");
   return String((err && (err.detail || err.message)) || err);
 }
 
@@ -122,15 +127,23 @@ export function prefixLabel(mode) {
   }
 }
 
-// Local time: the clock alone today, else date and clock.
-export function when(ts) {
-  if (!ts) return t("never");
-  const d = new Date(ts * 1000);
-  const now = new Date();
-  const pad = (n) => String(n).padStart(2, "0");
-  const clock = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  if (d.toDateString() === now.toDateString()) return clock;
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${clock}`;
+// A time on this browser's clock in the format of the browser's language,
+// `parts` as Intl.DateTimeFormat takes them.
+export function timeText(date, parts) {
+  return date.toLocaleString(navigator.language || undefined, parts);
+}
+
+// The time of day of `seconds` since the epoch.
+export function clock(seconds) {
+  return timeText(new Date(seconds * 1000), { hour: "2-digit", minute: "2-digit" });
+}
+
+// `seconds` since the epoch: the clock alone today, else date and clock.
+export function when(seconds) {
+  if (!seconds) return t("never");
+  const d = new Date(seconds * 1000);
+  if (d.toDateString() === new Date().toDateString()) return clock(seconds);
+  return timeText(d, { dateStyle: "medium", timeStyle: "short" });
 }
 
 export function sizeText(n) {

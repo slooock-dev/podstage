@@ -1,7 +1,6 @@
 //! The license texts and notices that ship in the AppImage.
 
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use podstage_testkit::covers;
@@ -9,7 +8,9 @@ use podstage_testkit::covers;
 #[path = "support/packaging.rs"]
 mod packaging;
 
-use packaging::{BUILDER_HOME, files, licenses, notices, path_as, read, root, text};
+use packaging::{
+    BUILDER_HOME, checkout, files, licenses, notices, path_as, read, root, session, text,
+};
 
 /// The rows of packaging/bundled.list, the list tools/build_play.sh links
 /// from: the project and the file that holds its text.
@@ -79,42 +80,13 @@ fn test_license_names_every_bundled_project() {
     }
 }
 
-/// A checkout of what the build script copies into an AppDir, its license
-/// folder holding a file git does not track.
-fn checkout(dir: &Path) -> PathBuf {
-    let tree = dir.join("tree");
-    let tracked = [
-        "Cargo.toml",
-        "LICENSE",
-        "NOTICE",
-        "LICENSES/MIT.txt",
-        "tools/build_appimage.sh",
-        "packaging/AppRun",
-        "packaging/podstage.desktop",
-        "packaging/podstage.svg",
-        "packaging/podstage-symbolic.svg",
-        "packaging/podstage-badged-symbolic.svg",
-        "packaging/metainfo.xml",
-    ];
-    for file in tracked {
-        let to = tree.join(file);
-        fs::create_dir_all(to.parent().unwrap()).unwrap();
-        fs::copy(root().join(file), to).unwrap();
-    }
-    for args in [vec!["init", "-q"], vec!["add", "."]] {
-        let out = Command::new("git").arg("-C").arg(&tree).args(args).output();
-        assert!(out.unwrap().status.success());
-    }
-    fs::write(tree.join("LICENSES/stray.txt"), "a note").unwrap();
-    tree
-}
-
 #[test]
 fn test_appdir_holds_tracked_licenses_and_the_given_notices() {
     covers!("F-PKG-04");
     let dir = tempfile::tempdir().unwrap();
     let tree = checkout(dir.path());
     let notices = notices(dir.path());
+    let session = session(dir.path(), "a hash");
     let bin = env!("CARGO_BIN_EXE_podstage");
     // The tree is a copy without the sources, so a login that names one of
     // their folders (a CI's "runner") is a mark of the debug binary: the
@@ -124,6 +96,8 @@ fn test_appdir_holds_tracked_licenses_and_the_given_notices() {
         let mut cmd = Command::new("bash");
         cmd.arg(tree.join("tools/build_appimage.sh"))
             .args(["--binary", bin, "--play", bin, "--remote", bin])
+            .arg("--session")
+            .arg(&session)
             .args(args)
             .env("HOME", BUILDER_HOME)
             .env("PATH", &as_builder)
@@ -156,6 +130,9 @@ fn test_appdir_holds_tracked_licenses_and_the_given_notices() {
             "podstage/client/rust-std.html",
             "podstage/podstage/rust-crates.txt",
             "podstage/podstage/rust-std.html",
+            "podstage/session/ferriscope-crates.txt",
+            "podstage/session/rust-crates.txt",
+            "podstage/session/rust-std.html",
         ]
     );
 

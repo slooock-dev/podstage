@@ -48,6 +48,7 @@ pub fn wait_done(jobs: &Jobs, id: &str) -> Job {
     wait::until_some(&format!("the end of job {id}"), || {
         let job = jobs
             .read(id, Some(&Caller::Local))
+            .unwrap()
             .expect("the job is kept");
         (job.state != JobState::Running).then_some(job)
     })

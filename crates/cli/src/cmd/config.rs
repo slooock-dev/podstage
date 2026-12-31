@@ -30,6 +30,9 @@ enum Key {
     MouseKeyboard { value: Option<Switch> },
     /// Frame figures of the running game.
     PerfMetrics { value: Option<Switch> },
+    /// Sessions find each other for LAN games (on by default); counts from
+    /// the second sandbox on.
+    SessionLan { value: Option<Switch> },
     /// Sessions that may run at once.
     MaxSessions { value: Option<u32> },
     /// Two sessions may run Steam logged into the same account.
@@ -61,6 +64,10 @@ pub fn run(env: &Env, args: Args) -> ExitCode {
                     host.perf_metrics.map(|v| word(v).to_owned()),
                 )
             }
+            Key::SessionLan { value } => {
+                host.session_lan = value.map(on);
+                ("session-lan", host.session_lan.map(|v| word(v).to_owned()))
+            }
             Key::MaxSessions { value } => {
                 host.max_sessions = value;
                 ("max-sessions", value.map(|v| v.to_string()))
@@ -85,6 +92,7 @@ pub fn run(env: &Env, args: Args) -> ExitCode {
                 match key {
                     "mouse-keyboard" => word(now.mouse_keyboard).to_owned(),
                     "perf-metrics" => word(now.perf_metrics).to_owned(),
+                    "session-lan" => word(now.session_lan).to_owned(),
                     "max-sessions" => now.max_sessions.to_string(),
                     "same-account" => word(now.same_account).to_owned(),
                     _ => settings.host_name,

@@ -18,6 +18,7 @@ use crate::config::{self, Config, RawGame, env_prefix_key, trim_space};
 use crate::error::{Error, Result};
 use crate::fsx::{self, Folder};
 use crate::games::model::{self, Game, Roots};
+use crate::games::places::KeptLibraries;
 use crate::ops::fs as host_fs;
 use crate::prefix;
 use crate::run::{Caller, Ctx};
@@ -25,6 +26,10 @@ use crate::saves::candidates::{self, Place};
 use crate::sources::{self, Found, Source};
 
 use super::{confirm_codes, global, write};
+
+mod dead_links;
+
+use dead_links::dead_links;
 
 const CHANGED_AT_SOURCE: &str = crate::tr_key!(
     "the source now names {now} for {name}, the game runs in {was}; not changed here: Detach \
@@ -82,7 +87,9 @@ pub fn check_source_rows(ctx: &Ctx, caller: Caller, name: &str, req: &SourceScan
 /// in-place take-over on Steam's own Proton would switch to `library_rw`
 /// (`sandboxes_note`, and the row then defaults to a copy), and on a copy
 /// of a desktop prefix the newest save folder in it (`save_hint`); a
-/// Wine-runner row also lists every one ([`save_candidates`]).
+/// Wine-runner row also lists every one ([`save_candidates`]). A scan row
+/// whose start needs a link that is dead in a session says so
+/// ([`dead_links`]).
 /// `NotFound` for an unknown source, `SourceUnreadable` for one that
 /// cannot be read. Walks folders and reads databases: run it as a job.
 pub fn source_rows(ctx: &Ctx, caller: Caller, name: &str, req: SourceScan) -> Result<SourceRows> {
@@ -90,9 +97,12 @@ pub fn source_rows(ctx: &Ctx, caller: Caller, name: &str, req: SourceScan) -> Re
     let cfg = config::load(ctx)?;
     let roots = Roots::resolve(&ctx.paths);
     let mut seen = Seen::of(&cfg, &roots);
+    let libs = KeptLibraries::for_call();
     let mut rows = Vec::new();
     for found in sources::found_in(ctx, name, dirs.as_deref())? {
-        let row = completed(&cfg, &roots, &seen, found);
+        let warnings = dead_links(ctx, &caller, &cfg, &roots, &libs, &found);
+        let mut row = completed(&cfg, &roots, &seen, found);
+        row.warnings = warnings;
         seen.add(Ident::of_entry(&row.entry, &roots), &row.name);
         rows.push(row);
     }

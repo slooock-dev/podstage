@@ -8,7 +8,7 @@ use std::time::Duration;
 use podstage_testkit::covers;
 use podstage_testkit::fake_head::waiting;
 
-use super::row;
+use super::devices::row;
 use super::support::Cli;
 
 #[test]
@@ -33,10 +33,18 @@ fn test_device_pair_stores_the_device_and_tells_the_head() {
     let cli = Cli::new();
     cli.two();
     let head = cli.head_pairs("steamdeck");
-    let ran = cli.ok(&["device", "pair", "0042", "--request", "r1"]);
+    let ran = cli.ok(&[
+        "device",
+        "pair",
+        "0042",
+        "--request",
+        "r1",
+        "--sandbox",
+        "stream-a",
+    ]);
     assert_eq!(
         ran.out,
-        "Pairing 192.168.1.50 (name: \"steamdeck\").\nPaired 'steamdeck'.\n"
+        "Pairing 192.168.1.50 (name: \"steamdeck\").\nPaired 'steamdeck'; it opens: stream-a.\n"
     );
     assert_eq!(head.pins(), [("r1".to_owned(), "0042".to_owned())]);
     assert_eq!(
@@ -63,16 +71,24 @@ fn test_device_pair_takes_the_request_when_several_wait() {
          \x20 192.0.2.66 (name: \"192.168.1.50\")  --request r1\n\
          \x20 192.168.1.50 (no name)  --request r2\n"
     );
-    let ran = cli.run(&["device", "pair", "0042"]);
+    let ran = cli.run(&["device", "pair", "0042", "--all-sandboxes"]);
     assert_eq!(ran.code, 2, "{ran:?}");
     for part in ["--request r1", "--request r2"] {
         assert!(ran.err.contains(part), "{part}: {ran:?}");
     }
     assert!(head.pins().is_empty());
-    let ran = cli.ok(&["device", "pair", "0042", "--request", "r2"]);
+    let ran = cli.ok(&[
+        "device",
+        "pair",
+        "0042",
+        "--request",
+        "r2",
+        "--sandbox",
+        "stream-b",
+    ]);
     assert_eq!(
         ran.out,
-        "Pairing 192.168.1.50 (no name).\nPaired 'steamdeck'.\n"
+        "Pairing 192.168.1.50 (no name).\nPaired 'steamdeck'; it opens: stream-b.\n"
     );
     assert_eq!(head.pins(), [("r2".to_owned(), "0042".to_owned())]);
 }
@@ -84,14 +100,21 @@ fn test_device_pair_sends_no_pin_without_its_request() {
     let cli = Cli::new();
     cli.two();
     let head = cli.head_pairs("steamdeck");
-    let lone = cli.run(&["device", "pair", "0042"]);
+    let lone = cli.run(&["device", "pair", "0042", "--all-sandboxes"]);
     assert_eq!(lone.code, 2, "{lone:?}");
     assert!(
         lone.err
             .contains("192.168.1.50 (name: \"steamdeck\")  --request r1"),
         "{lone:?}"
     );
-    let gone = cli.run(&["device", "pair", "0042", "--request", "r9"]);
+    let gone = cli.run(&[
+        "device",
+        "pair",
+        "0042",
+        "--request",
+        "r9",
+        "--all-sandboxes",
+    ]);
     assert_eq!(gone.code, 1, "{gone:?}");
     assert!(
         gone.err.contains("This pairing request is gone"),
@@ -106,6 +129,31 @@ fn test_device_pair_sends_no_pin_without_its_request() {
         "No device waits for a PIN.\n"
     );
     assert!(head.pins().is_empty());
+}
+
+/// With several sandboxes the PIN waits for the choice; one is taken.
+#[test]
+fn test_device_pair_asks_which_sandbox_before_the_pin_goes_out() {
+    covers!("F-DEV-11", "F-DEV-18");
+    let cli = Cli::new();
+    cli.two();
+    let head = cli.head_pairs("steamdeck");
+    let ran = cli.run(&["device", "pair", "0042", "--request", "r1"]);
+    assert_eq!(ran.code, 2, "{ran:?}");
+    for part in [
+        "--sandbox stream-a",
+        "--sandbox stream-b",
+        "--all-sandboxes",
+    ] {
+        assert!(ran.err.contains(part), "{part}: {ran:?}");
+    }
+    let gone = cli.run(&["device", "pair", "0042", "--sandbox", "stream-c"]);
+    assert_eq!(gone.code, 2, "{gone:?}");
+    assert!(gone.err.contains("no sandbox stream-c"), "{gone:?}");
+    assert!(head.pins().is_empty());
+    cli.config("schema = 1\n\n[[sandbox]]\nname = \"stream-a\"\nport_base = 47989\n");
+    let ran = cli.ok(&["device", "pair", "0042", "--request", "r1"]);
+    assert!(ran.out.ends_with("it opens: stream-a.\n"), "{ran:?}");
 }
 
 /// With the service up the PIN goes through its route, so the service
@@ -130,8 +178,16 @@ fn test_device_pair_goes_through_a_running_service() {
         [list, device].map(|body| answer_one(&listener, body))
     });
     assert_eq!(
-        cli.ok(&["device", "pair", "0042", "--request", "r7"]).out,
-        "Pairing 192.168.1.50 (name: \"steamdeck\").\nPaired 'steamdeck'.\n"
+        cli.ok(&[
+            "device",
+            "pair",
+            "0042",
+            "--request",
+            "r7",
+            "--all-sandboxes"
+        ])
+        .out,
+        "Pairing 192.168.1.50 (name: \"steamdeck\").\nPaired 'steamdeck'; it opens: all.\n"
     );
     let [list, pair] = seen.join().unwrap();
     assert!(
@@ -142,7 +198,10 @@ fn test_device_pair_goes_through_a_running_service() {
         pair.starts_with("POST /api/v1/auth/devices/pair "),
         "{pair}"
     );
-    assert!(pair.ends_with(r#"{"request":"r7","pin":"0042"}"#), "{pair}");
+    assert!(
+        pair.ends_with(r#"{"request":"r7","pin":"0042","sandboxes":null}"#),
+        "{pair}"
+    );
     // Nothing was written by the command itself.
     assert_eq!(cli.ok(&["device", "list"]).out, "No devices signed in.\n");
 }

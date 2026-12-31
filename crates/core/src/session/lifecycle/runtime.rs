@@ -142,6 +142,7 @@ pub fn runtime_on(
         app: None,
         // No PS_MOUSE_KEYBOARD: the streamer passes them.
         mouse_keyboard: true,
+        lan: None,
     };
     let mut podman = None;
     gates::admit(

@@ -20,9 +20,10 @@ pub struct Fix {
     pub by_hand: bool,
 }
 
-/// Stages the owner rule and the modules file, installs both, reloads
-/// udev, loads `cuse` and triggers the static nodes `uinput`, `uhid` and
-/// `cuse`.
+/// Stages the udev rule and the modules file, installs both, removes the
+/// rule of podstage 0.11 and older when podstage wrote all of it, reloads
+/// udev, loads the modules and triggers the static nodes `uinput`, `uhid`
+/// and `cuse`.
 pub const UDEV_INSTALL: Fix = Fix {
     id: "udev.install",
     root: true,

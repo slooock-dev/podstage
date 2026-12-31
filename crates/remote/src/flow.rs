@@ -14,9 +14,10 @@ mod login;
 mod ticket;
 
 use podstage_client::{Client, ClientError};
+use podstage_core::i18n::left_to_the_host;
 use podstage_proto::api::{
     LoginRequest, SessionKind, SessionStatus, SessionStream, StartAnswer, StartRequest, State,
-    StopRequest, StreamMode,
+    StopRequest, StreamMode, Surface,
 };
 use podstage_proto::host::{self, StreamPhase};
 use podstage_proto::{Blocker, Code, Sid};
@@ -52,6 +53,9 @@ pub enum Status {
     Connecting,
     Streaming,
     Blocked(Code),
+    /// The Steam of the desktop is in the way, and closing it is not this
+    /// device's to answer.
+    CloseAtHost,
     /// Another device streams the session; its name when the host has one.
     InUse(String),
     StartFailed(String),
@@ -81,6 +85,9 @@ pub enum Status {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
     pub code: Code,
+    /// Going ahead is one of the answers. A device that only plays is
+    /// offered no more than the start without the taken-over games.
+    pub yes: bool,
     /// "Always close" is one of the answers.
     pub always: bool,
     /// "Start without the taken-over games" is one of the answers.
@@ -117,6 +124,9 @@ pub struct Request {
     pub login: bool,
     /// The mode asked of the host.
     pub mode: StreamMode,
+    /// The exact rate of `mode.fps` in thousandths of a frame per second,
+    /// none for a whole one; sent only to a host that takes it.
+    pub fps_millihz: Option<u32>,
     pub pointer: Pointer,
     /// The host's stream settings: `podstage-play`'s arguments.
     pub stream: StreamSettings,
@@ -199,6 +209,19 @@ pub fn runs(state: &State, sandbox: &Sid) -> bool {
     })
 }
 
+/// What the session of `sandbox` shows, or would.
+fn surface_of(state: &State, sandbox: &Sid) -> Option<Surface> {
+    let session = state
+        .sessions
+        .iter()
+        .filter(|s| !s.foreign && s.sandbox.as_ref() == Some(sandbox))
+        .find_map(|s| s.surface);
+    session.or_else(|| {
+        let own = state.sandboxes.iter().find(|s| s.name == *sandbox);
+        own.map(|s| s.surface)
+    })
+}
+
 /// The stream of `sandbox` a ticket would resume: it keeps its mode and
 /// codec, and a resume asking another codec fails at the RTSP handshake.
 pub fn running_stream<'a>(state: &'a State, sandbox: &Sid) -> Option<&'a SessionStream> {
@@ -240,6 +263,15 @@ fn resolutions(mode: &StreamMode, offered: Option<&[String]>) -> Vec<String> {
     all
 }
 
+/// How a blocker reads that ends the connect.
+fn blocked(b: &Blocker) -> Status {
+    if left_to_the_host(b) {
+        Status::CloseAtHost
+    } else {
+        Status::Blocked(b.code)
+    }
+}
+
 /// Asks for every answer `blockers` take. `Err` is how the connect ends
 /// instead: a blocker without an answer, one answered already (asking again
 /// would loop), or the user's no.
@@ -252,7 +284,7 @@ fn answer(
     // One answer given of a blocker that still holds: asking again would loop.
     let stuck = |b: &&Blocker| b.answers.is_empty() || b.answers.iter().any(|a| answers.has(*a));
     if let Some(b) = blockers.iter().find(stuck) {
-        ui.status(Status::Blocked(b.code));
+        ui.status(blocked(b));
         return Err(Outcome::Blocked);
     }
     for b in blockers {
@@ -266,6 +298,14 @@ fn answer(
         }
         let question = Question {
             code: b.code,
+            yes: b.answers.iter().any(|a| {
+                matches!(
+                    a,
+                    StartAnswer::CloseSandboxSteam
+                        | StartAnswer::Force
+                        | StartAnswer::ConfirmDesktopSteam
+                )
+            }),
             always: b.answers.contains(&StartAnswer::AlwaysCloseDesktopSteam),
             leave_out: b.answers.contains(&StartAnswer::LeaveOutTakenOver),
         };
@@ -375,6 +415,7 @@ pub fn connect(
         let decoders = player.decoders();
         let state = client.play_state()?;
         let signing_in = login_session(&state, &req.sandbox);
+        let surface = surface_of(&state, &req.sandbox);
         let running = running_codec(&state, &req.sandbox);
         // No decoder list: the player is left to try.
         let locked = running.filter(|c| !decoders.is_empty() && !decoders.contains(c));
@@ -389,7 +430,7 @@ pub fn connect(
             ui.status(Status::CodecLocked(codec));
             return Ok(Outcome::Failed);
         }
-        let ticket = match ticket(client, req, ui)? {
+        let ticket = match ticket(client, req, ui, state.host.fps_millihz)? {
             Ok(ticket) => ticket,
             Err(end) => return Ok(end),
         };
@@ -423,10 +464,10 @@ pub fn connect(
         };
         let (end, signed_in) = if signing_in {
             stream_until_signed_in(client, req, quit, &mut |stop| {
-                player.play(&ticket, req.pointer, &stream, stop, on_event)
+                player.play(&ticket, req.pointer, surface, &stream, stop, on_event)
             })
         } else {
-            let end = player.play(&ticket, req.pointer, &stream, quit, on_event);
+            let end = player.play(&ticket, req.pointer, surface, &stream, quit, on_event);
             (end, false)
         };
         if let End::Failed { exit, detail } = end {

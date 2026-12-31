@@ -298,6 +298,30 @@ fn test_unit_of_this_launcher_is_rewritten_when_outdated() {
     assert!(!path.exists());
 }
 
+/// `/home` is a link to `/var/home` on image-based systems: a unit may name
+/// this install's file by the one path while the run knows it by the other.
+#[test]
+fn test_a_unit_that_names_this_launcher_through_a_link_is_current() {
+    covers!("F-SVC-01", "F-SVC-02");
+    let w = World::new();
+    systemctl_ok(&w);
+    let ctx = ctx(&w);
+    let path = unit::path(&ctx.paths).unwrap();
+    let launcher = ctx.paths.appimage.clone().unwrap();
+    let link = w.root().join("linked");
+    std::os::unix::fs::symlink(launcher.parent().unwrap(), &link).unwrap();
+    let named = link.join(launcher.file_name().unwrap());
+    let current = unit_for(&ctx, &named, true);
+    let calls = systemctl_calls(&w);
+    assert_eq!(unit::outdated(&ctx.paths).unwrap(), None);
+    assert!(setup::take_over(&ctx).is_empty());
+    assert_eq!(systemctl_calls(&w), calls);
+    // An older text is still rewritten, and keeps the path it names.
+    fs::write(&path, current.replace("KillMode=mixed\n", "")).unwrap();
+    assert_eq!(setup::take_over(&ctx), std::slice::from_ref(&path));
+    assert_eq!(read(&path), current);
+}
+
 #[test]
 fn test_unit_of_another_existing_copy_is_never_touched() {
     covers!("F-SVC-01", "F-SVC-02");

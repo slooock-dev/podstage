@@ -7,11 +7,24 @@
 //! certificate in the same write. A certificate a device paired names that
 //! device (`paired_by`): its stream is that device's own hold. One
 //! the host's owner paired, or one without the key, names none. Each
-//! record also carries the sandboxes
-//! the device may open (`rights`) and when it was last seen. A record of
-//! 0.10.5 has neither kind nor rights and reads as `web` with every
-//! sandbox: the file was never published, so the defaults stand in for a
-//! conversion.
+//! record also carries what the device may do (`rights`) and when it was
+//! last seen. A record of 0.10.5 has neither kind nor sandboxes and reads
+//! as `web` with every sandbox: the file was never published, so the
+//! defaults stand in for a conversion.
+//!
+//! `right` is written for a `web` device that only plays and for no other;
+//! without it a `web` device manages. A register without such a device is
+//! thus the one 0.11 writes and reads; with one, 0.11 refuses the file and
+//! admits nobody.
+//!
+//! What a device that only plays paired is bound to it: such a `moonlight`
+//! device opens no sandbox its pairer does not open, judged at each read
+//! ([`Store::public`]), and goes with it in the same write.
+//!
+//! A device that manages lets others in. What it left open ends when it is
+//! removed, lowered or limited to fewer sandboxes ([`change`]): a code
+//! kept ready would otherwise let whoever holds the device back in, or past
+//! its own list.
 //!
 //! A store that cannot be read is an error on every path, the token check
 //! included: read as empty, it would admit nobody until the next writer
@@ -21,18 +34,24 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use podstage_proto::api::DeviceKind;
+use podstage_proto::api::{DeviceKind, DeviceRight};
 use podstage_proto::{Code, DeviceId};
 use serde::{Deserialize, Serialize};
 
-use super::rights::Sandboxes;
+use super::rights::{Grant, Sandboxes};
 use super::{Hash, SCHEMA, Unreadable, cert};
 use crate::config::{self, has_category_c, py_space};
 use crate::error::{Error, Result};
 use crate::run::Ctx;
 
+mod change;
 mod lists;
 
+pub use change::{
+    Change, patch, rename, revoke, revoke_by_id_or_name, set_right, set_sandboxes, sign_out,
+};
+pub(crate) use change::{configured, still_configured};
+pub(super) use lists::{ListChange, in_list};
 pub use lists::{drop_sandbox, forget_unknown, rename_sandbox};
 
 const FILE: &str = "devices.json";
@@ -55,6 +74,8 @@ pub struct Device {
     /// before the first.
     pub last_seen: Option<u64>,
     pub sandboxes: Sandboxes,
+    /// Always play for a `moonlight` device.
+    pub right: DeviceRight,
 }
 
 /// `devices.json`.
@@ -87,6 +108,9 @@ struct Record {
     last_seen: Option<u64>,
     #[serde(default)]
     sandboxes: Sandboxes,
+    /// `web` only; None manages. Set through [`Record::set_right`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    right: Option<DeviceRight>,
 }
 
 fn web() -> DeviceKind {
@@ -94,15 +118,16 @@ fn web() -> DeviceKind {
 }
 
 impl Record {
-    fn public(&self) -> Device {
-        Device {
-            id: self.id.clone(),
-            name: self.name.clone(),
-            created: self.created,
-            kind: self.kind,
-            last_seen: self.last_seen,
-            sandboxes: self.sandboxes.clone(),
+    fn right(&self) -> DeviceRight {
+        match self.kind {
+            DeviceKind::Web => self.right.unwrap_or(DeviceRight::Manage),
+            _ => DeviceRight::Play,
         }
+    }
+
+    /// Kept only for a device that plays: see the module.
+    fn set_right(&mut self, right: DeviceRight) {
+        self.right = (!right.manages()).then_some(DeviceRight::Play);
     }
 
     /// `web` holds no certificate; `moonlight` holds one with its hash and
@@ -113,7 +138,10 @@ impl Record {
                 self.cert.is_none() && self.cert_sha256.is_none() && self.paired_by.is_none()
             }
             DeviceKind::Moonlight => {
-                self.cert.is_some() && self.cert_sha256.is_some() && self.hashes.is_empty()
+                self.cert.is_some()
+                    && self.cert_sha256.is_some()
+                    && self.hashes.is_empty()
+                    && self.right.is_none()
             }
             DeviceKind::Other(_) => false,
         }
@@ -135,6 +163,38 @@ impl Store {
 
     fn find(&self, id: &DeviceId) -> Option<&Record> {
         self.devices.iter().find(|d| &d.id == id)
+    }
+
+    /// `record` as every reader gets it: its sandboxes less those its
+    /// pairer does not open, when that one only plays.
+    fn public(&self, record: &Record) -> Device {
+        let pairer = record.paired_by.as_ref().and_then(|id| self.find(id));
+        let bound = pairer.filter(|p| !p.right().manages());
+        Device {
+            id: record.id.clone(),
+            name: record.name.clone(),
+            created: record.created,
+            kind: record.kind,
+            last_seen: record.last_seen,
+            sandboxes: match bound {
+                Some(pairer) => record.sandboxes.within(&pairer.sandboxes),
+                None => record.sandboxes.clone(),
+            },
+            right: record.right(),
+        }
+    }
+
+    /// Removes the device at `i`, and with one that only plays the
+    /// Moonlight devices it paired. True when it managed: its caller then
+    /// ends what it left open (`change::end_grants`).
+    fn drop_device(&mut self, i: usize) -> bool {
+        let gone = self.devices.remove(i);
+        if gone.right().manages() {
+            return true;
+        }
+        self.devices
+            .retain(|d| d.paired_by.as_ref() != Some(&gone.id));
+        false
     }
 
     /// `name`, which [`valid_name`] passed, made unique among the stored
@@ -187,22 +247,27 @@ impl Store {
             paired_by: None,
             last_seen: None,
             sandboxes: Sandboxes::All,
+            right: None,
         })
     }
 
-    /// Adds a `web` device named `name` (made unique) holding `token`.
-    pub(super) fn add(&mut self, name: &str, token: Hash, now: u64) -> Result<()> {
+    /// Adds a `web` device named `name` (made unique) holding `token`,
+    /// with what `grant` gives it.
+    pub(super) fn add(&mut self, name: &str, token: Hash, now: u64, grant: Grant) -> Result<()> {
         let mut record = self.new_record(name, now)?;
         record.hashes.push(token);
+        record.set_right(grant.right);
+        record.sandboxes = grant.sandboxes;
         self.devices.push(record);
         Ok(())
     }
 
-    /// Adds `token` to device `id`; false when the device is gone or is a
-    /// Moonlight device, which holds no token.
+    /// Adds `token` to device `id`; false when the device is gone, is a
+    /// Moonlight device, which holds no token, or manages: whoever redeemed
+    /// the code would manage too, and only the host grants that.
     pub(super) fn link(&mut self, id: &DeviceId, token: Hash) -> bool {
         match self.devices.iter_mut().find(|d| &d.id == id) {
-            Some(record) if record.kind == DeviceKind::Web => {
+            Some(record) if record.kind == DeviceKind::Web && !record.right().manages() => {
                 record.hashes.push(token);
                 true
             }
@@ -235,6 +300,29 @@ pub(super) fn load(ctx: &Ctx) -> Result<Store> {
 /// Writes the store. Called under the store lock.
 pub(super) fn save(ctx: &Ctx, store: &Store) -> Result<()> {
     super::write(ctx, FILE, store)
+}
+
+/// Whether `by` (None: the host) still lets others in, asked under the
+/// store lock that `change::end_grants` runs under: a request of the device that
+/// was let through before it went would leave a new way in behind it.
+/// `Code::Unauthorized` for a device that is gone, `Code::ManageOnly` for
+/// one that only plays.
+pub(super) fn may_grant(ctx: &Ctx, by: Option<&DeviceId>) -> Result<()> {
+    let Some(id) = by else {
+        return Ok(());
+    };
+    match load(ctx)?.find(id) {
+        None => Err(gone()),
+        Some(record) if !record.right().manages() => Err(Error::new(
+            Code::ManageOnly,
+            "a device that only plays lets nobody in",
+        )),
+        Some(_) => Ok(()),
+    }
+}
+
+fn gone() -> Error {
+    Error::new(Code::Unauthorized, "this device was removed")
 }
 
 /// Case-blind form for the uniqueness check: upper then lower case, so
@@ -272,12 +360,14 @@ fn not_found() -> Error {
 
 /// Every device, in the order they signed in or paired. Takes no lock.
 pub fn list(ctx: &Ctx) -> Result<Vec<Device>> {
-    Ok(load(ctx)?.devices.iter().map(Record::public).collect())
+    let store = load(ctx)?;
+    Ok(store.devices.iter().map(|d| store.public(d)).collect())
 }
 
 /// Device `id`, or None. Takes no lock.
 pub fn find(ctx: &Ctx, id: &DeviceId) -> Result<Option<Device>> {
-    Ok(load(ctx)?.find(id).map(Record::public))
+    let store = load(ctx)?;
+    Ok(store.find(id).map(|d| store.public(d)))
 }
 
 /// The device holding `token`, or None. Runs on every API call: reads the
@@ -299,7 +389,7 @@ pub fn verify(ctx: &Ctx, token: &str) -> Result<Option<Device>> {
             }
         }
     }
-    Ok(found.map(Record::public))
+    Ok(found.map(|d| store.public(d)))
 }
 
 /// Pairs a Moonlight client: a device of kind `moonlight` named `name`
@@ -318,7 +408,8 @@ pub fn add_moonlight(ctx: &Ctx, name: &str, cert_pem: &str) -> Result<Device> {
 /// sees what [`moonlight`] would answer with the new device. Both run under
 /// the store lock and only for a new certificate; an error of either
 /// writes nothing. A certificate paired already keeps its rights and its
-/// `paired_by`, and asks neither.
+/// `paired_by`, and asks neither. `Code::Unauthorized` when `paired_by` was
+/// removed while the pairing waited for its PIN.
 pub fn add_moonlight_if(
     ctx: &Ctx,
     name: &str,
@@ -334,7 +425,10 @@ pub fn add_moonlight_if(
     let _lock = super::lock(ctx)?;
     let mut store = load(ctx)?;
     if let Some(known) = store.devices.iter().find(|d| same_cert(d, &sha)) {
-        return Ok(known.public());
+        return Ok(store.public(known));
+    }
+    if paired_by.is_some_and(|id| store.find(id).is_none()) {
+        return Err(gone());
     }
     let mut record = store.new_record(&name, ctx.unix_secs())?;
     record.kind = DeviceKind::Moonlight;
@@ -342,7 +436,7 @@ pub fn add_moonlight_if(
     record.cert_sha256 = Some(sha);
     record.paired_by = paired_by.cloned();
     record.sandboxes = grant()?;
-    let device = record.public();
+    let device = store.public(&record);
     store.devices.push(record);
     admit(&paired(&store))?;
     save(ctx, &store)?;
@@ -365,7 +459,7 @@ pub fn by_cert(ctx: &Ctx, sha256: &str) -> Result<Option<Device>> {
         .devices
         .iter()
         .find(|d| same_cert(d, &want))
-        .map(Record::public))
+        .map(|d| store.public(d)))
 }
 
 /// The device that paired the Moonlight certificate with the SHA-256
@@ -396,7 +490,9 @@ fn paired(store: &Store) -> Vec<(Device, String, String)> {
         .devices
         .iter()
         .filter_map(|d| match (&d.cert, &d.cert_sha256) {
-            (Some(cert), Some(sha)) => Some((d.public(), cert.clone(), crate::fsx::hex(&sha.0))),
+            (Some(cert), Some(sha)) => {
+                Some((store.public(d), cert.clone(), crate::fsx::hex(&sha.0)))
+            }
             _ => None,
         })
         .collect()
@@ -429,143 +525,6 @@ pub fn touch(ctx: &Ctx, id: &DeviceId) -> Result<()> {
     }
     if let Some(record) = store.devices.iter_mut().find(|d| &d.id == id) {
         record.last_seen = Some(now);
-    }
-    save(ctx, &store)
-}
-
-/// Removes device `id` and with it every token and its certificate, in
-/// one write; the next [`verify`] of any token and [`by_cert`] of the
-/// certificate are None. `Code::NotFound` when no device has this id.
-pub fn revoke(ctx: &Ctx, id: &DeviceId) -> Result<()> {
-    remove(ctx, |all| all.iter().position(|d| &d.id == id))
-}
-
-/// As [`revoke`] for the device whose id is `key`, else the one named
-/// `key`. Both are looked up under the lock: a name looked up before it
-/// may name another device by the time the store is written.
-pub fn revoke_by_id_or_name(ctx: &Ctx, key: &str) -> Result<()> {
-    remove(ctx, |all| by_id_or_name(all, key))
-}
-
-fn by_id_or_name(all: &[Record], key: &str) -> Option<usize> {
-    all.iter()
-        .position(|d| d.id.as_str() == key)
-        .or_else(|| all.iter().position(|d| d.name == key))
-}
-
-/// Removes the device `pick` finds in the store, under the lock.
-fn remove(ctx: &Ctx, pick: impl FnOnce(&[Record]) -> Option<usize>) -> Result<()> {
-    let _lock = super::lock(ctx)?;
-    let mut store = load(ctx)?;
-    let i = pick(&store.devices).ok_or_else(not_found)?;
-    store.devices.remove(i);
-    save(ctx, &store)
-}
-
-/// Gives device `id` the name `name`, under the rules of a new device's
-/// name; another device's name gets a suffix, the device's own does not.
-/// `Code::BadDevice` for a refused name, `Code::NotFound` for an unknown
-/// id.
-pub fn rename(ctx: &Ctx, id: &DeviceId, name: &str) -> Result<Device> {
-    patch(ctx, id, Some(name), None)
-}
-
-/// Sets the sandboxes the device whose id is `key`, else the one named
-/// `key`, may open (both looked up under the lock). A list names
-/// configured sandboxes only, repeats dropped: `Code::Invalid` (field
-/// `sandboxes`) for another name, so a list cannot grant a sandbox
-/// created later under a name it held. `Code::NotFound` when `key` names
-/// no device.
-pub fn set_sandboxes(ctx: &Ctx, key: &str, sandboxes: Sandboxes) -> Result<Device> {
-    edit(ctx, |all| by_id_or_name(all, key), None, Some(sandboxes))
-}
-
-/// Changes the name and the sandboxes of device `id` in one write, under
-/// the rules of [`rename`] and [`set_sandboxes`]; a refused field writes
-/// neither. None keeps a field.
-pub fn patch(
-    ctx: &Ctx,
-    id: &DeviceId,
-    name: Option<&str>,
-    sandboxes: Option<Sandboxes>,
-) -> Result<Device> {
-    edit(
-        ctx,
-        |all| all.iter().position(|d| &d.id == id),
-        name,
-        sandboxes,
-    )
-}
-
-fn edit(
-    ctx: &Ctx,
-    pick: impl FnOnce(&[Record]) -> Option<usize>,
-    name: Option<&str>,
-    sandboxes: Option<Sandboxes>,
-) -> Result<Device> {
-    let name = name.map(valid_name).transpose()?;
-    let _lock = super::lock(ctx)?;
-    let mut store = load(ctx)?;
-    let i = pick(&store.devices).ok_or_else(not_found)?;
-    // Read under the store lock, which comes before the config's: a
-    // sandbox renamed or removed after this read is followed by its rename
-    // or delete, which takes this lock before it looks at a list (`lists`).
-    let sandboxes = sandboxes.map(|s| configured(ctx, s)).transpose()?;
-    let name = name.map(|n| store.unique_name(&n, Some(&store.devices[i].id)));
-    let record = &mut store.devices[i];
-    if let Some(name) = name {
-        record.name = name;
-    }
-    if let Some(sandboxes) = sandboxes {
-        record.sandboxes = sandboxes;
-    }
-    let device = record.public();
-    save(ctx, &store)?;
-    Ok(device)
-}
-
-/// `sandboxes` with every name a configured sandbox and no repeats.
-fn configured(ctx: &Ctx, sandboxes: Sandboxes) -> Result<Sandboxes> {
-    let Sandboxes::Only(list) = sandboxes else {
-        return Ok(Sandboxes::All);
-    };
-    let cfg = config::load(ctx)?;
-    let mut seen = HashSet::new();
-    let mut unknown = Vec::new();
-    let mut kept = Vec::new();
-    for sid in list {
-        if !cfg.sandboxes.iter().any(|s| s.name == sid) {
-            unknown.push(sid.to_string());
-        } else if seen.insert(sid.clone()) {
-            kept.push(sid);
-        }
-    }
-    if !unknown.is_empty() {
-        return Err(config::field(
-            "sandboxes",
-            format!("no sandbox {}", unknown.join(", ")),
-        ));
-    }
-    Ok(Sandboxes::Only(kept))
-}
-
-/// Ends the sign-in of `token` alone: the device's other tokens (a linked
-/// client) stay valid, and the device goes with its last token. A token
-/// no device holds changes nothing.
-pub fn sign_out(ctx: &Ctx, token: &str) -> Result<()> {
-    let want = Hash::of(token);
-    let _lock = super::lock(ctx)?;
-    let mut store = load(ctx)?;
-    let Some(i) = store
-        .devices
-        .iter()
-        .position(|d| d.hashes.iter().any(|h| want.matches(h)))
-    else {
-        return Ok(());
-    };
-    store.devices[i].hashes.retain(|h| !want.matches(h));
-    if store.devices[i].hashes.is_empty() {
-        store.devices.remove(i);
     }
     save(ctx, &store)
 }

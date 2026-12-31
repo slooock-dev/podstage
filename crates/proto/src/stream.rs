@@ -8,6 +8,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::{SCM_AV1_MAIN8, SCM_H264, SCM_HEVC};
 
+/// Whether `millihz`, thousandths of a frame per second, is an exact form of
+/// the rate `fps` within 1 to `max` frames per second: it rounds to `fps`,
+/// halves up, as the stream library matches it against the ANNOUNCE.
+pub fn exact_fps(fps: u32, millihz: u32, max: u32) -> bool {
+    (1000..=max.saturating_mul(1000)).contains(&millihz)
+        && millihz.saturating_add(500) / 1000 == fps
+}
+
 /// A codec `podstage-play` decodes, 8-bit 4:2:0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

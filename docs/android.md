@@ -1,12 +1,12 @@
 # Android app (experimental)
 
 `clients/android/` is a small Android app: the host's web UI
-([play.md](play.md)) in a WebView, plus two things a browser on Android cannot
-do: *Play here*, which streams inside the app, and *Open in Moonlight*, which
-starts the stream in Moonlight for Android. It is a build for experienced
-users: not in CI, not in the release, no store, no self-update. Without it,
-Play and Manage work the same in the phone's browser, only without those
-buttons. It runs on Android 8.0 (API 26) or newer.
+([play.md](play.md)) in a WebView, plus two things: *Play here* streams inside
+the app, without the certificate warning a browser shows, and *Open in
+Moonlight* starts the stream in Moonlight for Android. It is a build for
+experienced users: not in CI, not in the release, no store, no self-update.
+Without it, Play and Manage work the same in the phone's browser. It runs on
+Android 8.0 (API 26) or newer.
 
 - [Build](#build)
 - [Install](#install)
@@ -60,7 +60,8 @@ self-built APK exempt.
    the app named after the sandbox on that host.
 
 *Play here* starts the session if it does not run and streams it in the app,
-without Moonlight and without pairing. It needs a recent Android System WebView
+without Moonlight and without pairing, at the screen's size and the refresh rate
+of its display mode. It needs a recent Android System WebView
 (WebTransport and a video decoder) and UDP from the device to the host. A tap on
 the top edge, or system back, shows the stream's bar (touch mode, on-screen
 controller, statistics, disconnect); a second back leaves. Leaving keeps the

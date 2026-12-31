@@ -19,6 +19,7 @@ modules = [
     "podman::calls",
     "podman::cgroup",
     "podman::gpu",
+    "podman::group",
     "podman::image",
     "podman::prune",
     "podman::seccomp",

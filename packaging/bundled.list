@@ -4,14 +4,19 @@
 #
 # The notice file is LICENSE or a file of LICENSES/; NOTICE names both the
 # project and the file (crates/cli/tests/packaging_licenses.rs). Rust crates are not
-# listed: `cargo xtask notices` generates theirs.
+# listed: `cargo xtask notices` generates theirs. The stream library stands in
+# NOTICE alone (`cargo xtask names`).
 #
 # tools/build_play.sh reads this file. It installs the package of every `deb`
 # and `runtime` row, links the archive of the row statically and ships the
 # package's copyright file and version. A `deb` row is turned into a
 # pkg-config file (libs: what the archive needs; requires: the rows it
 # needs, which stand above it).
+ferriscope|ferriscope.txt|source
 tokio-enet|tokio-enet.txt|crate
+AWS-LC|apache-2.0.txt|crate
+PyroWave|pyrowave.txt|crate
+SQLite|sqlite.txt|crate
 moonlight-common-c|LICENSE|source
 ENet|enet.txt|source
 nanors|nanors.txt|source

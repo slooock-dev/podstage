@@ -10,13 +10,14 @@ use podstage_core::doctor::{
 use podstage_core::ops;
 use podstage_core::podman::image::{IMAGE_LABEL, SRC_HASH_LABEL};
 use podstage_core::run::Caller;
-use podstage_core::setup::{fix, shell};
+use podstage_core::setup::{fix, shell, udev};
 use podstage_proto::Code;
 use podstage_proto::api::CheckStatus::{Fail, Ok as Fine, Warn};
 use podstage_proto::api::{AppliedRequest, DoctorCheck, FixRequest};
+use podstage_testkit::fake_podman::DEVICE_GID;
 use podstage_testkit::{World, covers};
 
-use super::{Quiet, ctx, device, host, lines, login, report, row, system_file};
+use super::{Quiet, ctx, device, group, host, lines, report, row, system_file};
 
 const CONFIG: &str = "schema = 1\n\n[[sandbox]]\nname = \"stream-a\"\nport_base = 47989\n";
 
@@ -61,7 +62,7 @@ fn test_one_root_line_for_all_root_fixes() {
     covers!("F-SET-05", "R-SET-04", "F-SET-03");
     let w = World::new();
     w.config(CONFIG);
-    login(&w);
+    group(&w);
     firewalld(&w);
     let ctx = ctx(&w);
     let all = fix::all_of(&ctx, &host(&w), Caller::Local, &root_rows()).unwrap();
@@ -98,13 +99,13 @@ fn test_one_root_line_for_all_root_fixes() {
     for item in &all.root {
         assert!(item.commands.iter().all(|c| c.starts_with("sudo ")));
     }
-    // Nothing root ran: no program but the firewall and id was asked.
+    // Nothing root ran: no program but the firewall and podman was asked.
     for call in lines(&w) {
         assert!(
             call.starts_with("firewall-cmd --state")
                 || call.starts_with("firewall-cmd --list-ports")
                 || call.starts_with("firewall-cmd --query-service")
-                || call == "id -un",
+                || call == "podman info --format json",
             "{call}"
         );
     }
@@ -127,7 +128,7 @@ fn test_one_root_line_for_all_root_fixes() {
         "{:?}",
         plan.checks
     );
-    assert!(plan.commands[0].contains("71-podstage-input-owner.rules"));
+    assert!(plan.commands[0].contains(udev::SESSION_RULE));
     assert!(plan.root_shell.is_some());
     assert_eq!(plan.staged.len(), 2, "{:?}", plan.staged);
 }
@@ -137,7 +138,7 @@ fn test_marker_protocol_maps_done_and_failed() {
     covers!("R-SET-04", "T-SET-01", "F-SET-11");
     let w = World::new();
     w.config(CONFIG);
-    login(&w);
+    group(&w);
     ufw(&w);
     let ctx = ctx(&w);
     let host = host(&w);
@@ -227,7 +228,7 @@ fn test_without_its_marker_every_item_fails_with_the_whole_output() {
     covers!("T-SET-01", "R-SET-04");
     let w = World::new();
     w.config(CONFIG);
-    login(&w);
+    group(&w);
     firewalld(&w);
     let ctx = ctx(&w);
     let all = fix::all_of(&ctx, &host(&w), Caller::Local, &root_rows()).unwrap();
@@ -457,16 +458,11 @@ fn test_prune_tells_a_device_how_many_images_stay_and_no_names() {
 fn test_a_check_that_is_fine_has_nothing_to_fix() {
     covers!("F-SET-04");
     let w = World::new();
-    login(&w);
+    group(&w);
     let ctx = ctx(&w);
     let host = host(&w);
-    let rules = podstage_core::setup::udev::generate(super::USER).unwrap();
-    system_file(
-        &w,
-        podstage_core::setup::udev::OWNER_RULE,
-        &rules.owner_rule,
-    );
-    system_file(&w, podstage_core::setup::udev::MODULES_FILE, &rules.modules);
+    system_file(&w, udev::SESSION_RULE, &udev::rule(DEVICE_GID));
+    system_file(&w, udev::MODULES_FILE, udev::modules());
     let err = fix::plan(&ctx, &host, "udev-rules").unwrap_err();
     assert_eq!(err.code, Code::NothingToFix);
     let err = fix::plan(&ctx, &host, "no-such-check").unwrap_err();
@@ -479,7 +475,7 @@ fn test_a_check_that_is_fine_has_nothing_to_fix() {
     assert_eq!(err.code, Code::NothingToFix);
 
     // Outdated: the plan is the staged install, as root, with its line.
-    fs::write(host.path(podstage_core::setup::udev::MODULES_FILE), "").unwrap();
+    fs::write(host.path(udev::MODULES_FILE), "").unwrap();
     let plan = fix::plan(&ctx, &host, "udev-rules").unwrap();
     assert!(plan.root);
     assert!(plan.commands.iter().all(|c| c.starts_with("sudo ")));

@@ -129,7 +129,7 @@ fn test_an_instance_lists_the_host_wide_parts_as_the_default_ones() {
     let mut ctx = ctx(&w);
     ctx.paths.instance = "dev".into();
     // The owner rule is there; the firewall is never asked.
-    system_file(&w, udev::OWNER_RULE, "rule");
+    system_file(&w, udev::SESSION_RULE, "rule");
     let listed = items(&ctx, &w);
     for key in [UninstallKey::Udev, UninstallKey::Ports, UninstallKey::Mdns] {
         let part = item(&listed, key);

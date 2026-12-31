@@ -155,15 +155,15 @@ pub fn checks(ctx: &Ctx, inside: &Inside) -> Vec<Check> {
         inside,
         "uinput",
         "/dev/uinput",
-        Status::Fail,
-        "pads in the stream cannot be created",
+        Status::Warn,
+        "Steam Input in the stream cannot create virtual controllers",
     ));
     rows.push(node(
         inside,
         "uhid",
         "/dev/uhid",
-        Status::Warn,
-        "PlayStation pads cannot be emulated",
+        Status::Fail,
+        "the stream gets no gamepads",
     ));
     rows.push(node(
         inside,

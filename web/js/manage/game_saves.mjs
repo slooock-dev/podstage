@@ -129,9 +129,9 @@ export function createSaves({ g, isNew, appears, home }) {
     } else if (st.status === "synced") {
       out.push(el("p", { class: "ok" }, t("Synced {time}", { time: when(st.last_sync) })));
     } else if (st.status === "problem") {
-      // The vault's last sync says nothing for a pair that cannot sync: the
-      // problems below say why.
-      out.push(el("p", { class: "warn" }, t("Not synced: a save folder cannot sync in this sandbox")));
+      // A pair that cannot sync or a vault that does not read: the last sync
+      // says nothing, the lines below name the problem.
+      out.push(el("p", { class: "warn" }, t("Not synced: the lines below say why")));
     } else {
       out.push(el("p", { class: "muted" }, t("Not synced yet")));
     }

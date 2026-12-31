@@ -7,6 +7,8 @@
 //! podman and nvidia-ctk never run here: the argument builder's scripted
 //! runner answers in their place (`argv/scene.rs`).
 
+#[path = "session_files/app.rs"]
+mod app;
 #[path = "session_files/binds.rs"]
 mod binds;
 #[path = "session_files/fix.rs"]

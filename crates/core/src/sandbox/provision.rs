@@ -20,7 +20,11 @@
 //! into the overlay upper, and a copy that reverted its manifest would
 //! make it apply the same update at every start. Once the desktop is
 //! ahead, the app's upper is stale and would shadow the newer files
-//! forever: it is purged with the copy.
+//! forever: it is purged with the copy. At the same version the upper
+//! loses what the desktop has too ([`upper::equal`]): an update made on
+//! both sides takes its space once, and what only the sandbox has stays.
+//! That takes up to 30 s of a run; the rest follows at the next one. The
+//! uppers of a `library_rw` sandbox are not mounted and left alone.
 //!
 //! Nothing is removed by a path a file of the sandbox names: an overlay
 //! upper is purged only below the overlay storage of this HOME and a
@@ -44,24 +48,24 @@ use std::path::{Path, PathBuf};
 
 use podstage_proto::{Code, Sid};
 
-use crate::config;
+use crate::config::{self, SandboxConfig};
 use crate::error::{Error, Result};
 use crate::fsx::{self, Folder, Kind, Opened};
 use crate::locks::{self, SandboxGuard};
 use crate::paths;
 use crate::podman::calls::Running;
 use crate::run::{Ctx, Progress};
-use crate::steam::acf::Manifest;
 use crate::steam::libraries::{self, InstalledApp, Libraries, Library};
-use crate::steam::vdf::Doc;
 
-use super::upper::{self, Purge};
+use super::upper::{self, Purge, equal::Sweep};
 use super::{compat, find, require_stopped, require_stopped_in, retract, steam_closed};
 
 pub use super::retract::{Kept, Retracted};
 use tools::link_custom_tools;
+use version::{host_ahead, same_version};
 
 mod tools;
+mod version;
 
 /// `StateFlags`: the app is installed and up to date.
 pub(super) const FULLY_INSTALLED: u32 = 4;
@@ -87,6 +91,10 @@ pub struct Report {
     /// The mirror wrote the mapping or the global default was added.
     pub compat_default_set: bool,
     pub stale_uppers_purged: usize,
+    /// Files dropped from the overlay uppers because the desktop has the
+    /// same at the same version, and the disk space they took.
+    pub equal_files_dropped: usize,
+    pub equal_bytes_freed: u64,
     pub orphan_downloads_purged: usize,
     /// Tools named by mapping entries the sandbox cannot run, dropped.
     pub dropped_compat_tools: Vec<String>,
@@ -161,7 +169,8 @@ fn run_steps_with(
     progress: &dyn Progress,
     listed: Option<&Running>,
 ) -> Result<Report> {
-    let (_lock, home, apps) = guarded(ctx, sid, listed)?;
+    let (_lock, home, sandbox) = guarded(ctx, sid, listed)?;
+    let apps = &sandbox.apps;
     let target = Target::new(&home)?;
     let libs = libraries::host(ctx)?;
     let mut report = Report {
@@ -179,8 +188,11 @@ fn run_steps_with(
         .filter(|(_, a)| !a.is_tool && (apps.is_empty() || apps.contains(&a.appid)))
         .collect();
     games.sort_by(|a, b| a.1.installdir.cmp(&b.1.installdir));
+    let mut equal = Sweep::new(ctx, progress);
+    let mut sweep = (!sandbox.library_rw).then_some(&mut equal);
+    let links = &mut report.overlay_links;
     for (lib, app) in &games {
-        let purged = share(ctx, &target, lib, app, &mut report.overlay_links)?;
+        let purged = share(ctx, &target, lib, app, links, sweep.as_deref_mut())?;
         report.stale_uppers_purged += usize::from(purged);
         target.compatdata(app.appid)?;
         report.games.push(app.installdir.clone());
@@ -189,7 +201,7 @@ fn run_steps_with(
 
     let mut tools = Vec::new();
     for (lib, app) in host_apps(&libs).filter(|(_, a)| a.is_tool) {
-        let purged = share(ctx, &target, lib, app, &mut report.overlay_links)?;
+        let purged = share(ctx, &target, lib, app, links, sweep.as_deref_mut())?;
         report.stale_uppers_purged += usize::from(purged);
         tools.push(app.installdir.clone());
     }
@@ -199,6 +211,9 @@ fn run_steps_with(
         "stale overlay uppers purged: {}",
         report.stale_uppers_purged
     ));
+    equal.report();
+    report.equal_files_dropped = equal.files;
+    report.equal_bytes_freed = equal.bytes;
 
     // Before the orphan sweep: a retracted app's staging has no manifest
     // left and goes with it.
@@ -261,12 +276,28 @@ fn run_steps_with(
     Ok(report)
 }
 
+/// The tool step of [`run`] alone, for a start without Steam: the games
+/// list names a custom Proton by its path in `home`. Under the caller's
+/// session lock. Nothing without a desktop Steam.
+pub(crate) fn link_tools(ctx: &Ctx, home: &Path, progress: &dyn Progress) -> Result<()> {
+    let root = libraries::host(ctx)?.steam_root;
+    let target = Target {
+        home: home.to_path_buf(),
+        steamapps: home.join(paths::steam_home::STEAMAPPS),
+    };
+    let linked = link_custom_tools(&target, root.as_deref())?;
+    if !linked.is_empty() {
+        progress.step(&format!("custom compat tools linked: {}", list(&linked)));
+    }
+    Ok(())
+}
+
 /// Shares app `appid` of the desktop Steam into sandbox `sid` with
 /// Steam's own tools, as [`run`] does, under the same guards and with its
 /// refusal of an overlay upper reached through a link. Retracts nothing.
 /// `Code::NotFound` when no library of the desktop Steam holds it.
 pub fn app(ctx: &Ctx, sid: &Sid, appid: u32) -> Result<Shared> {
-    let (_lock, home, _) = guarded(ctx, sid, None)?;
+    let (_lock, home, sandbox) = guarded(ctx, sid, None)?;
     let target = Target::new(&home)?;
     let libs = libraries::host(ctx)?;
     let Some((lib, app)) = host_apps(&libs).find(|(_, a)| a.appid == appid) else {
@@ -276,12 +307,15 @@ pub fn app(ctx: &Ctx, sid: &Sid, appid: u32) -> Result<Shared> {
         ));
     };
     let mut links = Vec::new();
-    let stale_upper_purged = share(ctx, &target, lib, app, &mut links)?;
+    let mut equal = Sweep::new(ctx, &Logged);
+    let mut sweep = (!sandbox.library_rw).then_some(&mut equal);
+    let stale_upper_purged = share(ctx, &target, lib, app, &mut links, sweep.as_deref_mut())?;
     let mut steam_tools = Vec::new();
     for (lib, tool) in host_apps(&libs).filter(|(_, a)| a.is_tool && a.appid != appid) {
-        share(ctx, &target, lib, tool, &mut links)?;
+        share(ctx, &target, lib, tool, &mut links, sweep.as_deref_mut())?;
         steam_tools.push(tool.installdir.clone());
     }
+    equal.report();
     if let Some(library) = links.first() {
         return Err(upper::refusal(library));
     }
@@ -312,8 +346,17 @@ pub fn retract(ctx: &Ctx, sid: &Sid, appid: u32) -> Result<Retracted> {
     }
 }
 
+/// The progress of a call that has none: the log.
+struct Logged;
+
+impl Progress for Logged {
+    fn step(&self, line: &str) {
+        log::info!("provisioning: {line}");
+    }
+}
+
 /// The session lock (None when this thread held it already), the HOME
-/// and the listed apps of `sid`, once the guards of [`run`] passed.
+/// and the entry of `sid`, once the guards of [`run`] passed.
 /// `require_stopped` is asked also of a caller that holds the lock: a
 /// session of another version or of unknown owner does not take it. A
 /// caller's `listed` is judged instead of a new listing.
@@ -321,7 +364,7 @@ fn guarded(
     ctx: &Ctx,
     sid: &Sid,
     listed: Option<&Running>,
-) -> Result<(Option<SandboxGuard>, PathBuf, Vec<u32>)> {
+) -> Result<(Option<SandboxGuard>, PathBuf, SandboxConfig)> {
     let lock = if locks::held_here(sid) {
         None
     } else {
@@ -335,7 +378,7 @@ fn guarded(
         None => require_stopped(ctx, sid)?,
     }
     steam_closed(ctx, sid, &home)?;
-    Ok((lock, home, sandbox.apps.clone()))
+    Ok((lock, home, sandbox.clone()))
 }
 
 /// Every app of the desktop's libraries with its library; an app in two
@@ -427,13 +470,15 @@ impl Target {
 /// folder (an install of the sandbox's own) is left alone (R-PRV-03). An
 /// upper reached through a link keeps the sandbox's manifest (copied over
 /// the stale upper, the stale files would shadow the newer ones for good)
-/// and adds the library to `links`.
+/// and adds the library to `links`. At the same version `equal` drops from
+/// the upper what the desktop has too, None leaves it.
 fn share(
     ctx: &Ctx,
     target: &Target,
     lib: &Library,
     app: &InstalledApp,
     links: &mut Vec<PathBuf>,
+    equal: Option<&mut Sweep>,
 ) -> Result<bool> {
     let common = target.dir("common", true)?;
     let name = OsStr::new(&app.installdir);
@@ -492,6 +537,11 @@ fn share(
             )
         })?;
     if !host_ahead(app, &host, &own) {
+        if let Some(equal) = equal
+            && same_version(&host, &own)
+        {
+            equal.app(&target.home, lib, &app.installdir, &host_dir);
+        }
         return Ok(false);
     }
     let purged = match upper::purge(ctx, &target.home, &lib.path, &app.installdir)? {
@@ -517,37 +567,6 @@ fn bounded(file: fs::File, path: &Path) -> Result<Vec<u8>> {
         );
         Error::io("read", path, &e)
     })
-}
-
-/// The desktop's manifest of `app` (`host`) is ahead of the sandbox's
-/// (`own`): a higher buildid, or the same buildid with other depot
-/// manifests while the desktop is fully installed and the sandbox has an
-/// update pending (a depot of another app updates without the buildid
-/// moving; depot ids carry no order, the pending flag is the verdict). A
-/// sandbox manifest that does not parse counts as buildid 0.
-fn host_ahead(app: &InstalledApp, host: &[u8], own: &[u8]) -> bool {
-    let mine = Manifest::parse(own).ok();
-    let (buildid, flags) = mine.as_ref().map_or((0, 0), |m| (m.buildid, m.state_flags));
-    if app.buildid != buildid {
-        return app.buildid > buildid;
-    }
-    app.state_flags == FULLY_INSTALLED && flags & UPDATE_PENDING != 0 && depots(host) != depots(own)
-}
-
-/// `InstalledDepots` as (depot, manifest gid), in file order.
-fn depots(bytes: &[u8]) -> Vec<(String, String)> {
-    let Ok(doc) = Doc::parse(bytes) else {
-        return Vec::new();
-    };
-    let block = ["AppState", "InstalledDepots"];
-    doc.keys(&block)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|depot| {
-            let gid = doc.get(&["AppState", "InstalledDepots", depot, "manifest"])?;
-            Some((depot.to_owned(), gid.to_owned()))
-        })
-        .collect()
 }
 
 /// `names` joined for a progress line.

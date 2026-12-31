@@ -214,7 +214,7 @@ pub fn take_over(ctx: &Ctx) -> Result<bool> {
     Ok(true)
 }
 
-/// This install's launcher when the installed unit is this run's to
+/// The launcher to write when the installed unit is this run's to
 /// rewrite ([`owned`]) and its text, `Environment=` lines aside, is not
 /// what [`text`] writes for it with its tray mark: it starts this install
 /// with an older text, or a file that is gone (a moved or renamed
@@ -264,11 +264,18 @@ fn owned(paths: &Paths) -> Result<Option<Owned>> {
         return Ok(None);
     };
     let install = Install::of(paths);
-    if !matches!(install.starts(&named), Starts::This | Starts::Gone) {
+    let starts = install.starts(&named);
+    if !matches!(starts, Starts::This | Starts::Gone) {
         return Ok(None);
     }
-    let Ok(launcher) = install.launcher() else {
+    let Ok(own) = install.launcher() else {
         return Ok(None);
+    };
+    // The unit keeps the path it names: `/home` may be a link to
+    // `/var/home`, and the same file by its other path is no older text.
+    let launcher = match starts {
+        Starts::This => named.as_path(),
+        _ => own,
     };
     let path = path(paths)?;
     let have = fs::read_to_string(&path).map_err(|e| Error::io("read", &path, &e))?;

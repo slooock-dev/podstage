@@ -48,7 +48,7 @@ fn test_healthcheck_reports_each_check() {
     ] {
         fs::create_dir_all(root.join(dir)).unwrap();
     }
-    fs::write(root.join("dev/uinput"), "").unwrap();
+    fs::write(root.join("dev/uhid"), "").unwrap();
     fs::write(root.join("dev/cuse"), "").unwrap();
     world.run().on(runner::PROBE, [""; 0]).once().ok(&format!(
         "device\t0\tdiscrete\th264,h265\tExample GPU\twith a tab\n\
@@ -65,8 +65,8 @@ fn test_healthcheck_reports_each_check() {
             ("kcmp", "ok"),
             ("nested sandbox", "ok"),
             ("sound daemons", "ok"),
-            ("uinput", "ok"),
-            ("uhid", "warn"),
+            ("uinput", "warn"),
+            ("uhid", "ok"),
             ("cuse", "ok"),
             ("ntsync", "info"),
             ("libraries", "ok"),
@@ -85,7 +85,7 @@ fn test_healthcheck_reports_each_check() {
         "Vulkan Video: H.264, HEVC, AV1; HDR"
     );
     assert_eq!(detail(&checks, "kcmp"), "kcmp(2) answers");
-    assert!(detail(&checks, "uhid").starts_with("/dev/uhid missing"));
+    assert!(detail(&checks, "uinput").starts_with("/dev/uinput missing"));
     world
         .run()
         .on(runner::PROBE, [""; 0])
@@ -93,8 +93,8 @@ fn test_healthcheck_reports_each_check() {
         .ok(&format!("device\t0\tdiscrete\th264\tExample GPU\n{PROBES}"));
     assert_eq!(runner::healthcheck(&ctx, &inside(&root)), 0);
 
-    // No encoder, a lost library, no uinput: each fails, the check fails.
-    fs::remove_file(root.join("dev/uinput")).unwrap();
+    // No encoder, a lost library, no uhid: each fails, the check fails.
+    fs::remove_file(root.join("dev/uhid")).unwrap();
     fs::remove_dir(root.join("library")).unwrap();
     world.run().on(runner::PROBE, [""; 0]).once().ok(&format!(
         "device\t0\tintegrated\tnone\tExample GPU\n{PROBES}"
@@ -105,7 +105,7 @@ fn test_healthcheck_reports_each_check() {
         .filter(|c| c.status == Status::Fail)
         .map(|c| c.name)
         .collect();
-    assert_eq!(failed, ["video encode", "uinput", "libraries"]);
+    assert_eq!(failed, ["video encode", "uhid", "libraries"]);
     world.run().on(runner::PROBE, [""; 0]).once().ok("");
     assert_eq!(runner::healthcheck(&ctx, &inside(&root)), 1);
 

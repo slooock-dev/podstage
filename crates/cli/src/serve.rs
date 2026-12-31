@@ -5,7 +5,8 @@
 //! The tray is always asked for: it shows when the session bus answers,
 //! and without one it is a single log line (the control container and a
 //! headless host run this way). The companion always runs: it keeps the
-//! head container that Moonlight reaches.
+//! head container that Moonlight reaches. While a device streams, the
+//! desktop, else logind, holds off automatic sleep.
 
 use std::process::ExitCode;
 
@@ -14,7 +15,7 @@ use podstage_core::paths::Paths;
 use podstage_core::run::Ctx;
 use podstage_service::ServeOpts;
 use podstage_service::companion::{CompanionOpts, Timing};
-use podstage_service::server::{Bus, DiscoveryOpts};
+use podstage_service::server::{AwakeOpts, Bus, DiscoveryOpts};
 use podstage_service::tray::TrayOpts;
 use std::path::PathBuf;
 
@@ -43,17 +44,23 @@ pub struct Args {
 }
 
 pub fn run(paths: Result<Paths, Error>, env: Env, args: Args) -> ExitCode {
+    let system_bus = env.system_bus.unwrap_or_else(|| SYSTEM_BUS.to_owned());
     let opts = ServeOpts {
         lan: args.bind.map(|bind| bind == "lan"),
         port: args.port,
         launcher: env.launcher,
         discovery: Some(DiscoveryOpts {
-            bus: Bus::Address(env.system_bus.unwrap_or_else(|| SYSTEM_BUS.to_owned())),
+            bus: Bus::Address(system_bus.clone()),
             node: None,
         }),
         companion: Some(CompanionOpts {
             lang: env.lang.clone(),
             timing: Timing::default(),
+        }),
+        awake: Some(AwakeOpts {
+            session: Bus::Session,
+            system: Bus::Address(system_bus),
+            lang: env.lang.clone(),
         }),
         tray: Some(TrayOpts {
             bus: Bus::Session,

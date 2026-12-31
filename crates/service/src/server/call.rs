@@ -87,21 +87,25 @@ fn json_of(body: &Body) -> Option<Value> {
 
 impl Shared {
     /// The route `route_id` as the local caller, with `body` when the route
-    /// takes one. Only for routes without captures or an image body: the
-    /// entry checks neither, and a handler that reads a capture runs on an
-    /// empty value (`not_found`, `invalid`, or a page for an empty code).
+    /// takes one and `captures` for the names in its path. Not for a route
+    /// with an image body. Nothing checks the captures: a handler that
+    /// reads one that is missing runs on an empty value (`not_found`,
+    /// `invalid`, or a page for an empty code).
     /// The handler runs on the calling thread: call it from a blocking
     /// context. A refusal comes back as the client would read it: an
     /// `internal` detail is logged and blanked.
     pub fn call_local(
         &self,
         route_id: &str,
+        captures: Vec<(&'static str, String)>,
         body: Map<String, Value>,
     ) -> Result<Called, Box<ApiError>> {
-        let answer = self.call_route(route_id, body).map(|reply| Called {
-            status: reply.status.as_u16(),
-            body: json_of(&reply.body).unwrap_or(Value::Null),
-        });
+        let answer = self
+            .call_route(route_id, captures, body)
+            .map(|reply| Called {
+                status: reply.status.as_u16(),
+                body: json_of(&reply.body).unwrap_or(Value::Null),
+            });
         answer.map_err(|refusal| {
             let mut e = refusal.into_inner();
             blank_internal(&mut e, Some(route_id));
@@ -109,7 +113,12 @@ impl Shared {
         })
     }
 
-    fn call_route(&self, route_id: &str, body: Map<String, Value>) -> Answer {
+    fn call_route(
+        &self,
+        route_id: &str,
+        captures: Vec<(&'static str, String)>,
+        body: Map<String, Value>,
+    ) -> Answer {
         let (route, handler) = self
             .router
             .by_id(route_id)
@@ -123,7 +132,7 @@ impl Shared {
             caller: Some(Caller::Local),
             peer: None,
             token: None,
-            captures: Vec::new(),
+            captures,
             query: BTreeMap::new(),
             body,
             headers: HeaderMap::new(),

@@ -388,7 +388,7 @@ fn slow_launch_answer_within_120_s_is_accepted() {
             device("0000000a", "steamdeck", &deck, json!("all"))]});
         let apps = json!({"id": 4, "type": "apps.set", "apps": [app(1001, "stream-a", None)]});
         for line in [
-            json!({"id": 1, "type": "hello", "contract": 2}),
+            json!({"id": 1, "type": "hello", "contract": 3}),
             json!({"id": 2, "type": "subscribe"}),
             devices,
             apps,
@@ -407,9 +407,16 @@ fn slow_launch_answer_within_120_s_is_accepted() {
         // host interface, so it is an ordinary client, never local.
         let elsewhere = IpAddr::from(Ipv4Addr::new(203, 0, 113, 60).to_ipv6_mapped());
         let map_guest = IpAddr::from(Ipv4Addr::new(169, 254, 1, 2));
-        for (delay, accepted, peer, shown) in [
-            (LAUNCH_ANSWER_S, true, elsewhere, "203.0.113.60"),
-            (121, false, map_guest, "169.254.1.2"),
+        for (delay, accepted, peer, shown, millihz, exact) in [
+            (
+                LAUNCH_ANSWER_S,
+                true,
+                elsewhere,
+                "203.0.113.60",
+                59_940,
+                json!(59_940),
+            ),
+            (121, false, map_guest, "169.254.1.2", 60_000, Value::Null),
         ] {
             let request = LaunchRequest {
                 application: ApplicationConfig::default(),
@@ -417,6 +424,8 @@ fn slow_launch_answer_within_120_s_is_accepted() {
                 width: 1280,
                 height: 800,
                 refresh_rate: 60,
+                refresh_rate_millihz: millihz,
+
                 keys: SessionKeyData::new(vec![7; 16], 1),
                 audio_channels: AudioChannels::Stereo,
                 audio_channel_mask: 3,
@@ -431,6 +440,9 @@ fn slow_launch_answer_within_120_s_is_accepted() {
             assert_eq!(call["type"], "head.launch");
             // The client's address goes on to the prepare, as plain IPv4.
             assert_eq!(call["peer"], shown);
+            // A whole rate is `fps` alone.
+            assert_eq!(call["mode"]["fps"], 60);
+            assert_eq!(call["mode"]["fps_millihz"], exact);
             let started = tokio::time::Instant::now();
             tokio::time::sleep(Duration::from_secs(delay)).await;
             let answer = prepared(&call, 52021);
@@ -475,7 +487,7 @@ fn launch_or_resume_without_the_clients_address_is_refused_before_a_call() {
             device("0000000a", "steamdeck", &deck, json!("all"))]});
         let apps = json!({"id": 4, "type": "apps.set", "apps": [app(1001, "stream-a", None)]});
         for line in [
-            json!({"id": 1, "type": "hello", "contract": 2}),
+            json!({"id": 1, "type": "hello", "contract": 3}),
             json!({"id": 2, "type": "subscribe"}),
             devices,
             apps,
@@ -495,6 +507,8 @@ fn launch_or_resume_without_the_clients_address_is_refused_before_a_call() {
             width: 1280,
             height: 800,
             refresh_rate: 60,
+            refresh_rate_millihz: 60_000,
+
             keys: keys.clone(),
             audio_channels: AudioChannels::Stereo,
             audio_channel_mask: 3,

@@ -10,10 +10,12 @@ use std::time::{Duration, Instant};
 
 use podstage_core::auth::devices;
 use podstage_core::auth::requests::{self, AccessRequest, AccessState};
+use podstage_core::auth::rights::Grant;
 use podstage_core::locks;
-use podstage_core::ops::devices as ops;
+use podstage_core::ops::devices::{self as ops, Ask};
 use podstage_core::run::Caller;
 use podstage_proto::Code;
+use podstage_proto::api::DeviceRight;
 use podstage_testkit::covers;
 
 use crate::auth_support::{A, B, T0, World, ask, poll, refused, token};
@@ -151,7 +153,7 @@ fn test_token_minted_once() {
     // unique at the pickup.
     w.sign_in("tablet");
     w.advance(5);
-    ops::allow(&w.ctx, Caller::Local, &t.id).unwrap();
+    ops::allow(&w.ctx, Caller::Local, &t.id, Ask::default()).unwrap();
     assert!(requests::pending(&w.ctx).is_empty());
     let minted = token(ops::poll(&w.ctx, &t.id, t.poll.as_str()).unwrap());
     let device = devices::verify(&w.ctx, &minted).unwrap().unwrap();
@@ -162,20 +164,20 @@ fn test_token_minted_once() {
     for name in ["devices.json", "requests.json", "invite.json"] {
         assert!(!w.raw(name).contains(&minted), "{name}");
     }
-    let e = ops::allow(&w.ctx, Caller::Local, &t.id).unwrap_err();
+    let e = ops::allow(&w.ctx, Caller::Local, &t.id, Ask::default()).unwrap_err();
     assert_eq!(e.code, Code::NotFound);
 
     // A late allow leaves 15 s for the pickup.
     w.advance(30);
     let t = ask(&w, "steamdeck", B);
     w.advance(299);
-    requests::allow(&w.ctx, &t.id).unwrap();
+    requests::allow(&w.ctx, &t.id, Grant::of(DeviceRight::Play)).unwrap();
     w.advance(14);
     token(poll(&w, &t));
     w.advance(30);
     let t = ask(&w, "steamdeck", B);
     w.advance(299);
-    requests::allow(&w.ctx, &t.id).unwrap();
+    requests::allow(&w.ctx, &t.id, Grant::of(DeviceRight::Play)).unwrap();
     w.advance(15);
     assert!(matches!(poll(&w, &t), AccessState::Expired));
 }
@@ -187,7 +189,7 @@ fn test_an_allow_survives_a_corrupt_device_store() {
     w.sign_in("steamdeck");
     let good = w.raw("devices.json");
     let t = ask(&w, "tablet", A);
-    requests::allow(&w.ctx, &t.id).unwrap();
+    requests::allow(&w.ctx, &t.id, Grant::of(DeviceRight::Play)).unwrap();
     w.put("devices.json", "{\"schema\":1,");
     let e = requests::poll(&w.ctx, &t.id, t.poll.as_str()).unwrap_err();
     assert_eq!(e.code, Code::StoreInvalid);
@@ -374,7 +376,7 @@ fn test_no_oracle_for_poll_and_cancel() {
     // A request picked up reads as unknown.
     w.advance(30);
     let t = ask(&w, "tablet", A);
-    requests::allow(&w.ctx, &t.id).unwrap();
+    requests::allow(&w.ctx, &t.id, Grant::of(DeviceRight::Play)).unwrap();
     token(poll(&w, &t));
     assert!(matches!(poll(&w, &t), AccessState::Unknown));
 }

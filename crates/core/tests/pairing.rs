@@ -44,7 +44,7 @@ fn tablet_waits() -> Vec<Pending> {
 }
 
 fn pair(ctx: &Ctx, pin: &str) -> Result<Device> {
-    pair_moonlight(ctx, Caller::Local, REQUEST, pin)
+    pair_moonlight(ctx, Caller::Local, REQUEST, pin, None)
 }
 
 fn refused(ctx: &Ctx, pin: &str) -> Code {
@@ -74,7 +74,14 @@ fn test_pair_stores_cert_and_all_and_pushes() {
     // A signed-in device with every sandbox pairs as the host does.
     let other = {
         head.pending_with(tablet_waits());
-        pair_moonlight(&s.ctx, Caller::Device(device.id.clone()), REQUEST, "0042").unwrap()
+        pair_moonlight(
+            &s.ctx,
+            Caller::Device(device.id.clone()),
+            REQUEST,
+            "0042",
+            None,
+        )
+        .unwrap()
     };
     assert_eq!(other.id, device.id);
 }
@@ -267,11 +274,20 @@ fn test_a_device_pairs_no_more_than_it_opens() {
     let caller = devices::add_moonlight(&s.ctx, "tablet", CERT_B).unwrap();
     let only = Sandboxes::Only(vec![sid("stream-b")]);
     devices::set_sandboxes(&s.ctx, "tablet", only.clone()).unwrap();
-    let device =
-        pair_moonlight(&s.ctx, Caller::Device(caller.id.clone()), REQUEST, "1234").unwrap();
+    let device = pair_moonlight(
+        &s.ctx,
+        Caller::Device(caller.id.clone()),
+        REQUEST,
+        "1234",
+        None,
+    )
+    .unwrap();
     assert_eq!(device.sandboxes, only);
     // The certificate names the device that paired it.
-    assert_eq!(devices::paired_by(&s.ctx, SHA_A).unwrap(), Some(caller.id));
+    assert_eq!(
+        devices::paired_by(&s.ctx, SHA_A).unwrap(),
+        Some(caller.id.clone())
+    );
     let sent = head.devices_sets().pop().unwrap();
     let new = sent.iter().find(|d| d.id == device.id).unwrap();
     assert_eq!(
@@ -285,6 +301,35 @@ fn test_a_device_pairs_no_more_than_it_opens() {
     assert_eq!(devices::paired_by(&s.ctx, SHA_A).unwrap(), None);
     assert_eq!(devices::paired_by(&s.ctx, SHA_B).unwrap(), None);
     assert_eq!(devices::paired_by(&s.ctx, "not a hash").unwrap(), None);
+}
+
+#[test]
+fn test_a_pairing_opens_the_sandboxes_it_names() {
+    covers!("F-DEV-10", "F-DEV-18");
+    let (s, head) = paired_head(38970, "steamdeck");
+    s.w.config(
+        "schema = 1\n\n[[sandbox]]\nname = \"stream-a\"\nport_base = 52000\n\
+         [[sandbox]]\nname = \"stream-b\"\nport_base = 52400\n",
+    );
+    let named = |name: &str| Some(Sandboxes::Only(vec![sid(name)]));
+    let go = |to| pair_moonlight(&s.ctx, Caller::Local, REQUEST, "1234", to);
+    // No sandbox of that name: the PIN goes nowhere.
+    let e = go(named("stream-c")).unwrap_err();
+    assert_eq!(e.code, Code::Invalid);
+    assert!(e.extra.contains_key("fields"), "{e:?}");
+    assert!(head.requests().is_empty(), "{:?}", head.requests());
+    let device = go(named("stream-b")).unwrap();
+    assert_eq!(Some(device.sandboxes), named("stream-b"));
+    let sent = head.devices_sets().pop().unwrap();
+    assert_eq!(
+        sent[0].apps,
+        PermittedApps::Only(vec![apps::app_id(&sid("stream-b"))])
+    );
+    // Paired again, the certificate keeps its device and its sandboxes.
+    head.pending_with(tablet_waits());
+    let again = go(named("stream-a")).unwrap();
+    assert_eq!(again.id, device.id);
+    assert_eq!(Some(again.sandboxes), named("stream-b"));
 }
 
 #[test]
@@ -351,7 +396,7 @@ fn test_the_pin_goes_to_the_named_request_alone() {
         waiting("r1", "tablet", "192.168.1.50"),
         waiting("r2", "tablet", "192.0.2.66"),
     ]);
-    pair_moonlight(&s.ctx, Caller::Local, "r2", "1234").unwrap();
+    pair_moonlight(&s.ctx, Caller::Local, "r2", "1234", None).unwrap();
     assert_eq!(head.pins(), [("r2".to_owned(), "1234".to_owned())]);
     // The other one still waits.
     let list = pending(&s.ctx, Caller::Local).unwrap().pending;
@@ -364,7 +409,7 @@ fn test_a_request_that_is_gone_pairs_nothing() {
     covers!("F-BKD-04", "F-HST-03");
     // Another one waits: the PIN never falls back to it.
     let (s, head) = paired_head(39200, "steamdeck");
-    let gone = pair_moonlight(&s.ctx, Caller::Local, "r0", "1234").unwrap_err();
+    let gone = pair_moonlight(&s.ctx, Caller::Local, "r0", "1234", None).unwrap_err();
     assert_eq!(gone.code, Code::NoPending);
     assert!(devices::list(&s.ctx).unwrap().is_empty());
     assert_eq!(pending(&s.ctx, Caller::Local).unwrap().pending.len(), 1);
@@ -379,7 +424,7 @@ fn test_a_request_id_is_checked_before_the_pin_goes_out() {
     covers!("F-BKD-04");
     let (s, head) = paired_head(39300, "steamdeck");
     for request in ["", &"r".repeat(65)] {
-        let e = pair_moonlight(&s.ctx, Caller::Local, request, "1234").unwrap_err();
+        let e = pair_moonlight(&s.ctx, Caller::Local, request, "1234", None).unwrap_err();
         assert_eq!(e.code, Code::Invalid, "{request:?}");
     }
     assert!(head.requests().is_empty());

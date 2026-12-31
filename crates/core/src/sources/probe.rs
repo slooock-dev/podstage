@@ -1,5 +1,6 @@
 //! What the scan looks at in one file: the start-file patterns, the
-//! `.desktop` and ELF probes, and the budget of a call.
+//! `.desktop` and ELF probes, the text of a start script, and the budget of
+//! a call.
 
 use std::fs;
 use std::io::Read;
@@ -14,7 +15,7 @@ use crate::config::GameKind;
 use crate::error::{Error, Result};
 use crate::fsx;
 use podstage_proto::Code;
-use podstage_proto::api::GameSource;
+use podstage_proto::api::{GameSource, StartKind};
 
 const NAME: &str = GameSource::Scan.as_str();
 
@@ -22,6 +23,8 @@ const NAME: &str = GameSource::Scan.as_str();
 pub(super) const EXCLUDE: &str = r"(unins\d*|uninstall|redist|vc_?redist|vcredist|directx|dxsetup|dxwebsetup|dotnet|desktop-runtime|crashhandler|crashreport|crashpad|unitycrashhandler|ue\d?prereq|prereq|oalinst|physx|easyanticheat|eac_setup|cleanup)";
 /// Largest `.desktop` file read for its `Exec=` line.
 pub(super) const DESKTOP_BYTES: u64 = 64 << 10;
+/// What is read of a start script, from its beginning.
+pub(super) const SCRIPT_BYTES: u64 = 64 << 10;
 
 pub(super) struct Patterns {
     pub(super) exclude: Regex,
@@ -48,6 +51,10 @@ impl Patterns {
 pub(super) struct Start {
     pub(super) path: PathBuf,
     pub(super) kind: GameKind,
+    /// What kind of file it is, by its name or first bytes;
+    /// [`StartKind::DesktopEntry`] when only a `.desktop` file says that it
+    /// starts the game.
+    pub(super) form: StartKind,
     pub(super) size: u64,
     pub(super) depth: usize,
     pub(super) installer: bool,
@@ -95,6 +102,14 @@ impl Budget {
         }
         self.bytes -= n;
         Ok(())
+    }
+
+    /// The part of `n` bytes the call may still read, taken off its budget:
+    /// for a read the listing does not depend on.
+    fn spare(&mut self, n: u64) -> u64 {
+        let n = n.min(self.bytes);
+        self.bytes -= n;
+        n
     }
 }
 
@@ -175,28 +190,54 @@ pub(super) fn desktop_target(
     }
 }
 
-/// Whether `path` starts with the ELF magic. An open or read that fails
-/// counts in `budget.left_out`; the bytes read are charged.
-pub(super) fn is_elf(path: &Path, budget: &mut Budget) -> Result<bool> {
+/// The text of `start` when it is a script: a `.sh` file, or one a
+/// `.desktop` file names that begins with `#!`. The first [`SCRIPT_BYTES`],
+/// less when the call's read budget ends before, bytes that are not UTF-8
+/// replaced. None for another file and one that cannot be read. It is never
+/// run.
+pub(super) fn script_text(start: &Start, budget: &mut Budget) -> Option<String> {
+    if !matches!(start.form, StartKind::Script | StartKind::DesktopEntry) {
+        return None;
+    }
+    let file = open_listed(&start.path).ok()?;
+    let size = file.metadata().ok().filter(fs::Metadata::is_file)?.len();
+    let mut bytes = Vec::new();
+    file.take(budget.spare(size.min(SCRIPT_BYTES)))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (start.form == StartKind::Script || bytes.starts_with(b"#!"))
+        .then(|| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The kind of the ELF program at `path`, an AppImage by its mark at byte
+/// 8; None for another file. An open or read that fails counts in
+/// `budget.left_out`; the bytes read are charged.
+pub(super) fn program(path: &Path, budget: &mut Budget) -> Result<Option<StartKind>> {
     let mut f = match open_listed(path) {
         Ok(f) => f,
         Err(e) => {
             if !fsx::absent(&e) {
                 budget.left_out += 1;
             }
-            return Ok(false);
+            return Ok(None);
         }
     };
-    let mut magic = [0u8; 4];
-    let n = match f.read(&mut magic) {
+    let mut head = [0u8; 11];
+    let n = match fsx::read_full(&mut f, &mut head) {
         Ok(n) => n,
         Err(_) => {
             budget.left_out += 1;
-            return Ok(false);
+            return Ok(None);
         }
     };
     budget.read(n as u64)?;
-    Ok(n == 4 && magic == *b"\x7fELF")
+    let elf = head[..n].starts_with(b"\x7fELF");
+    let appimage = matches!(head[8..], [b'A', b'I', 1 | 2]);
+    Ok(elf.then_some(if appimage {
+        StartKind::AppImage
+    } else {
+        StartKind::Program
+    }))
 }
 
 pub(super) fn start_of(
@@ -217,9 +258,14 @@ pub(super) fn start_of(
             return Ok(None);
         }
     };
-    let make = |p: PathBuf, kind, size, installer| Start {
+    let make = |p: PathBuf, form, size, installer| Start {
         path: p,
-        kind,
+        kind: if form == StartKind::WindowsExe {
+            GameKind::Proton
+        } else {
+            GameKind::Native
+        },
+        form,
         size,
         depth,
         installer,
@@ -230,14 +276,25 @@ pub(super) fn start_of(
         }
         return Ok(Some(make(
             path.to_path_buf(),
-            GameKind::Proton,
+            StartKind::WindowsExe,
             size,
             pats.installer.is_match(&low),
         )));
     }
     if low.ends_with(".desktop") {
-        return Ok(desktop_target(pats, path, folder, budget)?
-            .map(|(target, size)| make(target, GameKind::Native, size, false)));
+        return Ok(
+            desktop_target(pats, path, folder, budget)?.map(|(target, size)| {
+                let appimage = target
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("appimage"));
+                let form = if appimage {
+                    StartKind::AppImage
+                } else {
+                    StartKind::DesktopEntry
+                };
+                make(target, form, size, false)
+            }),
+        );
     }
     if low.ends_with(".sh") {
         if pats.exclude.is_match(&low) {
@@ -245,7 +302,7 @@ pub(super) fn start_of(
         }
         return Ok(Some(make(
             path.to_path_buf(),
-            GameKind::Native,
+            StartKind::Script,
             size,
             pats.installer.is_match(&low),
         )));
@@ -254,15 +311,10 @@ pub(super) fn start_of(
     if dotted && ![".x86_64", ".x86", ".bin"].iter().any(|e| low.ends_with(e)) {
         return Ok(None); // libraries, data files
     }
-    if rustix::fs::access(path, Access::EXEC_OK).is_ok() && is_elf(path, budget)? {
-        return Ok(Some(make(
-            path.to_path_buf(),
-            GameKind::Native,
-            size,
-            false,
-        )));
+    if rustix::fs::access(path, Access::EXEC_OK).is_err() {
+        return Ok(None);
     }
-    Ok(None)
+    Ok(program(path, budget)?.map(|form| make(path.to_path_buf(), form, size, false)))
 }
 
 #[cfg(test)]
@@ -270,7 +322,7 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::symlink;
 
-    use super::{Budget, Patterns, desktop_target, is_elf};
+    use super::{Budget, Patterns, desktop_target, program};
 
     /// A file swapped for a link after the listing is not read through it.
     #[test]
@@ -287,7 +339,7 @@ mod tests {
         symlink(root.join("elf"), game.join("linked")).unwrap();
         symlink(root.join("real.desktop"), game.join("linked.desktop")).unwrap();
         let (pats, mut budget) = (Patterns::new().unwrap(), Budget::new());
-        assert!(!is_elf(&game.join("linked"), &mut budget).unwrap());
+        assert_eq!(program(&game.join("linked"), &mut budget).unwrap(), None);
         let found = desktop_target(&pats, &game.join("linked.desktop"), &game, &mut budget);
         assert!(found.unwrap().is_none());
         assert_eq!(budget.left_out, 2);

@@ -1,7 +1,7 @@
 //! The roles of the binary inside a session: the game runner
 //! (`podstage game-run`), the save engine's runs (`podstage saves ...`),
-//! the image's checks (`podstage healthcheck`), and gamescope's helpers
-//! ([`perf`], [`touch`], [`launch`]). The host writes its own static
+//! the image's checks (`podstage healthcheck`), and the helpers beside the
+//! app ([`perf`], [`launch`]). The host writes its own static
 //! binary into the sandbox HOME at every start ([`STAGED`]) and binds it
 //! read-only at `/run/podstage-bin/podstage`, so the rules inside a
 //! session are the host's.
@@ -33,7 +33,6 @@ pub mod chain;
 pub mod claims;
 pub mod launch;
 pub mod perf;
-pub mod touch;
 pub mod umu;
 
 mod engine;

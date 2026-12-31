@@ -66,7 +66,6 @@ fn test_host_load_of_the_machine_and_an_amd_card() {
     assert_eq!(gpu.percent, Some(37.0));
     assert_eq!(gpu.vram_used_mb, Some(2048));
     assert_eq!(gpu.vram_total_mb, Some(8192));
-    assert_eq!(gpu.encoder_sessions, None);
 }
 
 #[test]
@@ -77,14 +76,13 @@ fn test_host_load_of_an_nvidia_card() {
     s.running("stream-a", Surface::Podstage, 1);
     s.w.run()
         .on("nvidia-smi", [] as [&str; 0])
-        .ok("Example GPU, 12, 1000, 8192, 1\n");
+        .ok("Example GPU, 12, 1000, 8192\n");
     let mut m = Monitor::at(&s.root());
     let gpu = s.snap(&mut m).load.unwrap().gpu.unwrap();
     assert_eq!(gpu.name, "Example GPU");
     assert_eq!(gpu.percent, Some(12.0));
     assert_eq!(gpu.vram_used_mb, Some(1000));
     assert_eq!(gpu.vram_total_mb, Some(8192));
-    assert_eq!(gpu.encoder_sessions, Some(1));
     let call =
         s.w.run()
             .calls()
@@ -92,9 +90,8 @@ fn test_host_load_of_an_nvidia_card() {
             .find(|c| c.program == "nvidia-smi")
             .unwrap();
     assert!(
-        call.display().contains(
-            "--query-gpu=name,utilization.gpu,memory.used,memory.total,encoder.stats.sessionCount"
-        ),
+        call.display()
+            .contains("--query-gpu=name,utilization.gpu,memory.used,memory.total"),
         "{}",
         call.display()
     );

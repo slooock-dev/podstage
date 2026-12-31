@@ -195,6 +195,7 @@ impl Scenes {
         ask.overlay = Some(Overlay::Ask(Ask::Blocker {
             question: Question {
                 code: Code::DesktopSteam,
+                yes: true,
                 always: true,
                 leave_out: false,
             },

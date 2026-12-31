@@ -1,5 +1,5 @@
 //! A stand-in for the head: its side of the head socket
-//! (`contracts/host-v2.json`, note "Head socket"), with no Moonlight
+//! (`contracts/host-v3.json`, note "Head socket"), with no Moonlight
 //! behind it. A test runs it on a thread ([`FakeHead::start`]).
 //!
 //! It binds the socket (mode 0600) and serves several connections at once.
@@ -425,6 +425,7 @@ fn connection(conn: UnixStream, shared: &Shared) {
                         codecs: 1,
                         hdr: false,
                         pyrowave: false,
+                        fps_millihz: true,
                     },
                     addresses: Vec::new(),
                     probe: None,

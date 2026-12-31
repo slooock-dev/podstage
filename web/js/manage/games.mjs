@@ -135,7 +135,7 @@ function renderList() {
   const attention = ui.games.filter((g) => needsAttention(g, ui.sandboxes.length)).length;
   f.count.textContent = attention
     ? t("{n} games | {k} need attention", { n: ui.games.length, k: attention })
-    : t("{n} games", { n: ui.games.length });
+    : ui.games.length === 1 ? t("1 game") : t("{n} games", { n: ui.games.length });
   const active = document.activeElement;
   const hadFocus = f.grid.contains(active);
   const key = hadFocus ? active.dataset.key : null;

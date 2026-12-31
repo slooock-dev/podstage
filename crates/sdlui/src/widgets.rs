@@ -276,6 +276,8 @@ pub(crate) enum Item {
     /// A picture cropped to its box, with corners of the radius.
     Picture(Rect, Image, f32),
     Inline(Rect, Align, Vec<Part>),
+    /// How much of the items after it shows, 0 to 1.
+    Opacity(f32),
 }
 
 impl Item {
@@ -290,6 +292,7 @@ impl Item {
                 Shape::Arc { cy, .. } => *cy += dy,
                 Shape::Triangle(points) => points.iter_mut().for_each(|p| p.1 += dy),
             },
+            Item::Opacity(_) => {}
         }
     }
 }
@@ -401,6 +404,14 @@ impl Frame {
     /// Draw again soon: something on the frame moves.
     pub fn animate(&mut self) {
         self.animated = true;
+    }
+
+    /// What `draw` adds, `opacity` of it showing, 0 to 1. For fills, shapes,
+    /// texts and rows of parts; a picture shows in full.
+    pub fn faded(&mut self, opacity: f32, draw: impl FnOnce(&mut Frame)) {
+        self.items.push(Item::Opacity(opacity));
+        draw(self);
+        self.items.push(Item::Opacity(1.0));
     }
 
     /// How far the focus on `id` has eased in, 0 to 1. A focus new to this

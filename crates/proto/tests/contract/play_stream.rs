@@ -18,6 +18,7 @@ fn mode() -> StreamMode {
 fn stream_request() -> StreamRequest {
     StreamRequest {
         sandbox: sid("stream-a"),
+        fps_millihz: None,
         kind: StreamKind::Native,
         mode: mode(),
     }
@@ -40,6 +41,7 @@ fn audio() -> StreamAudio {
 fn native_ticket() -> NativeTicket {
     NativeTicket {
         sandbox: sid("stream-a"),
+        fps_millihz: None,
         address: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)),
         rtsp_port: 52021,
         app_id: 3,
@@ -148,9 +150,23 @@ fn m_finish_login() -> FinishLogin {
 }
 
 pub fn samples(out: &mut Vec<Sample>) {
-    out.push(sample!(StreamRequest, stream_request(), stream_request()));
+    out.push(sample!(
+        StreamRequest,
+        StreamRequest {
+            fps_millihz: Some(59_940),
+            ..stream_request()
+        },
+        stream_request()
+    ));
     out.push(sample!(StreamMode, mode(), mode()));
-    out.push(sample!(NativeTicket, native_ticket(), native_ticket()));
+    out.push(sample!(
+        NativeTicket,
+        NativeTicket {
+            fps_millihz: Some(59_940),
+            ..native_ticket()
+        },
+        native_ticket()
+    ));
     out.push(sample!(TicketKeys, keys(), keys()));
     out.push(sample!(BrowserTicket, browser_ticket(), browser_ticket()));
     out.push(sample!(StreamAudio, audio(), audio()));
@@ -173,4 +189,19 @@ fn test_a_ticket_without_mouse_keyboard_reads_as_on() {
     ticket.as_object_mut().unwrap().remove("mouse_keyboard");
     let read: NativeTicket = serde_json::from_value(ticket).unwrap();
     assert!(read.mouse_keyboard);
+}
+
+/// A service or streamer from before the exact rate names no `fps_millihz`:
+/// that reads as "does not take it", or it would be sent a key it refuses.
+#[test]
+fn test_a_host_that_does_not_name_the_exact_rate_does_not_take_it() {
+    podstage_testkit::covers!("F-TKT-01");
+    let host = serde_json::json!({
+        "name": "podstage", "load": null, "up": true, "port": 47800, "mouse_keyboard": true,
+    });
+    let host: HostInfo = serde_json::from_value(host).unwrap();
+    assert!(!host.fps_millihz);
+    let caps = serde_json::json!({"codecs": 1, "hdr": false, "pyrowave": false});
+    let caps: podstage_proto::host::Capabilities = serde_json::from_value(caps).unwrap();
+    assert!(!caps.fps_millihz);
 }

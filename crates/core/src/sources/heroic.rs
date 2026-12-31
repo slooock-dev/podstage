@@ -16,6 +16,12 @@
 //!   `nile_config/nile/installed.json` (Amazon): rows only, blocked; these
 //!   games start only through Heroic (online launch). Browser sideloads are
 //!   blocked the same way.
+//! - Art of GOG and sideloaded games: `art_square` (grid) and `art_cover`
+//!   (wide) of the library record name a picture's address; Heroic keeps
+//!   what it has shown as `images-cache/<sha256 of the address>`, without an
+//!   extension. Without the square one, `icons/<app>.jpg` or `.png` (saved
+//!   for a shortcut) is the grid picture. Nothing is downloaded; a picture
+//!   that is missing or unreadable is left out.
 //! - Settings: `GamesConfig/<appName>.json` `{appName: {...}}` over
 //!   `config.json` `{"defaultSettings": {...}}`, key by key as Heroic merges
 //!   them: `winePrefix`, `wineVersion {bin, name, type}`, `targetExe`,
@@ -46,6 +52,10 @@ use crate::games::model::Roots;
 use crate::run::Ctx;
 use podstage_proto::Code;
 use podstage_proto::api::GameSource;
+
+mod library;
+
+use library::{Pictures, Shown, library};
 
 const NAME: &str = GameSource::Heroic.as_str();
 const ROOTS: [&str; 2] = [
@@ -93,9 +103,9 @@ pub(super) fn candidates(ctx: &Ctx) -> Result<Vec<Cand>> {
     let defaults = defaults(&rd, &root)?;
     let mut out = Vec::new();
     for store in STORES {
-        let titles = titles(&rd, &root, store);
+        let library = library(&rd, &root, store);
         for (app, rec) in records(&rd, &root, store)? {
-            if let Some(c) = candidate(&rd, &root, store, &app, &rec, &titles, &defaults, &roots) {
+            if let Some(c) = candidate(&rd, &root, store, &app, &rec, &library, &defaults, &roots) {
                 out.push(c);
             }
         }
@@ -198,35 +208,6 @@ pub(super) fn truthy(v: Option<&Value>) -> bool {
         Some(Value::Array(a)) => !a.is_empty(),
         Some(Value::Object(o)) => !o.is_empty(),
     }
-}
-
-/// App name to title; a title file that cannot be read gives none (the
-/// rows fall back to the info file or the app name).
-fn titles(rd: &Reader, root: &Path, store: &str) -> BTreeMap<String, String> {
-    let (file, id_key) = match store {
-        "gog" => ("store_cache/gog_library.json", "app_name"),
-        "nile" => ("nile_config/nile/library.json", "id"),
-        _ => return BTreeMap::new(),
-    };
-    let Ok(Some(data)) = rd.json(&root.join(file), MAX_STORE_BYTES, "title list") else {
-        return BTreeMap::new();
-    };
-    let list = if store == "gog" {
-        dicts(data.get("games"))
-    } else {
-        dicts(Some(&data))
-    };
-    list.into_iter()
-        .take(MAX_RECORDS * 2)
-        .map(|g| {
-            let title = if store == "gog" {
-                str_of(g, "title")
-            } else {
-                g.get("product").map_or("", |p| str_of(p, "title"))
-            };
-            (str_of(g, id_key).to_owned(), title.to_owned())
-        })
-        .collect()
 }
 
 /// `config.json`'s `defaultSettings`; a broken file is unreadable (every
@@ -558,12 +539,14 @@ fn candidate(
     store: &str,
     app: &str,
     rec: &Value,
-    titles: &BTreeMap<String, String>,
+    library: &BTreeMap<String, Shown>,
     defaults: &Map<String, Value>,
     roots: &Roots,
 ) -> Option<Cand> {
     let key = format!("{NAME}:{store}:{app}");
-    let title = titles.get(app).map_or("", String::as_str);
+    let none = Shown::default();
+    let shown = library.get(app).unwrap_or(&none);
+    let title = shown.title.as_str();
     if store == "legendary" || store == "nile" {
         return Some(foreign(&key, store, app, rec, title, roots));
     }
@@ -579,9 +562,13 @@ fn candidate(
             .unwrap_or(app);
         return Some(Cand::new(&key, name, GameKind::Umu).blocked(UNREADABLE));
     };
-    if store == "gog" {
-        gog(rd, &key, app, rec, title, &settings, roots, &home)
+    let (mut c, art) = if store == "gog" {
+        let c = gog(rd, &key, app, rec, title, &settings, roots, &home)?;
+        (c, shown.pictures.art(root, app, roots))
     } else {
-        sideload(&key, app, rec, &settings, roots, &home)
-    }
+        let c = sideload(&key, app, rec, &settings, roots, &home)?;
+        (c, Pictures::of(rec).art(root, app, roots))
+    };
+    c.art = art;
+    Some(c)
 }

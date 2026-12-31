@@ -16,7 +16,7 @@ podstage setup --applied           # record firewall commands the doctor cannot 
 podstage setup --fix-all           # run the user fixes, print the root ones as one sudo line
 podstage uninstall [--dry-run] [--yes] [--sandboxes [--sandbox-ids a,b]] [--shared]
 podstage experimental list|enable|disable
-podstage config mouse-keyboard|perf-metrics [on|off]   # without a value: print it
+podstage config mouse-keyboard|perf-metrics|session-lan [on|off]   # without a value: print it
 podstage config max-sessions [N]
 podstage config same-account [on|off]
 podstage config host-name [NAME]                      # "" goes back to the machine's name
@@ -28,19 +28,27 @@ podstage config host-name [NAME]                      # "" goes back to the mach
 podstage serve [--bind lan|127.0.0.1] [--port N]   # foreground
 podstage open [--page session|sandboxes|games|setup|logs|devices|quit]
 podstage web enable|disable|status        # access from the network
-podstage web invite                       # one-time code and addresses
+podstage web invite [ACCESS]              # one-time code and addresses
 podstage web devices
 podstage web revoke <id|name>
 podstage web requests                     # devices asking for access, with their check number
-podstage web allow|deny <id>              # allow is refused while access requests are off
+podstage web allow <id> [ACCESS]          # refused while access requests are off
+podstage web deny <id>
 podstage web fetch-client                 # the release AppImage for clients
 podstage device list
 podstage device pair                      # Moonlights waiting for a PIN
-podstage device pair <PIN> [--request ID] # without ID: a terminal asks to confirm the one waiting
+podstage device pair <PIN> [--request ID] [--sandbox S… | --all-sandboxes]
+                                          # without ID: a terminal asks to confirm the one waiting
 podstage device remove <name>
 podstage device allow <name> --all|--sandbox S…
+podstage device right <name> play|manage  # what a signed-in device may do
 podstage desktop status|menu [on|off]|autostart [on|off|tray]|refresh
 ```
+
+`ACCESS` is what the new device gets: `--sandbox S` (repeat for more),
+`--all-sandboxes` or `--manage`. Without it, and for a pairing without its two
+options, the only sandbox is taken; with several the command lists them and does
+nothing.
 
 Details: [devices.md](devices.md), [install.md](install.md#keep-the-service-running),
 [maintain.md](maintain.md#start-podstage-at-login).
@@ -84,7 +92,7 @@ podstage session start <name> [--resolution WxH@R] [--surface S] [--no-steam] [-
                               [--close-sandbox-steam]
 podstage session stop|status <name>
 podstage session list
-podstage session pair <name> [PIN] [--request ID]  # same as device pair
+podstage session pair <name> [PIN] [--request ID]  # same as device pair --sandbox <name>
 ```
 
 `--force` starts although a non-Steam game runs on the desktop or the desktop

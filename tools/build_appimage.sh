@@ -1,33 +1,48 @@
 #!/usr/bin/env bash
 # Build dist/podstage-<version>-x86_64.AppImage and its .zsync: the static
 # `podstage` (the web UI is built into it), the client programs
-# `podstage-remote` and `podstage-play` (tools/build_play.sh), the icons, the
-# license texts and the metadata. The license texts are the files of LICENSES/
-# that git tracks and the generated notices of the linked Rust crates and
-# packages; an AppImage is not packaged without the latter.
+# `podstage-remote` and `podstage-play` (tools/build_play.sh), the compiled
+# files of the session image, the icons, the license texts and the metadata.
+# The license texts are the files of LICENSES/ that git tracks and the
+# generated notices of the linked Rust crates and packages; an AppImage is not
+# packaged without the latter.
+#
+# The files of the session image are the stream host, the launcher and the
+# Vulkan layer. The image recipe itself compiles them, from the folder this
+# `podstage` stages (`podstage runtime recipe`) and in its own stage
+# host-source, so they are what an image build on the user's machine would
+# compile. Their stamp names that folder's source hash and the sha256 of each
+# file; `podstage runtime build` compiles anew when anything of it is off, so
+# the packaged podstage must take them here or nothing is packaged. The stage
+# stays as localhost/podstage-host-source for the next build.
 #
 # The host binary is built in the development container (tools/gate.sh), or with
 # cargo when this runs inside a container (that one, a toolbox, a
-# distrobox), and must be static. A binary that holds the builder's home
-# path or login is never packaged, a given one included (a login that names a
-# source folder aside). appimagetool and the AppImage runtime are pinned by
-# sha256; a mismatch stops the build. appimagetool runs extracted, so no FUSE
-# is needed; it brings its own mksquashfs and zsyncmake.
+# distrobox), and must be static. A file that holds the builder's home path or
+# login is never packaged, a given one and those of the session image included
+# (a login that names a source folder aside). appimagetool and the AppImage
+# runtime are pinned by sha256; a mismatch stops the build. appimagetool runs
+# extracted, so no FUSE is needed; it brings its own mksquashfs and zsyncmake.
 set -euo pipefail
 
 usage() {
     cat <<'USAGE'
 usage: tools/build_appimage.sh [--binary <file>] [--play <file> --remote <file>]
-                               [--notices <dir>] [--out <dir>]
+                               [--session <dir>] [--notices <dir>] [--out <dir>]
        tools/build_appimage.sh [...] --appdir-only <dir>
 
   --binary <file>       package this podstage instead of building one
   --play, --remote      package these client programs instead of running
                         tools/build_play.sh (which needs podman); both or none
+  --session <dir>       package these compiled files of the session image and
+                        their stamp instead of building them (which needs
+                        podman)
   --notices <dir>       the notices of given binaries: podstage/ (of the host
-                        binary) and client/ (tools/build_play.sh's notices)
+                        binary), client/ (tools/build_play.sh's notices) and
+                        session/ (of the session image's files)
   --out <dir>           where the AppImage goes (default: dist)
-  --appdir-only <dir>   assemble the AppDir in <dir> and stop
+  --appdir-only <dir>   assemble the AppDir in <dir> and stop; without
+                        --session it holds no files of the session image
 
 APPIMAGETOOL and APPIMAGE_RUNTIME name local files in place of the pinned
 downloads.
@@ -37,17 +52,19 @@ USAGE
 binary=
 play=
 remote=
+session=
 notices=
 out=
 appdir=
 while [ $# -gt 0 ]; do
     case $1 in
-        --binary | --play | --remote | --notices | --out | --appdir-only)
+        --binary | --play | --remote | --session | --notices | --out | --appdir-only)
             [ $# -ge 2 ] || { usage >&2; exit 2; }
             case $1 in
                 --binary) binary=$2 ;;
                 --play) play=$2 ;;
                 --remote) remote=$2 ;;
+                --session) session=$2 ;;
                 --notices) notices=$2 ;;
                 --out) out=$2 ;;
                 --appdir-only) appdir=$2 ;;
@@ -73,6 +90,7 @@ absolute() { case $1 in /*) echo "$1" ;; *) echo "$PWD/$1" ;; esac; }
 [ -z "$out" ] || out=$(absolute "$out")
 [ -z "$play" ] || play=$(absolute "$play")
 [ -z "$remote" ] || remote=$(absolute "$remote")
+[ -z "$session" ] || session=$(absolute "$session")
 [ -z "$notices" ] || notices=$(absolute "$notices")
 if [ -n "$play$remote" ] && { [ -z "$play" ] || [ -z "$remote" ]; }; then
     usage >&2
@@ -110,10 +128,58 @@ fetch() { # url file sha256
 }
 
 # Given binaries come with their notices. An AppDir alone ships to nobody.
-if [ -z "$appdir" ] && [ -z "$notices" ] && [ -n "$binary$play" ]; then
-    echo "--binary and --play need --notices: nothing ships without its license notices" >&2
+if [ -z "$appdir" ] && [ -z "$notices" ] && [ -n "$binary$play$session" ]; then
+    echo "--binary, --play and --session need --notices: nothing ships without its license notices" >&2
     exit 2
 fi
+
+work=$(mktemp -d)
+container=
+cleanup() {
+    [ -z "$container" ] || podman rm -f "$container" >/dev/null 2>&1 || :
+    rm -rf "$work"
+}
+trap cleanup EXIT
+
+# The folder an image build of $1 (a podstage) hands podman, written to $2.
+# Prints the source hash and the way that build takes. The builder's own
+# config and data stay out of it.
+recipe() {
+    env XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" "$1" runtime recipe "$2"
+}
+
+HOST_SOURCE=localhost/podstage-host-source
+
+# Compiles the files of the session image into $session with their stamp, and
+# their notices into $session_notices.
+build_session() {
+    local hash
+    need podman cut sha256sum sort xargs
+    rm -rf "$root/target/session"
+    session=$root/target/session/out
+    session_notices=$root/target/session/notices
+    mkdir -p "$session"
+    hash=$(recipe "$binary" "$work/recipe" | sed -n 1p)
+    podman build --target host-source --tag "$HOST_SOURCE" --iidfile "$work/iid" "$work/recipe" >&2
+    container=$(podman create "$(cat "$work/iid")" true)
+    podman cp "$container:/out/." "$session"
+    podman rm "$container" >/dev/null
+    container=
+    (
+        cd "$session"
+        find . -type f -printf '%P\n' | LC_ALL=C sort | xargs sha256sum >"$work/sums"
+        { echo "$hash"; cat "$work/sums"; } >stamp
+    )
+    # ferriscope's layer is built from its own workspace and lock.
+    "$root/tools/gate.sh" --run sh -c '
+        cargo xtask notices --target x86_64-unknown-linux-gnu \
+            --package podstage-host --package podstage-launcher \
+            --out target/session/notices/rust-crates.txt \
+            --std target/session/notices/rust-std.html &&
+        cargo xtask notices --target x86_64-unknown-linux-gnu \
+            --manifest-path vendor/src/ferriscope/Cargo.toml --package ferriscope-wsi \
+            --out target/session/notices/ferriscope-crates.txt'
+}
 
 generated=
 built=
@@ -168,6 +234,12 @@ if [ -n "$built" ]; then
     esac
 fi
 
+[ -z "$notices" ] || session_notices=$notices/session
+if [ -z "$session" ] && [ -z "$appdir" ]; then
+    build_session
+fi
+[ -z "$session" ] || [ -f "$session/stamp" ] || { echo "no stamp in $session" >&2; exit 1; }
+
 if [ -z "$play" ]; then
     client=$root/target/play/out
     "$root/tools/build_play.sh" --out "$client"
@@ -203,18 +275,21 @@ login=$(id -un 2>/dev/null) || login=${USER:-}
 if [ -n "$login" ] && folders | grep -x -F -- "$login" >/dev/null; then
     login=
 fi
+shipped=("$binary" "$play" "$remote")
+if [ -n "$session" ]; then
+    while IFS= read -r -d '' file; do
+        shipped+=("$file")
+    done < <(find "$session" -type f -print0)
+fi
 for mark in "${HOME:+${HOME%/}/}" "${login:+/$login/}"; do
     case $mark in "" | /) continue ;; esac
-    for file in "$binary" "$play" "$remote"; do
+    for file in "${shipped[@]}"; do
         if LC_ALL=C grep -a -q -F -- "$mark" "$file"; then
             echo "$file holds the builder's home or login ($mark): not packaged" >&2
             exit 1
         fi
     done
 done
-
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
 
 if [ -z "$appdir" ]; then
     appdir=$work/AppDir
@@ -234,6 +309,10 @@ install -m755 packaging/AppRun "$appdir/AppRun"
 install -m755 "$binary" "$appdir/usr/bin/podstage"
 install -m755 "$play" "$appdir/usr/bin/podstage-play"
 install -m755 "$remote" "$appdir/usr/bin/podstage-remote"
+if [ -n "$session" ]; then
+    mkdir -p "$appdir/usr/lib/podstage"
+    cp -R "$session/." "$appdir/usr/lib/podstage/"
+fi
 cp packaging/podstage.desktop packaging/podstage.svg "$appdir/"
 ln -s podstage.svg "$appdir/.DirIcon"
 cp packaging/podstage.svg "$share/icons/hicolor/scalable/apps/"
@@ -243,12 +322,14 @@ licenses=$(git -C "$root" ls-files -- 'LICENSES/*.txt')
 [ -n "$licenses" ] || { echo "git lists no license texts in $root/LICENSES" >&2; exit 1; }
 # shellcheck disable=SC2086 # one word a tracked file, none with blanks
 cp LICENSE NOTICE $licenses "$share/licenses/podstage/"
-for part in "podstage:${host_notices:-}" "client:${client_notices:-}"; do
+for part in "podstage:${host_notices:-}" "client:${client_notices:-}" \
+    "session:${session:+${session_notices:-}}"; do
     from=${part#*:}
     [ -n "$from" ] || continue
     files="rust-crates.txt rust-std.html"
     # The client links Debian's libraries statically (tools/build_play.sh).
     [ "${part%%:*}" != client ] || files="$files debian-packages.txt build-manifest.txt"
+    [ "${part%%:*}" != session ] || files="$files ferriscope-crates.txt"
     for file in $files; do
         [ -f "$from/$file" ] || { echo "no notice at $from/$file" >&2; exit 1; }
     done
@@ -261,6 +342,14 @@ cp packaging/metainfo.xml "$share/metainfo/io.github.slooock_dev.podstage.appdat
 chmod -R u+rwX,go+rX,go-w "$appdir"
 
 [ -z "$only" ] || exit 0
+
+# Files the packaged podstage turns down would make every user's machine
+# compile, silently.
+way=$(recipe "$appdir/usr/bin/podstage" "$work/check" | sed -n 2p)
+[ "$way" = prebuilt ] || {
+    echo "the packaged podstage does not take the files of the session image: not packaged" >&2
+    exit 1
+}
 
 if command -v appstreamcli >/dev/null; then
     appstreamcli validate --no-net "$share/metainfo/io.github.slooock_dev.podstage.appdata.xml" >&2

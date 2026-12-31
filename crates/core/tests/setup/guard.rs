@@ -121,7 +121,7 @@ fn test_the_run_refuses_while_a_session_of_the_version_before_may_need_it() {
         in_place(&w, &ctx, &p);
     }
     // No option, but the root part removes the owner rule: refused too.
-    system_file(&w, udev::OWNER_RULE, "rule");
+    system_file(&w, udev::SESSION_RULE, "rule");
     let err = run(&w, &ctx, &keep());
     assert_eq!(err.code, Code::OtherSession, "{err}");
     assert!(err.detail.contains("version"), "{err}");
@@ -143,7 +143,7 @@ fn test_the_run_refuses_when_podman_gives_no_answer() {
     let w = World::new();
     let (ctx, p) = installed(&w);
     w.run().on("podman", ["container", "inspect"]).no_answer();
-    system_file(&w, udev::OWNER_RULE, "rule");
+    system_file(&w, udev::SESSION_RULE, "rule");
     let err = run(&w, &ctx, &keep());
     assert_eq!(err.code, Code::NoAnswer, "{err}");
     assert_eq!(err.extra["container"], OLD_CONTAINER);

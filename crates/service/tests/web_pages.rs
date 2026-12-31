@@ -141,7 +141,9 @@ fn a_blocked_sandbox_says_why_and_a_foreign_session_says_how_to_stop_it() {
     ));
     let dom = site.dom("/", 4000);
     assert!(
-        dom.contains("The streaming image is not built. Build it first."),
+        dom.contains(
+            "The streaming image is missing or outdated. Build it, then start the session again."
+        ),
         "{dom}"
     );
 }
@@ -260,7 +262,7 @@ fn the_catalog_follows_the_hosts_language() {
     ));
     let dom = site.dom("/", 4000);
     assert!(
-        dom.contains("Das Streaming-Image ist nicht gebaut."),
+        dom.contains("Das Streaming-Image fehlt oder ist veraltet."),
         "{dom}"
     );
     assert!(dom.contains("lang=\"de\""), "{dom}");

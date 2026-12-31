@@ -1,9 +1,9 @@
 Why: a client that repairs losses with key frames only (moonlight-qt and the player with H.264) sends no other loss report, so its losses read as none. After a loss it asks for a key frame and drops every frame until it comes; a client that invalidates reports each of those frames. Each counted request is two frames, the lost one and the one at which moonlight-common-c asks, and the video send path counts every frame it sends until the key frame.
 diff --git a/src/session/mod.rs b/src/session/mod.rs
-index 242acfa..f6cc3f6 100644
+index c669f9a..411f6dd 100644
 --- a/src/session/mod.rs
 +++ b/src/session/mod.rs
-@@ -406,7 +406,7 @@ impl LaunchedSession {
+@@ -407,7 +407,7 @@ impl LaunchedSession {
  			input: control_stream.input_handler(),
  			keepalive: KeepAlive::new(),
  			kick_gamestream: Arc::new(AtomicBool::new(false)),
@@ -263,7 +263,7 @@ index 331a0b9..bc0b215 100644
  		let (batch, total) = (50u32, 1100u32);
  		let mut received = 0;
 diff --git a/src/session/stream/control/mod.rs b/src/session/stream/control/mod.rs
-index 7f16916..aee2a6b 100644
+index b5c1f5d..3395e31 100644
 --- a/src/session/stream/control/mod.rs
 +++ b/src/session/stream/control/mod.rs
 @@ -15,7 +15,7 @@ use client::Client;
@@ -275,7 +275,7 @@ index 7f16916..aee2a6b 100644
  use owner::OwnerFeatures;
  
  use self::input::gamepad::GamepadConfig;
-@@ -748,7 +748,9 @@ fn owner_connected(
+@@ -747,7 +747,9 @@ fn owner_connected(
  	peer_id: tokio_enet::PeerId,
  	features: &mut OwnerFeatures,
  	guest_links: &GuestLinks,
@@ -285,7 +285,7 @@ index 7f16916..aee2a6b 100644
  	owner.peer = Some(peer_id);
  	owner.repeat_input.connected();
  	features.connected();
-@@ -960,7 +962,7 @@ async fn run_control_loop(
+@@ -959,7 +961,7 @@ async fn run_control_loop(
  						unproven.insert(peer_id);
  					},
  					(Joined::Owner, _) => {
@@ -294,7 +294,7 @@ index 7f16916..aee2a6b 100644
  					},
  					(Joined::Guest, Some(link)) => {
  						tracing::info!("Guest {} connected to the control stream.", link.name);
-@@ -1055,7 +1057,7 @@ async fn run_control_loop(
+@@ -1054,7 +1056,7 @@ async fn run_control_loop(
  					continue;
  				};
  				if unproven.remove(&peer_id) {
@@ -326,7 +326,7 @@ index 94d1596..76db1c0 100644
  	fec_percent: AtomicU8,
  	/// Whether the client is away: its encoder skips the captures until it is back, and then
 diff --git a/src/session/stream/video/mod.rs b/src/session/stream/video/mod.rs
-index 0486bb8..3ddf4d3 100644
+index efd1b54..32f6436 100644
 --- a/src/session/stream/video/mod.rs
 +++ b/src/session/stream/video/mod.rs
 @@ -10,6 +10,7 @@ use crate::session::SessionKeysReceiver;
@@ -337,7 +337,7 @@ index 0486bb8..3ddf4d3 100644
  use crate::session::stream::ping_routes::{ClientAddress, PingRoutes, Port, Routed};
  use crate::session::stream::{StartSignal, StartWaiter};
  use frame_hub::FrameHub;
-@@ -661,6 +662,11 @@ impl VideoStreamHandle {
+@@ -672,6 +673,11 @@ impl VideoStreamHandle {
  		let _ = self.idr_tx.send(());
  	}
  
@@ -350,10 +350,10 @@ index 0486bb8..3ddf4d3 100644
  	/// range `[first, last]` the client reported it could not decode.
  	///
 diff --git a/src/session/stream/video/pipeline/mod.rs b/src/session/stream/video/pipeline/mod.rs
-index 52f8326..8979fed 100644
+index bbeb3ca..1989992 100644
 --- a/src/session/stream/video/pipeline/mod.rs
 +++ b/src/session/stream/video/pipeline/mod.rs
-@@ -652,6 +652,7 @@ async fn run_packet_consumer(
+@@ -655,6 +655,7 @@ async fn run_packet_consumer(
  			break;
  		}
  		live.counters.sent();

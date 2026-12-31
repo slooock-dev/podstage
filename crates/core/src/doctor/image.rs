@@ -3,33 +3,38 @@
 use super::{Env, Finding, podman_trouble};
 use crate::ops;
 use crate::podman::{calls, image, prune};
-use crate::run::{Cmd, Outcome};
 use crate::runner::{self, Status};
 
-/// Built from the sources of this binary, or not: `image::is_stale` reads
-/// the source-hash label, and a plain `podman build` has none. Missing and
-/// stale are told apart by one `podman image exists`; any answer of podman
-/// but "yes" and "no such image" is "could not look", never "missing": a
-/// build would be no cure for a podman that does not answer.
+/// Built from the sources of this binary, or not: [`image::is_current`]
+/// reads the source-hash label, and a plain `podman build` has none. A
+/// current image says whether its stream host was compiled here. An image
+/// this build cannot talk to fails as a missing one does: no session starts
+/// on it. A podman that fails or is silent is "could not look", never
+/// "missing": a build would be no cure for it.
 pub(super) fn image(env: &Env) -> Finding {
     let name = env.ctx.paths.session_image();
-    match image::is_stale(env.ctx) {
-        Err(e) => podman_trouble(&e),
-        Ok(false) => Finding::ok(format!("{name} is current")),
-        Ok(true) => {
-            let exists = Cmd::new("podman")
-                .args(["image", "exists", &name])
-                .timeout(calls::ASK_TIMEOUT);
-            match env.ctx.run.run(&exists) {
-                Outcome::Ran { status: 0, .. } => Finding::warn(format!(
-                    "{name} is stale, containers/session changed since it was built"
-                )),
-                Outcome::Ran { status: 1, .. } => Finding::fail(format!("{name} not built yet")),
-                Outcome::NoAnswer => Finding::unknown("podman gave no answer"),
-                Outcome::NotFound => Finding::unknown("podman is not installed"),
-                Outcome::Ran { .. } => Finding::unknown("podman did not answer as expected"),
-            }
-        }
+    let facts = match image::facts(env.ctx, &name) {
+        Err(e) => return podman_trouble(&e),
+        Ok(None) => return Finding::fail(format!("{name} not built yet")),
+        Ok(Some(facts)) => facts,
+    };
+    if image::is_current(&facts.labels) {
+        let how = match facts
+            .labels
+            .get(image::HOST_BUILD_LABEL)
+            .map(String::as_str)
+        {
+            Some(image::PREBUILT) => ", stream host prebuilt",
+            Some(image::SOURCE) => ", stream host compiled here",
+            _ => "",
+        };
+        return Finding::ok(format!("{name} is current{how}"));
+    }
+    match facts.unfit() {
+        Some(why) => Finding::fail(format!("{name} is of another podstage version: {why}")),
+        None => Finding::warn(format!(
+            "{name} is stale, containers/session changed since it was built"
+        )),
     }
 }
 

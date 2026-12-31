@@ -95,7 +95,11 @@ impl Write<'_> {
     pub(super) fn run(&self, ctx: &Ctx, caller: &Caller) -> Result<GameSaved> {
         let roots = Roots::resolve(&ctx.paths);
         let first = self.plan(ctx, caller, &config::load(ctx)?, &roots)?;
-        let stored = art::store(ctx, &first.raw.id, &first.raw.art)?;
+        let mut pictures = first.raw.art;
+        if self.origin.host_made && self.patch.art.is_some() {
+            pictures = art::take_unnamed(ctx, &first.raw.id, &pictures)?;
+        }
+        let stored = art::store(ctx, &first.raw.id, &pictures)?;
         let (plan, w) = config::update(ctx, |cfg| {
             let mut plan = self.plan(ctx, caller, cfg, &roots)?;
             if self.patch.art.is_some() {

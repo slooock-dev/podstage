@@ -129,6 +129,10 @@ settings_table! {
         /// gamepads, touch and pen; read at the session's start.
         pub mouse_keyboard: bool = true,
         pub perf_metrics: bool = true,
+        /// Sessions of several sandboxes share a LAN of their own, so games
+        /// in them find each other. Read at the session's start; without a
+        /// second sandbox nothing of it is set up.
+        pub session_lan: bool = true,
         /// How long Select is held to press the guide button; 0 to 10000.
         pub guide_hold_ms: u32 = 2000,
         pub preview_keep_last: bool = true,

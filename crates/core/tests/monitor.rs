@@ -283,7 +283,7 @@ fn test_big_picture_game_takes_the_init_from_the_listing() {
 
 fn perf_json(ts: u64, samples: i64, fps: &str) -> String {
     format!(
-        r#"{{"schema":1,"source":"gamescope_control","ts":{ts},"app_id":1,"samples":{samples},"fps":{fps},"later":1}}"#
+        r#"{{"schema":1,"source":"ferriscope","ts":{ts},"app_id":1,"samples":{samples},"fps":{fps},"later":1}}"#
     )
 }
 
@@ -291,7 +291,7 @@ fn perf_json(ts: u64, samples: i64, fps: &str) -> String {
 fn test_perf_needs_a_fresh_file_of_this_session() {
     covers!("F-MON-04");
     let s = scene();
-    s.running("stream-a", Surface::Podstage, 1);
+    s.running("stream-a", Surface::Bigpicture, 1);
     assert!(s.one("stream-a").perf.is_none());
     s.perf("stream-a", &perf_json(STARTED + 1, 60, "59.9"), 6);
     let perf = s.one("stream-a").perf.unwrap();
@@ -309,6 +309,49 @@ fn test_perf_needs_a_fresh_file_of_this_session() {
         s.perf("stream-a", &json, ago);
         assert!(s.one("stream-a").perf.is_none(), "{json} {ago} s old");
     }
+}
+
+/// Nothing measures the launcher's games: the stream's rate stands in,
+/// there alone.
+#[test]
+fn test_the_launcher_shows_the_streams_rate() {
+    covers!("F-MON-04");
+    let fps = |surface: Surface, fps: f64, extra: &str| {
+        let s = scene_with(extra);
+        s.running("stream-a", surface, 1);
+        let at = s.ctx.unix_secs();
+        put(
+            s.w.paths().share_dir(&sid("stream-a")).join("stats.json"),
+            stats_json(at, fps).as_bytes(),
+        );
+        let seen = s.one("stream-a");
+        assert_eq!(seen.quality.map(|q| q.fps), Some(fps));
+        seen.perf.map(|p| (p.fps, p.samples))
+    };
+    let launcher = Surface::Podstage;
+    assert_eq!(fps(launcher, 41.0, ""), Some((Some(41.0), 41)));
+    // The picture of a still screen, sent again once a second.
+    assert_eq!(fps(launcher, 1.0, ""), None);
+    assert_eq!(fps(launcher, 0.0, ""), None);
+    let off = "\n[host]\nperf_metrics = false\n";
+    assert_eq!(fps(launcher, 41.0, off), None);
+    // The probe measures Steam's games; its missing file is no reason to
+    // guess.
+    assert_eq!(fps(Surface::Bigpicture, 41.0, ""), None);
+}
+
+/// `stats.json` of a stream at 60 fps that sent `fps` pictures.
+fn stats_json(at: u64, fps: f64) -> String {
+    serde_json::json!({
+        "at": at, "fps": fps, "bitrate_kbps": 20000.0, "encode_ms": 3.0,
+        "gpu_encode_ms": null, "frames_total": 100, "key_frames_total": 1,
+        "round_trip_ms": 2.0, "loss_percent": 0.0,
+        "stream": {
+            "width": 1920, "height": 1080, "fps": 60, "bitrate": 20_000_000,
+            "codec": "hevc", "dynamic_range": "sdr", "chroma": "yuv420",
+        },
+    })
+    .to_string()
 }
 
 #[test]

@@ -140,6 +140,19 @@ export function noteKey(note, word) {
   return [note.key, { ...note.params, ...Object.fromEntries(nested) }];
 }
 
+// The kind of the file a scan row starts (start_kind) as a t() key; one
+// this page does not know stays as the host names it.
+export function startKindKey(kind) {
+  switch (kind) {
+    case "script": return K("Shell script");
+    case "program": return K("Linux program");
+    case "windows-exe": return K("Windows program");
+    case "appimage": return K("AppImage");
+    case "desktop-entry": return K("named by a desktop entry");
+    default: return kind || "";
+  }
+}
+
 // The note of a candidate row, as pieces joined by "; ": why it cannot be
 // added, else that it is listed already, else the source's notes and the
 // overlay sandboxes an in-place add switches to library_rw (local: the

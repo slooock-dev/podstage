@@ -35,13 +35,13 @@ pub fn failure(e: &Error, lang: &str) -> Failure {
             let text = if device.is_empty() {
                 tr(
                     lang,
-                    "{sandbox} is in use by another device.",
+                    "{sandbox} is in use by another device. Disconnect there first.",
                     &[("sandbox", name)],
                 )
             } else {
                 tr(
                     lang,
-                    "{sandbox} is in use by {device}.",
+                    "{sandbox} is in use by {device}. Disconnect there first.",
                     &[("sandbox", name), ("device", device)],
                 )
             };

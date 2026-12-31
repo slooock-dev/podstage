@@ -43,7 +43,7 @@
 #   encoder  INTERFACE  CAPS
 #                           the stream host's own encode probe, through the
 #                           one interface it encodes with: INTERFACE is
-#                           vulkan-video and CAPS the host-v2 Capabilities
+#                           vulkan-video and CAPS the host-v3 Capabilities
 #                           line `podstage-host caps` printed; or
 #                           INTERFACE is error and CAPS the reason (no
 #                           stream host, its exit status and last stderr

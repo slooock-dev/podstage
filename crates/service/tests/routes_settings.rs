@@ -11,6 +11,7 @@ use podstage_proto::Code;
 use podstage_proto::api::{JobState, ROUTES};
 use podstage_service::ServeOpts;
 use podstage_service::local::open_url;
+use podstage_testkit::net::free_port;
 use podstage_testkit::{World, covers, wait};
 use serde_json::{Value, json};
 
@@ -167,20 +168,6 @@ fn test_lan_switch_opens_and_closes_the_listener() {
         ip(&svc).is_some_and(|a| a.is_loopback())
     });
     assert!(enabled("disable"));
-}
-
-/// A port no program holds now, outside every port block of [`CONFIG`].
-fn free_port() -> u16 {
-    loop {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        if !(47_900..48_300).contains(&port) {
-            return port;
-        }
-    }
 }
 
 #[test]

@@ -68,6 +68,9 @@ pub fn f_source_row() -> SourceRow {
         save_candidates: vec![f_save_candidate()],
         entry: f_game_new(),
         default_pick: true,
+        start_file: Some("bin/game".into()),
+        start_kind: Some(StartKind::Program),
+        warnings: vec![f_note()],
     }
 }
 
@@ -90,6 +93,9 @@ pub fn m_source_row() -> SourceRow {
         save_candidates: vec![],
         entry: m_game_new(),
         default_pick: true,
+        start_file: None,
+        start_kind: None,
+        warnings: vec![],
     }
 }
 

@@ -15,20 +15,22 @@ use crate::run::Outcome;
 use crate::setup::{Install, Starts, desktop};
 use crate::steam::libraries;
 
-/// `podman --version`, major 4 or newer: the overlay volume options
-/// (`:O,upperdir=`) are ignored by an older one, silently.
+/// `podman --version`, 4.2 or newer. podman 3 ignores the overlay volume
+/// options (`:O,upperdir=`), silently; 4.0 and 4.1 build every stage of the
+/// session image, also the one whose files are not there.
 pub(super) fn podman(env: &Env) -> Finding {
     match env.ask("podman", &["--version"]) {
         Outcome::NotFound => Finding::fail("podman not found, sessions run in podman containers"),
         Outcome::NoAnswer => Finding::unknown("podman gave no answer"),
         Outcome::Ran { status: 0, out, .. } => {
             let version = out.trim();
-            let major = version
-                .split_whitespace()
-                .find_map(|word| word.split('.').next()?.parse::<u32>().ok());
-            match major {
-                Some(m) if m < 4 => Finding::fail(format!(
-                    "{version}, overlay volume mounts need podman 4 or newer"
+            let number = version.split_whitespace().find_map(|word| {
+                let mut parts = word.split('.').map(|part| part.parse::<u32>().ok());
+                Some((parts.next()??, parts.next().flatten().unwrap_or(0)))
+            });
+            match number {
+                Some(n) if n < (4, 2) => Finding::fail(format!(
+                    "{version}, sessions and their image need podman 4.2 or newer"
                 )),
                 _ => Finding::ok(version),
             }
@@ -90,6 +92,48 @@ pub(super) fn pasta(env: &Env) -> Finding {
         Outcome::Ran { status, .. } => {
             Finding::fail(format!("pasta --version failed (exit {status})"))
         }
+    }
+}
+
+/// What puts a session on the LAN between the sessions, run by the host.
+const LAN_PROGRAMS: [(&str, &str, &str); 2] = [
+    ("ip", "-V", "iproute2"),
+    ("nsenter", "--version", "util-linux"),
+];
+
+/// `ip` and `nsenter`, for the LAN between the sessions. Never a blocker:
+/// without them a session starts and streams, and LAN games in it find no
+/// other session. INFO only while no session would join.
+pub(super) fn session_lan(env: &Env) -> Finding {
+    let joins = match env.config() {
+        Ok(cfg) => cfg.host.session_lan && cfg.sandboxes.len() > 1,
+        Err(f) => return f,
+    };
+    let mut missing = Vec::new();
+    for (program, version, package) in LAN_PROGRAMS {
+        match env.ask(program, &[version]) {
+            Outcome::NotFound => missing.push(format!("{program} (package {package})")),
+            Outcome::NoAnswer => {
+                return Finding::unknown_optional(format!("{program} gave no answer"));
+            }
+            Outcome::Ran { .. } => {}
+        }
+    }
+    if missing.is_empty() {
+        return Finding::ok(if joins {
+            "ip and nsenter present"
+        } else {
+            "ip and nsenter present; no session joins a LAN (one sandbox, or session_lan off)"
+        });
+    }
+    let text = format!(
+        "{} not found: sessions run, but LAN games in them do not find each other",
+        missing.join(" and ")
+    );
+    if joins {
+        Finding::warn(text).without_fix()
+    } else {
+        Finding::info(text)
     }
 }
 

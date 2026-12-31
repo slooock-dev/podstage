@@ -7,6 +7,7 @@ use podstage_core::games::model::{self, Roots};
 use podstage_core::monitor::Monitor;
 use podstage_core::ops::play;
 use podstage_core::run::Caller;
+use podstage_core::session::files::{LAUNCHER, LAUNCHER_ARGS};
 use podstage_proto::api::LaunchHold;
 use podstage_proto::session_files::LaunchState;
 use podstage_testkit::covers;
@@ -42,6 +43,25 @@ fn game_runs(s: &Scene) {
         "AppId=1234",
         "--",
     ]);
+}
+
+/// The launcher has the arguments and the name of a Steam reaper, for its compositor: it is no game, and hides none.
+#[test]
+fn test_the_launchers_app_id_is_no_running_game() {
+    covers!("F-MON-02");
+    let s = scene();
+    s.w.host_steam().app(1234, "Example Game");
+    s.running("stream-a", Surface::Bigpicture, 1);
+    s.running("stream-b", Surface::Podstage, 2);
+    let args = [LAUNCHER.as_slice(), LAUNCHER_ARGS.as_slice()].concat();
+    // Below the init of the Big Picture session, and first in pid order.
+    s.w.procs().add_child(3050, 3000, "reaper").cmdline(args);
+    assert!(s.one("stream-a").game.is_none());
+    assert!(s.one("stream-b").game.is_none());
+    game_runs(&s);
+    let game = s.one("stream-a").game.unwrap();
+    assert_eq!(game.appid, Some(1234));
+    assert!(s.one("stream-b").game.is_none());
 }
 
 #[test]

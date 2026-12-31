@@ -1,6 +1,6 @@
 Why: the head keeps no client register on disk: podstage pushes the paired certificates (set_paired), a PIN reaches a Moonlight pairing only through pair_with_pin, which names the pairing by the random id the server gave that request (new for each request, also a retry) and keys no other, answers the certificate whose handshake it ended and adds none, one pairing runs at a time, each handshake step runs once and in order and a refused or failed step after the PIN ends the pairing, PAKE, the one-time PIN and the pairing notification are off for a pushed register, and pairchallenge answers paired only for a listed certificate.
 diff --git a/Cargo.toml b/Cargo.toml
-index 7ec2750..539c7b0 100644
+index 5b5e345..55787cc 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -11,12 +11,15 @@ version.workspace = true

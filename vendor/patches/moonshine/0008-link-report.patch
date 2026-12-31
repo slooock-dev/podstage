@@ -21,10 +21,10 @@ index d39da1a..477943c 100644
  	/// again. A session that a Moonlight client streams, or that a browser still streams, has to
  	/// stop first.
 diff --git a/src/session/manager.rs b/src/session/manager.rs
-index c1ff765..b769cda 100644
+index 2aca851..1183b66 100644
 --- a/src/session/manager.rs
 +++ b/src/session/manager.rs
-@@ -109,6 +109,13 @@ pub struct SessionStatus {
+@@ -110,6 +110,13 @@ pub struct SessionStatus {
  
  	/// The last move of the stream to another device, if there was one in this session.
  	pub moved: Option<StreamMove>,
@@ -38,7 +38,7 @@ index c1ff765..b769cda 100644
  }
  
  /// The settings a session is created with. Changes apply to the next session.
-@@ -462,6 +469,8 @@ impl SessionManager {
+@@ -453,6 +460,8 @@ impl SessionManager {
  			stream: self.stats_tx.join().0,
  			browser_rejoin: session.active().is_some_and(ActiveSession::browser_can_rejoin),
  			moved: session.moved.clone(),
@@ -48,10 +48,10 @@ index c1ff765..b769cda 100644
  	}
  
 diff --git a/src/session/mod.rs b/src/session/mod.rs
-index 16e60b5..ec3c0bb 100644
+index 3bbaacf..f4d7965 100644
 --- a/src/session/mod.rs
 +++ b/src/session/mod.rs
-@@ -405,6 +405,7 @@ impl LaunchedSession {
+@@ -406,6 +406,7 @@ impl LaunchedSession {
  			input: control_stream.input_handler(),
  			keepalive: KeepAlive::new(),
  			kick_gamestream: Arc::new(AtomicBool::new(false)),
@@ -59,7 +59,7 @@ index 16e60b5..ec3c0bb 100644
  			guests: GuestLinks::default(),
  			quick_suspend: Arc::new(quick_suspend::QuickSuspend::new(application.suspender())),
  		};
-@@ -419,6 +420,7 @@ impl LaunchedSession {
+@@ -420,6 +421,7 @@ impl LaunchedSession {
  			hdr_metadata_rx,
  			controls.keepalive.clone(),
  			controls.kick_gamestream.clone(),
@@ -67,7 +67,7 @@ index 16e60b5..ec3c0bb 100644
  			controls.guests.clone(),
  			controls.quick_suspend.clone(),
  			dvr,
-@@ -461,6 +463,8 @@ pub(crate) struct SessionControls {
+@@ -462,6 +464,8 @@ pub(crate) struct SessionControls {
  	pub keepalive: KeepAlive,
  	/// Set to end the Moonlight client's stream.
  	pub kick_gamestream: Arc<AtomicBool>,
@@ -383,7 +383,7 @@ index 0000000..331a0b9
 +	}
 +}
 diff --git a/src/session/stream/control/mod.rs b/src/session/stream/control/mod.rs
-index 856a30f..7f16916 100644
+index 6237381..b5c1f5d 100644
 --- a/src/session/stream/control/mod.rs
 +++ b/src/session/stream/control/mod.rs
 @@ -14,6 +14,8 @@ use crate::session::stream::client_ids::{Binding, ClientIds, Connect};
@@ -403,7 +403,7 @@ index 856a30f..7f16916 100644
  mod owner;
  pub(crate) mod phase_lock;
  pub(crate) mod repeat_input;
-@@ -517,6 +520,7 @@ impl ControlStream {
+@@ -516,6 +519,7 @@ impl ControlStream {
  		hdr_metadata_rx: watch::Receiver<HdrModeState>,
  		keepalive: KeepAlive,
  		kick: Arc<AtomicBool>,
@@ -411,7 +411,7 @@ index 856a30f..7f16916 100644
  		guest_links: GuestLinks,
  		quick_suspend: Arc<crate::session::quick_suspend::QuickSuspend>,
  		dvr: Option<Arc<crate::dvr::Dvr>>,
-@@ -543,6 +547,7 @@ impl ControlStream {
+@@ -542,6 +546,7 @@ impl ControlStream {
  				hdr_metadata_rx,
  				keepalive,
  				kick,
@@ -419,7 +419,7 @@ index 856a30f..7f16916 100644
  				guest_links,
  				commands,
  				quick_suspend,
-@@ -792,6 +797,7 @@ async fn run_control_loop(
+@@ -791,6 +796,7 @@ async fn run_control_loop(
  	hdr_metadata_rx: watch::Receiver<HdrModeState>,
  	keepalive: KeepAlive,
  	kick: Arc<AtomicBool>,
@@ -427,7 +427,7 @@ index 856a30f..7f16916 100644
  	guest_links: GuestLinks,
  	commands: Vec<crate::server_commands::ServerCommand>,
  	quick_suspend: Option<Arc<crate::session::quick_suspend::QuickSuspend>>,
-@@ -875,6 +881,9 @@ async fn run_control_loop(
+@@ -874,6 +880,9 @@ async fn run_control_loop(
  			owner.peer = None;
  		}
  
@@ -437,7 +437,7 @@ index 856a30f..7f16916 100644
  		// What changed in the session, for the owner's device.
  		features.poll(owner.peer.is_some());
  		for message in features.cursor() {
-@@ -1057,6 +1066,8 @@ async fn run_control_loop(
+@@ -1056,6 +1065,8 @@ async fn run_control_loop(
  				};
  				tracing::trace!("Received control message: {control_message:?}");
  
@@ -447,7 +447,7 @@ index 856a30f..7f16916 100644
  					continue;
  				};
 diff --git a/src/session/stream/video/mod.rs b/src/session/stream/video/mod.rs
-index 1f729b1..0486bb8 100644
+index c466594..efd1b54 100644
 --- a/src/session/stream/video/mod.rs
 +++ b/src/session/stream/video/mod.rs
 @@ -316,6 +316,10 @@ pub struct FrameStats {
@@ -462,10 +462,10 @@ index 1f729b1..0486bb8 100644
  	pub is_key_frame: bool,
  }
 diff --git a/src/session/stream/video/pipeline/mod.rs b/src/session/stream/video/pipeline/mod.rs
-index 9730e22..52f8326 100644
+index f447fac..bbeb3ca 100644
 --- a/src/session/stream/video/pipeline/mod.rs
 +++ b/src/session/stream/video/pipeline/mod.rs
-@@ -625,6 +625,10 @@ async fn run_packet_consumer(
+@@ -628,6 +628,10 @@ async fn run_packet_consumer(
  		};
  
  		let t_packetized = std::time::Instant::now();
@@ -476,7 +476,7 @@ index 9730e22..52f8326 100644
  
  		// A closed packet channel means the network sender is gone, i.e. the
  		// session is already tearing down. Stop the consumer; the encoding thread
-@@ -707,6 +711,7 @@ async fn run_packet_consumer(
+@@ -710,6 +714,7 @@ async fn run_packet_consumer(
  			send: send_dur,
  			total,
  			encoded_bytes,
@@ -510,10 +510,10 @@ index 0a77e4f..73a3fa3 100644
  	}
  
 diff --git a/tools/src/bin/bench.rs b/tools/src/bin/bench.rs
-index b26d1c7..003aea1 100644
+index 2507dcb..c29c8c9 100644
 --- a/tools/src/bin/bench.rs
 +++ b/tools/src/bin/bench.rs
-@@ -1105,6 +1105,7 @@ mod timing_tests {
+@@ -1106,6 +1106,7 @@ mod timing_tests {
  			send: Duration::ZERO,
  			total: Duration::ZERO,
  			encoded_bytes: 0,

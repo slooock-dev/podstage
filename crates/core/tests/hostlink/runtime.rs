@@ -15,8 +15,9 @@ use podstage_core::session::state;
 use podstage_proto::{Code, Sid};
 use podstage_testkit::covers;
 
+use super::contract::image_with;
 use super::scene::*;
-use super::start::{blocker_codes, calls_of, image_with};
+use super::start::{blocker_codes, calls_of};
 
 /// A HOME for the runtime session, outside every folder of the program.
 pub fn runtime_home(s: &Scene) -> PathBuf {

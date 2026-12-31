@@ -44,10 +44,12 @@ fn test_head_restarts_on_image_change() {
     // image is looked at again, here by a page's read past the facts' age.
     *rig.image.lock().unwrap() = REBUILT.to_owned();
     rig.pod.remove_image(IMAGE);
-    rig.pod
-        .image(REBUILT)
-        .name(&rig.world.paths().session_image())
-        .add();
+    fits(
+        rig.pod
+            .image(REBUILT)
+            .name(&rig.world.paths().session_image()),
+    )
+    .add();
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(rig.head_runs.load(Ordering::SeqCst), 1, "nothing looked");
     rig.world.advance(Duration::from_secs(61));
@@ -243,10 +245,44 @@ fn test_the_supervisor_waits_for_the_image_and_starts_the_head_when_it_appears()
     assert!(rig.podman_calls("run").is_empty(), "nothing runs");
     assert_eq!(head_waits() - waited, 1);
 
-    rig.pod
-        .image(IMAGE)
-        .name(&rig.world.paths().session_image())
-        .add();
+    fits(
+        rig.pod
+            .image(IMAGE)
+            .name(&rig.world.paths().session_image()),
+    )
+    .add();
+    rig.world.advance(Duration::from_secs(31));
+    until("a head", || rig.head_runs.load(Ordering::SeqCst) == 1);
+    rig.serving(&svc);
+    assert!(!svc.shared().companion.image_missing());
+    svc.stop().unwrap();
+}
+
+/// The image of 0.11 after an update: as good as none. Its head would
+/// refuse this build and be started again for good, and the tray would not
+/// ask for the build.
+#[test]
+fn test_the_supervisor_waits_for_an_image_of_this_version() {
+    covers!("F-HST-28", "F-HST-24", "F-TRY-01");
+    let _alone = IMAGE_WAIT.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = Rig::new(CONFIG);
+    rig.pod.remove_image(IMAGE);
+    let name = rig.world.paths().session_image();
+    let old = rig.pod.image(IMAGE).name(&name);
+    old.label(CONTRACT_LABEL, "2").add();
+    let svc = rig.serve();
+    until("the wait", || svc.shared().companion.image_missing());
+    let looks = || rig.podman_calls("image").len();
+    let before = looks();
+    rig.world.advance(Duration::from_secs(31));
+    until("a look", || looks() > before);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(svc.shared().companion.image_missing());
+    assert!(rig.podman_calls("run").is_empty(), "nothing runs");
+
+    rig.pod.remove_image(IMAGE);
+    *rig.image.lock().unwrap() = REBUILT.to_owned();
+    fits(rig.pod.image(REBUILT).name(&name)).add();
     rig.world.advance(Duration::from_secs(31));
     until("a head", || rig.head_runs.load(Ordering::SeqCst) == 1);
     rig.serving(&svc);
@@ -266,10 +302,12 @@ fn test_a_job_wakes_the_wait_for_the_image() {
     let svc = rig.serve();
     until("the wait", || svc.shared().companion.image_missing());
     let gate = rig.caps_gate.lock().unwrap();
-    rig.pod
-        .image(IMAGE)
-        .name(&rig.world.paths().session_image())
-        .add();
+    fits(
+        rig.pod
+            .image(IMAGE)
+            .name(&rig.world.paths().session_image()),
+    )
+    .add();
     svc.shared()
         .jobs
         .start(
@@ -285,5 +323,51 @@ fn test_a_job_wakes_the_wait_for_the_image() {
     assert_eq!(rig.head_runs.load(Ordering::SeqCst), 0);
     drop(gate);
     rig.serving(&svc);
+    svc.stop().unwrap();
+}
+
+/// A build that ends while the look for the image is under way: its start
+/// and its end are one change by then, and the answer that comes after it
+/// is an old one. The keeper looks again all the same, without the clock
+/// moving.
+#[test]
+fn test_a_job_during_the_look_wakes_the_wait_for_the_image() {
+    covers!("F-HST-28", "F-HST-24", "F-TRY-01");
+    let _alone = IMAGE_WAIT.lock().unwrap_or_else(|e| e.into_inner());
+    let rig = Rig::new(CONFIG);
+    let looking = Arc::new(AtomicU32::new(0));
+    let answer = Arc::new(Mutex::new(()));
+    let held = answer.lock().unwrap();
+    {
+        let (looking, answer) = (looking.clone(), answer.clone());
+        rig.world
+            .run()
+            .on("podman", ["image", "exists"])
+            .once()
+            .answer_with(move |_| {
+                looking.fetch_add(1, Ordering::SeqCst);
+                drop(answer.lock().unwrap());
+                Outcome::Ran {
+                    status: 1,
+                    out: String::new(),
+                    err: String::new(),
+                    truncated: false,
+                }
+            });
+    }
+    let svc = rig.serve();
+    until("the look", || looking.load(Ordering::SeqCst) == 1);
+    let jobs = &svc.shared().jobs;
+    let before = jobs.generation();
+    jobs.start(
+        spec("play.stop", Some("stream-a")),
+        || Ok(()),
+        |_| Ok(json!({})),
+    )
+    .unwrap();
+    until("the job's end", || jobs.generation() == before + 2);
+    drop(held);
+    rig.serving(&svc);
+    assert!(!svc.shared().companion.image_missing());
     svc.stop().unwrap();
 }

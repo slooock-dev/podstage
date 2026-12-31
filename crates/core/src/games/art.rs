@@ -39,6 +39,10 @@ use super::model::Roots;
 use super::own::Fence;
 
 pub(crate) mod copy;
+mod unnamed;
+
+pub(crate) use unnamed::starts_as_picture;
+pub use unnamed::take_unnamed;
 
 /// The slots of a game's [`Art`], in the order the editors show them.
 pub const SLOTS: [&str; 5] = ["grid", "wide", "hero", "logo", "icon"];
@@ -244,15 +248,7 @@ pub fn store(ctx: &Ctx, game: &GameId, art: &Art) -> Result<Art> {
             .as_ref()
             .and_then(|s| store_one(s, game, slot, ext).transpose());
         match stored {
-            Some(Ok(name)) => set_slot(
-                &mut out,
-                slot,
-                art_dir
-                    .join(SHARED)
-                    .join(name)
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
+            Some(Ok(name)) => set_slot(&mut out, slot, stored_value(ctx, &name)),
             Some(Err(e)) => return Err(e),
             None => {
                 fields.insert(format!("art.{slot}"), "the staged upload is gone".into());
@@ -268,6 +264,12 @@ pub fn store(ctx: &Ctx, game: &GameId, art: &Art) -> Result<Art> {
         .collect::<Vec<_>>()
         .join("; ");
     Err(Error::new(Code::Invalid, detail).with("fields", fields))
+}
+
+/// The `art` value of stored picture `name`.
+fn stored_value(ctx: &Ctx, name: &str) -> String {
+    let path = ctx.paths.art_dir().join(SHARED).join(name);
+    path.to_string_lossy().into_owned()
 }
 
 /// Copies staged `<id>-<slot>.<ext>` under its content name into `shared`
@@ -294,15 +296,21 @@ fn store_one(shared: &Folder, game: &GameId, slot: &str, ext: &str) -> Result<Op
     if image_ext(&data) != Some(ext) {
         return Ok(None);
     }
-    let digest = fsx::hex(&Sha256::digest(&data));
+    keep(shared, game, slot, ext, &data).map(Some)
+}
+
+/// Writes picture `data` of type `ext` under its content name into
+/// `shared`, unless it is there, and returns that name.
+fn keep(shared: &Folder, game: &GameId, slot: &str, ext: &str, data: &[u8]) -> Result<String> {
+    let digest = fsx::hex(&Sha256::digest(data));
     let stored = format!("{game}-{slot}-{}.{ext}", &digest[..12]);
     let have = shared.lstat(OsStr::new(&stored)).map_err(failed)?;
     if !matches!(have, Some(m) if m.kind == Kind::Regular) {
         shared
-            .write_atomic(OsStr::new(&stored), 0o644, |tmp| tmp.write_all(&data))
+            .write_atomic(OsStr::new(&stored), 0o644, |tmp| tmp.write_all(data))
             .map_err(failed)?;
     }
-    Ok(Some(stored))
+    Ok(stored)
 }
 
 /// A stored picture as the service answers it.

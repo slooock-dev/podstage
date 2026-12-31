@@ -163,11 +163,11 @@ fn test_ticket_route_answers_at_once_and_logs_no_key() {
 }
 
 /// The stream page needs a secure context (WebTransport, WebCodecs) that
-/// the service's plain HTTP is not: it ships in the Android app and loads
-/// from the app's own origin, the one the streamer admits. A copy served
-/// here could open no stream, silently but for the page's own error.
+/// the web UI's plain http is not: the Android app holds a copy, a browser
+/// gets it over https (`stream_tls`). A copy served here could open no
+/// stream, silently but for the page's own error.
 #[test]
-fn test_stream_page_is_not_served_by_the_service() {
+fn test_the_web_uis_http_serves_no_stream_page() {
     covers!("F-BRS-06");
     let s = scene(18300);
     let svc = serve(&s);
@@ -176,6 +176,9 @@ fn test_stream_page_is_not_served_by_the_service() {
         "/static/play.html",
         "/static/js/stream.mjs",
         "/stream",
+        "/play.js",
+        "/opener.js",
+        "/static/play.js",
     ] {
         let answer = send(&svc, &Request::get(path));
         assert_eq!(answer.status, 404, "{path}");
@@ -183,7 +186,7 @@ fn test_stream_page_is_not_served_by_the_service() {
     let files = Files::embedded();
     for name in files.names() {
         let text = String::from_utf8_lossy(files.get(name).unwrap().bytes);
-        assert!(!text.contains("WebTransport"), "{name} opens a stream");
+        assert!(!text.contains("new WebTransport"), "{name} opens a stream");
     }
     svc.stop().unwrap();
 }

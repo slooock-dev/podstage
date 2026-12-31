@@ -366,6 +366,7 @@ mod tests {
                 width: 1280,
                 height: 800,
                 fps: 60,
+                fps_millihz: None,
             },
         }
     }

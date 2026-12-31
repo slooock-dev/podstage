@@ -1,14 +1,21 @@
 # podstage documentation
 
-Every task has one place. Start with the walkthrough, then look a task up
-below; the [README](../README.md) gives the overview.
+Every task has one place. The [README](../README.md) says what podstage is and
+whether it fits; start here with the walkthrough, then look a task up.
+
+- A **sandbox** is one virtual gaming PC: a home folder and a configuration of
+  its own.
+- A **session** is a sandbox that runs, in a container.
+- The **host** is your PC, a **device** is what somebody plays on.
+
+## First stream
 
 **[first-stream-on-a-deck.md](first-stream-on-a-deck.md)**: from the download
 to a game on a Steam Deck, step by step.
 
-## Tasks
+## I want to
 
-### Set up the host
+### Set up the PC
 
 [Check the requirements](install.md#check-the-requirements) · [Install the AppImage](install.md#install-the-appimage) · [Pass the setup checks](install.md#pass-the-setup-checks) · [Build the session image](install.md#build-the-session-image) · [Allow access from the network](install.md#allow-access-from-the-network) · [Keep the service running](install.md#keep-the-service-running) · [Move the sandbox folder](install.md#move-the-sandbox-folder) · [Set up without a desktop](install.md#set-up-without-a-desktop)
 
@@ -18,11 +25,11 @@ to a game on a Steam Deck, step by step.
 
 ### Play
 
-[Start a session](play.md#start-a-session) · [Answer the questions before a start](play.md#answer-the-questions-before-a-start) · [Sign in to Steam over the stream](play.md#sign-in-to-steam-over-the-stream) · [Use the overlay in the stream](play.md#use-the-overlay-in-the-stream) · [Set the pointer mode](play.md#set-the-pointer-mode) · [Change the stream settings](play.md#change-the-stream-settings) · [Pick Big Picture or the podstage surface](play.md#pick-big-picture-or-the-podstage-surface) · [Disconnect, resume, end](play.md#disconnect-resume-end)
+[Start a session](play.md#start-a-session) · [Play in a browser](play.md#play-in-a-browser) · [Answer the questions before a start](play.md#answer-the-questions-before-a-start) · [Sign in to Steam over the stream](play.md#sign-in-to-steam-over-the-stream) · [Use the overlay in the stream](play.md#use-the-overlay-in-the-stream) · [Set the pointer mode](play.md#set-the-pointer-mode) · [Change the stream settings](play.md#change-the-stream-settings) · [Pick Big Picture or the podstage surface](play.md#pick-big-picture-or-the-podstage-surface) · [Disconnect, resume, end](play.md#disconnect-resume-end)
 
 ### Sandboxes and sessions
 
-[Use the standard sandbox](sandboxes.md#use-the-standard-sandbox) · [Create a sandbox](sandboxes.md#create-a-sandbox) · [Adopt an existing folder](sandboxes.md#adopt-an-existing-folder) · [Sign in to Steam](sandboxes.md#sign-in-to-steam) · [Set the resolution](sandboxes.md#set-the-resolution) · [Choose what the sandbox shares](sandboxes.md#choose-what-the-sandbox-shares) · [Run a sandbox without Steam](sandboxes.md#run-a-sandbox-without-steam) · [Run several sessions](sandboxes.md#run-several-sessions) · [Watch a session](sandboxes.md#watch-a-session) · [Rename, clear or delete a sandbox](sandboxes.md#rename-clear-or-delete-a-sandbox)
+[Use the standard sandbox](sandboxes.md#use-the-standard-sandbox) · [Create a sandbox](sandboxes.md#create-a-sandbox) · [Adopt an existing folder](sandboxes.md#adopt-an-existing-folder) · [Sign in to Steam](sandboxes.md#sign-in-to-steam) · [Set the resolution](sandboxes.md#set-the-resolution) · [Choose what the sandbox shares](sandboxes.md#choose-what-the-sandbox-shares) · [Run a sandbox without Steam](sandboxes.md#run-a-sandbox-without-steam) · [Run several sessions](sandboxes.md#run-several-sessions) · [Hold a LAN party on one PC](sandboxes.md#hold-a-lan-party-on-one-pc) · [Watch a session](sandboxes.md#watch-a-session) · [Rename, clear or delete a sandbox](sandboxes.md#rename-clear-or-delete-a-sandbox)
 
 ### Games
 
@@ -44,7 +51,7 @@ to a game on a Steam Deck, step by step.
 | [cli.md](cli.md) | command overview |
 | [configuration.md](configuration.md) | `podstage.toml`, ports, data paths, environment variables |
 | [architecture.md](architecture.md) | parts, session lifecycle, network, sandboxes, overlays, input isolation |
-| [security.md](security.md) | trust model, devices, access requests, limits of the web UI, supply chain |
+| [security.md](security.md) | who gets in, what a device and a game can do, the certificate warning |
 | [container.md](container.md) | `podstage serve` in a container |
 | [android.md](android.md) | the experimental Android app: build, install, limits |
 | [migrating-with-an-agent.md](migrating-with-an-agent.md) | carrying a 0.9.5 or 0.10 config over |
@@ -54,13 +61,16 @@ to a game on a Steam Deck, step by step.
 | | Web Manage | Web Play, client, tray | CLI |
 |---|---|---|---|
 | Sessions: start, stop, preview, quality | ✓ | ✓ (tray: start, stop, a status line) | start, stop, status |
+| Play the stream | no | client; Play in Chrome, Edge, Firefox from 155 on a computer | no |
 | Sandboxes, Steam login | ✓ | Play, client: new sandbox, streamed login | ✓ |
 | Non-Steam games, saves, art | ✓ | no | ✓ |
 | Setup checks and fixes | ✓ | tray: shows problems | ✓ |
 | Devices: invite, pair, allow, rights | ✓ | tray: opens the page | ✓ |
 | Stream settings of a device | no | client | no |
 
-The tray and `podstage open` show the web UI as a local session, which needs no
+A device needs the right to manage for *Web Manage* and for a new sandbox in
+Play and the client: [devices.md](devices.md#let-a-device-manage). The tray and
+`podstage open` show the web UI as a local session, which needs no
 sign-in and can do everything on the host. The web UI, the client and the
 tray speak English and German.
 

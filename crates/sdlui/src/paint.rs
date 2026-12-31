@@ -98,6 +98,8 @@ pub struct Cache<'c> {
     texts: HashMap<TextKey, Kept<(Texture<'c>, u32, u32)>>,
     pictures: HashMap<usize, Kept<Picture<'c>>>,
     made: usize,
+    /// Of what is drawn now ([`Item::Opacity`]).
+    opacity: f32,
 }
 
 impl<'c> Cache<'c> {
@@ -109,6 +111,7 @@ impl<'c> Cache<'c> {
             texts: HashMap::new(),
             pictures: HashMap::new(),
             made: 0,
+            opacity: 1.0,
         })
     }
 
@@ -146,18 +149,25 @@ impl<'c> Cache<'c> {
         k: f32,
     ) -> Result<(), Error> {
         canvas.set_blend_mode(BlendMode::Blend);
+        self.opacity = 1.0;
         for item in &frame.items {
             match item {
-                Item::Fill(r, p) => fill(canvas, *r, *p, k)?,
+                Item::Fill(r, p) => fill(canvas, *r, self.dimmed(*p), k)?,
                 Item::Shape(shape, paint) => self.shape(canvas, shape, *paint, k)?,
                 Item::Label(r, text) => self.label(canvas, *r, text, k)?,
                 Item::Picture(r, image, radius) => self.picture(canvas, *r, image, *radius, k)?,
                 Item::Inline(r, align, parts) => self.inline(canvas, *r, *align, parts, k)?,
+                Item::Opacity(o) => self.opacity = *o,
             }
         }
         self.texts.retain(|_, t| std::mem::take(&mut t.used));
         self.pictures.retain(|_, p| std::mem::take(&mut p.used));
         Ok(())
+    }
+
+    /// `p` at the opacity drawn with.
+    fn dimmed(&self, p: Paint) -> Paint {
+        p.color.alpha(p.alpha * self.opacity)
     }
 
     fn label(
@@ -204,7 +214,8 @@ impl<'c> Cache<'c> {
             .map_err(failed)
     }
 
-    /// The texture of `key` and its size, made on first use.
+    /// The texture of `key` at the opacity drawn with and its size, made on
+    /// first use.
     fn texture(&mut self, key: TextKey) -> Option<(&Texture<'c>, f32, f32)> {
         if !self.texts.contains_key(&key) {
             self.made += 1;
@@ -216,7 +227,8 @@ impl<'c> Cache<'c> {
         }
         let kept = self.texts.get_mut(&key)?;
         kept.used = true;
-        let (texture, w, h) = kept.made.as_ref()?;
+        let (texture, w, h) = kept.made.as_mut()?;
+        texture.set_alpha_mod(alpha_byte(self.opacity));
         Some((texture, *w as f32, *h as f32))
     }
 
@@ -309,6 +321,9 @@ fn fill(canvas: &mut WindowCanvas, r: Rect, p: Paint, k: f32) -> Result<(), Erro
 }
 
 fn sdl_color(p: Paint) -> SdlColor {
-    let a = (p.alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
-    SdlColor::RGBA(p.color.0, p.color.1, p.color.2, a)
+    SdlColor::RGBA(p.color.0, p.color.1, p.color.2, alpha_byte(p.alpha))
+}
+
+fn alpha_byte(alpha: f32) -> u8 {
+    (alpha.clamp(0.0, 1.0) * 255.0).round() as u8
 }

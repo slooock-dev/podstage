@@ -209,7 +209,7 @@ mod tests {
     #[test]
     fn test_host_contract_label_equals_the_contract_version() {
         let file: serde_json::Value =
-            serde_json::from_str(include_str!("../../../contracts/host-v2.json")).unwrap();
+            serde_json::from_str(include_str!("../../../contracts/host-v3.json")).unwrap();
         let version = file["version"].as_u64().unwrap();
         assert_eq!(u64::from(podstage_proto::host::CONTRACT), version);
         assert_eq!(super::host_contract(), version.to_string());

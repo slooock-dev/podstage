@@ -32,8 +32,8 @@ pub static HANDLERS: &[(&str, Handler)] = &[
 /// `GET /api/v1/hello`. Answers on an unreadable config too, with the
 /// defaults, so a client can still find the host and show the error that
 /// `state` then names.
-pub fn hello(shared: &Shared, _req: Req) -> Answer {
-    let (host, lang, access_requests) = match config::load(&shared.ctx) {
+pub fn hello(shared: &Shared, req: Req) -> Answer {
+    let (host, lang, access_requests, stream_page) = match config::load(&shared.ctx) {
         Ok(cfg) => {
             let lang = match cfg.app.language {
                 Language::Auto => None,
@@ -44,6 +44,7 @@ pub fn hello(shared: &Shared, _req: Req) -> Answer {
                 cfg.host.name_in_use(&shared.ctx),
                 lang,
                 cfg.web.access_requests,
+                stream_page(shared, &req, &cfg.web),
             )
         }
         Err(e) => {
@@ -52,6 +53,7 @@ pub fn hello(shared: &Shared, _req: Req) -> Answer {
                 config::HostConfig::default().name_in_use(&shared.ctx),
                 None,
                 false,
+                None,
             )
         }
     };
@@ -71,7 +73,20 @@ pub fn hello(shared: &Shared, _req: Req) -> Answer {
             }),
         lang,
         access_requests,
+        stream_page,
     })
+}
+
+/// The stream page's address for the browser that asks, by the name it used:
+/// its exception for the certificate and the web UI's own address keep to
+/// that name. None over the socket and where [`StreamPage::address`] has
+/// none.
+///
+/// [`StreamPage::address`]: crate::server::StreamPage::address
+fn stream_page(shared: &Shared, req: &Req, web: &config::WebConfig) -> Option<String> {
+    req.peer?;
+    let host = guards::host(&req.headers).ok()?;
+    shared.stream_page.address(&host, web)
 }
 
 /// `GET /`: the web UI page.

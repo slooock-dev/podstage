@@ -17,12 +17,6 @@ call = "fs::read_dir"
 why = "healthcheck inside the session container: a link reaches only what the session sees"
 
 [[allow]]
-file = "runner/perf.rs"
-fn = "socket"
-call = "fs::read_dir"
-why = "perf probe inside the session's app: lists its own runtime folder for gamescope's socket"
-
-[[allow]]
 file = "prefix/lock.rs"
 fn = "write_record"
 call = "fs::create_dir_all"
@@ -104,7 +98,7 @@ why = "case lookup in a launcher's own folders on the desktop"
 file = "sources/probe.rs"
 fn = "open_listed"
 call = "File::options"
-why = "a .desktop file or 4 magic bytes, O_NONBLOCK and O_NOFOLLOW, in the configured game folders; the fence skips the sandbox root and HOMEs"
+why = "a .desktop file, the first bytes of a program or a start script, O_NONBLOCK and O_NOFOLLOW, in the configured game folders; the fence skips the sandbox root and HOMEs"
 
 [[allow]]
 file = "sources/scan.rs"
@@ -165,3 +159,15 @@ file = "saves/pending.rs"
 fn = "settle"
 call = "fsx::write_atomic"
 why = "the record of pending saves in data_dir/state: no session binds it, no device names it"
+
+[[allow]]
+file = "session/lifecycle/lan.rs"
+fn = "load"
+call = "fsx::read_json_strict"
+why = "the addresses of the session LAN in data_dir/state: no session binds it, no device names it"
+
+[[allow]]
+file = "session/lifecycle/lan.rs"
+fn = "save"
+call = "fsx::write_atomic"
+why = "the addresses of the session LAN in data_dir/state: no session binds it, no device names it"

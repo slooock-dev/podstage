@@ -44,9 +44,9 @@ use crate::sandbox::overlay::OverlayDirs;
 use crate::saves::reconcile::SESSION_BIN;
 
 use super::calls::{INSTANCE_LABEL, SESSION_LABEL};
-use super::cgroup;
 use super::gpu::Vendor;
 use super::ports::Port;
+use super::{cgroup, group};
 
 pub use crate::games::places::{home_link, home_link_problem};
 pub use gather::{Host, gather, gather_at, reach};
@@ -68,21 +68,26 @@ pub const SHARE_TARGET: &str = "/run/podstage";
 /// the streamer's log.
 pub const MAP_GUEST_ADDR: Ipv4Addr = Ipv4Addr::new(169, 254, 1, 2);
 
+/// The session's address in the LAN between the sessions with its prefix
+/// length ([`Lan`]). The streamer refuses every client of that range: without
+/// the variable a session could stream another one over the LAN as soon as
+/// a launch named its address.
+pub const LAN_ENV: &str = "PS_LAN";
+
 /// The variables the host sets itself. A caller's value for one is
 /// refused: two sources of one value disagree silently.
 pub const HOST_ENV: [&str; 5] = [
     "PS_SESSION",
     "PS_DATA_DIR",
+    LAN_ENV,
     "STEAM_COMPAT_MOUNTS",
     "SDL_JOYSTICK_DISABLE_UDEV",
-    "DISABLE_GAMESCOPE_WSI",
 ];
 
 /// The variables a session start hands in through [`Parts::env`]: the
 /// start stamp, the vault roots, and the resolution, frame-time and input
-/// options (R-SES-04). The preview interval is no variable: gamescope's
-/// child runs the preview loop from the app command
-/// (`session::files::app`). The runtime session ([`Parts::runtime`]) may
+/// options (R-SES-04). The preview interval is no variable: the streamer
+/// reads it from `session.json`. The runtime session ([`Parts::runtime`]) may
 /// hand in others for diagnosis; the host process environment never
 /// reaches the container.
 pub const CALLER_ENV: [&str; 5] = [
@@ -275,6 +280,26 @@ pub struct Devices {
     pub ntsync: bool,
 }
 
+/// A session's place in the LAN between the sessions. Its own host name
+/// resolves to `address` ([`args`]): a game that asks for the addresses of
+/// this machine by name then opens its LAN game there, and would else open
+/// it on pasta's address, which no other session reaches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lan {
+    pub host: String,
+    /// In a /[`Lan::PREFIX`].
+    pub address: Ipv4Addr,
+}
+
+impl Lan {
+    pub const PREFIX: u8 = 24;
+
+    /// `address/24`, as `ip` and [`LAN_ENV`] spell it.
+    pub fn cidr(&self) -> String {
+        format!("{}/{}", self.address, Self::PREFIX)
+    }
+}
+
 /// The session's `/home` (F-GAM-06): `dir` holds the mount point of the
 /// sandbox HOME and the one link `<user> -> <resolved home>`, and is
 /// mounted read-only: it is one folder per instance, and a session that
@@ -303,9 +328,17 @@ pub struct RunSpec {
     /// `--cdi-spec-dir`; None passes none (podman's own specs then).
     pub cdi_dir: Option<PathBuf>,
     pub seccomp: PathBuf,
+    /// The session's place in the LAN between the sessions; None for a
+    /// session that does not join it, whose arguments then hold nothing of
+    /// it. `gather` sets none: the start does, once the LAN is up.
+    pub lan: Option<Lan>,
     /// `--cgroup-parent` names [`cgroup::CONTAINER_SLICE`]: only under the
     /// systemd cgroup manager.
     pub cgroup_parent: bool,
+    /// `--group-add` names [`group::CONTAINER_GID`], which opens the
+    /// session's input devices: only when podman's map holds it, or the
+    /// start would be refused.
+    pub device_group: bool,
     pub home: PathBuf,
     pub share_dir: PathBuf,
     /// The host's session binary (`Paths::session_binary`), bound
@@ -324,8 +357,8 @@ pub struct RunSpec {
     /// `PS_DATA_DIR`, the runner's anchor for the lock folder and the game
     /// folders bound at their own path. None for the runtime session.
     pub data_dir: Option<PathBuf>,
-    /// Without `PS_SESSION`, `PS_DATA_DIR` and `STEAM_COMPAT_MOUNTS`, which
-    /// [`args`] derives from the fields above.
+    /// Without the variables of [`HOST_ENV`] that [`args`] derives from the
+    /// fields above.
     pub env: BTreeMap<String, String>,
     /// Each port once, in the caller's order: the list the session start
     /// probes and the one `-p` publishes, so a port pasta binds was probed
@@ -365,12 +398,19 @@ pub fn args(spec: &RunSpec) -> Vec<String> {
     }
     gpu_flags(&mut a, nvidia, whole_dev, &spec.devices.render_nodes);
     a.push(["--security-opt", "label=disable", "--userns=keep-id"]);
+    if spec.device_group {
+        a.push(["--group-add", &group::CONTAINER_GID.to_string()]);
+    }
     a.push([
         "--network",
         &format!("pasta:--map-guest-addr,{MAP_GUEST_ADDR}"),
     ]);
     for p in &spec.ports {
         a.push(["-p", &format!("{0}:{0}/{1}", p.port, p.proto.as_str())]);
+    }
+    if let Some(lan) = &spec.lan {
+        a.push(["--hostname", &lan.host]);
+        a.push(["--add-host", &format!("{}:{}", lan.host, lan.address)]);
     }
     a.push(["--tz", "local", "--shm-size=1g"]);
     if !whole_dev {
@@ -434,6 +474,9 @@ pub fn args(spec: &RunSpec) -> Vec<String> {
         env.insert("PS_DATA_DIR".into(), text(data));
     }
     env.insert("STEAM_COMPAT_MOUNTS".into(), compat_mounts(spec));
+    if let Some(lan) = &spec.lan {
+        env.insert(LAN_ENV.into(), lan.cidr());
+    }
     for (key, value) in &env {
         a.push(["-e", &format!("{key}={value}")]);
     }

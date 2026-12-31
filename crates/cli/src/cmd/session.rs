@@ -16,6 +16,7 @@ use podstage_proto::{Code, Sid};
 use super::{
     Env, INCOMPLETE, Print, Sessions, blocked, known, run as body, sessions, sid, stamp, usage,
 };
+use crate::cmd::device::{Gets, pair};
 use crate::cmd::interrupt::Interrupt;
 use crate::cmd::runtime::{state_of, stop_named};
 
@@ -84,9 +85,9 @@ enum Command {
     },
     /// List the sessions.
     List,
-    /// Pair a Moonlight, as `device pair` does.
+    /// Pair a Moonlight for a sandbox, as `device pair --sandbox` does.
     Pair {
-        /// A sandbox; the pairing itself is the host's.
+        /// The sandbox the device may open.
         #[arg(value_parser = sid)]
         name: Sid,
         pin: Option<String>,
@@ -135,7 +136,11 @@ pub fn run(env: &Env, args: Args) -> ExitCode {
         Command::List => body(|| list(env)),
         Command::Pair { name, pin, request } => body(|| {
             known(&env.ctx, &name)?;
-            crate::cmd::device::pair(env, pin.as_deref(), request.as_deref())
+            let gets = Gets {
+                sandbox: vec![name],
+                all_sandboxes: false,
+            };
+            pair(env, pin.as_deref(), request.as_deref(), gets)
         }),
     }
 }
@@ -288,6 +293,8 @@ fn status(env: &Env, name: &Sid) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+const NO_LAN: &str = "warning: LAN games do not find this session (the host's log names the cause)";
+
 /// What `session status` says below the state of a running session.
 fn report(seen: &SessionSnapshot) -> Vec<String> {
     let mut out = Vec::new();
@@ -307,6 +314,9 @@ fn report(seen: &SessionSnapshot) -> Vec<String> {
             "Saves of {game} are not synced: they are in use.",
         )
     }));
+    if seen.lan == Some(false) {
+        out.push(NO_LAN.to_owned());
+    }
     if seen.desktop_steam {
         out.push("warning: the desktop Steam runs on the account of this session".to_owned());
     }
@@ -513,7 +523,7 @@ mod tests {
 
     #[test]
     fn test_session_status_prints_the_quality_line() {
-        covers!("F-QLT-05");
+        covers!("F-QLT-05", "F-SES-10");
         let mut seen = SessionSnapshot {
             sandbox: Sid::parse("stream-a").unwrap(),
             running: podstage_core::podman::calls::Inspect::Running,
@@ -532,6 +542,7 @@ mod tests {
             saves_elsewhere: Vec::new(),
             first_frame: None,
             launch: None,
+            lan: Some(true),
         };
         assert!(report(&seen).is_empty());
         seen.quality = Some(Quality {
@@ -540,13 +551,13 @@ mod tests {
             encode_ms: 4.25,
             round_trip_ms: Some(3.5),
             loss_percent: Some(2.0),
-            hint: Some(podstage_proto::api::Hint::Network),
+            hint: Some(podstage_proto::api::Hint::Host),
         });
         assert_eq!(
             report(&seen),
             [
                 "quality: 60 fps, 20000 kbit/s, encode 4.2 ms, round trip 3.5 ms, loss 2.0 %",
-                "The network drops packets.",
+                "The host GPU cannot keep up.",
             ]
         );
         seen.quality = seen.quality.map(|q| Quality {
@@ -561,6 +572,7 @@ mod tests {
             holder: holder.map(|h| Sid::parse(h).unwrap()),
             at: 0,
         };
+        seen.lan = Some(false);
         seen.refused = vec![game(Some("stream-b"))];
         seen.saves_elsewhere = vec![game(None)];
         assert_eq!(
@@ -569,6 +581,7 @@ mod tests {
                 "quality: 60 fps, 20000 kbit/s, encode 4.2 ms",
                 "Example Game runs in stream-b.",
                 "Saves of Example Game are not synced: they are in use.",
+                NO_LAN,
             ]
         );
     }

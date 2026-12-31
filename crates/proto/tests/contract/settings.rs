@@ -39,6 +39,7 @@ pub fn f_host_settings() -> HostSettings {
         close_desktop_steam_remote: true,
         mouse_keyboard: true,
         perf_metrics: true,
+        session_lan: true,
         guide_hold_ms: 2000,
         preview_keep_last: true,
     }
@@ -54,6 +55,7 @@ pub fn m_host_settings() -> HostSettings {
         close_desktop_steam_remote: true,
         mouse_keyboard: true,
         perf_metrics: true,
+        session_lan: true,
         guide_hold_ms: 2000,
         preview_keep_last: true,
     }
@@ -129,6 +131,7 @@ pub fn f_host_settings_patch() -> HostSettingsPatch {
         close_desktop_steam_remote: Some(true),
         mouse_keyboard: Some(true),
         perf_metrics: Some(true),
+        session_lan: Some(false),
         guide_hold_ms: Some(2000),
         preview_keep_last: Some(true),
     }
@@ -144,6 +147,7 @@ pub fn m_host_settings_patch() -> HostSettingsPatch {
         close_desktop_steam_remote: None,
         mouse_keyboard: None,
         perf_metrics: None,
+        session_lan: None,
         guide_hold_ms: None,
         preview_keep_last: None,
     }

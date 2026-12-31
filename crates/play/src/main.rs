@@ -1,5 +1,5 @@
 //! `podstage-play --ticket FILE [--fullscreen] [--stats] [--absolute-mouse]
-//! [--bitrate KBPS] [--codec C] [--audio A] [--vsync]`: reads the ticket
+//! [--surface S] [--bitrate KBPS] [--codec C] [--audio A] [--vsync]`: reads the ticket
 //! (and removes it), streams the session into a window and reports on
 //! stdout, one JSON object per line (`events.rs`). `--stats` shows the
 //! stats line from the start; the `stats` event comes once a second either
@@ -23,23 +23,28 @@ use podstage_play::events::{Choice, Emitter, End, Event, Once, panicked};
 use podstage_play::faults::Faults;
 use podstage_play::input::{Capture, Input, View};
 use podstage_play::overlay::Hud;
+use podstage_play::pads::Rules;
+use podstage_play::phase::Link;
 use podstage_play::present::{self, Presenter, Route, SdlScreen, fit};
+use podstage_play::trackpad::RightTrackpad;
 use podstage_play::video::Ffmpeg;
 use podstage_play::{ffi, stats, ticket};
+use podstage_proto::i18n::env_lang;
 use podstage_sdlui::input::{Raw, StickAxis};
 use podstage_sdlui::sdl3::event::{Event as SdlEvent, WindowEvent};
 use podstage_sdlui::sdl3::gamepad::Axis;
 use podstage_sdlui::sdl3::mouse::MouseButton;
 use podstage_sdlui::sdl3::render::WindowCanvas;
 use podstage_sdlui::sdl3::video::WindowFlags;
+use podstage_sdlui::steam::{self, Gate};
 use podstage_sdlui::ui::{key_raw, pad_raw};
 use podstage_sdlui::{Cache, Router, scale, sdl3};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
 /// The loop looks at least this often: signals, the combo, the stats.
 const IDLE: Duration = Duration::from_millis(100);
-/// While the menu is open: its holds and focus move smoothly.
-const MENU: Duration = Duration::from_millis(33);
+/// While the overlay moves: the menu's holds and focus, a fade.
+const MOVES: Duration = Duration::from_millis(33);
 
 /// Every path named after `--ticket`, whatever else the arguments hold.
 fn ticket_paths(args: &[OsString]) -> Vec<PathBuf> {
@@ -87,12 +92,7 @@ fn main() {
     let (done, taken) = (Arc::new(Once::default()), Arc::new(AtomicBool::new(false)));
     on_panic(done.clone(), taken.clone(), tickets.clone());
     let mut out = Emitter::new(std::io::stdout());
-    // The first locale variable set wins, as in POSIX.
-    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
-        .iter()
-        .filter_map(|v| std::env::var(v).ok())
-        .find(|v| !v.is_empty())
-        .unwrap_or_default();
+    let lang = env_lang(|name| std::env::var(name).ok());
     let end = match podstage_play::args::parse(&args) {
         Ok(Command::Decoders) => {
             out.emit(&Event::Decoders {
@@ -100,7 +100,7 @@ fn main() {
             });
             std::process::exit(0);
         }
-        Ok(Command::Stream(args)) => run(&args, podstage_play::lang(&locale), &mut out, &taken),
+        Ok(Command::Stream(args)) => run(&args, lang, &mut out, &taken),
         Err(e) => {
             remove_tickets(&tickets);
             End::ticket(e)
@@ -155,6 +155,8 @@ fn stream(
     ] {
         sdl3::hint::set(hint, value);
     }
+    let env = |name: &str| std::env::var(name).ok();
+    let raw = steam::show_deck(env);
     ffi::quiet_ffmpeg();
     let sdl = sdl3::init().map_err(|e| s(&e))?;
     let video = sdl.video().map_err(|e| s(&e))?;
@@ -209,16 +211,19 @@ fn stream(
     let mut pump = sdl.event_pump().map_err(|e| s(&e))?;
     let mouse = sdl.mouse();
     let wake_type = ffi::register_event(&events)?;
-    let sender = events.event_sender();
-    let wake = move || {
-        let _ = sender.push_event(SdlEvent::User {
-            timestamp: 0,
-            window_id: 0,
-            type_: wake_type,
-            code: 0,
-            data1: null_mut(),
-            data2: null_mut(),
-        });
+    // Makes the loop look, from any thread.
+    let waker = || {
+        let sender = events.event_sender();
+        move || {
+            let _ = sender.push_event(SdlEvent::User {
+                timestamp: 0,
+                window_id: 0,
+                type_: wake_type,
+                code: 0,
+                data1: null_mut(),
+                data2: null_mut(),
+            });
+        }
     };
 
     out.emit(&Event::Connecting);
@@ -227,19 +232,42 @@ fn stream(
         vulkan: vulkan.as_ref().and_then(ffi::Device::try_clone),
         route,
     };
-    let session = Arc::new(Session::new(Box::new(wake), audio.is_some(), decoders));
+    let session = Arc::new(Session::new(Box::new(waker()), audio.is_some(), decoders));
     // A connect cancelled during the start-up spends no single-use key.
     if term.load(Ordering::Relaxed) {
         return Ok(End::user("SIGTERM"));
     }
     let config = StreamConfig::from_ticket_with(ticket, &args.options, &ffi::software_codecs());
+    let mut phase = Link::open(canvas.window(), args.vsync, config.frame_ns());
     let conn = match Connection::start(config, session.clone()) {
         Ok(c) => c,
         Err(e) => return Ok(End::connect(e)),
     };
     let hud = Hud::new(lang, &ticket.sandbox, args.stats);
     let mut router = Router::new(hud.screen());
-    let mut input = Input::new(gamepads);
+    let rules = Rules {
+        gaming: steam::gaming(env),
+        raw,
+        right: RightTrackpad::of(args.surface, args.absolute_mouse),
+        mouse: ticket.mouse_keyboard,
+    };
+    eprintln!("podstage-play: pads: {rules:?}");
+    let gate = if rules.gaming {
+        let (own, look) = (std::env::var("DISPLAY").ok(), waker());
+        // Steam's display is gamescope's first; the client has another.
+        Gate::watch(
+            std::iter::once(":0".to_owned()).chain(own).collect(),
+            move |focus, why| {
+                eprintln!("podstage-play: the input is with {focus:?} ({why})");
+                look();
+            },
+        )
+    } else {
+        Gate::open()
+    };
+    let mut input = Input::new(gamepads, rules);
+    let mut focus = gate.now();
+    input.focus(focus, false);
     let (mut connected, mut focused, mut captured) = (false, false, false);
     let (mut presented, mut second) = (0u32, Instant::now());
     // A picture taken and not yet on the screen.
@@ -248,12 +276,18 @@ fn stream(
     let mut dirty = true;
 
     let end = 'run: loop {
-        let wait = if hud.is_open() { MENU } else { IDLE };
+        let wait = if hud.moves() { MOVES } else { IDLE };
         let first = pump.wait_event_timeout(wait);
         if term.load(Ordering::Relaxed) {
             break End::user("SIGTERM");
         }
         session.rearm();
+        // Before the events: they are for whoever has the input now.
+        if gate.now() != focus {
+            focus = gate.now();
+            input.focus(focus, connected && !hud.is_open());
+            router.reset();
+        }
         let now = sdl3::timer::ticks();
         let (ww, wh) = canvas.window().size();
         let shown = presenter
@@ -287,7 +321,9 @@ fn stream(
                 _ => {}
             }
             if hud.is_open() {
-                if let Some(raw) = menu_raw(&e, (ww, wh)) {
+                if input.listens(&e)
+                    && let Some(raw) = menu_raw(&e, (ww, wh))
+                {
                     router.input(raw, now);
                 }
                 input.event(&e, &view(false));
@@ -339,15 +375,22 @@ fn stream(
         for (pad, low, high) in news.rumble {
             input.rumble(pad, low, high);
         }
+        for (pad, kind, rate_hz) in news.motion {
+            input.motion(pad, kind, rate_hz);
+        }
         if let Some(end) = news.end {
             break end;
         }
-        if let Some(picture) = session.picture() {
+        if let Some((picture, stamp)) = session.picture() {
+            phase.picture(stamp);
             match presenter.show(picture) {
                 Ok(()) => fresh = true,
                 Err(e) => faults.note("picture not shown", &e),
             }
             dirty = true;
+        }
+        if connected {
+            phase.turn(canvas.window());
         }
         if second.elapsed() >= Duration::from_secs(1) {
             let stats = session.stats(presented, second.elapsed());
@@ -363,18 +406,25 @@ fn stream(
             // SDL marks its renderer hidden together with these flags.
             let flags = WindowFlags::from(canvas.window().window_flags());
             let visible = !flags.intersects(WindowFlags::HIDDEN | WindowFlags::MINIMIZED);
+            if visible {
+                phase.before();
+            }
             let drawn = presenter.frame(visible, |p| {
                 draw(&mut canvas, p, &hud, &mut router, &mut cache, now)
             });
+            if visible {
+                phase.after();
+            }
+            dirty = false;
             match drawn {
                 Ok(()) if visible && fresh => {
                     presented += 1;
                     fresh = false;
+                    dirty = hud.pictured(input.has_pad(), now);
                 }
                 Ok(()) => {}
                 Err(e) => faults.note("draw", &e),
             }
-            dirty = false;
         }
     };
     conn.close();

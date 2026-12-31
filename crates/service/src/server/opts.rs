@@ -10,7 +10,7 @@ use podstage_proto::api::limits::{
     DRAIN_S, HANDLER_S, HEADERS_MAX, SOCKET_TIMEOUT_S,
 };
 
-use super::DiscoveryOpts;
+use super::{AwakeOpts, DiscoveryOpts};
 use crate::companion::CompanionOpts;
 use crate::local::OwnerLookup;
 #[cfg(feature = "stand-ins")]
@@ -153,6 +153,9 @@ pub struct ServeOpts {
     pub tray: Option<TrayOpts>,
     /// The head and its calls ([`crate::companion`]); None runs no head.
     pub companion: Option<CompanionOpts>,
+    /// Automatic sleep held off while a device streams ([`crate::awake`]);
+    /// None leaves it alone. Needs `companion`, which reads the streams.
+    pub awake: Option<AwakeOpts>,
 }
 
 impl Default for ServeOpts {
@@ -171,6 +174,7 @@ impl Default for ServeOpts {
             owner: None,
             tray: None,
             companion: None,
+            awake: None,
         }
     }
 }

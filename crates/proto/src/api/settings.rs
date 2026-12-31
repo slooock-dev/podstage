@@ -26,6 +26,7 @@ pub struct HostSettings {
     pub close_desktop_steam_remote: bool,
     pub mouse_keyboard: bool,
     pub perf_metrics: bool,
+    pub session_lan: bool,
     pub guide_hold_ms: u32,
     pub preview_keep_last: bool,
 }
@@ -92,6 +93,8 @@ pub struct HostSettingsPatch {
     pub mouse_keyboard: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub perf_metrics: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_lan: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guide_hold_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

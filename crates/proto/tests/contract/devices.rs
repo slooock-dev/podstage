@@ -26,6 +26,7 @@ pub fn f_device() -> Device {
         kind: DeviceKind::Moonlight,
         last_seen: Some(1797490060),
         sandboxes: Some(vec![sid("stream-a"), sid("stream-b")]),
+        right: DeviceRight::Play,
     }
 }
 
@@ -37,6 +38,7 @@ pub fn m_device() -> Device {
         kind: DeviceKind::Web,
         last_seen: None,
         sandboxes: None,
+        right: DeviceRight::Manage,
     }
 }
 
@@ -44,11 +46,23 @@ pub fn f_device_patch() -> DevicePatch {
     DevicePatch {
         name: Some("tablet".into()),
         sandboxes: Some(Some(vec![sid("stream-a")])),
+        right: Some(DeviceRight::Play),
     }
 }
 
 pub fn m_device_patch() -> DevicePatch {
     DevicePatch::default()
+}
+
+pub fn f_allow_request() -> AllowRequest {
+    AllowRequest {
+        right: Some(DeviceRight::Play),
+        sandboxes: Some(Some(vec![sid("stream-a")])),
+    }
+}
+
+pub fn m_allow_request() -> AllowRequest {
+    AllowRequest::default()
 }
 
 pub fn f_access_request_list() -> AccessRequestList {
@@ -89,6 +103,7 @@ pub fn f_pin_request() -> PinRequest {
     PinRequest {
         request: "5f1c9a0e".into(),
         pin: "0042".into(),
+        sandboxes: Some(Some(vec![sid("stream-a")])),
     }
 }
 
@@ -96,6 +111,7 @@ pub fn m_pin_request() -> PinRequest {
     PinRequest {
         request: "5f1c9a0e".into(),
         pin: "0042".into(),
+        sandboxes: None,
     }
 }
 
@@ -131,6 +147,7 @@ pub fn samples(out: &mut Vec<Sample>) {
     out.push(sample!(DeviceList, f_device_list(), m_device_list()));
     out.push(sample!(Device, f_device(), m_device()));
     out.push(sample!(DevicePatch, f_device_patch(), m_device_patch()));
+    out.push(sample!(AllowRequest, f_allow_request(), m_allow_request()));
     out.push(sample!(PinRequest, f_pin_request(), m_pin_request()));
     out.push(sample!(PendingList, f_pending_list(), m_pending_list()));
     out.push(sample!(

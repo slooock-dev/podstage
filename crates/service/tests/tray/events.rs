@@ -328,7 +328,7 @@ fn test_menu_order_with_every_part() {
         ..Extras::default()
     };
     let m = model::model(&s, &extras, "en");
-    let (allow, stop) = (format!("{ALLOW}:tablet"), format!("{STOP}:stream-a"));
+    let (allow, stop) = (format!("{ALLOW}:r1"), format!("{STOP}:stream-a"));
     assert_eq!(
         keys(&m),
         [

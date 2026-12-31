@@ -156,6 +156,36 @@ fn test_unknown_key_refuses_and_names_it() {
     );
 }
 
+/// A setting podstage no longer has takes no other with it: the file loads,
+/// and the next write drops the key.
+#[test]
+fn test_a_retired_setting_is_dropped() {
+    covers!("F-CFG-01", "R-CFG-04");
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let kept = "schema = 1\n[host]\nmax_sessions = 5\nmouse_keyboard = false\n";
+    write_config(&ctx, &format!("{kept}{SANDBOX_A}"));
+    let want = config::load(&ctx).unwrap();
+    for value in ["true", "false", "\"x\""] {
+        write_config(&ctx, &format!("{kept}direct_start = {value}\n{SANDBOX_A}"));
+        assert_eq!(config::load(&ctx).unwrap(), want, "{value}");
+    }
+    config::update(&ctx, |cfg| {
+        cfg.host.max_sessions = 4;
+        Ok(())
+    })
+    .unwrap();
+    let written = String::from_utf8(bytes(&ctx)).unwrap();
+    assert!(!written.contains("direct_start"), "{written}");
+    assert!(written.contains("max_sessions = 4\n"), "{written}");
+    assert!(written.contains("mouse_keyboard = false\n"), "{written}");
+    // Elsewhere the key was never one.
+    refused(
+        "schema = 1\n[web]\ndirect_start = true\n",
+        "web.direct_start",
+    );
+}
+
 #[test]
 fn test_string_false_is_not_a_bool() {
     covers!("R-CFG-04");

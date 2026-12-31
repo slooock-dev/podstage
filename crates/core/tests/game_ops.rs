@@ -17,6 +17,8 @@ mod add;
 mod batch;
 #[path = "game_ops/copied.rs"]
 mod copied;
+#[path = "game_ops/dead_links.rs"]
+mod dead_links;
 #[path = "game_ops/delete.rs"]
 mod delete;
 #[path = "game_ops/desk_rows.rs"]

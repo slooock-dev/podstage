@@ -22,12 +22,14 @@ pub const CERT: &str = "-----BEGIN CERTIFICATE-----\n\
                         -----END CERTIFICATE-----\n";
 pub const CERT_SHA: &str = "5d820f7ceaf51724ebf17d8812173a4187bfbb514d76b9c909042e5a3152864f";
 
-/// The default script of every fake program: it logs its call and succeeds.
+/// The default script of the fake podman, `@info@` standing for its answer
+/// to `podman info`: no container, no image.
 const PODMAN: &str = r#"case "$1 $2" in
   "ps "*) echo '[]' ;;
   "container inspect") echo "Error: no such container" >&2; exit 125 ;;
   "images "*) echo '[]' ;;
   "image exists") exit 1 ;;
+  "info --format") if [ "$3" = json ]; then echo '@info@'; fi ;;
   *) exit 0 ;;
 esac"#;
 
@@ -59,7 +61,8 @@ impl Cli {
             cli.program(program, "exit 0");
         }
         cli.program("id", "echo player_one");
-        cli.program("podman", PODMAN);
+        let info = podstage_testkit::fake_podman::info().to_string();
+        cli.program("podman", &PODMAN.replace("@info@", &info));
         cli
     }
 

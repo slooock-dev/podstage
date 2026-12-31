@@ -43,7 +43,7 @@ impl Service {
     /// Connects and greets: the answer must name the session `_head`.
     pub fn connect(socket: &Path) -> Service {
         let mut s = Service::raw(socket);
-        let hello = s.request("hello", json!({"contract": 2, "peer": "service"}));
+        let hello = s.request("hello", json!({"contract": 3, "peer": "service"}));
         assert_eq!(hello["ok"], true, "{hello}");
         assert_eq!(hello["session"], "_head", "{hello}");
         s

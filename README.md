@@ -5,9 +5,8 @@
 <h1 align="center">podstage</h1>
 
 <p align="center">
-  Headless Steam Big Picture in rootless Podman containers, streamed to a
-  Steam Deck or any Moonlight client. Shares your game library, not your
-  desktop.
+  <strong>One PC, one game library, a virtual gaming PC for everyone who
+  plays.</strong>
 </p>
 
 <p align="center">
@@ -16,126 +15,159 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/slooock-dev/podstage" alt="License"></a>
 </p>
 
-Each stream is an invisible Steam session with its own display, audio, login
-and settings. Your monitors, your sound and your desktop Steam stay as they
-are while someone plays. Built for one Linux gaming PC and devices on the same
-LAN.
+podstage streams games from your Linux PC to a Steam Deck, a Linux client, a
+phone, a web browser or any Moonlight client, without taking over your desktop.
+Each player gets a virtual gaming PC: a rootless Podman container with its own
+screen, sound, Steam login and settings.
+
+You need one Linux gaming PC and one device to play on. With a second device,
+someone else plays a different game at the same time, with a Steam account of
+their own that owns the game or shares it through Steam Families.
 
 ![The web UI with a running session, and the podstage client showing it](docs/images/hero.png)
 
-- **Sandboxes**: an isolated Steam `$HOME` per person, account or use case.
-  Several sessions run at once, three by default.
-- **Shared library**: games come from the host's Steam libraries as read-only
-  overlays; nothing downloads twice.
-- **Non-Steam games**: from desktop shortcuts, Heroic, Lutris or a folder,
-  with save sync between desktop and stream.
-- **One host for every device**: the podstage client on a Steam Deck or Linux
-  PC, Moonlight, a browser to start and manage, an Android app.
+## A layer on top of your installation
+
+A **sandbox** is one virtual gaming PC: a home folder and a configuration of
+its own, kept on your disk. While it runs, it is a **session**.
+
+```
+     Steam Deck              TV or phone
+         |                        |
+ +----------------+      +----------------+
+ | sandbox "deck" |      | sandbox "tv"   |   virtual gaming PCs:
+ | 1280x800       |      | 3840x2160      |   own screen, sound, home, Steam
+ | own mods       |      | second account |   login, settings and network
+ +----------------+------+----------------+
+ | podstage                               |   sets up, starts, streams, syncs
+ +----------------------------------------+
+ | your Linux installation                |   desktop, game library, GPU driver
+ +----------------------------------------+
+```
+
+| Shared | Separate |
+|---|---|
+| the game library, read-only | screen, sound and controllers |
+| the GPU, which games use directly | Steam login, settings and mods |
+| save folders you choose to sync | Proton prefixes (a game's Windows folders), unless you share one |
+| folders you add | network: games reach the internet, your home network reaches only the stream |
+| a LAN between the sessions, so LAN games find each other; you can switch it off | |
+
+- **Games** come from the Steam on your desktop: install and update them there.
+  An update or a mod that a session puts into a game's folder stays in its
+  sandbox and is dropped once the PC updates the game.
+- **Three sessions** run at once by default. They share one GPU, so how many run
+  well depends on the card and the games.
+
+The separation keeps things in order. It is not a barrier against hostile
+software: trust a game here as you would on the desktop.
+
+## Fits what you have
+
+- **Your PC**: Linux with Podman and Steam, and a recent GPU: NVIDIA RTX, AMD
+  Radeon RX 6000 or newer, or Intel Arc. The stream server and the sessions'
+  Steam come in podstage's own image. Setup adds udev rules, firewall ports and
+  a user service to your system, and the uninstall removes them.
+  [Requirements per distribution](docs/install.md#check-the-requirements)
+- **Your games**: what Steam on your desktop has installed, plus games from
+  Heroic (GOG and sideloaded, not Epic or Amazon), Lutris or a folder. Those
+  also run in a
+  [sandbox without Steam](docs/sandboxes.md#run-a-sandbox-without-steam),
+  Windows games there with a Proton such as GE-Proton.
+- **Your devices**:
+
+| Device | Plays with |
+|---|---|
+| Steam Deck, Linux PC | the podstage client, which your PC hands out |
+| any computer | the browser (Chrome, Edge, or Firefox from version 155) or [Moonlight](https://moonlight-stream.org) |
+| phone, tablet | Moonlight; on Android also podstage's own app, which you [build yourself](docs/android.md) |
+| TV | Moonlight on the TV or on the box connected to it |
 
 ## First stream
 
 <a id="getting-started"></a>
 
-Step by step, from the download to a game on the Deck:
-**[docs/first-stream-on-a-deck.md](docs/first-stream-on-a-deck.md)**.
+<p align="center">
+  <img src="docs/images/web-manage-setup-fix.png" width="32%" alt="1. Setup page: failed checks and Fix all">
+  <img src="docs/images/web-invite.png" width="32%" alt="2. Invite page on the device: Install client">
+  <img src="docs/images/deck-tiles.png" width="32%" alt="3. podstage client: a tile per sandbox">
+</p>
 
-In short: Linux with rootless podman, Steam and a GPU with Vulkan Video encode
-(NVIDIA RTX, AMD RDNA2 or newer, Intel Arc). Download the
-AppImage from the
-[latest release](https://github.com/slooock-dev/podstage/releases/latest):
+1. **Set up the PC.** Download the AppImage from the
+   [latest release](https://github.com/slooock-dev/podstage/releases/latest) and
+   start it; the Setup page opens in your browser.
 
-```bash
-chmod +x podstage-*-x86_64.AppImage
-./podstage-*-x86_64.AppImage        # tray icon, web UI on the Setup page
-```
+   ```bash
+   chmod +x podstage-*-x86_64.AppImage
+   ./podstage-*-x86_64.AppImage
+   ```
 
-1. **Setup**: allow access from the network when asked, *Fix all* (one
-   password prompt for udev rules and firewall), *Build image* (some minutes,
-   once per version).
-2. **Devices**: *Add device* shows an address with a one-time code.
-3. **Steam Deck, Desktop Mode**: open the address, *Install client*, start the
-   file, *Sign in*. The client adds itself to Steam.
-4. **Gaming Mode**: *podstage*, the tile `sandbox-steam`, *Steam login*. Steam's
-   first start in a sandbox takes minutes.
+   Allow access from the network, press *Fix all* (one password prompt, for the
+   udev rules and the firewall), then *Build image*, once per version.
+2. **Connect the device.** *Devices* → *Add device* shows an address with a
+   one-time code. On a Steam Deck open it in Desktop Mode, press *Install
+   client* and start the file: it adds *podstage* to Steam. Every other way is in
+   [docs/devices.md](docs/devices.md).
+3. **Play.** Start *podstage* in Gaming Mode, open the tile `sandbox-steam`, the
+   sandbox podstage begins with, and press *Steam login*. Steam updates itself
+   first in a new sandbox, which takes minutes. Then your library is there.
+
+Each step with what you see:
+[docs/first-stream-on-a-deck.md](docs/first-stream-on-a-deck.md).
 
 ## I want to
 
-| Task | Page |
-|---|---|
-| set up the host, pass the checks, run it headless | [docs/install.md](docs/install.md) |
-| connect a Deck, a laptop, a phone, Moonlight or the Android app | [docs/devices.md](docs/devices.md) |
-| start, leave and end a stream, change its resolution or bitrate | [docs/play.md](docs/play.md) |
-| let a second person play at the same time | [docs/sandboxes.md](docs/sandboxes.md#run-several-sessions) |
-| add a game from Heroic, Lutris or a folder | [docs/games.md](docs/games.md#add-from-a-source) |
-| keep saves in step between desktop and stream | [docs/saves.md](docs/saves.md) |
-| start at login, update, uninstall | [docs/maintain.md](docs/maintain.md) |
-| fix a stream that stutters or has no input | [docs/troubleshooting.md](docs/troubleshooting.md) |
-| look up a command, a config key or a port | [docs/cli.md](docs/cli.md), [docs/configuration.md](docs/configuration.md) |
-| come from 0.9.5 or 0.10 | [docs/migrating-with-an-agent.md](docs/migrating-with-an-agent.md) |
+- [play in the browser](docs/play.md#play-in-a-browser), with
+  [Moonlight](docs/devices.md#pair-moonlight) or on
+  [another Linux PC](docs/devices.md#use-the-client-on-another-linux-pc)
+- [let a second person play at the same time](docs/sandboxes.md#run-several-sessions)
+- [hold a LAN party on one PC](docs/sandboxes.md#hold-a-lan-party-on-one-pc)
+- [add games from Heroic, Lutris or a folder](docs/games.md#add-from-a-source)
+- [keep saves in step with the desktop](docs/saves.md)
+- [change resolution, frame rate or bitrate](docs/play.md#change-the-stream-settings)
+- [fix a stream that stutters or has no input](docs/troubleshooting.md)
+- [start podstage at login, update or remove it](docs/maintain.md)
+- [come from 0.9.5 or 0.10](docs/migrating-with-an-agent.md)
 
-Every task with its page: [docs/README.md](docs/README.md).
-
-<p align="center">
-  <img src="docs/images/deck-tiles.png" width="32%" alt="podstage client: a tile per sandbox">
-  <img src="docs/images/web-play-session.png" width="32%" alt="Web Play view: a running session">
-  <img src="docs/images/web-manage-games.png" width="32%" alt="Web Manage: Games">
-</p>
+Every task and the reference pages: [docs/README.md](docs/README.md).
 
 ## Security
 
-podstage is made for your home network.
+podstage is made for your home network; never forward its ports to the internet.
 
-- The web UI stays on the host until you allow access from the network.
-  Devices then sign in once with a short-lived code. It speaks plain http, so
-  keep the web and stream ports inside your LAN.
-- Each session runs in a rootless container beside your desktop, with the
-  host's game files read-only unless you choose otherwise. The container keeps
-  sessions apart; it is not meant to contain hostile software.
-- Signed-in devices manage podstage, including what a game starts. Sign in
-  your own devices and remove the ones you no longer use.
+- No device gets in by itself: it signs in once with a short-lived code, or
+  pairs Moonlight with a PIN that you enter. The web UI stays on the PC until
+  you allow access from the network, and speaks plain http.
+- A new device only plays. Managing podstage, including what a game starts, is a
+  right you give at the PC. Remove the devices you no longer use.
 
-Details: [docs/security.md](docs/security.md).
-
-## How it works
-
-`podstage serve` wires a sandbox, the GPU and the input devices into a
-container per session and supervises it. The stream is GameStream on the wire,
-served by `podstage-host`, which builds on moonshine
-([Built on](#built-on)). The web UI, the CLI, the tray and the client call the
-same operations. Diagram and components:
-[docs/architecture.md](docs/architecture.md).
+What is isolated and what is not: [docs/security.md](docs/security.md).
 
 ## Built on
 
-- [moonshine](https://github.com/hgaiser/moonshine): the stream server
-  inside `podstage-host`, with podstage's patches in `vendor/patches/moonshine/`.
-- [tokio-enet](https://github.com/hgaiser/tokio-enet), from crates.io: its
-  control connection.
-- [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c):
-  the stream protocol of the client `podstage-play`.
-- [Moonlight](https://moonlight-stream.org): its clients connect unchanged.
+- [moonshine](https://github.com/hgaiser/moonshine): the stream server, with
+  podstage's patches in `vendor/patches/moonshine/`. It brings
+  [ferriscope](https://github.com/hgaiser/ferriscope), the invisible screen of a
+  session, and [tokio-enet](https://github.com/hgaiser/tokio-enet), the control
+  connection.
+- [Moonlight](https://moonlight-stream.org): its clients connect unchanged, and
+  the podstage client speaks its protocol through
+  [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c).
+- [Podman](https://podman.io) runs the sessions, Steam and
+  [Proton](https://github.com/ValveSoftware/Proton) the games,
+  [umu-launcher](https://github.com/Open-Wine-Components/umu-launcher) Windows
+  games outside Steam.
 
-Licences of the bundled projects: [NOTICE](NOTICE).
+How the parts fit together: [docs/architecture.md](docs/architecture.md).
 
-## Related projects
+**Status**: version 0.x, developed on Bazzite (Fedora-based, KDE Plasma). An
+update can ask for a new image or a restart of the sessions; the
+[changelog](CHANGELOG.md) says when. The Android app is experimental.
 
-[Games on Whales / Wolf](https://github.com/games-on-whales/wolf) is a
-multi-client streaming platform built on the same isolation idea;
-[Apollo](https://github.com/ClassicOldSong/Apollo) gives each client its own
-virtual display on Windows. podstage is a complete containerized Big Picture
-session on one Linux gaming PC, including the sandboxed Steam login over the
-stream, the shared game library and save sync.
+**License**: GPL-3.0-or-later, see [LICENSE](LICENSE). Bundled projects and
+earlier versions: [NOTICE](NOTICE).
 
-## Development
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the workspace, the gate and the
-conventions.
-
-podstage is written with AI coding assistants, with the design, the
-architecture and the concepts behind them coming from a person. Changes are
-reviewed and tested before they land, and CI runs the full gate.
-
-## License
-
-GPL-3.0-or-later, see [LICENSE](LICENSE). Bundled projects and earlier
-versions: [NOTICE](NOTICE).
+**Development**: the workspace, the gate and the conventions are in
+[CONTRIBUTING.md](CONTRIBUTING.md). podstage is written with AI coding
+assistants; the design and the decisions come from a person, and changes are
+reviewed and tested before they land.

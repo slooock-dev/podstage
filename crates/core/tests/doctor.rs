@@ -35,6 +35,7 @@ use podstage_core::doctor::{
 };
 use podstage_core::setup::udev;
 use podstage_proto::api::{CheckGroup, CheckStatus, DoctorReport};
+use podstage_testkit::fake_podman::DEVICE_GID;
 use podstage_testkit::{Lines, covers};
 use world::{World, snapshot};
 
@@ -79,8 +80,11 @@ fn test_every_check_has_a_unique_id_and_a_group() {
         "gpu-encoder",
         "ntsync",
         "steam",
+        "setfacl",
         "udev-rules",
         "uinput",
+        "uhid",
+        "cuse",
         "image",
         "stale-images",
         "mdns-firewall",
@@ -99,7 +103,7 @@ fn test_every_check_has_a_unique_id_and_a_group() {
         "cpu-weight",
         "head-ports",
         "stream-encoder",
-        "session-pads",
+        "session-lan",
     ] {
         assert!(ids.contains(id), "no check {id}");
     }
@@ -298,6 +302,8 @@ const READ_ONLY: &[&[&str]] = &[
     &["podman", "images", "--filter"],
     &["podman", "info", "--format"],
     &["pasta", "--version"],
+    &["ip", "-V"],
+    &["nsenter", "--version"],
     &["nvidia-ctk", "--version"],
     &["nvidia-smi", "--query-gpu=name,driver_version"],
     &["nvidia-smi", "--query-gpu=name,memory.total"],
@@ -323,8 +329,9 @@ fn test_no_check_writes_or_starts_anything() {
     w.ctx.paths.gpu_vendor_override = Some("nvidia".into());
     w.system_file("/etc/ufw/ufw.conf", "ENABLED=yes\n");
     w.system_file("/sbin/ufw", "#!/bin/sh\n");
-    w.system_file("/etc/udev/rules.d/71-podstage-input-owner.rules", "# x\n");
-    w.system_file("/etc/modules-load.d/podstage.conf", "cuse\n");
+    w.system_file(udev::OLD_RULE, "# x\n");
+    w.system_file(udev::SESSION_RULE, "# x\n");
+    w.system_file(udev::MODULES_FILE, "cuse\n");
     w.home_file(
         ".local/share/Steam/steamapps/libraryfolders.vdf",
         "\"libraryfolders\"\n{\n}\n",
@@ -482,9 +489,11 @@ fn test_details_name_neither_the_user_nor_a_home_path() {
         "autostart/podstage.desktop",
         &format!("[Desktop Entry]\nExec={}\n", gone.display()),
     );
-    // An owner rule of this user that lacks lines: the row names them.
+    // The rule for this user with a line of a person in the older one.
+    w.system_file(udev::SESSION_RULE, &udev::rule(DEVICE_GID));
+    w.system_file(udev::MODULES_FILE, udev::modules());
     w.system_file(
-        "/etc/udev/rules.d/71-podstage-input-owner.rules",
+        udev::OLD_RULE,
         &format!("KERNEL==\"uinput\", OWNER=\"{}\"\n", world::USER),
     );
     // A game whose target is missing, written in the home's spelling.
@@ -496,19 +505,22 @@ fn test_details_name_neither_the_user_nor_a_home_path() {
     ));
     std::fs::write(w.ctx.paths.config_file(), config).unwrap();
     w.sim.on("*", world::ran(0, "x"));
+    let info = podstage_testkit::fake_podman::info().to_string();
+    w.sim.on("podman info --format json", world::ran(0, &info));
     let spellings = [
         alias.to_string_lossy().into_owned(),
         real.to_string_lossy().into_owned(),
     ];
     let mut shown = 0;
+    let rule = udev::rule(DEVICE_GID);
     for row in w.run_all().rows {
         // The device-name patterns of the rule lines: the quoted matches
         // with a `*`.
-        let matches: Vec<&str> = udev::rules()
-            .flat_map(|r| r.line.split('"'))
-            .filter(|part| part.contains('*'))
+        let matches: Vec<&str> = rule
+            .split('"')
+            .filter(|part| part.len() > 3 && part.contains('*'))
             .collect();
-        assert_eq!(matches.len(), 8, "{matches:?}");
+        assert_eq!(matches.len(), 5, "{matches:?}");
         for text in spellings
             .iter()
             .map(String::as_str)
@@ -523,7 +535,7 @@ fn test_details_name_neither_the_user_nor_a_home_path() {
     let rows = w.run_all().rows;
     let detail = |id: &str| rows.iter().find(|r| r.id == id).unwrap().detail.clone();
     assert!(
-        detail("udev-rules").contains("does not own"),
+        detail("udev-rules").contains("1 line(s) in it are not podstage's"),
         "{}",
         detail("udev-rules")
     );

@@ -48,6 +48,7 @@ fn share_dir() -> Vec<Sample> {
     let app = AppCommand {
         title: "Example Game".into(),
         command: vec!["/usr/bin/podstage-session-app".into(), "--surface".into()],
+        steam_integration: false,
     };
     let session = SessionFile {
         session: sid("stream-a"),
@@ -65,6 +66,7 @@ fn share_dir() -> Vec<Sample> {
         share_dir: "/run/podstage".into(),
         map_guest_addr: Some(std::net::IpAddr::from([169, 254, 1, 2])),
         browser_origins: vec!["https://appassets.androidplatform.net".into()],
+        preview_interval_s: Some(10),
     };
     let session_min = SessionFile {
         address: None,
@@ -81,12 +83,14 @@ fn share_dir() -> Vec<Sample> {
         surface: Surface::Bigpicture.into(),
         map_guest_addr: None,
         browser_origins: Vec::new(),
+        preview_interval_s: None,
         ..session.clone()
     };
     let mode = Mode {
         width: 1920,
         height: 1080,
         fps: 60,
+        fps_millihz: None,
     };
     let stream = StreamState {
         state: StreamPhase::Grace.into(),
@@ -136,7 +140,7 @@ fn share_dir() -> Vec<Sample> {
     };
     let perf = PerfFile {
         schema: 1,
-        source: "gamescope_control".into(),
+        source: "ferriscope".into(),
         ts: STAMP,
         app_id: 7,
         samples: 120,
@@ -171,7 +175,14 @@ fn share_dir() -> Vec<Sample> {
             },
         ),
         sample("StreamFile", stream, stream_min),
-        sample("Mode", mode.clone(), mode),
+        sample(
+            "Mode",
+            Mode {
+                fps_millihz: Some(59_940),
+                ..mode.clone()
+            },
+            mode,
+        ),
         sample("StatsFile", stats, stats_min),
         sample("StreamInfo", info.clone(), info),
         sample("PerfFile", perf, perf_min),

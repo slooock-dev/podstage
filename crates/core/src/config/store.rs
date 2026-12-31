@@ -122,12 +122,22 @@ fn fresh(ctx: &Ctx) -> Result<Config> {
     Ok(cfg)
 }
 
+/// Settings no build reads any more. A file that holds one loads as if it
+/// did not, and the next write drops it: refused as unknown, it would take
+/// every other setting with it.
+const RETIRED: &[(&str, &str)] = &[("host", "direct_start")];
+
 fn parse(path: &Path, bytes: &[u8], paths: &Paths) -> Result<Config> {
     let text =
         std::str::from_utf8(bytes).map_err(|e| refused(path, None, &format!("not UTF-8: {e}")))?;
     let mut table: toml::Table =
         toml::from_str(text).map_err(|e| refused(path, None, &syntax(text, &e)))?;
     check_schema(path, table.remove("schema"))?;
+    for (section, key) in RETIRED {
+        if let Some(toml::Value::Table(section)) = table.get_mut(*section) {
+            section.remove(*key);
+        }
+    }
     let mut cfg: Config =
         serde_path_to_error::deserialize(toml::Value::Table(table)).map_err(|e| {
             let message = e.inner().message();

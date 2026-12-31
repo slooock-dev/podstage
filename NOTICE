@@ -12,8 +12,11 @@ PARTICULAR PURPOSE. See the GNU General Public License for more details.
 Versions up to and including 0.9.5 were released under the MIT License. Code contributed
 under it keeps its notice, see LICENSES/MIT.txt.
 
-The session image builds the stream host from these projects: moonshine fetched
-at the pin of vendor/pins.toml and changed by the patches of vendor/patches/,
+The AppImage carries three compiled files for the session image: the stream
+host podstage-host, the launcher podstage-launcher and ferriscope's Vulkan
+layer. The recipe of the image compiles the same files from source without
+them. The stream host is built from these projects: moonshine fetched at the
+pin of vendor/pins.toml and changed by the patches of vendor/patches/,
 tokio-enet as a crate from crates.io at the version of Cargo.lock:
 
   moonshine   https://github.com/hgaiser/moonshine   BSD-2-Clause,
@@ -21,10 +24,28 @@ tokio-enet as a crate from crates.io at the version of Cargo.lock:
   tokio-enet  https://github.com/hgaiser/tokio-enet  BSD-2-Clause,
               LICENSES/tokio-enet.txt
 
-The session image's launcher decodes cover art with:
+and the Vulkan layer from ferriscope at its pin of vendor/pins.toml:
+
+  ferriscope  https://github.com/hgaiser/ferriscope  BSD-2-Clause,
+              LICENSES/ferriscope.txt
+
+Code compiled into the stream host from inside its crates:
+
+  PyroWave    https://github.com/Themaister/pyrowave  its shaders, MIT,
+              Copyright (c) 2025 Hans-Kristian Arntzen,
+              LICENSES/pyrowave.txt
+
+The launcher decodes cover art with:
 
   zune-jpeg   https://github.com/etemesi254/zune-image  MIT OR Apache-2.0 OR
               Zlib, LICENSES/zune-jpeg.txt
+
+The three files link the image's own libraries, which the AppImage does not
+carry. The stream host and the host binary podstage both hold:
+
+  SQLite      https://sqlite.org  public domain, LICENSES/sqlite.txt
+  AWS-LC      https://github.com/aws/aws-lc  Apache-2.0 and ISC,
+              LICENSES/apache-2.0.txt, all its texts in the lists of crates
 
 The AppImage carries the stream client podstage-play and its front end
 podstage-remote, built by tools/build_play.sh. They link these projects,
@@ -35,7 +56,8 @@ parts; to relink against another build, run tools/build_play.sh with another
 pin or source.
 
   moonlight-common-c  https://github.com/moonlight-stream/moonlight-common-c
-                      GPL-3.0, LICENSE
+                      GPL-3.0, LICENSE, changed by the patches of
+                      vendor/patches/moonlight-common-c/
   ENet                https://github.com/cgutman/enet
                       Copyright (c) 2002-2020 Lee Salzman, MIT,
                       LICENSES/enet.txt
@@ -82,11 +104,12 @@ The host binary podstage links the C library:
 
   musl                https://musl.libc.org  MIT, LICENSES/musl.txt
 
-The Rust crates of the three programs and of the Rust standard library are
-listed, each with its license texts, in the podstage/ and client/ folders
+The Rust crates of these programs and of the Rust standard library are listed,
+each with its license texts, in the podstage/, client/ and session/ folders
 beside this file in the AppImage (usr/share/licenses/podstage/), generated at
-build time. client/ also holds the copyright files of the distribution
-packages linked statically and the build manifest with their versions.
+build time; session/ is for the files of the session image. client/ also holds
+the copyright files of the distribution packages linked statically and the
+build manifest with their versions.
 
 The AppImage serves this program to the clients of this host.
 

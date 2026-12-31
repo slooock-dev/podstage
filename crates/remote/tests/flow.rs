@@ -2,8 +2,13 @@
 
 mod support;
 // The login session: its finish and the continue into the library.
+#[path = "flow/codec.rs"]
+mod codec;
 #[path = "flow/login.rs"]
 mod login;
+// The surface as an argument of `podstage-play`.
+#[path = "flow/surface.rs"]
+mod surface;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -15,9 +20,9 @@ use podstage_remote::flow::{self, Outcome, Question, Reply, Request, Status};
 use podstage_remote::play::{End, Event};
 use podstage_remote::screens::status_text;
 use podstage_remote::state::Pointer;
-use podstage_remote::stream::{Codec, StreamSettings};
+use podstage_remote::stream::StreamSettings;
 use podstage_testkit::covers;
-use serde_json::json;
+use serde_json::{Value, json};
 use support::*;
 
 #[derive(Default)]
@@ -53,6 +58,7 @@ fn request(login: bool) -> Request {
             height: 800,
             fps: 60,
         },
+        fps_millihz: None,
         pointer: Pointer::Game,
         stream: StreamSettings::default(),
         retry_pause: PAUSE,
@@ -183,6 +189,43 @@ fn test_a_blocker_without_an_answer_blocks() {
     assert!(ui.asked.is_empty());
 }
 
+/// A device that only plays: the host answers whether its Steam closes, so
+/// the client says who does and offers what is left.
+#[test]
+fn test_a_steam_left_to_the_host_is_not_offered_to_close() {
+    covers!("F-CLT-06", "F-DEV-16");
+    let with = |code: &'static str, answers: Value| {
+        FakeHost::start(move |r: &Req| match r.path.as_str() {
+            "/api/v1/session/check" => {
+                let sent: Value = r.body.clone();
+                let answered = sent["leave_out_taken_over"] == true;
+                let blocker = json!({"code": code, "detail": "", "answers": answers});
+                ok(json!({"blockers": if answered { vec![] } else { vec![blocker] }}))
+            }
+            _ => plain(false)(r),
+        })
+    };
+    let home = Home::new(&ends("user"));
+    let mut ui = Script::default();
+    let host = with("desktop_steam", json!([]));
+    let end = connect(&host, &home, &request(false), &mut ui);
+    assert_eq!((end, ui.asked.len()), (Outcome::Blocked, 0));
+    let sandbox = Sid::parse("stream-a").expect("sid");
+    let (text, _) = status_text("en", &sandbox, ui.seen.last().unwrap());
+    assert!(text.contains("at the PC"), "{text}");
+    let (text, _) = status_text("de", &sandbox, ui.seen.last().unwrap());
+    assert!(text.contains("am PC"), "{text}");
+
+    let host = with("desktop_steam_account", json!(["leave_out_taken_over"]));
+    ui.reply = Some(Reply::LeaveOut);
+    let end = connect(&host, &home, &request(false), &mut ui);
+    assert_eq!(end, Outcome::Returned);
+    assert_eq!(ui.asked.len(), 1);
+    assert!(!ui.asked[0].yes && ui.asked[0].leave_out, "{:?}", ui.asked);
+    let start = host.last("/api/v1/session/start").body;
+    assert_eq!(start["leave_out_taken_over"], true, "{start}");
+}
+
 #[test]
 fn test_a_busy_ticket_names_the_holder() {
     covers!("F-RMT-05");
@@ -235,6 +278,7 @@ fn test_stop_ends_the_player_and_its_children() {
     let end = player.play(
         &ticket,
         Pointer::Game,
+        None,
         &StreamSettings::default(),
         &stop,
         &mut |e| {
@@ -355,119 +399,6 @@ fn running_as(
     }
 }
 
-/// Connects with `chosen` to a stream running in `running` from a device
-/// that decodes `decoders`: the flow and `podstage-play`'s arguments,
-/// empty when it did not start.
-fn resume(chosen: Codec, running: &'static str, decoders: &str) -> (Outcome, Vec<Status>, String) {
-    let host = FakeHost::start(running_in(running));
-    let home = Home::new(&format!("echo \"$@\" > \"$dir/args\"\n{}", ends("user")));
-    std::fs::write(
-        home.run().join("decoders.sh"),
-        format!("echo '{{\"event\":\"decoders\",\"codecs\":{decoders}}}'\n"),
-    )
-    .expect("decoders script");
-    let mut req = request(false);
-    req.stream.codec = chosen;
-    let mut ui = Script::default();
-    let outcome = connect(&host, &home, &req, &mut ui);
-    (outcome, ui.seen, home.read("args"))
-}
-
-const BOTH: &str = r#"["h264","hevc"]"#;
-
-#[test]
-fn test_another_codec_resumes_in_the_running_one_and_says_so() {
-    covers!("F-CLT-06", "F-RMT-09");
-    let (outcome, seen, args) = resume(Codec::Hevc, "h264", BOTH);
-    assert_eq!(outcome, Outcome::Returned);
-    assert_eq!(
-        seen,
-        vec![
-            Status::Connecting,
-            Status::OtherCodec(Codec::H264),
-            Status::Streaming
-        ]
-    );
-    assert!(args.contains("--codec h264"), "{args}");
-}
-
-#[test]
-fn test_the_running_codec_is_asked_without_a_line_when_nothing_differs() {
-    covers!("F-CLT-06", "F-RMT-09");
-    for chosen in [Codec::Auto, Codec::H264] {
-        let (_, seen, args) = resume(chosen, "h264", BOTH);
-        assert_eq!(seen, vec![Status::Connecting, Status::Streaming]);
-        assert!(args.contains("--codec h264"), "{args}");
-    }
-}
-
-#[test]
-fn test_a_running_codec_the_device_cannot_decode_ends_the_connect() {
-    covers!("F-CLT-06", "F-RMT-09");
-    let (outcome, seen, args) = resume(Codec::Auto, "hevc", r#"["h264"]"#);
-    assert_eq!(outcome, Outcome::Failed);
-    assert_eq!(
-        seen,
-        vec![Status::Connecting, Status::CodecLocked(Codec::Hevc)]
-    );
-    assert_eq!(args, "", "podstage-play does not start");
-    let sandbox = Sid::parse("stream-a").expect("sid");
-    let (line, _) = status_text("en", &sandbox, &seen[1]);
-    assert_eq!(
-        line,
-        "This device cannot decode the running HEVC stream. End the session to change the codec."
-    );
-}
-
-#[test]
-fn test_an_undecodable_running_codec_asks_for_no_ticket() {
-    covers!("F-CLT-06", "F-RMT-09");
-    // A ticket would hold the session for this device, and another one that
-    // decodes the stream would be refused meanwhile.
-    let host = FakeHost::start(running_in("hevc"));
-    let home = Home::new("");
-    std::fs::write(
-        home.run().join("decoders.sh"),
-        "echo '{\"event\":\"decoders\",\"codecs\":[\"h264\"]}'\n",
-    )
-    .expect("decoders script");
-    let mut ui = Script::default();
-    let outcome = connect(&host, &home, &request(false), &mut ui);
-    assert_eq!(outcome, Outcome::Failed);
-    assert_eq!(ui.seen.last(), Some(&Status::CodecLocked(Codec::Hevc)));
-    assert_eq!(host.count("/api/v1/session/stream"), 0);
-}
-
-#[test]
-fn test_a_stream_another_device_plays_reads_as_in_use_not_as_codec_locked() {
-    covers!("F-CLT-06", "F-RMT-09");
-    let playing = running_as("streaming", "hevc");
-    let host = FakeHost::start(move |r: &Req| match r.path.as_str() {
-        "/api/v1/session/stream" => refuse(409, "busy", json!({"in_use_by": "tablet"})),
-        _ => playing(r),
-    });
-    let home = Home::new("");
-    std::fs::write(
-        home.run().join("decoders.sh"),
-        "echo '{\"event\":\"decoders\",\"codecs\":[\"h264\"]}'\n",
-    )
-    .expect("decoders script");
-    let mut ui = Script::default();
-    let outcome = connect(&host, &home, &request(false), &mut ui);
-    assert_eq!(outcome, Outcome::Blocked);
-    assert_eq!(ui.seen.last(), Some(&Status::InUse("tablet".to_owned())));
-    assert_eq!(host.count("/api/v1/session/stream"), 1);
-    // A ticket the host grants while it streams is this device's own stream.
-    let host = FakeHost::start(running_as("streaming", "hevc"));
-    let mut ui = Script::default();
-    assert_eq!(
-        connect(&host, &home, &request(false), &mut ui),
-        Outcome::Failed
-    );
-    assert_eq!(ui.seen.last(), Some(&Status::CodecLocked(Codec::Hevc)));
-    assert_eq!(host.count("/api/v1/session/stream"), 1);
-}
-
 /// `podstage-play` whose RTSP handshake the host answers with 500.
 const HANDSHAKE_500: &str = "echo '{\"event\":\"ended\",\"reason\":\"error\",\
     \"detail\":\"stage RTSP handshake failed (500)\"}'\nexit 2\n";
@@ -528,4 +459,40 @@ fn test_a_refused_dynamic_range_reads_as_a_refused_resume() {
     // Another wording is shown as the host's refusal.
     let other = "the streamer refused prepare: The running session streams HDR.";
     assert_eq!(last(other), Some(Status::Refused(other.to_owned())));
+}
+
+/// The exact rate goes to a host that says it takes it, and to no other:
+/// that one refuses the key.
+#[test]
+fn test_the_exact_rate_goes_only_to_a_host_that_takes_it() {
+    covers!("F-RMT-02");
+    for takes in [false, true] {
+        let host = FakeHost::start(move |r: &Req| match r.path.as_str() {
+            "/api/v1/state" => {
+                let mut state = state(
+                    vec![session("stream-a")],
+                    vec![sandbox("stream-a", true, json!([]))],
+                );
+                if takes {
+                    state["host"]["fps_millihz"] = json!(true);
+                }
+                ok(state)
+            }
+            _ => plain(true)(r),
+        });
+        let req = Request {
+            fps_millihz: Some(59_940),
+            ..request(false)
+        };
+        connect(
+            &host,
+            &Home::new(&ends("user")),
+            &req,
+            &mut Script::default(),
+        );
+        let body = host.last("/api/v1/session/stream").body;
+        let want = takes.then(|| json!(59_940));
+        assert_eq!(body.get("fps_millihz"), want.as_ref(), "{body}");
+        assert_eq!(body["mode"]["fps"], 60);
+    }
 }

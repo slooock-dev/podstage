@@ -1,7 +1,9 @@
 //! Sign-in: an invite code, access requests, invites, logout, and the
 //! ticket of a local web session.
 
-use super::is_false;
+use super::{DeviceRight, is_false};
+use crate::ids::Sid;
+use crate::session_files::present;
 use serde::{Deserialize, Serialize};
 
 /// Sign-in with an invite code; `device` names the new device.
@@ -59,12 +61,23 @@ pub struct AccessCancel {
     pub poll: String,
 }
 
-/// `link`: the code adds a token to the calling device instead of a new device.
+/// `link`: the code adds a token to the calling device instead of a new
+/// device; refused to every caller, since that device manages. `right` of
+/// the new device, play without it; manage is taken from a local caller
+/// only. `sandboxes` as in [`super::AllowRequest`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InviteRequest {
     #[serde(default, skip_serializing_if = "is_false")]
     pub link: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<DeviceRight>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sandboxes: Option<Option<Vec<Sid>>>,
 }
 
 /// `url` and `urls` (one per host address) open the invite page; `device` is the name of the

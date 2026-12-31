@@ -276,6 +276,25 @@ fn only_the_newest_browser_token_from_its_peer_and_origin_starts() {
     h.finish().expect("streamer");
 }
 
+/// The token of a page is no way in for another session on the LAN: here
+/// loopback stands for the LAN, and the same ticket is good without one.
+#[test]
+fn a_page_on_the_lan_between_the_sessions_is_refused() {
+    covers!("F-SES-10", "F-BRS-02");
+    let started = |h: &Harness| {
+        let mut c = h.greeted();
+        let answer = ticket(&mut c, 2, "tablet", "127.0.0.1");
+        open(h.file.ports.browser.unwrap(), &answer, ORIGIN)
+    };
+    let h = Harness::start_browser(ORIGIN);
+    assert_eq!(started(&h).expect("a page of its address").0, READY);
+    h.finish().expect("streamer");
+    let h = Harness::start_on_lan("127.0.0.2/24", ORIGIN);
+    assert!(matches!(started(&h), Err(ConnectingError::SessionRejected)));
+    assert!(h.engine.book().browsers.is_empty());
+    h.finish().expect("streamer");
+}
+
 /// A cancel drops only the ticket of the device it names.
 #[test]
 fn a_cancel_naming_another_device_keeps_the_ticket() {

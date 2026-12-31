@@ -9,6 +9,7 @@
 //! fixed order before a handler of [`routes`] sees it.
 
 pub mod auth;
+pub mod awake;
 pub mod companion;
 pub mod discovery;
 pub mod guards;

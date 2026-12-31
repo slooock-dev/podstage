@@ -3,11 +3,27 @@
 Symptom, cause and fix, grouped by area. Start with `podstage doctor` (or the
 Setup page): most problems show up there with a fix.
 
+- [Image build](#image-build)
 - [Stream quality](#stream-quality)
 - [Streaming and input](#streaming-and-input)
 - [Tray and login start](#tray-and-login-start)
 - [Web service](#web-service)
 - [Client](#client)
+
+## Image build
+
+- **The packages did not arrive from archive.archlinux.org.** The build takes
+  every package from this one server, as it was on the day this podstage names,
+  and tries five times. The image you have stays as it is. Check the network
+  (`curl -I https://archive.archlinux.org/`) and build again later; no other
+  mirror has these versions.
+- **pacman stopped: ...** Another try would not help, so the build ends at once
+  with pacman's own error. *Failure writing output to destination* is a full
+  disk: free some space where podman keeps its images (`podman info`, line
+  `graphRoot`).
+- **The build says *the stream host is compiled here*.** The line names the
+  reason. From a checkout that is as it should be; from an AppImage its files
+  are damaged: download it again and compare it with its `.sha256`.
 
 ## Stream quality
 
@@ -17,15 +33,18 @@ time, round trip and loss, and name the one part that does not keep up.
 | Line | Cause | Fix |
 |---|---|---|
 | *The host GPU cannot keep up.* / *The host encodes slower than the frames come.* | a frame takes longer to encode than its frame time | lower the resolution or the frame rate (client menu → *Stream*) |
-| *The network drops packets.* / *Packets get lost on the way.* | 2 % loss or more | lower the bitrate on the device or improve the network |
 | *This device decodes too slowly.* | decoding a frame takes longer than its frame time | lower the resolution or the frame rate on the device |
 
+The Sessions page also draws the last ten minutes of these figures while it is
+open; the pointer reads one moment.
+
 Loss on these screens is the network's, packets the client repaired included.
+If it stays above about 2 %, lower the bitrate on the device or improve the
+network.
 The player's statistics overlay shows the frames that did not arrive after
 repair, so it can read 0 while the screens show loss. With H.264 a client asks
 for a whole new picture after a loss and drops the frames until it comes; the
-screens count those too, as an estimate. Loss is *not measured*
-for the browser stream of the Android app.
+screens count those too, as an estimate. Loss is *not measured* for the browser stream.
 
 ## Streaming and input
 
@@ -34,13 +53,13 @@ for the browser stream of the Android app.
   holds most of the GPU memory, so the game cannot draw. Check `nvidia-smi` (or
   your GPU's tool) on the host, close that program, then restart the session. A
   static picture, a paused game for example, looks the same on this line.
-- **A stream has no input.** The udev rules must be installed and `cuse`
-  loaded: they give the session its devices. Install them from the Setup page.
-  If `/dev/uinput` stays unwritable afterwards, run
-  `sudo udevadm trigger --sysname-match=uinput`.
-- **Stream input also drives the desktop.** A running desktop Steam also
-  reacts to the session's controllers. Keep *Close the desktop Steam when a
-  session starts* on, and do not start it during a session.
+- **A stream has no gamepad.** Look at `setfacl`, `udev rules`, `uinput` and
+  `uhid` on the Setup page and install the udev rules from there, also after a
+  change in `/etc/subgid`. A session that ran before gets its gamepads after a
+  restart.
+- **Steam Input in a session makes no virtual controller.** `/dev/cuse` is
+  missing or closed: see `cuse` on the Setup page. On Fedora the module is in
+  the package `kernel-modules-extra`.
 - **Another streaming host on the machine has no keyboard or mouse.** A udev
   rule left over from 0.9.x moves its virtual devices off the desktop. Delete
   `/etc/udev/rules.d/99-podstage-virtual-inputs.rules`, run
@@ -52,10 +71,25 @@ for the browser stream of the Android app.
   (`firewall-cmd --add-service=mdns`, offered as a Setup fix). Adding the host
   by IP address always works, as long as the stream ports are open, which Setup
   checks separately.
-- **A game's LAN lobby is empty, or a server in the session is unreachable.**
-  Each session has its own network: no LAN broadcast, no inbound connections,
-  and sessions on one host do not find each other. Play over Steam online or
-  published ports.
+- **Moonlight fails to open a sandbox while the desktop Steam runs.** The start
+  asks whether to close it, and Moonlight cannot show the question: see
+  [play.md](play.md#answer-the-questions-before-a-start).
+- **A game's LAN lobby is empty.** Sessions find each other only with more than
+  one sandbox and *Sessions find each other for LAN games* on (Setup), each
+  started after both held: restart a session that ran before. A session that
+  could not join says so on the Sessions page; `podstage doctor` checks what it
+  needs (`session LAN`), and the service's log names the cause. The desktop and
+  other PCs are not on that LAN: play with them over Steam online or published
+  ports.
+- **A device from another network behind the router never connects.** The range
+  of the sessions' LAN avoids only networks the host has a route to. When the
+  device's address lies in it (`podman exec podstage-session-<name> ip -4 addr
+  show lan0`), the session answers on `lan0` instead. Run
+  `podstage config session-lan off` and restart the session.
+- **LAN games stopped finding each other in running sessions.** The switch,
+  the container `podstage-lan`, was stopped or killed under them, by
+  `podman stop --all` for example. Streams go on, and nothing in the sessions
+  says so. Restart the sessions.
 - **Steam's UI or a 32-bit game falls back to Mesa on NVIDIA.** The session
   binds the host's 32-bit NVIDIA GL libraries into `/usr/lib32`. Install them
   (`lib32-nvidia-utils` on Arch, the i386 multiarch packages on Debian/Ubuntu)
@@ -77,6 +111,11 @@ for the browser stream of the Android app.
   updates live in per-sandbox overlay storage and are purged once the host
   updates the game past the sandbox. Update games on the host, or enable the
   sandbox's `library_rw` option.
+- **A session start takes up to 30 s longer after a game update on the host.**
+  It compares the sandbox's copy of the update with the host's and drops what
+  is equal; its progress lines say how much, and what follows at the next start
+  or stays. *Clear overlay …* drops the copy at once, mods and saves in the
+  games' folders included.
 - **A game from the desktop starts on an empty prefix**, its progress looks
   lost: see [saves.md](saves.md#use-the-desktops-prefix).
 - **The autostart or queued game does not start; the session says it waits for
@@ -105,7 +144,8 @@ for the browser stream of the Android app.
   `loginctl enable-linger`.
 - **`421 Misdirected Request`.** The request named a host the service does not
   know as its own. Use the host's address or name from `podstage web invite`; a
-  new address (DHCP, a second interface) is picked up within 30 s.
+  new address (DHCP, a second interface) is picked up within 30 s, by *Play
+  here* in a browser only after a restart of the session.
 - **The code is refused.** A code is single use, valid 15 minutes, and void
   after five wrong tries; a new invite replaces the previous one. A code used to
   sign in a browser is spent for the client too. Create a new one (*Add
@@ -139,6 +179,9 @@ for the browser stream of the Android app.
 - **Trackpad clicks do nothing in the stream.** The shortcut has a layout of
   your own, or none was written: set the right trackpad of the *podstage*
   shortcut to *As mouse*, and the sandbox's pointer mode to *Desktop*.
+- **Trackpads, back buttons or gyro of a Deck do nothing in the stream.**
+  Steam Input is on for the *podstage* shortcut, or the session starts on
+  podstage's launcher: [play.md](play.md#use-the-controls-of-a-steam-deck).
 - **Mouse-look spins or jumps in a game.** The sandbox's pointer mode is
   *Desktop*; switch it to *Games*.
 - **Mouse and keyboard do nothing in the stream, the pad works.**

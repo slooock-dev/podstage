@@ -197,7 +197,7 @@ pub fn session(name: &str) -> Value {
         "game": null, "perf": null, "preview": "off", "desktop_steam": false,
         "desktop_games": [], "refused": [], "saves_elsewhere": [], "login": false,
         "stream": null, "quality": null, "first_frame": false, "launch": null,
-        "mouse_keyboard": true,
+        "mouse_keyboard": true, "lan": null,
     })
 }
 
@@ -206,8 +206,9 @@ pub fn state(sessions: Vec<Value>, sandboxes: Vec<Value>) -> Value {
         "sessions": sessions, "sandboxes": sandboxes, "jobs": [], "config_rev": 1,
         "limits": {"max_sessions": 2, "running": 0},
         "host": {"name": "podstage", "load": null, "up": true, "port": 47800,
-                 "mouse_keyboard": true},
+                 "mouse_keyboard": true, "fps_millihz": false},
         "old_config_present": false, "hint": false, "caller": "device",
+        "right": "manage",
     })
 }
 
@@ -233,16 +234,16 @@ pub fn ticket() -> Value {
 
 pub const FINISH: &str = "/api/v1/session/finish-login";
 
-/// `sandboxes.list` with `stream-a` in the sign-in state `login`.
-pub fn sandboxes(login: &str) -> Value {
-    json!({"sandboxes": [{
-        "name": "stream-a", "home": "stream-a", "home_dir": "/srv/stream-a",
-        "resolution": "1280x800@60", "dynamic_resolution": false, "port_base": 47989,
-        "apps": [], "preview_interval_s": 5, "extra_mounts": [], "library_rw": false,
-        "steam": true, "surface": "bigpicture", "fec_percent": 20,
-        "keyboard_layout": "us", "keyboard_variant": "", "disconnect_grace_min": 0,
-        "autostart_game": null, "hidden_games": [], "login": login, "running": true,
-    }]})
+pub const CHECK: &str = "/api/v1/session/check";
+
+/// `play.check` for a sandbox whose Steam is signed in, or not yet.
+pub fn check(signed_in: bool) -> Value {
+    let blockers = if signed_in {
+        json!([])
+    } else {
+        json!([{"code": "no_login", "detail": "", "answers": []}])
+    };
+    json!({ "blockers": blockers })
 }
 
 /// The routes of a host where `stream-a` starts and streams; `running`
@@ -257,13 +258,12 @@ pub fn plain(running: bool) -> impl Fn(&Req) -> Answer + Send + Sync + 'static {
         match r.path.as_str() {
             "/api/v1/hello" => ok(hello()),
             "/api/v1/state" => ok(state(sessions, vec![sandbox("stream-a", true, json!([]))])),
-            "/api/v1/session/check" => ok(json!({"blockers": []})),
+            CHECK => ok(check(true)),
             "/api/v1/session/start" | "/api/v1/session/stop" | "/api/v1/session/login" => {
                 reply(202, json!({"job": "j1"}))
             }
             // The session is a regular one.
             FINISH => refuse(409, "not_running", json!({})),
-            "/api/v1/sandboxes" => ok(sandboxes("logged_in")),
             "/api/v1/jobs/j1" => ok(done_job()),
             "/api/v1/session/stream" => ok(ticket()),
             _ => refuse(404, "not_found", json!({})),
@@ -364,12 +364,14 @@ impl Home {
                 height: 800,
                 fps: 60,
             },
+            fps_millihz: None,
             lang: "en".to_owned(),
             device_name: "tablet".to_owned(),
             pause: PAUSE,
             home: self.dir.path().join("home"),
             appimage: None,
             applications: None,
+            steams_pad: false,
             by_steam: false,
             mdns: None,
         }

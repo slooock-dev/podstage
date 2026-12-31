@@ -28,7 +28,7 @@ use crate::error::{Error, Result};
 use crate::ops::host;
 use crate::podman::argv::Host;
 use crate::run::{Caller, Ctx, Progress};
-use crate::session::files::{self, App, FALLBACK_MODE};
+use crate::session::files::{self, App};
 use crate::session::hostlink::{Hello, Link};
 use crate::session::state::{self, Record};
 use crate::session::{Kind, apps, lifecycle};
@@ -76,7 +76,8 @@ pub fn device_launch_on(
     // Before any start or prepare: the streamer refuses a zero mode only
     // after the call reached it, and a crafted one must not get that far.
     let (w, h, fps) = (call.mode.width, call.mode.height, call.mode.fps);
-    super::stream::checked(w, h, fps).map_err(|e| e.with(SANDBOX, sid.as_str()))?;
+    let mode = super::stream::checked(w, h, fps, call.mode.fps_millihz)
+        .map_err(|e| e.with(SANDBOX, sid.as_str()))?;
     let record = match state::load(ctx, &sid)? {
         Some(record) if record.container.is_some() => record,
         Some(_) => {
@@ -109,24 +110,12 @@ pub fn device_launch_on(
     };
     let hdr = call.hdr && cfg.experimental.contains("hdr");
     let queued = queued::pending(ctx, &sid, &record);
-    let preview_s = cfg
-        .sandboxes
-        .iter()
-        .find(|s| s.name == sid)
-        .map_or(0, |s| s.preview_interval_s);
-    let app = files::app_command(
-        App::of(record.kind, record.surface),
-        &call.mode,
-        hdr,
-        cfg.host.perf_metrics,
-        preview_s,
-        queued,
-    );
+    let app = files::app_command(App::of(record.kind, record.surface), queued);
     let req = PrepareRequest {
         id: 0,
         device: Some(call.device.clone()),
         app_id: call.app_id,
-        mode: call.mode,
+        mode,
         keys: call.keys,
         audio: call.audio,
         hdr,
@@ -310,10 +299,24 @@ pub(super) fn started(ctx: &Ctx, sid: &Sid) -> Result<Record> {
     }
 }
 
+/// The mode of a session whose sandbox asks for its size and got none:
+/// the config's default, `deck`.
+const FALLBACK_MODE: Mode = Mode {
+    width: 1280,
+    height: 800,
+    fps: 60,
+    fps_millihz: None,
+};
+
 /// The mode of a session's state, [`FALLBACK_MODE`] for one that asked.
 pub(super) fn record_mode(record: &Record) -> Mode {
     crate::sandbox::dimensions(&record.resolution).map_or(FALLBACK_MODE, |(width, height, fps)| {
-        Mode { width, height, fps }
+        Mode {
+            width,
+            height,
+            fps,
+            fps_millihz: None,
+        }
     })
 }
 
@@ -349,7 +352,7 @@ fn prepare(
     sid: &Sid,
     record: &Record,
     caller: &Caller,
-    req: PrepareRequest,
+    mut req: PrepareRequest,
     deadline: Instant,
 ) -> Result<PrepareAnswer> {
     let tag = |e: Error| e.with(SANDBOX, sid.as_str());
@@ -358,8 +361,18 @@ fn prepare(
         return Err(still_starting(sid));
     }
     let container = record.container.as_deref().unwrap_or_default();
-    let (mut link, _) = proven(ctx, sid, container, left).map_err(|e| tag(unproven(e)))?;
+    let (mut link, hello) = proven(ctx, sid, container, left).map_err(|e| tag(unproven(e)))?;
+    req.mode = taken(req.mode, &hello);
     prepare_on(ctx, sid, container, &mut link, caller, req)
+}
+
+/// `mode` as the streamer of `hello` takes it: one from before the exact rate,
+/// in a session that runs since before an update, refuses the key.
+pub(super) fn taken(mode: Mode, hello: &Hello) -> Mode {
+    Mode {
+        fps_millihz: mode.fps_millihz.filter(|_| hello.capabilities.fps_millihz),
+        ..mode
+    }
 }
 
 /// A refused proof as a failed start, `Code::Internal` with its detail:

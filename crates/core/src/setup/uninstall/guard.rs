@@ -78,7 +78,7 @@ pub(super) enum Live {
 ///   too ([`idle`]);
 /// - a session of the version before this one (`Code::OtherSession`, and
 ///   `Code::NoAnswer` when podman does not answer for it), when `req` sets
-///   an option or the root part removes the owner rule or the modules file
+///   an option or the root part removes a udev rule or the modules file
 ///   (`removes_rules`): those it may be using. Otherwise the uninstall
 ///   touches only this version's unit, entries and images, and that
 ///   session is not asked about.

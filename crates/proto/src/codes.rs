@@ -106,6 +106,8 @@ codes! {
     BadLength = "bad_length", 400;
     ShortBody = "short_body", 400;
     LocalOnly = "local_only", 403;
+    // A device that only plays on a route of the managing ones.
+    ManageOnly = "manage_only", 403;
     MethodNotAllowed = "method_not_allowed", 405;
     Timeout = "timeout", 408;
     LengthRequired = "length_required", 411;

@@ -10,7 +10,15 @@ podstage-proto.workspace = true
 podstage-sdlui = { path = "../sdlui" }
 serde.workspace = true
 serde_json.workspace = true
+rustix = { workspace = true, features = ["time"] }
 signal-hook.workspace = true
+# The display's refresh times (src/phase/display.rs). libwayland-client is
+# loaded at run time, as SDL does: a display with X11 alone has none.
+wayland-backend = { version = "0.3.17", features = ["client_system", "dlopen"] }
+wayland-client = { version = "0.31.15", features = ["system", "dlopen"] }
+wayland-protocols = { version = "0.32.13", features = ["client"] }
+# "present" alone does not compile: it uses "dri3".
+x11rb = { version = "0.14.0", features = ["dri3", "present"] }
 
 # moonlight-common-c, enet and nanors from vendor/src through cc; bindings of
 # them, opus and FFmpeg through bindgen; include paths and link lines of the

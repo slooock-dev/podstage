@@ -164,7 +164,7 @@ fn test_menu_for_each_state() {
         m.tooltip,
         "podstage\n● stream-a · no device\nDevice 'tablet' asks for access."
     );
-    let allow = m.find(&format!("{ALLOW}:tablet")).unwrap();
+    let allow = m.find(&format!("{ALLOW}:r1")).unwrap();
     assert_eq!(allow.label, "Allow device 'tablet' …");
     assert_eq!(allow.action, Some(Action::Open(Some(WebPage::Devices))));
     let problems = m.find(SHOW_PROBLEMS).unwrap();
@@ -186,7 +186,7 @@ fn test_menu_for_each_state() {
     };
     let m = model::model(&idle, &unbuilt, "en");
     assert_eq!(m.icon, IconState::Attention);
-    let line = "Setup needed: the session image is not built";
+    let line = "Setup needed: the session image is missing or outdated";
     assert_eq!(m.tooltip, format!("podstage\n○ stopped\n{line}"));
     let setup = m.find(SHOW_PROBLEMS).unwrap();
     assert_eq!(setup.label, line);

@@ -56,7 +56,7 @@ fn prepare_app_replaces_the_session_app_for_that_launch() {
     covers!("F-HST-08");
     let h = Harness::start(60);
     let mut c = h.greeted();
-    let app = serde_json::json!({ "title": "example-game", "command": ["/usr/bin/true"] });
+    let app = serde_json::json!({ "title": "example-game", "command": ["/usr/bin/true"], "steam_integration": false });
     let answer = c.ask(&prepare_line(2, "steamdeck", Some(app)));
     assert_eq!(answer["ok"], true, "{answer}");
     assert_eq!(h.engine.book().launches[0].app.title, "example-game");
@@ -451,7 +451,7 @@ fn contract_mismatch_closes_after_the_answer() {
     let mut c = h.connect();
     let answer = c.ask(r#"{"type":"hello","id":1,"contract":1}"#);
     assert_eq!(answer["error"]["code"], "contract_mismatch", "{answer}");
-    assert_eq!(answer["contract"], 2);
+    assert_eq!(answer["contract"], 3);
     assert_eq!(c.line(), None);
 }
 
@@ -460,7 +460,7 @@ fn hello_names_the_session_and_its_capabilities() {
     covers!("R-HST-02", "F-HST-12");
     let h = Harness::start(60);
     let mut c = h.connect();
-    let answer = c.ask(r#"{"type":"hello","id":1,"contract":2}"#);
+    let answer = c.ask(r#"{"type":"hello","id":1,"contract":3}"#);
     assert_eq!(answer["session"], "stream-a", "{answer}");
     assert_eq!(answer["build"], "test-build");
     assert_eq!(answer["capabilities"]["codecs"], 0x0101);
@@ -506,7 +506,7 @@ fn peer_in_child_pid_namespace_is_dropped_without_answer() {
         s=socket.socket(socket.AF_UNIX)\n\
         s.connect(sys.argv[1])\n\
         s.settimeout(5)\n\
-        try:\n  s.sendall(b'{\"type\":\"hello\",\"id\":1,\"contract\":2}\\n')\n  data=s.recv(65536)\n\
+        try:\n  s.sendall(b'{\"type\":\"hello\",\"id\":1,\"contract\":3}\\n')\n  data=s.recv(65536)\n\
         except (BrokenPipeError, ConnectionResetError):\n  data=b''\n\
         sys.stdout.write(repr(data))\n";
     let socket = h.socket();

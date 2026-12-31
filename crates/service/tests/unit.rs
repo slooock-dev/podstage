@@ -103,7 +103,12 @@ fn test_the_service_stops_while_a_job_waits_for_the_jobs_lock() {
     };
     // Time for the job's thread to reach the lock and wait there.
     thread::sleep(Duration::from_millis(200));
-    let job = svc.shared().jobs.read(&id, Some(&Caller::Local)).unwrap();
+    let job = svc
+        .shared()
+        .jobs
+        .read(&id, Some(&Caller::Local))
+        .unwrap()
+        .unwrap();
     assert_eq!(job.state, JobState::Running);
     assert!(!began.load(Ordering::SeqCst), "the job ran under the hold");
     let started = Instant::now();

@@ -77,7 +77,17 @@ pub struct Record {
     /// streamer of such a build did.
     #[serde(default = "on", skip_serializing_if = "is_on")]
     pub mouse_keyboard: bool,
+    /// The session is on the LAN between the sessions, or could not join it
+    /// (false). None for one that was not to join, and until `podman run`
+    /// returned. Left out when None: a build without the field refuses
+    /// unknown keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan: Option<bool>,
 }
+
+/// Keys only the state of a session started before the update holds. One
+/// refused as unknown would leave that session unseen and without a stop.
+const RETIRED: &[&str] = &["direct_start"];
 
 fn on() -> bool {
     true
@@ -171,12 +181,22 @@ pub fn load(ctx: &Ctx, sid: &Sid) -> Result<Option<Record>> {
         Ok(None) => return Ok(None),
         Err(e) => return Err(Error::io("read", &path, &e)),
     };
-    serde_json::from_slice(&bytes).map(Some).map_err(|e| {
+    record(&bytes).map(Some).map_err(|e| {
         Error::new(
             Code::StoreInvalid,
             format!("{} is no session state: {e}", path.display()),
         )
     })
+}
+
+/// A state as this build or one before it wrote it, without the keys no
+/// build writes any more ([`RETIRED`]).
+fn record(bytes: &[u8]) -> serde_json::Result<Record> {
+    let mut state: serde_json::Value = serde_json::from_slice(bytes)?;
+    if let Some(state) = state.as_object_mut() {
+        state.retain(|key, _| !RETIRED.contains(&key.as_str()));
+    }
+    serde_json::from_value(state)
 }
 
 /// Writes `record` as the state of `sid` (temp file, fsync, rename: a kill

@@ -195,6 +195,8 @@ fn test_access_request_and_approval() {
         "{asked}"
     );
     host_page.click("devices.allow");
+    host_page.click_on(".m-dialog input[type=radio][value=manage]");
+    host_page.click_on(".m-dialog button.primary");
     host_page.wait_until("document.body.textContent.includes(\"'tablet' allowed.\")");
 
     // The device's next poll sets its cookie and leaves the sign-in page.
@@ -334,9 +336,10 @@ fn test_root_fix_falls_back_to_the_line_to_copy() {
     );
 }
 
-/// Signs `page` in as a device with a code, as a person types it in.
+/// Signs `page` in as a managing device with a code, as a person types it in.
 fn sign_in(page: &Page<'_>, svc: &Running) {
-    let invite = local(svc, &Request::post("/api/v1/auth/invite", "{}")).json();
+    let invite = Request::post("/api/v1/auth/invite", r#"{"right":"manage"}"#);
+    let invite = local(svc, &invite).json();
     page.goto(&url(svc, "/login"));
     page.fill("[name=code]", invite["code"].as_str().expect("code"));
     page.fill("[name=device]", "tablet");

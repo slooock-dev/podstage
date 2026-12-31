@@ -108,7 +108,7 @@
   },
   "objects": {
     "SessionFile": {
-      "note": "Path: `share_dir/session.json`. Shape: object. Bounded by SessionFile.bytes. Atomic: yes; written once before podman run, after the service emptied the share folder and made its app folder `share_dir/app` (mode 0700), never while the session runs. The app sandbox sees the share dir read-only except `share_dir/app`, where PerfFile, LaunchFile and LockHolderFile lie: a game can neither replace host.sock nor rewrite this file, StreamFile or StatsFile. Missing: the streamer exits with a message, the start fails at its settle. Empty: as unparsable. Unparsable: the streamer exits with a message naming the file, the start fails. Unknown keys: ignored by the streamer, because the streamer and the service can differ by a version (another build of the session image or the staged binary), and a surface it does not know reads as an unknown value; dropped: the service writes the file whole. Runtime: `_runtime` never occurs, only a sandbox's session streams (0.11 design 6.8). session is the sid, which is the sandbox name; there is no separate sandbox field. address defaults to 0.0.0.0, stream_timeout_s (the disconnect grace, seconds) to 60, the other optional fields to the streamer's own defaults. There is no network field: the container's network is its own (pasta). map_guest_addr: the address pasta maps the host to in the session, pinned by the service's podman run (--map-guest-addr); a connection the host opens to its own address reaches the session from it, so the streamer admits it as a source of a local client's RTSP handshake (host contract, prepare). Absent: only loopback and the session's interface addresses are local sources. browser_origins: the page origins the browser stream admits besides its own (scheme, host and port, compared exactly): the Android app's asset origin https://appassets.androidplatform.net. Absent or empty: only the stream's own origin, http:// or https:// followed by the IP and port the page connected to (host contract, browser.prepare); every page needs a token. Nothing secret goes in (share folder rule). Root: `share_dir`. Time: started (Unix seconds, wall clock): the start's one stamp, equal to games.json's started and PS_STARTED (R-RUN-03).",
+      "note": "Path: `share_dir/session.json`. Shape: object. Bounded by SessionFile.bytes. Atomic: yes; written once before podman run, after the service emptied the share folder and made its app folder `share_dir/app` (mode 0700), never while the session runs. The app sandbox sees the share dir read-only except `share_dir/app`, where PerfFile, LaunchFile and LockHolderFile lie: a game can neither replace host.sock nor rewrite this file, StreamFile or StatsFile. Missing: the streamer exits with a message, the start fails at its settle. Empty: as unparsable. Unparsable: the streamer exits with a message naming the file, the start fails. Unknown keys: ignored by the streamer, because the streamer and the service can differ by a version (another build of the session image or the staged binary), and a surface it does not know reads as an unknown value; dropped: the service writes the file whole. Runtime: `_runtime` never occurs, only a sandbox's session streams (0.11 design 6.8). session is the sid, which is the sandbox name; there is no separate sandbox field. address defaults to 0.0.0.0, stream_timeout_s (the disconnect grace, seconds) to 60, the other optional fields to the streamer's own defaults. There is no network field: the container's network is its own (pasta). map_guest_addr: the address pasta maps the host to in the session, pinned by the service's podman run (--map-guest-addr); a connection the host opens to its own address reaches the session from it, so the streamer admits it as a source of a local client's RTSP handshake (host contract, prepare). Absent: only loopback and the session's interface addresses are local sources. browser_origins: the page origins the browser stream admits besides its own (scheme, host and port, compared exactly): the Android app's asset origin https://appassets.androidplatform.net, and the stream page the service serves over https at the web port (web.port), by localhost and 127.0.0.1, and while web.lan is on also by the host's name, that name with .local and the host's IPv4 addresses. All as they are at the start: a later address, web.port or web.lan counts from the next one. Absent or empty: only the stream's own origin, http:// or https:// followed by the IP and port the page connected to (host contract, browser.prepare); every page needs a token. preview_interval_s: the streamer writes the session's preview, a PNG of the streamed picture 640 pixels wide, to .cache/podstage/thumb.png below the sandbox HOME each time this many seconds passed. Absent or 0: it writes none, the preview is off. Nothing secret goes in (share folder rule). Root: `share_dir`. Time: started (Unix seconds, wall clock): the start's one stamp, equal to games.json's started and PS_STARTED (R-RUN-03).",
       "trust": "service",
       "emitter": "service",
       "readers": ["streamer"],
@@ -117,12 +117,12 @@
         "stream_timeout_s": "integer", "fec_percentage": "integer", "keyboard_layout": "string",
         "keyboard_variant": "string", "guide_hold_ms": "integer", "hdr": "boolean", "surface": "Surface",
         "app": "AppCommand", "share_dir": "string", "map_guest_addr": "string",
-        "browser_origins": "array<string>"
+        "browser_origins": "array<string>", "preview_interval_s": "integer"
       },
       "required": ["session", "started", "ports", "hdr", "surface", "app", "share_dir"],
       "optional": [
         "address", "stream_timeout_s", "fec_percentage", "keyboard_layout", "keyboard_variant", "guide_hold_ms",
-        "map_guest_addr", "browser_origins"
+        "map_guest_addr", "browser_origins", "preview_interval_s"
       ],
       "nullable": []
     },
@@ -136,11 +136,11 @@
       "nullable": []
     },
     "AppCommand": {
-      "note": "The app of the stream session: a title and an argv.",
+      "note": "The app of the stream session: a title and an argv. steam_integration: as in the host contract's AppCommand.",
       "emitter": "service",
       "readers": ["streamer"],
-      "fields": {"title": "string", "command": "array<string>"},
-      "required": ["title", "command"],
+      "fields": {"title": "string", "command": "array<string>", "steam_integration": "boolean"},
+      "required": ["title", "command", "steam_integration"],
       "optional": [],
       "nullable": []
     },
@@ -158,12 +158,12 @@
       "nullable": ["device", "app_id", "mode", "codec"]
     },
     "Mode": {
-      "note": "Pixels and frames per second.",
+      "note": "Pixels and frames per second. fps_millihz: the exact rate in thousandths of a frame per second, absent for a whole one.",
       "emitter": "streamer",
       "readers": ["service"],
-      "fields": {"width": "integer", "height": "integer", "fps": "integer"},
+      "fields": {"fps_millihz": "integer", "width": "integer", "height": "integer", "fps": "integer"},
       "required": ["width", "height", "fps"],
-      "optional": [],
+      "optional": ["fps_millihz"],
       "nullable": []
     },
     "StatsFile": {
@@ -197,7 +197,7 @@
       "nullable": []
     },
     "PerfFile": {
-      "note": "Path: `share_dir/app/perf.json`. Shape: object. Bounded by PerfFile.bytes. Atomic: yes, a .tmp sibling renamed; the entrypoint deletes the file when the container starts. Missing: no game figures (probe off, or a compositor without the frame time query). A file older than 6 s by its mtime counts as missing. Empty: as missing. Unparsable: as missing; so is a file whose ts lies before session.json's started (a file of an earlier run), whose samples is no integer from 0, or whose fps is no number (the reference read a bad samples as 0 and a bad fps as none and kept the rest; the probe writes neither). Unknown keys: ignored, because the probe in the image and the service can differ by a version; dropped: the probe writes the file whole. Runtime: `_runtime` never occurs, the file has no sandbox field. schema is 1, source gamescope_control; app_id the compositor's app id of the measured window; samples the frames in the last second, 0 for none; fps their mean rate, absent when samples is 0; an fps of 0 or below reads as no rate. Root: `share_dir`; the folder app is opened beneath it. Time: ts (Unix seconds, wall clock): when the window was measured. Bytes: one line, written by printf, fps with one decimal.",
+      "note": "Path: `share_dir/app/perf.json`. Shape: object. Bounded by PerfFile.bytes. Atomic: yes, a .tmp sibling renamed; the entrypoint deletes the file when the container starts. Missing: no game figures (probe off, or an app whose games it does not measure: the launcher). A file older than 6 s by its mtime counts as missing. Empty: as missing. Unparsable: as missing; so is a file whose ts lies before session.json's started (a file of an earlier run), whose samples is no integer from 0, or whose fps is no number (the reference read a bad samples as 0 and a bad fps as none and kept the rest; the probe writes neither). Unknown keys: ignored, because the probe in the image and the service can differ by a version; dropped: the probe writes the file whole. Runtime: `_runtime` never occurs, the file has no sandbox field. schema is 1; source is ferriscope, the compositor that hands out the frame times, and no reader checks it; app_id the compositor's app id of the measured window; samples the frames in the last second, 0 for none; fps their mean rate, absent when samples is 0; an fps of 0 or below reads as no rate. Root: `share_dir`; the folder app is opened beneath it. Time: ts (Unix seconds, wall clock): when the window was measured. Bytes: one line, written by printf, fps with one decimal.",
       "trust": "session",
       "emitter": "image",
       "readers": ["service"],
@@ -220,7 +220,7 @@
       "nullable": []
     },
     "HostSocketFile": {
-      "note": "Path: `share_dir/host.sock` (host contract note Peer proof). Shape: socket. Atomic: no; the streamer binds it at start and removes it at exit. Missing: no streamer runs; hello cannot be sent and the session counts as without stream. Empty: does not apply. Unparsable: does not apply. Unknown keys: does not apply. Runtime: `_runtime` never occurs, the runtime container runs no streamer. Root: `share_dir`. Guard: the listener behind the name is not trusted: a process of the session can bind its own in its place; the service sends nothing but hello before the peer is proven (host contract note Peer proof). Format: a unix stream socket speaking contracts/host-v2.json, mode 0600, with the peer check of that contract.",
+      "note": "Path: `share_dir/host.sock` (host contract note Peer proof). Shape: socket. Atomic: no; the streamer binds it at start and removes it at exit. Missing: no streamer runs; hello cannot be sent and the session counts as without stream. Empty: does not apply. Unparsable: does not apply. Unknown keys: does not apply. Runtime: `_runtime` never occurs, the runtime container runs no streamer. Root: `share_dir`. Guard: the listener behind the name is not trusted: a process of the session can bind its own in its place; the service sends nothing but hello before the peer is proven (host contract note Peer proof). Format: a unix stream socket speaking contracts/host-v3.json, mode 0600, with the peer check of that contract.",
       "trust": "session",
       "emitter": "streamer",
       "readers": ["service"],

@@ -1,4 +1,4 @@
-//! The service's side of the host contract (`contracts/host-v2.json`): one
+//! The service's side of the host contract (`contracts/host-v3.json`): one
 //! connection to the streamer of a session on `share_dir(sid)/host.sock`,
 //! one JSON object per line, each answer matched to its request by `id`.
 //!

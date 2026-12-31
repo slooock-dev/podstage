@@ -25,11 +25,49 @@ switches between Play and Manage.
   <img src="images/web-play-session.png" width="49%" alt="Play view: a running session">
 </p>
 
+*Play here* on the session screen plays the stream in the browser itself, see
+[below](#play-in-a-browser).
+
 **Moonlight**: open the app named like the sandbox; the launch starts the
 session. **CLI**: `podstage session start <sandbox>`. The tray has *Start* too.
 
 Big Picture starts when the first client connects, in that client's display
 mode. Steam's first start in a new sandbox takes minutes.
+
+## Play in a browser
+
+*Play here* opens the stream in a new tab of Chrome, Edge or Firefox (from
+version 155) on a computer and starts the session if it does not run. In the
+Android app it plays inside the app ([android.md](android.md#use)). Safari
+cannot play it.
+
+1. Press *Play here* with mouse, keyboard or touch: a browser opens no tab for a
+   gamepad.
+2. The first time the browser warns about the certificate, which the host signed
+   itself. Go on: *Advanced*, then *Proceed* in Chrome and Firefox, *Continue*
+   in Edge. Chrome and Edge ask again after a week. What you accept:
+   [security.md](security.md#the-certificate-warning).
+3. Click the picture for sound and the mouse.
+
+| Keys | |
+|---|---|
+| Ctrl+Alt+Shift+X | fullscreen on or off |
+| Ctrl+Alt+Shift+Z | frees the mouse |
+| Ctrl+Alt+Shift+S | statistics |
+| Ctrl+Alt+Shift+Q | leaves the stream, the session stays |
+
+The top edge of the picture shows the bar with fullscreen, statistics, an
+on-screen controller and *Disconnect*. In fullscreen Chrome and Edge give Esc,
+Alt+Tab and Ctrl+W to the stream (hold Esc to leave); outside of it, and in
+Firefox always, the browser and the desktop keep them. Gamepads work as in the
+web UI: press a button once so that the browser shows the pad to the page.
+
+The stream runs at the display's resolution and refresh rate, up to 240 Hz. A
+browser that insists on https for every address turns the web UI's address into
+the stream page's: allow http for the host there.
+
+A session takes the page only at the addresses, the web port and the access
+from the network the host had when it started: restart it after a change.
 
 ## Answer the questions before a start
 
@@ -44,8 +82,16 @@ web UI alike; `podstage session start` takes the answer as a flag.
 | The sandbox's Steam is open on the host's screen | *Close the sandbox Steam and start* | `--close-sandbox-steam` |
 | The sandbox's resolution is `ask` | a mode | `--resolution WxH@R` |
 
-*Always close* answers the first question for every later start from a device
-(Setup: *Also for remote starts, without asking*).
+Only a device gets the first question, and only when the session runs Steam: a
+start on the host closes the desktop Steam without asking, unless Setup → *Close
+the desktop Steam when a session starts* is off. *Always close* answers it for
+every later start from a device (Setup: *Also for remote starts, without
+asking*). A device that only plays is offered neither: somebody at the PC closes
+the desktop Steam, or that setting does.
+
+Moonlight cannot show these questions: a launch that needs an answer fails there.
+Start the session in the web UI first, or for the desktop Steam turn on *Also
+for remote starts, without asking*.
 
 ## Sign in to Steam over the stream
 
@@ -62,6 +108,7 @@ press *Finish sign-in* for that restart. From the CLI:
 In the podstage client, hold Select+Start+L1+R1 for one second, or press
 Ctrl+Alt+Shift+M: *Disconnect* (the session keeps running and you are back in
 the client), *Show stats* / *Hide stats*, *End session* (hold Y).
+The first seconds of every stream show the combination for your input.
 
 <p align="center">
   <img src="images/deck-overlay.png" width="60%" alt="Overlay in the stream: Disconnect, stats, End session">
@@ -88,6 +135,35 @@ reason. `podstage-play` then leaves the pointer free; the overlay shortcuts
 still work. A running session keeps its value; the client and the Sessions page
 say when it differs from the setting.
 
+## Use the controls of a Steam Deck
+
+In Gaming Mode, *Steam Input* of the *podstage* shortcut decides what of the
+Deck's controller reaches a session (the shortcut's gear → *Properties* →
+*Controller*). On, as Steam sets it, the client gets Steam's virtual Xbox pad
+and the mouse of the shortcut's layout. *Disable Steam Input* there hands the
+client the controller itself from its next start, and your layout of the
+shortcut no longer applies. A running session keeps the pad it has, so start the
+session anew too:
+
+| Control | Session on Steam Big Picture | Session on podstage's launcher |
+|---|---|---|
+| Pad | a Steam Controller | an Xbox pad |
+| Right trackpad | with *Pointer: Games* the session's Steam has it, with *Desktop* it is the mouse | the mouse |
+| Left trackpad, gyro | the session's Steam has them | no effect |
+| Back buttons | the session's Steam has them | no effect: an Xbox pad has none |
+
+As the mouse, a press on the trackpad is a left click. What the session's Steam
+has follows the controller layout of the game in the session. For a left click in
+a game's launcher window set *Pointer* to *Desktop*.
+
+The Steam and Quick Access buttons always belong to the Deck; hold Select for
+the session's Steam menu. While the Deck's Steam menu, Quick Access or keyboard
+is open, the session gets nothing from the controller. In Desktop Mode the
+trackpads stay the desktop's mouse.
+
+PlayStation and Switch controllers send their gyro, and PlayStation ones their
+touchpad, wherever the client reads them without Steam Input.
+
 ## Change the stream settings
 
 Client menu (≡) → *Stream*, kept on the device per host, applied from the next
@@ -99,8 +175,8 @@ connection.
 
 | Setting | Values |
 |---|---|
-| Resolution | *Automatic (device)*, 720p, 800p, 1080p, 1440p, 4K |
-| Frame rate | *Automatic (device)*, 30, 60, 90, 120 |
+| Resolution | *Automatic (from the device)*, 720p, 800p, 1080p, 1440p, 4K |
+| Frame rate | *Automatic (from the device)*, 30, 60, 90, 120 |
 | Bitrate | *Automatic* (Moonlight's default for the mode) or 1 to 150 Mbit/s |
 | Codec | *Automatic*, H.264, HEVC, AV1: only codecs the device decodes and the host encoded in its last stream. A stored codec outside that set is kept, and the screen shows the one used instead |
 | Audio | Stereo, 5.1, 7.1 |
@@ -118,7 +194,8 @@ codec only as a failed connection.
 
 *Surface* on the session screen, in the Play view and on the Sessions page
 (`podstage session start --surface bigpicture|podstage`); locked while the
-session runs. The podstage surface is a launcher with the sandbox's non-Steam
+session runs. The choice is stored for the sandbox, so a device needs the
+[right to manage](devices.md#let-a-device-manage) for it. The podstage surface is a launcher with the sandbox's non-Steam
 games; a sandbox without Steam always shows it.
 
 <p align="center">
@@ -146,6 +223,12 @@ games; a sandbox without Steam always shows it.
 - **End**: hold Y in the client or the Play view, *Stop* on the Sessions page
   or in the tray, `podstage session stop <sandbox>`. A stop ends an open game
   and syncs its saves.
+
+While a device streams, podstage holds off automatic sleep. On KDE Plasma and
+GNOME it asks the desktop: the screen may still turn off, and suspending by
+hand, the power key and the lid still work. Without either desktop it takes a
+logind `idle` lock, which logind's own `IdleAction` honours; whether another
+desktop or idle daemon does is up to it.
 
 The session screen shows fps, bitrate, round trip and loss, and names the part
 that cannot keep up: see [troubleshooting.md](troubleshooting.md#stream-quality).

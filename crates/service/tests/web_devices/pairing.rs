@@ -8,37 +8,44 @@ use serde_json::{Value, json};
 use super::manage::{element, page, script};
 use super::{device, devices_site};
 
+/// Ticks a sandbox of the pad: with several the digits wait for it.
+const OPENS_B: &str = "after(1220, '.m-dialog input[value=\"stream-b\"]');";
+
 /// Each waiting request is its own entry with its address; the PIN goes
-/// with the one chosen.
+/// with the one chosen and the sandboxes ticked for it.
 #[test]
 fn devices_page_pairs_with_a_pin() {
     if !present() {
         return;
     }
-    covers!("F-WEB-06", "F-DEV-10");
+    covers!("F-WEB-06", "F-DEV-10", "F-DEV-18");
     let s = devices_site();
     s.answer(
         "POST",
         "/api/v1/auth/devices/pair",
         200,
-        device("d3", "steamdeck", "moonlight", json!(null)),
+        device("d3", "steamdeck", "moonlight", json!(["stream-b"])),
     );
     // Digits before a choice are dropped. Then two by pointer, two by key,
     // one erased and typed again.
     script(
         &s,
-        "const key = (k) => document.dispatchEvent(new KeyboardEvent('keydown', {key: k}));
+        &format!(
+            "const key = (k) => document.dispatchEvent(new KeyboardEvent('keydown', {{key: k}}));
          after(800, '[data-action=\"devices.pair\"]');
-         setTimeout(() => { key('7'); key('7'); key('7'); key('7'); }, 1100);
+         setTimeout(() => {{ key('7'); key('7'); key('7'); key('7'); }}, 1100);
          after(1200, '.m-dialog [data-key=\"pin-request-r2\"]');
+         setTimeout(() => {{ key('8'); key('8'); key('8'); key('8'); }}, 1210);
+         {OPENS_B}
          after(1300, '.m-pin-pad [data-key=\"pin-1\"]');
          after(1400, '.m-pin-pad [data-key=\"pin-2\"]');
-         setTimeout(() => { key('9'); key('Backspace'); key('3'); key('4'); }, 1500);",
+         setTimeout(() => {{ key('9'); key('Backspace'); key('3'); key('4'); }}, 1500);"
+        ),
     );
     let dom = page(&s, "devices", 8000);
     assert_eq!(
         s.sent("POST", "/api/v1/auth/devices/pair"),
-        [json!({"request": "r2", "pin": "1234"})],
+        [json!({"request": "r2", "pin": "1234", "sandboxes": ["stream-b"]})],
         "{dom}"
     );
     assert!(dom.contains("'steamdeck' paired."), "{dom}");
@@ -59,14 +66,15 @@ fn a_waiting_row_opens_the_pad_for_its_request() {
     );
     script(
         &s,
-        "const key = (k) => document.dispatchEvent(new KeyboardEvent('keydown', {key: k}));
-         after(900, '[data-key=\"pair-r1\"]');
-         setTimeout(() => { key('1'); key('2'); key('3'); key('4'); }, 1300);",
+        &format!(
+            "{TYPE} after(900, '[data-key=\"pair-r1\"]'); {OPENS_B}
+             setTimeout(() => {{ key('1'); key('2'); key('3'); key('4'); }}, 1300);"
+        ),
     );
     let dom = page(&s, "devices", 8000);
     assert_eq!(
         s.sent("POST", "/api/v1/auth/devices/pair"),
-        [json!({"request": "r1", "pin": "1234"})],
+        [json!({"request": "r1", "pin": "1234", "sandboxes": ["stream-b"]})],
         "{dom}"
     );
 }
@@ -91,9 +99,10 @@ fn a_refused_pin_is_said_and_not_retried() {
         );
         script(
             &s,
-            "const key = (k) => document.dispatchEvent(new KeyboardEvent('keydown', {key: k}));
-             after(900, '[data-key=\"pair-r1\"]');
-             setTimeout(() => { key('1'); key('1'); key('1'); key('1'); }, 1300);",
+            &format!(
+                "{TYPE} after(900, '[data-key=\"pair-r1\"]'); {OPENS_B}
+                 setTimeout(() => {{ key('1'); key('1'); key('1'); key('1'); }}, 1300);"
+            ),
         );
         let dom = page(&s, "devices", 8000);
         assert_eq!(s.sent("POST", "/api/v1/auth/devices/pair").len(), 1);
@@ -203,6 +212,7 @@ fn a_chosen_request_that_leaves_the_list_is_deselected() {
         &s,
         &format!(
             "{TYPE} {OPEN_PAD}
+             {OPENS_B}
              after(1300, '.m-dialog [data-key=\"pin-request-r1\"]');
              setTimeout(() => {{ {NOTE_PLACE} key('1'); key('2'); key('3'); key('4'); }}, 4500);"
         ),

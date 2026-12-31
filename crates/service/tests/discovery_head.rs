@@ -73,8 +73,8 @@ async fn test_the_head_record_resolves_to_ipv4_only() {
             .any(|l| l == "AddAddress 2 0 16 podstage-ipv4.local 192.0.2.51")
     })
     .await;
-    until("the head's record", || handle.head_published()).await;
-    assert_eq!(script.live().len(), 2);
+    // `head_published` holds through the exchange, so it proves nothing here.
+    until("both records again", || script.live().len() == 2).await;
     stop(service).await;
 }
 

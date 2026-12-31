@@ -249,7 +249,7 @@ surfaces = ["core"]
 
 [[feature]]
 id = "F-SET-12"
-title = "The owner rule keeps every installed line byte for byte and gets the session pad, DualSense hidraw and libinput lines appended by one root step; fix all never rewrites a line"
+title = "Session gamepads belong to root and open to one group only the session's container is in; one root step installs the rule and removes the owner rule of 0.11 and older when podstage wrote all of it"
 area = "SET"
 surfaces = ["core", "cli", "service", "web"]
 
@@ -333,7 +333,7 @@ surfaces = ["core", "cli", "service", "web"]
 
 [[feature]]
 id = "F-DOC-14"
-title = "Session pads and desktop Steam check: INFO while close_desktop_steam is on, a warning naming the pad kinds that reach the desktop Steam while it is off"
+title = "setfacl check: fails without the program the udev rule runs and names the package per distribution"
 area = "DOC"
 surfaces = ["core", "cli", "service", "web"]
 
@@ -788,6 +788,12 @@ area = "SES"
 surfaces = ["core", "cli", "service", "web", "image"]
 
 [[feature]]
+id = "F-SES-10"
+title = "host.session_lan, on by default and read at the session's start: with more than one sandbox the sessions join a LAN of their own (broadcast, multicast, IPv4) while the stream stays on pasta; one that could not join runs without it and says so on every surface"
+area = "SES"
+surfaces = ["core", "cli", "service", "web", "image"]
+
+[[feature]]
 id = "F-BKD-02"
 title = "Advertised name"
 area = "BKD"
@@ -822,12 +828,6 @@ id = "F-IMG-06"
 title = "Launcher wrapper"
 area = "IMG"
 surfaces = ["image"]
-
-[[feature]]
-id = "F-IMG-07"
-title = "Touch pin"
-area = "IMG"
-surfaces = ["core", "image"]
 
 [[feature]]
 id = "F-MON-01"
@@ -2763,7 +2763,7 @@ surfaces = ["core"]
 
 [[feature]]
 id = "F-DEV-03"
-title = "Rights per device: every sandbox or a list; any device changes any device's rights"
+title = "Sandboxes per device: every sandbox or a list; a device that manages changes any device's"
 area = "DEV"
 surfaces = ["core", "service"]
 
@@ -2820,6 +2820,42 @@ id = "F-DEV-12"
 title = "The tray names a waiting Moonlight pairing in an entry and a notice that open the Devices page"
 area = "DEV"
 surfaces = ["service"]
+
+[[feature]]
+id = "F-DEV-13"
+title = "Right per web device: it plays, or plays and manages; a new one plays, one of a register without the field manages"
+area = "DEV"
+surfaces = ["core", "service", "web"]
+
+[[feature]]
+id = "F-DEV-14"
+title = "The route table names what a device that only plays reaches; every other route refuses it with manage_only"
+area = "DEV"
+surfaces = ["service"]
+
+[[feature]]
+id = "F-DEV-15"
+title = "Only a local caller lets a device manage: with an allow, an invite or a change; a device that asks for it is refused, and what a managing one left open ends with its right"
+area = "DEV"
+surfaces = ["core", "service", "cli", "web"]
+
+[[feature]]
+id = "F-DEV-16"
+title = "A device that only plays reads its own sandboxes, jobs and stream; with a start it changes no setting and closes no Steam of the desktop"
+area = "DEV"
+surfaces = ["core", "service"]
+
+[[feature]]
+id = "F-DEV-17"
+title = "A Moonlight a device that only plays paired opens no more than it and goes with it"
+area = "DEV"
+surfaces = ["core"]
+
+[[feature]]
+id = "F-DEV-18"
+title = "A new device gets its sandboxes with the allow, the invite or the pairing"
+area = "DEV"
+surfaces = ["core", "web", "tray", "cli"]
 
 [[feature]]
 id = "F-WEB-01"
@@ -4280,6 +4316,12 @@ area = "HST"
 surfaces = ["core", "service"]
 
 [[feature]]
+id = "F-HST-32"
+title = "Automatic sleep held off while a device streams, and only then: by PowerDevil or gnome-session (suspend only), else a logind idle lock; a refusal is one line and falls back or is tried at the next stream start; a restarted desktop is asked again"
+area = "HST"
+surfaces = ["service"]
+
+[[feature]]
 id = "F-TKT-01"
 title = "Stream ticket: fresh session keys per ticket, the session's RTSP port, app id, mode, stereo, codecs, no HDR, the address the request arrived on"
 area = "TKT"
@@ -4400,6 +4442,12 @@ area = "PLY"
 surfaces = ["cli"]
 
 [[feature]]
+id = "F-PLY-12"
+title = "Stream client reports the refresh of its display twice a second (control message 0x5530) from Wayland presentation feedback or Xwayland's complete events, so the host times frames to arrive shortly before it; no report without a steady refresh that fits the stream, a release when it is lost"
+area = "PLY"
+surfaces = ["cli"]
+
+[[feature]]
 id = "F-QLT-01"
 title = "One quality hint: network at 2 percent loss or more, else host when encoding takes longer than the frame time"
 area = "QLT"
@@ -4515,13 +4563,13 @@ surfaces = ["core", "service"]
 
 [[feature]]
 id = "F-BRS-06"
-title = "The stream page ships in the Android app, never in the service's web folder: plain HTTP is no secure context"
+title = "The web port gives a TLS client the stream page: a fixed list of files over GET and HEAD, no API, no cookie, no token, under the time and connection limits of the web UI; plain http gives none of it, which is no secure context"
 area = "BRS"
 surfaces = ["service"]
 
 [[feature]]
 id = "F-BRS-07"
-title = "Play here, where the bridge reports canPlay: starts an idle sandbox, asks a browser ticket at the screen's mode and hands it to the app; a busy refusal names the device"
+title = "Play here, where the app's bridge reports canPlay or the browser can open the stream page: starts an idle sandbox, asks a browser ticket at the screen's mode and hands it over; a busy refusal names the device"
 area = "BRS"
 surfaces = ["web"]
 
@@ -4536,3 +4584,28 @@ id = "F-BRS-09"
 title = "The stream page configures a software decoder after 30 decoder errors without a picture, and ends the stream with a message after 30 more; without a software decoder it ends at once and leaves the codec out of later starts"
 area = "BRS"
 surfaces = ["web"]
+
+[[feature]]
+id = "F-BRS-10"
+title = "The stream page's certificate: self-signed, made once, 0600 with its key, for localhost and the host's name, renewed before its end; without one the web UI offers no Play here to a browser"
+area = "BRS"
+surfaces = ["service"]
+
+[[feature]]
+id = "F-BRS-11"
+title = "A session admits the Android app's page and the stream page at the web port, by localhost and, with access from the network, by every name and address of the host; only then it learns them"
+area = "BRS"
+surfaces = ["core"]
+
+[[feature]]
+id = "F-BRS-12"
+title = "Play here in a browser: a tab the press opens, the warning explained the first time, one ticket handed over once the page runs, window and origin checked on both sides; a tab without a ticket says what to do"
+area = "BRS"
+surfaces = ["service", "web"]
+
+[[feature]]
+id = "F-BRS-13"
+title = "The stream page at a desk: the display's measured rate, fullscreen with the keyboard lock where the browser has it, and what the browser keeps"
+area = "BRS"
+surfaces = ["web"]
+

@@ -279,7 +279,8 @@ impl Paths {
     }
 
     /// The host's files: `data_dir/host`, with the identity
-    /// ([`Paths::identity_dir`]) and the caps file ([`Paths::caps_file`]).
+    /// ([`Paths::identity_dir`]), the caps file ([`Paths::caps_file`]) and
+    /// the stream page's certificate ([`Paths::stream_page_file`]).
     pub fn host_dir(&self) -> PathBuf {
         self.data_dir.join("host")
     }
@@ -293,6 +294,13 @@ impl Paths {
     /// What the GPU encodes, as `podstage-host caps` wrote it.
     pub fn caps_file(&self) -> PathBuf {
         self.host_dir().join("caps.json")
+    }
+
+    /// The key and certificate the service serves the stream page with. A
+    /// browser keeps its exception by the certificate: a file made anew asks
+    /// every browser again.
+    pub fn stream_page_file(&self) -> PathBuf {
+        self.host_dir().join("stream-page.json")
     }
 
     /// The binary every session runs from outside its HOME:
@@ -360,6 +368,18 @@ impl Paths {
     /// mode `head`.
     pub fn head_container(&self) -> String {
         self.suffixed("podstage-host")
+    }
+
+    /// The switch of the LAN between the sessions: `podstage-lan<suffix>`.
+    /// Not `podstage-session-…`: a listing of the sessions leaves it out.
+    pub fn lan_container(&self) -> String {
+        self.suffixed("podstage-lan")
+    }
+
+    /// The range of the LAN between the sessions and each sandbox's address
+    /// in it (`session::lifecycle`).
+    pub fn lan_file(&self) -> PathBuf {
+        self.state_dir().join("lan.json")
     }
 
     pub fn unit_name(&self) -> String {

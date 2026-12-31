@@ -32,9 +32,12 @@
 //!   as a copy only: Proton in place would hide the desktop's saves), else
 //!   `[desktop, shared]`. `prefix` is the default among them without the
 //!   `library_rw` question, which the add decides.
-//! - `duplicate`, `sandboxes_note` and `save_hint` stay empty, and
-//!   `default_pick` is only "not blocked and not an installer": they need
-//!   the game list and the sandboxes, `ops::games::source_rows` fills them.
+//! - `start_file` and `start_kind` are set in the scan's list, for the
+//!   desktop shortcut rows in it too.
+//! - `duplicate`, `sandboxes_note`, `save_hint` and `warnings` (from
+//!   [`Found::leads`]) stay empty, and `default_pick` is only "not blocked
+//!   and not an installer": they need the game list and the sandboxes,
+//!   `ops::games::source_rows` fills them.
 //! - A row is startable (`blocked` empty) only when its `entry` passes
 //!   `RawGame::problems` with the row's default `prefix` (and, where
 //!   offered, as `desktop` too). A Windows scan row that defaults to
@@ -43,6 +46,7 @@
 mod desktop_steam;
 mod heroic;
 mod heroic_task;
+mod links;
 mod lutris;
 mod lutris_db;
 mod note;
@@ -67,6 +71,8 @@ use crate::games::model::Roots;
 use crate::run::Ctx;
 
 pub(crate) use desktop_steam::tools_by_appid as desktop_tools_by_appid;
+pub use links::Lead;
+pub(crate) use links::dead_end;
 pub(crate) use note::{english, joined, note, plain, within};
 pub(crate) use proton::host_has;
 pub use proton::{Resolved, default_pin, default_tool, resolve};
@@ -88,8 +94,8 @@ pub const MAX_RECORDS: usize = 5000;
 pub const MAX_READ_BYTES: u64 = 64 << 20;
 /// Folders (and their files) the folder scan looks at in one call.
 pub const MAX_SCAN_ENTRIES: usize = 100_000;
-/// Bytes the folder scan reads from files in one call (`.desktop` files and
-/// the first bytes of executables).
+/// Bytes the folder scan reads from files in one call (`.desktop` files,
+/// the first bytes of executables, start scripts).
 pub const MAX_SCAN_READ_BYTES: u64 = 16 << 20;
 /// Game folders one scan lists (the folders directly below a scanned one).
 pub const MAX_SCAN_FOLDERS: usize = 2000;
@@ -230,12 +236,14 @@ fn found(c: Cand, source: GameSource) -> Found {
     let source = c.source.unwrap_or(source);
     let prefix = c.desktop_prefix.clone();
     let wine_runner = c.wine_runner;
+    let leads = c.leads.clone();
     let row = c.into_row(source);
     let desktop_prefix = prefix.filter(|p| row.blocked.is_empty() && p.starts_with('/'));
     Found {
         row,
         desktop_prefix,
         wine_runner,
+        leads,
     }
 }
 
@@ -267,6 +275,9 @@ pub struct Found {
     pub desktop_prefix: Option<String>,
     /// The desktop runs that prefix with a Wine build, not a Proton.
     pub wine_runner: bool,
+    /// The links a scan row's start depends on that leave its game folder:
+    /// dead in a session that does not mount where they lead.
+    pub leads: Vec<Lead>,
 }
 
 /// The row `r#ref` names, read again. A record source (`desktop-steam`,

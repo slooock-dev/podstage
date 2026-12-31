@@ -13,7 +13,7 @@ use moonshine_ui::stream::{ClientEvent, StreamLink, StreamParams, VideoCodec};
 use podstage_host::engine::{
     BrowserStart, Engine, Event, Failed, Frame, Launch, Link, Phase, Resume, RtspStep, Status,
 };
-use podstage_host::session::gate::RtspGate;
+use podstage_host::session::gate::{LanRange, RtspGate};
 use podstage_host::session::state::HOLD;
 use podstage_host::session::{Options, Point, Probe, serve};
 use podstage_proto::host::{Capabilities, Codec, ProbeProblem, StreamState};
@@ -135,6 +135,7 @@ impl Engine for FakeEngine {
             codecs: if self.no_codec.is_some() { 0 } else { 0x0101 },
             hdr: false,
             pyrowave: false,
+            fps_millihz: false,
         }
     }
 
@@ -264,7 +265,7 @@ pub fn session_file(share: &Path, timeout: u64) -> SessionFile {
         "stream_timeout_s": timeout,
         "hdr": false,
         "surface": "bigpicture",
-        "app": { "title": "Steam Big Picture", "command": ["/usr/local/bin/podstage-session-app"] },
+        "app": { "title": "Steam Big Picture", "command": ["/usr/local/bin/podstage-session-app"], "steam_integration": true },
         "share_dir": share.display().to_string(),
         "map_guest_addr": "169.254.1.2",
     });
@@ -351,7 +352,7 @@ impl Harness {
         let dir = tempfile::tempdir().expect("temp dir");
         let file = session_file(dir.path(), 60);
         let engine = FakeEngine::without_codec(problem);
-        Harness::start_engine(dir, file, HOLD, None, engine)
+        Harness::start_engine(dir, file, HOLD, None, engine, None)
     }
 
     /// A streamer with a browser port on loopback that admits pages of
@@ -370,13 +371,25 @@ impl Harness {
         Harness::start_with(dir, file, hold, None)
     }
 
+    /// A streamer of a session on the LAN between the sessions, `lan` its
+    /// address there, with the browser port of [`Harness::start_browser`].
+    pub fn start_on_lan(lan: &str, origin: &str) -> Harness {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut file = session_file(dir.path(), 60);
+        file.address = Some("127.0.0.1".to_owned());
+        file.ports.browser = Some(free_udp_port());
+        file.browser_origins = vec![origin.to_owned()];
+        let lan = Some(LanRange::parse(lan).expect("a range"));
+        Harness::start_engine(dir, file, HOLD, None, FakeEngine::new(), lan)
+    }
+
     fn start_with(
         dir: tempfile::TempDir,
         file: SessionFile,
         hold: Duration,
         probe: Option<Probe>,
     ) -> Harness {
-        Harness::start_engine(dir, file, hold, probe, FakeEngine::new())
+        Harness::start_engine(dir, file, hold, probe, FakeEngine::new(), None)
     }
 
     fn start_engine(
@@ -385,6 +398,7 @@ impl Harness {
         hold: Duration,
         probe: Option<Probe>,
         engine: FakeEngine,
+        lan: Option<LanRange>,
     ) -> Harness {
         let engine = Arc::new(engine);
         let gate = Arc::new(RtspGate::new());
@@ -398,6 +412,7 @@ impl Harness {
             build: "test-build".to_owned(),
             hold,
             probe,
+            lan,
             clock: Arc::new(move || read.load(Ordering::SeqCst)),
         };
         let (e, g) = (engine.clone(), gate.clone());
@@ -446,7 +461,7 @@ impl Harness {
     /// A client past `hello`.
     pub fn greeted(&self) -> Client {
         let mut client = self.connect();
-        let answer = client.ask(r#"{"type":"hello","id":1,"contract":2,"peer":"service"}"#);
+        let answer = client.ask(r#"{"type":"hello","id":1,"contract":3,"peer":"service"}"#);
         assert_eq!(answer["ok"], true, "{answer}");
         client
     }

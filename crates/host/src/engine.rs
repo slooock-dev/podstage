@@ -6,10 +6,12 @@
 
 mod browser;
 mod library;
+mod preview;
 pub mod probe;
 
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,6 +20,7 @@ use moonshine::ShutdownReason;
 use moonshine::clients::Permissions;
 use moonshine::config::Config;
 use moonshine::gpu::GpuContext;
+use moonshine::healthcheck::{PortCheck, probe_capabilities, run_healthcheck};
 use moonshine::rtsp::RtspServer;
 use moonshine::session::SessionKeyData;
 use moonshine::session::manager::{SessionManager, SessionPhase, SessionSettings};
@@ -34,7 +37,7 @@ use tokio::sync::broadcast;
 use crate::session::gate::RtspGate;
 
 pub use library::{APP_HOME, AppEnv, MOUSE_KEYBOARD, SESSION_BUS, input_limit};
-use library::{application, library_config};
+use library::{WSI_LAYER, application, library_config, manager_settings, start_line};
 
 /// Where the engine is with its stream session; none at all is `None` in
 /// [`Engine::status`].
@@ -220,14 +223,20 @@ impl Moonshine {
         input: u32,
     ) -> Result<Moonshine, String> {
         let config = library_config(file)?;
+        let layer = std::path::Path::new(WSI_LAYER).exists();
+        tracing::info!("{}", start_line(&file.app, layer));
         let gpu = GpuContext::new();
         tokio::task::spawn_blocking(moonshine::sandbox::check)
             .await
             .map_err(|e| format!("sandbox check: {e}"))??;
-        let probed = tokio::task::spawn_blocking({
+        let (probed, no_codec) = tokio::task::spawn_blocking({
             let config = config.clone();
             let gpu = gpu.clone();
-            move || moonshine::healthcheck::probe_capabilities(Some(&config), &gpu)
+            move || {
+                probe::settle(probe_capabilities(Some(&config), &gpu), || {
+                    run_healthcheck(Some(&config), &gpu, PortCheck::Skip)
+                })
+            }
         })
         .await
         .map_err(|e| format!("capability probe: {e}"))?;
@@ -241,12 +250,9 @@ impl Moonshine {
             codecs: probed.supported_codecs,
             hdr: probed.hdr_supported && config.compositor.hdr,
             pyrowave: probed.pyrowave_supported,
+            fps_millihz: true,
         };
         tracing::info!(?capabilities, gpu = probed.gpu_name, "capabilities probed");
-        let no_codec = probe::problem(
-            probed.supported_codecs,
-            probed.failed.iter().map(|c| (c.name, c.message.as_str())),
-        );
         if let Some(problem) = &no_codec {
             tracing::error!(
                 cause = ?problem.cause,
@@ -261,15 +267,25 @@ impl Moonshine {
             );
         }
 
+        let mut settings = manager_settings(&config, input);
+        let home = app.home.as_ref().map(PathBuf::from);
+        if let (Some((thumbnails, pictures)), Some(home)) = (preview::pictures(file), home) {
+            tracing::info!(
+                "preview: one picture every {} s",
+                thumbnails.every.as_secs()
+            );
+            settings.thumbnails = Some(thumbnails);
+            tokio::spawn(preview::keep(pictures, home));
+        }
         let shutdown = ShutdownManager::<ShutdownReason>::new();
         let (manager, rtsp) = library(
             &config,
+            settings,
             file.session.as_str(),
             capabilities.codecs,
             &gpu,
             &shutdown,
             gate,
-            input,
         )
         .await?;
         let (events, _) = broadcast::channel(256);
@@ -288,31 +304,29 @@ impl Moonshine {
     }
 }
 
-/// The library's session manager and its RTSP server, in the order the
-/// guards need. The input limit comes first: until it is set no limit
-/// holds. The gate on this manager comes before any launch or browser
-/// stream can reach it: a manager no gated server holds binds no client's
-/// streams to an address, and the backend refuses only Moonlight launches
-/// on it, not a browser stream. `input` lies within `Permissions::INPUT`
-/// ([`input_limit`]); a wider limit leaves the clipboard to the browser.
+/// The library's session manager and its RTSP server. The gate on this
+/// manager comes before any launch or browser stream can reach it: a
+/// manager no gated server holds binds no client's streams to an address,
+/// and the backend refuses only Moonlight launches on it, not a browser
+/// stream. The input limit of `settings` lies within `Permissions::INPUT`
+/// ([`input_limit`]); a wider one leaves the clipboard to the browser.
 async fn library(
     config: &Config,
+    settings: SessionSettings,
     session: &str,
     codecs: u32,
     gpu: &GpuContext,
     shutdown: &ShutdownManager<ShutdownReason>,
     gate: Arc<RtspGate>,
-    input: u32,
 ) -> Result<(SessionManager, RtspServer), String> {
     let manager = SessionManager::new(
-        SessionSettings::from(config),
+        settings,
         config.address.clone(),
         session,
         gpu.clone(),
         shutdown.clone(),
     )
     .map_err(|()| "the session manager did not start".to_owned())?;
-    manager.limit_input(input).await;
     let rtsp = RtspServer::with_gate(
         config.address.clone(),
         config.stream.port,
@@ -399,12 +413,19 @@ impl Engine for Moonshine {
     }
 
     async fn launch(&self, launch: Launch) -> Result<(), Failed> {
+        tracing::info!(
+            "launching at {}x{}, {} mHz",
+            launch.mode.width,
+            launch.mode.height,
+            launch.mode.millihz()
+        );
         let request = LaunchRequest {
             application: application(launch.app, &self.app),
             application_id: launch.app_id,
             width: launch.mode.width,
             height: launch.mode.height,
             refresh_rate: launch.mode.fps,
+            refresh_rate_millihz: launch.mode.millihz(),
             keys: library_keys(&launch.keys),
             audio_channels: channels(&launch.audio),
             audio_channel_mask: launch.audio.mask,
@@ -524,7 +545,7 @@ mod tests {
             "ports": { "rtsp": 0, "video": 48108, "control": 48109, "audio": 48111 },
             "hdr": false,
             "surface": "bigpicture",
-            "app": { "title": "Steam Big Picture", "command": ["/usr/local/bin/podstage-session-app"] },
+            "app": { "title": "Steam Big Picture", "command": ["/usr/local/bin/podstage-session-app"], "steam_integration": true },
             "share_dir": "/run/podstage",
         }))
         .expect("session file");
@@ -533,12 +554,12 @@ mod tests {
         let gate = Arc::new(RtspGate::new());
         let (manager, _rtsp) = library(
             &config,
+            manager_settings(&config, input_limit(None)),
             file.session.as_str(),
             0,
             &GpuContext::new(),
             &shutdown,
             gate,
-            input_limit(None),
         )
         .await
         .expect("library");

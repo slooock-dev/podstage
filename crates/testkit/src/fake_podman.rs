@@ -11,6 +11,7 @@
 //!
 //! | argv after `podman`                                    | sent by                                   |
 //! |---------------------------------------------------------|-------------------------------------------|
+//! | `info --format json`                                    | `seccomp::asked`, `group::asked`          |
 //! | `ps -a --filter name=^podstage-session- --filter name=^podstage-runtime$ --format json` | `calls::ps_sessions`, `calls::running` |
 //! | `ps -a --filter label=io.podstage.head --format json`   | `calls::head`                             |
 //! | `ps -a --format json`                                   | `calls::containers` (prune)               |
@@ -18,6 +19,7 @@
 //! | `container inspect --format {{.State.Pid}} <name>`      | `calls::init_pid`                         |
 //! | `stop -t <n> -- <name>`                                 | `calls::stop`                             |
 //! | `rm -- <id>`                                            | `prune::remove`                           |
+//! | `rm -f -t 0 -- <name or id>` (the LAN switch only)      | `calls::remove_switch`                    |
 //! | `images --filter dangling=true --filter label=io.podstage.image=<v> --format json` | `prune::superseded` |
 //! | `images --filter label=<key>[=<v>] --format json`       | `doctor::older_images`, `setup::uninstall` |
 //! | `image exists <tag or id>`                              | `image::labels`, `setup::uninstall`       |
@@ -54,7 +56,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use podstage_core::podman::calls::{HEAD_LABEL, OLD_CONTAINER, OLD_NAME, SESSION_NAMES};
+use podstage_core::podman::calls::{HEAD_LABEL, LAN_LABEL, OLD_CONTAINER, OLD_NAME, SESSION_NAMES};
 use podstage_core::podman::image::IMAGE_LABEL;
 use podstage_core::run::{Cmd, Outcome};
 use serde_json::{Value, json};
@@ -109,6 +111,22 @@ pub struct PodmanFake {
     table: Arc<Mutex<Table>>,
 }
 
+/// `podman info --format json` of a rootless podman whose user has the
+/// group range from 10000 on.
+pub fn info() -> serde_json::Value {
+    serde_json::json!({"host": {
+        "cgroupManager": "systemd",
+        "idMappings": {"gidmap": [
+            {"container_id": 0, "host_id": 1000, "size": 1},
+            {"container_id": 1, "host_id": 10000, "size": 65536},
+        ]},
+    }})
+}
+
+/// The host's number of a session's device group under [`info`]'s map, for
+/// a test that does not run with the main group 2900 or above.
+pub const DEVICE_GID: u32 = 12_899;
+
 impl PodmanFake {
     pub(crate) fn install(run: &FakeRun) -> PodmanFake {
         let table = Arc::new(Mutex::new(Table::default()));
@@ -128,10 +146,23 @@ impl PodmanFake {
                 });
             };
         // What a start asks beside the containers (`podman::cgroup`): the
-        // forwarder slice's weight and, for the head, the cgroup manager. A
-        // test's longer declaration wins.
+        // forwarder slice's weight and, for the head, the cgroup manager. The
+        // whole answer holds the group map (`podman::group`). A test's
+        // longer declaration wins.
         run.on("systemctl", ["--user", "set-property"]).ok("");
-        run.on("podman", ["info", "--format"]).ok("systemd\n");
+        run.on("podman", ["info", "--format"]).answer_with(|cmd| {
+            let json = cmd.args.last().is_some_and(|a| a == "json");
+            Outcome::Ran {
+                status: 0,
+                out: if json {
+                    info().to_string()
+                } else {
+                    "systemd\n".to_owned()
+                },
+                err: String::new(),
+                truncated: false,
+            }
+        });
         register(&["ps"], ps);
         register(&["container"], container_inspect);
         register(&["stop"], stop);
@@ -253,6 +284,11 @@ impl ContainerBuilder<'_> {
     pub fn session(self, sid: &str) -> Self {
         self.label("io.podstage.session", sid)
             .label("io.podstage.instance", "")
+    }
+
+    /// The labels of the switch of the LAN between the sessions.
+    pub fn switch(self) -> Self {
+        self.label(LAN_LABEL, "1").label("io.podstage.instance", "")
     }
 
     /// The labels of this program's head container.

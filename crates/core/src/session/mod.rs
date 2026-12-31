@@ -34,18 +34,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Surface;
 use crate::podman::calls::Inspect;
+pub use crate::podman::image::CONTRACT_LABEL;
 use crate::steam::Fact;
 
 /// The label of a session image that carries the podstage launcher; the
 /// podstage surface needs it (`launcher_image`).
 pub const LAUNCHER_LABEL: &str = "io.podstage.launcher";
-
-/// The label of a session image whose streamer speaks the host contract;
-/// its value is the contract's major (`host::CONTRACT`). A sandbox start
-/// refuses an image without it or with another value (`image_missing`)
-/// before any container runs; the runtime session runs no streamer and
-/// skips the check.
-pub const CONTRACT_LABEL: &str = "io.podstage.host-contract";
 
 /// What a session runs: a stream of the sandbox, or Steam's sign-in over
 /// the stream (a streamed login: no provisioning, no app).

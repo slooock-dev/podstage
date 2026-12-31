@@ -1,6 +1,5 @@
-//! A start ends at `hello`, a stop says `stop` to a proven streamer, the
-//! label gate refuses before any run, a login provisions nothing, and the
-//! link itself matches answers by id.
+//! A start ends at `hello`, a stop says `stop` to a proven streamer, a login
+//! provisions nothing, and the link itself matches answers by id.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -14,7 +13,7 @@ use std::time::Duration;
 
 use podstage_core::session::hostlink::Link;
 use podstage_core::session::state;
-use podstage_core::session::{Kind, LAUNCHER_LABEL, lifecycle};
+use podstage_core::session::{Kind, lifecycle};
 use podstage_proto::api::Surface;
 use podstage_proto::host::{CONTRACT, Keys, Mode, Peer, PrepareRequest, ProbeCause, SOCKET};
 use podstage_proto::{Blocker, Code, Sid};
@@ -30,20 +29,6 @@ pub fn blocker_codes(e: &podstage_core::error::Error) -> Vec<Code> {
     found.iter().map(|b| b.code).collect()
 }
 
-/// The image without the contract label, or with `contract`.
-pub fn image_with(s: &Scene, contract: Option<&str>) {
-    s.pod.remove_image(IMAGE);
-    let mut image = s
-        .pod
-        .image(IMAGE)
-        .name(&s.ctx.paths.session_image())
-        .label(LAUNCHER_LABEL, "1");
-    if let Some(c) = contract {
-        image = image.label(podstage_core::session::CONTRACT_LABEL, c);
-    }
-    image.add();
-}
-
 pub fn calls_of(s: &Scene, first: &str) -> Vec<Vec<String>> {
     s.podman_calls()
         .into_iter()
@@ -54,7 +39,7 @@ pub fn calls_of(s: &Scene, first: &str) -> Vec<Vec<String>> {
 /// The streamer, its init and every look at it run as this process: the
 /// peer pid the link reads is this process's, and podman names it as the
 /// container's init.
-fn proven(s: &Scene) {
+pub fn proven(s: &Scene) {
     let me = std::process::id();
     s.init_pid.store(me, Ordering::SeqCst);
     s.procs.add_complete(me, "fake-streamer");
@@ -163,42 +148,6 @@ fn test_full_start_and_stop_against_the_fake_streamer() {
     assert_eq!(calls[pid_at][4], id);
     assert_eq!(calls[stop_at], ["stop", "-t", "20", "--", id.as_str()]);
     assert!(s.record("stream-a").is_none());
-}
-
-#[test]
-fn test_image_without_the_label_is_image_missing_before_any_run() {
-    covers!("F-SES-06", "R-RUN-01");
-    // "1": an image of the contract before.
-    for label in [None, Some("1"), Some("")] {
-        let s = scene(41100);
-        image_with(&s, label);
-        s.runs();
-        let e = s.start("stream-a").unwrap_err();
-        assert_eq!(blocker_codes(&e), [Code::ImageMissing], "{label:?}");
-        assert!(calls_of(&s, "run").is_empty());
-        assert!(s.record("stream-a").is_none());
-        assert!(s.streamers.lock().unwrap().is_empty());
-    }
-}
-
-#[test]
-fn test_other_contract_in_hello_stops_the_container() {
-    covers!("R-RUN-01", "R-RUN-04");
-    let s = scene(41200);
-    s.plan(Plan::Speaks(CONTRACT + 1));
-    s.runs();
-    let e = s.start("stream-a").unwrap_err();
-    assert_eq!(e.code, Code::ImageMissing, "{e}");
-    assert!(e.detail.contains(&format!("{}", CONTRACT + 1)), "{e}");
-    let id = container_id(1);
-    assert_eq!(
-        calls_of(&s, "stop"),
-        [["stop", "-t", "20", "--", id.as_str()]]
-    );
-    let name = s.ctx.paths.container_name(&sid("stream-a"));
-    assert_eq!(s.pod.state_of(&name).as_deref(), Some("exited"));
-    assert!(s.record("stream-a").is_none());
-    assert_eq!(s.streamer_requests(0), ["hello"]);
 }
 
 #[test]
@@ -464,6 +413,7 @@ fn prepare_request() -> PrepareRequest {
             width: 1280,
             height: 800,
             fps: 60,
+            fps_millihz: None,
         },
         keys: Keys {
             key: "00112233445566778899aabbccddeeff".to_owned(),

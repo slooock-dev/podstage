@@ -220,7 +220,8 @@ fn a_late_host_answer_never_moves_remove() {
                 "/api/v1/auth/devices",
                 200,
                 json!({"devices": [{"id": "d1", "name": "tablet", "created": 1800000000,
-                    "kind": "web", "last_seen": null, "sandboxes": null}], "current": null}),
+                    "kind": "web", "last_seen": null, "sandboxes": null,
+                    "right": "manage"}], "current": null}),
             );
         }
         let late = format!("{{ '{path}': 3000 }}");

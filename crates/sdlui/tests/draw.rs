@@ -182,7 +182,7 @@ fn draws_every_widget_offscreen() {
         height: 800,
         ..options
     };
-    let mut ui = Ui::new(options, Box::new(Long)).unwrap();
+    let mut ui = Ui::new(options.clone(), Box::new(Long)).unwrap();
     let creator = ui.textures();
     let mut cache = Cache::new(&creator).unwrap();
     let shot = ui.shot(&mut cache).unwrap();
@@ -192,6 +192,51 @@ fn draws_every_widget_offscreen() {
     };
     assert!(ink(270..300), "the text reaches the end of its box");
     assert!(!ink(300..420), "and stops there");
+
+    // Half faded, fills, shapes, texts and pills are half there; the same
+    // text after it is not.
+    drop(cache);
+    drop(ui);
+    let mut ui = Ui::new(options, Box::new(Half)).unwrap();
+    let creator = ui.textures();
+    let mut cache = Cache::new(&creator).unwrap();
+    let shot = ui.shot(&mut cache).unwrap();
+    let half = |v: u8| (125..=145).contains(&v);
+    for (what, x, y) in [("fill", 50, 50), ("shape", 170, 50), ("pill", 8, 220)] {
+        assert!(half(shot.pixel(x, y).0), "{what}: {:?}", shot.pixel(x, y));
+    }
+    let brightest = |ys: std::ops::Range<u32>| {
+        ys.flat_map(|y| (0..200).map(move |x| (x, y)))
+            .map(|(x, y)| shot.pixel(x, y).0)
+            .max()
+            .unwrap()
+    };
+    assert!(half(brightest(120..180)), "{}", brightest(120..180));
+    assert!(brightest(300..360) > 240, "{}", brightest(300..360));
+}
+
+struct Half;
+
+impl Screen for Half {
+    fn view(&self, f: &mut Frame) {
+        let text = Text::new("HHH").size(40.0).semibold().color(color::WHITE);
+        f.faded(0.5, |f| {
+            f.fill(Rect::new(0.0, 0.0, 100.0, 100.0), color::WHITE);
+            f.round_rect(Rect::new(120.0, 0.0, 100.0, 100.0), 12.0, color::WHITE);
+            f.text(Rect::new(0.0, 120.0, 200.0, 60.0), &text);
+            let pill = Part::Pill {
+                text: Text::caption("ready"),
+                tint: color::WHITE,
+                dot: None,
+            };
+            f.inline(Rect::new(0.0, 200.0, 300.0, 40.0), Align::Left, vec![pill]);
+        });
+        f.text(Rect::new(0.0, 300.0, 200.0, 60.0), &text);
+    }
+
+    fn on(&mut self, _: Action) -> Next {
+        Next::Stay
+    }
 }
 
 struct Long;

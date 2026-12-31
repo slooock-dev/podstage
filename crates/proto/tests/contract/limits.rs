@@ -30,6 +30,7 @@ fn test_the_web_name_limits_mirror_the_contract() {
     for (file, limit) in [
         ("util.mjs", api::limits::GAME_NAME_MAX),
         ("sandbox_editor.mjs", api::limits::SANDBOX_NAME_MAX),
+        ("access.mjs", api::limits::SANDBOX_NAME_MAX),
         ("devices.mjs", api::limits::DEVICE_NAME_MAX),
     ] {
         let text = std::fs::read_to_string(web.join(file)).unwrap();

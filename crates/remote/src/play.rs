@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use podstage_core::fsx;
 use podstage_core::run::{Cmd, Outcome, Runner};
-use podstage_proto::api::NativeTicket;
+use podstage_proto::api::{NativeTicket, Surface};
 use serde_json::Value;
 
 use crate::state::Pointer;
@@ -156,11 +156,13 @@ impl Player {
     }
 
     /// Streams `ticket` with `stream`'s arguments until the stream ends or
-    /// `stop` turns true.
+    /// `stop` turns true. `surface`: what the session shows, where known;
+    /// with `pointer` it says who gets a Steam Deck's right trackpad.
     pub fn play(
         &self,
         ticket: &NativeTicket,
         pointer: Pointer,
+        surface: Option<Surface>,
         stream: &StreamSettings,
         stop: &AtomicBool,
         on_event: &mut dyn FnMut(Event),
@@ -177,11 +179,11 @@ impl Player {
             Ok(file) => file,
             Err(e) => return failed(-1, e),
         };
-        let mut args: Vec<OsString> = vec![
-            "--ticket".into(),
-            file.0.clone().into(),
-            "--fullscreen".into(),
-        ];
+        let mut args: Vec<OsString> = vec!["--ticket".into(), file.0.clone().into()];
+        if let Some(name @ (Surface::Bigpicture | Surface::Podstage)) = surface {
+            args.extend(["--surface".into(), name.as_str().into()]);
+        }
+        args.push("--fullscreen".into());
         args.extend(stream.play_args().into_iter().map(OsString::from));
         if pointer == Pointer::Desktop {
             args.push("--absolute-mouse".into());

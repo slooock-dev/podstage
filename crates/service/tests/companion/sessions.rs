@@ -31,6 +31,7 @@ fn test_tick_stops_an_ended_device_session() {
         kept: Vec::new(),
         app: None,
         mouse_keyboard: true,
+        lan: None,
     };
     state::save(&ctx, &a, &record).unwrap();
     let share = ctx.paths.share_dir(&a);

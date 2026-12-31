@@ -37,16 +37,18 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 use podstage_proto::Code;
-use podstage_proto::api::limits;
+use podstage_proto::api::{DeviceRight, limits};
 use serde::{Deserialize, Serialize};
 
-use super::{Hash, SCHEMA, Secret, Unreadable, devices};
+use super::devices::{self, ListChange, in_list};
+use super::rights::{Grant, Sandboxes};
+use super::{Hash, SCHEMA, Secret, Unreadable};
 use crate::config;
 use crate::error::{Error, Result};
 use crate::locks::FileGuard;
 use crate::run::Ctx;
 
-const FILE: &str = "requests.json";
+pub(super) const FILE: &str = "requests.json";
 
 /// Life of a request, and the wait of an address after a deny, seconds:
 /// the contract's `request_ttl_s`, which a client counts down with.
@@ -136,6 +138,13 @@ struct Record {
     poll: Hash,
     check: u8,
     state: State,
+    /// Written with an allow that lets the device manage; None lets it
+    /// play.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    right: Option<DeviceRight>,
+    /// The sandboxes the allow gives it; written for a list only.
+    #[serde(default, skip_serializing_if = "Sandboxes::is_all")]
+    sandboxes: Sandboxes,
 }
 
 /// `requests.json`. `last`: address to the Unix second until which it
@@ -335,6 +344,8 @@ pub fn ask(ctx: &Ctx, device: &str, address: &str) -> Result<AccessTicket> {
         poll: Hash::of(poll.as_str()),
         check,
         state: State::Pending,
+        right: None,
+        sandboxes: Sandboxes::All,
     });
     store.limit(address, now + INTERVAL);
     save(ctx, &store)?;
@@ -391,20 +402,29 @@ pub fn poll(ctx: &Ctx, id: &str, poll: &str) -> Result<AccessState> {
             let token = super::new_secret()?;
             store.requests.retain(|r| r.id != id);
             save(ctx, &store)?;
-            known.add(&name, Hash::of(token.as_str()), now)?;
+            let grant = Grant {
+                right: hit.right.unwrap_or(DeviceRight::Play),
+                sandboxes: hit.sandboxes,
+                by: None,
+            };
+            known.add(&name, Hash::of(token.as_str()), now, grant)?;
             devices::save(ctx, &known)?;
             Ok(AccessState::Allowed { token })
         }
     }
 }
 
-fn answer(ctx: &Ctx, id: &str, state: State) -> Result<()> {
+/// Answers the pending request `id`: allowed with `grant`, denied without.
+fn answer(ctx: &Ctx, id: &str, grant: Option<Grant>) -> Result<()> {
     let _lock = super::lock(ctx)?;
     // The deciding read of the switch for an allow, under the lock a
     // change of the switch holds: an allow that waited for the lock while
     // the switch went off answers `requests_off`.
-    if state == State::Allowed && !switched_on(ctx)? {
+    if grant.is_some() && !switched_on(ctx)? {
         return Err(requests_off());
+    }
+    if let Some(grant) = &grant {
+        devices::may_grant(ctx, grant.by.as_ref())?;
     }
     let now = ctx.unix_secs();
     let mut store = load(ctx, now);
@@ -420,10 +440,14 @@ fn answer(ctx: &Ctx, id: &str, state: State) -> Result<()> {
         ));
     };
     let hit = &mut store.requests[i];
-    hit.state = state;
-    if state == State::Allowed {
+    if let Some(grant) = grant {
+        // Refused here, the request goes on waiting.
+        hit.sandboxes = devices::configured(ctx, grant.sandboxes)?;
+        hit.right = grant.right.manages().then_some(grant.right);
+        hit.state = State::Allowed;
         hit.expires = hit.expires.max(now + PICKUP_GRACE);
     } else {
+        hit.state = State::Denied;
         // A denied device asking again at once would put the same
         // question back in front of the host.
         let address = hit.address.clone();
@@ -432,21 +456,54 @@ fn answer(ctx: &Ctx, id: &str, state: State) -> Result<()> {
     save(ctx, &store)
 }
 
-/// Allows the pending request `id`; its next poll mints the token. Only a
-/// signed-in device or the local user calls it. `requests_off` while
-/// `[web] access_requests` is false, read under the store lock only (no
-/// earlier read to short-cut it); `not_found` when no live request with
-/// this id waits. A request filed before a switch-off is never allowed:
-/// the switch-off denies it, and when that deny failed the switch-on
-/// does ([`hold`]).
-pub fn allow(ctx: &Ctx, id: &str) -> Result<()> {
-    answer(ctx, id, State::Allowed)
+/// Allows the pending request `id` with what `grant` gives; its next poll
+/// mints the token. The caller checks who grants manage (`ops::devices`).
+/// `invalid` (field `sandboxes`) for a name that is no sandbox, and a giver
+/// that is gone or only plays by now ([`devices::may_grant`]): the request
+/// goes on waiting. `requests_off` while `[web] access_requests` is false,
+/// read under the store lock only (no earlier read to short-cut it);
+/// `not_found` when no live request with this id waits. A request filed
+/// before a switch-off is never allowed: the switch-off denies it, and when
+/// that deny failed the switch-on does ([`hold`]).
+pub fn allow(ctx: &Ctx, id: &str, grant: Grant) -> Result<()> {
+    answer(ctx, id, Some(grant))
+}
+
+/// Runs `change` on the lists of the allowed requests, under the store lock
+/// its caller holds. A file that does not read holds none.
+pub(super) fn follow(ctx: &Ctx, change: &ListChange) -> Result<()> {
+    let mut store = load_raw(ctx);
+    let mut any = false;
+    for request in &mut store.requests {
+        any |= in_list(&mut request.sandboxes, change);
+    }
+    if any { save(ctx, &store) } else { Ok(()) }
+}
+
+/// Denies every allowed request nobody picked up, under the store lock its
+/// caller holds; like [`Held::deny_all`] it blocks no address. A file that
+/// does not read goes: one that reads again later would bring its allows
+/// back.
+pub(super) fn end_allowed(ctx: &Ctx) -> Result<()> {
+    let mut store = match super::read::<Store>(ctx, FILE, Store::valid) {
+        Ok(Some(store)) => store,
+        Ok(None) => return Ok(()),
+        Err(_) => return super::remove(ctx, FILE),
+    };
+    let mut any = false;
+    for request in &mut store.requests {
+        if request.state == State::Allowed {
+            request.state = State::Denied;
+            any = true;
+        }
+    }
+    if any { save(ctx, &store) } else { Ok(()) }
 }
 
 /// Denies the pending request `id`; its address may not ask again for
 /// 300 s. `not_found` when no live request with this id waits.
 pub fn deny(ctx: &Ctx, id: &str) -> Result<()> {
-    answer(ctx, id, State::Denied)
+    answer(ctx, id, None)
 }
 
 /// The store lock, held by a change of `[web] access_requests` across

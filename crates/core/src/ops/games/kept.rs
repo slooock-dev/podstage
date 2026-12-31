@@ -9,7 +9,6 @@ use std::path::Path;
 use podstage_proto::api::{
     GameStatus, LeftoverGame, LockHolder, ProtonChange, SaveScope, VaultState, VaultStatus,
 };
-use podstage_proto::session_files::paths::SHARED_VAULT;
 use podstage_proto::{Code, GameId, Sid};
 
 use crate::config::{Config, SandboxConfig};
@@ -22,7 +21,7 @@ use crate::prefix::PREFIX;
 use crate::prefix::{self, backups, lock, pin};
 use crate::run::Ctx;
 use crate::saves::vault::Vault;
-use crate::saves::{pairs, plan};
+use crate::saves::{pairs, plan, status};
 
 /// Every id with a folder under `games/` (`prefix::stored_ids`)
 /// or a vault under `saves/`, listed or not. A name that is no game id is
@@ -122,7 +121,6 @@ pub(super) fn status(
         older: m.older,
         at: prefix::epoch_of(&m.at).unwrap_or(0),
     });
-    let saves = ctx.paths.saves_dir();
     let mut saves_status = Vec::new();
     // A pair a session of `sandbox` cannot sync: the vault is no "synced"
     // there, whatever it last agreed. What the session mounts is
@@ -141,17 +139,19 @@ pub(super) fn status(
                 .iter()
                 .find(|s| s.shows(id))
                 .or_else(|| cfg.sandboxes.first());
-            let dir = saves.join(SHARED_VAULT).join(id.as_str());
-            saves_status.push(VaultState {
-                sandbox: None,
-                status: vault_status(&dir, problem(through))?,
-            });
+            let sid = through.map(|s| &s.name);
+            saves_status.extend(
+                status::vault_of(&ctx.paths, sid, &game).map(|dir| VaultState {
+                    sandbox: None,
+                    status: vault_status(&dir, problem(through)),
+                }),
+            );
         } else {
             for sc in cfg.sandboxes.iter().filter(|s| s.shows(id)) {
-                let dir = saves.join(sc.name.as_str()).join(id.as_str());
+                let dir = plan::vault_dir(&ctx.paths, &sc.name, &game);
                 saves_status.push(VaultState {
                     sandbox: Some(sc.name.clone()),
-                    status: vault_status(&dir, problem(Some(sc)))?,
+                    status: vault_status(&dir, problem(Some(sc))),
                 });
             }
         }
@@ -165,31 +165,14 @@ pub(super) fn status(
     })
 }
 
-/// A vault's status: `conflict` with a pair in conflict, else `problem`
-/// with a pair that cannot sync (`problem`), `synced` once a pair has a
-/// manifest, `new` before the first sync and without a vault.
-fn vault_status(dir: &Path, problem: bool) -> Result<VaultStatus> {
-    let vault = match Vault::open(dir) {
-        Ok(v) => v,
-        Err(e) if e.code == Code::NotFound && problem => return Ok(VaultStatus::Problem),
-        Err(e) if e.code == Code::NotFound => return Ok(VaultStatus::New),
-        Err(e) => return Err(e),
-    };
-    let state = vault.state()?;
-    let pairs = state.pairs.values();
-    if pairs
-        .clone()
-        .any(|p| p.conflict.is_some() || p.status.as_deref() == Some("conflict"))
-    {
-        return Ok(VaultStatus::Conflict);
+/// The word of the saves status for the vault in `dir`
+/// ([`status::vault_view`]); `problem` with a pair that cannot sync
+/// (`problem`), unless the word is `conflict`.
+fn vault_status(dir: &Path, problem: bool) -> VaultStatus {
+    match status::vault_view(Some(dir)).status {
+        word if problem && word != VaultStatus::Conflict => VaultStatus::Problem,
+        word => word,
     }
-    Ok(if problem {
-        VaultStatus::Problem
-    } else if pairs.clone().any(|p| p.manifest.is_some()) {
-        VaultStatus::Synced
-    } else {
-        VaultStatus::New
-    })
 }
 
 /// The names of the folders in `dir`, links not followed; none for a

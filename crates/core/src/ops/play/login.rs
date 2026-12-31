@@ -20,7 +20,7 @@ use crate::session::state::{self, Record};
 use crate::session::{Kind, gates, lifecycle};
 
 use super::device::{held, registered};
-use super::{filled, unlocked};
+use super::{filled, reader, unlocked};
 
 /// The start request of a login.
 fn login_start(req: &LoginRequest) -> StartRequest {
@@ -38,10 +38,15 @@ fn login_start(req: &LoginRequest) -> StartRequest {
 
 /// The refusals of a login that answer before any lane is busy:
 /// `Code::Forbidden` for a sandbox the caller may not open (first),
-/// `Code::NotFound` for an unknown sandbox, `Code::Invalid` for a
-/// resolution that names none.
+/// `Code::ManageOnly` as [`reader::require`], `Code::NotFound` for an
+/// unknown sandbox, `Code::Invalid` for a resolution that names none.
 pub fn login_request(ctx: &Ctx, caller: &Caller, req: &LoginRequest) -> Result<()> {
-    rights::require(ctx, caller, &req.sandbox)?;
+    reader::require(
+        ctx,
+        caller,
+        &req.sandbox,
+        [req.confirm_desktop_steam, req.always_close_desktop_steam],
+    )?;
     lifecycle::resolution(&config::load(ctx)?, &login_start(req)).map(drop)
 }
 
@@ -81,7 +86,12 @@ pub fn login_on(
     progress: &dyn Progress,
     on: &Host,
 ) -> Result<Started> {
-    rights::require(ctx, &caller, &req.sandbox)?;
+    reader::require(
+        ctx,
+        &caller,
+        &req.sandbox,
+        [req.confirm_desktop_steam, req.always_close_desktop_steam],
+    )?;
     lifecycle::login_on(ctx, caller, &login_start(&req), progress, on)
 }
 
@@ -94,7 +104,12 @@ pub fn login_on(
 /// regular start beside that login session (`no_login` while Steam has no
 /// sign-in in its HOME). Nothing is stopped here.
 pub fn finish_gate(ctx: &Ctx, caller: Caller, req: &FinishLogin) -> Result<()> {
-    rights::require(ctx, &caller, &req.sandbox)?;
+    reader::require(
+        ctx,
+        &caller,
+        &req.sandbox,
+        [req.confirm_desktop_steam, req.always_close_desktop_steam],
+    )?;
     crate::sandbox::find(&config::load(ctx)?, &req.sandbox)?;
     unlocked(ctx, &req.sandbox)?;
     checked_login(ctx, caller, req).map(drop)
@@ -141,7 +156,12 @@ pub fn finish_login_on(
     on: &Host,
 ) -> Result<Started> {
     let sid = &req.sandbox;
-    rights::require(ctx, &caller, sid)?;
+    reader::require(
+        ctx,
+        &caller,
+        sid,
+        [req.confirm_desktop_steam, req.always_close_desktop_steam],
+    )?;
     let checked = checked_login(ctx, caller.clone(), &req)?;
     let Some(login) = lifecycle::stop_login(ctx, sid, checked.started)? else {
         return Err(not_running(sid, "a session started since runs instead"));

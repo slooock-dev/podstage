@@ -21,6 +21,7 @@ use podstage_proto::host::{
     AppCommand, Audio, BROWSER_FPS, BROWSER_HEIGHT, BROWSER_WIDTH, BrowserPrepareRequest, Mode,
     Peer, PrepareRequest, browser_mode_fits,
 };
+use podstage_proto::stream::exact_fps;
 use podstage_proto::{Code, Sid};
 
 use crate::auth::rights;
@@ -86,12 +87,17 @@ pub fn stream_ticket(
 ) -> Result<StreamTicket> {
     let sid = &req.sandbox;
     rights::require(ctx, &caller, sid)?;
-    let mode = checked(req.mode.width, req.mode.height, req.mode.fps)?;
+    let mode = checked(
+        req.mode.width,
+        req.mode.height,
+        req.mode.fps,
+        req.fps_millihz,
+    )?;
     if req.kind == StreamKind::Browser {
         page_mode(&mode)?;
     }
     let cfg = config::load(ctx)?;
-    let preview_s = sandbox::find(&cfg, sid)?.preview_interval_s;
+    sandbox::find(&cfg, sid)?;
     let record = match state::load(ctx, sid)? {
         Some(record) if record.container.is_some() => record,
         _ => {
@@ -109,14 +115,7 @@ pub fn stream_ticket(
         return Err(hostlink::no_codec::refusal(sid, hello.probe.as_ref()));
     }
     let queued = queued::pending(ctx, sid, &record);
-    let app = files::app_command(
-        App::of(record.kind, record.surface),
-        &mode,
-        false,
-        cfg.host.perf_metrics,
-        preview_s,
-        queued,
-    );
+    let app = files::app_command(App::of(record.kind, record.surface), queued);
     let device = match &caller {
         Caller::Device(id) => Some(id.as_str().to_owned()),
         Caller::Local => None,
@@ -127,7 +126,11 @@ pub fn stream_ticket(
             record: &record,
             container,
             device,
-            mode,
+            // The stream page starts at whole rates.
+            mode: Mode {
+                fps_millihz: None,
+                ..mode
+            },
             app,
             carried: queued,
         };
@@ -139,6 +142,7 @@ pub fn stream_ticket(
             .map_or((address, Peer::Loopback), |a| (IpAddr::V4(a), Peer::Host)),
         peer => (address, peer),
     };
+    let mode = device::taken(mode, &hello);
     let keys = Keys::new()?;
     let prepare = PrepareRequest {
         id: 0,
@@ -171,6 +175,10 @@ pub fn stream_ticket(
             height: shown.height,
             fps: shown.fps,
         },
+        // `stream.json` of a resume is a file a game can write.
+        fps_millihz: shown
+            .fps_millihz
+            .filter(|&m| exact_fps(shown.fps, m, FPS_MAX)),
         audio: StreamAudio {
             channels: STEREO.channels,
             mask: STEREO.mask,
@@ -316,8 +324,10 @@ fn inet_addresses(out: &str) -> Vec<Ipv4Addr> {
 }
 
 /// The mode of a ticket or a Moonlight launch, or `Code::Invalid` with the
-/// field `mode` for a size or rate of 0 or past `podstage-play`'s bounds.
-pub(super) fn checked(width: u32, height: u32, fps: u32) -> Result<Mode> {
+/// field `mode` for a size or rate of 0 or past `podstage-play`'s bounds, or
+/// an exact rate that does not round to `fps`. A whole exact rate is dropped:
+/// `fps` says it.
+pub(super) fn checked(width: u32, height: u32, fps: u32, millihz: Option<u32>) -> Result<Mode> {
     let size = 1..=SIZE_MAX;
     if !size.contains(&width) || !size.contains(&height) || !(1..=FPS_MAX).contains(&fps) {
         return Err(config::field(
@@ -327,7 +337,18 @@ pub(super) fn checked(width: u32, height: u32, fps: u32) -> Result<Mode> {
             ),
         ));
     }
-    Ok(Mode { width, height, fps })
+    if let Some(m) = millihz.filter(|&m| !exact_fps(fps, m, FPS_MAX)) {
+        return Err(config::field(
+            "mode",
+            format!("the exact rate {m} mHz is no form of {fps} fps within 1 to {FPS_MAX}"),
+        ));
+    }
+    Ok(Mode {
+        width,
+        height,
+        fps,
+        fps_millihz: millihz.filter(|&m| m != fps * 1000),
+    })
 }
 
 /// `mode` as a browser ticket names it, or `Code::Invalid` with the field

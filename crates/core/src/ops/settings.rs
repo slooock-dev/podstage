@@ -86,6 +86,7 @@ pub struct HostPatch {
     pub close_desktop_steam_remote: Option<bool>,
     pub mouse_keyboard: Option<bool>,
     pub perf_metrics: Option<bool>,
+    pub session_lan: Option<bool>,
     pub guide_hold_ms: Option<u32>,
     pub preview_keep_last: Option<bool>,
 }
@@ -490,6 +491,7 @@ fn apply(paths: &Paths, cfg: &mut Config, patch: SettingsPatch) -> Result<()> {
     );
     set(&mut h.mouse_keyboard, host.mouse_keyboard);
     set(&mut h.perf_metrics, host.perf_metrics);
+    set(&mut h.session_lan, host.session_lan);
     set(&mut h.guide_hold_ms, host.guide_hold_ms);
     set(&mut h.preview_keep_last, host.preview_keep_last);
     set(&mut cfg.web.lan, web.lan.map(Some));

@@ -1,13 +1,13 @@
 //! The roles of the binary inside a session: `game-run` (the stubs call
 //! it), `saves` (the runner, and the host through `podman exec`),
-//! `healthcheck` (the image's healthcheck mode), and `perf-probe`,
-//! `touch-pin` and `launch-when-ready` (gamescope's children, started by
-//! the session's app command). Each hands what `main` read of the
+//! `healthcheck` (the image's healthcheck mode), `perf-probe` (the image's
+//! `mangoapp`) and `launch-when-ready` (started by the session's app
+//! command). Each hands what `main` read of the
 //! environment to its core call and exits with its status.
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Subcommand;
@@ -15,8 +15,7 @@ use podstage_core::error::Result;
 use podstage_core::paths::Paths;
 use podstage_core::run::Ctx;
 use podstage_core::runner::launch::{self, Queued};
-use podstage_core::runner::perf::{self, Probe};
-use podstage_core::runner::{self, Inside, SavesRun, touch};
+use podstage_core::runner::{self, Inside, SavesRun, perf};
 use podstage_core::saves::{reconcile, watch};
 use podstage_proto::GameId;
 
@@ -163,20 +162,9 @@ pub fn healthcheck(paths: Result<Paths>, inside: &Inside) -> ExitCode {
 }
 
 /// `podstage perf-probe`.
-pub fn perf_probe(paths: Result<Paths>, probe: &Probe) -> ExitCode {
+pub fn perf_probe(paths: Result<Paths>, share: &Path) -> ExitCode {
     match paths {
-        Ok(paths) => status(perf::run(&Ctx::system(paths), probe)),
-        Err(e) => {
-            eprintln!("podstage: {}", e.detail);
-            status(runner::FAILED)
-        }
-    }
-}
-
-/// `podstage touch-pin`.
-pub fn touch_pin(paths: Result<Paths>, pin: &str) -> ExitCode {
-    match paths {
-        Ok(paths) => status(touch::run(&Ctx::system(paths), pin)),
+        Ok(paths) => status(perf::run(&Ctx::system(paths), share)),
         Err(e) => {
             eprintln!("podstage: {}", e.detail);
             status(runner::FAILED)

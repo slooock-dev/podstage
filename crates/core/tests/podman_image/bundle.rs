@@ -346,7 +346,7 @@ fn test_bundle_lists_exactly_the_build_inputs() {
 const RECIPE_DIR: &str = "containers/session";
 
 /// The non-comment lines of the recipe, continuations joined.
-fn recipe_code() -> Vec<String> {
+pub(super) fn recipe_code() -> Vec<String> {
     let text = String::from_utf8(read("containers/session/Containerfile")).unwrap();
     let mut out = Vec::new();
     let mut line = String::new();
@@ -392,8 +392,62 @@ fn test_recipe_builds_the_host_from_the_bundle() {
     // The start gate reads the contract before any container runs.
     let label = format!("LABEL io.podstage.host-contract={CONTRACT}");
     assert!(code.contains(&label), "{all}");
+    // ferriscope looks its overlay up by name; under another one the frame
+    // rate of Steam's games is missing, silently.
+    let probe = "COPY --chmod=755 mangoapp.sh /usr/local/bin/mangoapp";
+    assert!(code.contains(&probe.to_owned()), "{all}");
     // A session publishes its own ports: the image exposes none.
     assert!(!code.iter().any(|l| l.starts_with("EXPOSE")), "{all}");
+}
+
+/// A game presents through ferriscope's Vulkan layer to the compositor the
+/// stream host links. The two speak a private protocol: a layer of another
+/// version leaves the games on Xwayland or black, silently.
+#[test]
+fn test_recipe_builds_the_vulkan_layer_of_the_linked_compositor() {
+    covers!("F-RUN-05");
+    let lock = table("Cargo.lock");
+    let linked: Vec<&str> = lock["package"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["name"].as_str() == Some("ferriscope"))
+        .map(|p| p["version"].as_str().unwrap())
+        .collect();
+    let pins = table("vendor/pins.toml");
+    let pinned: Vec<&Value> = pins["pin"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["name"].as_str() == Some("ferriscope"))
+        .collect();
+    assert_eq!((linked.len(), pinned.len()), (1, 1));
+    assert_eq!(pinned[0]["rev"].as_str(), Some(&*format!("v{}", linked[0])));
+    assert_eq!(pinned[0]["image"].as_bool(), Some(true));
+
+    let code = recipe_code();
+    let build = code
+        .iter()
+        .find(|l| l.contains("-p ferriscope-wsi"))
+        .expect("the Rust stage builds the layer");
+    for part in [
+        "cd vendor/src/ferriscope",
+        "cargo build --locked --release -p ferriscope-wsi",
+        "DESTDIR=/out/wsi tools/install-wsi.sh --prefix /usr",
+    ] {
+        assert!(build.contains(part), "{part}: {build}");
+    }
+    let copy = code
+        .iter()
+        .position(|l| l == "COPY --from=host-bin /out/wsi/usr/ /usr/")
+        .expect("the session stage takes the layer");
+    let check = &code[copy + 1];
+    for path in [
+        "/usr/share/vulkan/implicit_layer.d/VkLayer_FERRISCOPE_wsi.x86_64.json",
+        "/usr/lib/ferriscope/libferriscope_wsi.so",
+    ] {
+        assert!(check.contains(path), "{path}: {check}");
+    }
 }
 
 #[test]
@@ -416,7 +470,7 @@ fn test_bundle_holds_no_recipe_file() {
     let code = recipe_code();
     let stage: Vec<&String> = code
         .iter()
-        .skip_while(|l| !l.starts_with("FROM "))
+        .skip_while(|l| !l.ends_with(" AS host-source"))
         .skip(1)
         .take_while(|l| !l.starts_with("FROM "))
         .collect();

@@ -1,26 +1,33 @@
 # Connect a device
 
-How a Steam Deck, another Linux PC, a browser, Moonlight or the Android app
-gets access to the host, and how to limit or remove it. Every way needs
-[access from the network](install.md#allow-access-from-the-network) on the
-host.
+How a Steam Deck, another Linux PC, a browser, Moonlight or the Android app gets
+access to the host, what it may do, and how to limit or remove it. Every way but
+Moonlight needs
+[access from the network](install.md#allow-access-from-the-network) on the host.
 
 | Device | Way in | Streams with |
 |---|---|---|
 | Steam Deck, Linux PC | the podstage client, signed in with a code or an access request | its own player |
-| Browser (phone, laptop, TV) | a code or an access request | nothing: it starts, stops and manages; the stream runs in Moonlight |
+| Browser (phone, laptop, TV) | a code or an access request | *Play here* in Chrome, Edge or Firefox from 155 on a computer, else Moonlight |
 | Moonlight | pairing with a PIN | Moonlight |
 | Android | the Android app, signed in like a browser | *Play here* in the app, or Moonlight |
 
+A new device may play, in the sandboxes you tick when you let it in. To manage
+podstage from it too, choose *Play and manage* on the host:
+[below](#let-a-device-manage).
+
 ## Add a device with a code
 
-*Add device* on Manage → Devices or in the tray shows a one-time code and the
-host's addresses, `http://<host>:47800/i/<code>`. Open the address on the new
-device.
+*Add device* on Manage → Devices asks what the device may open. *Create code*
+then shows a one-time code and the host's addresses,
+`http://<host>:47800/i/<code>`. Open the address on the new device.
 
 ```bash
-podstage web invite       # the code and an address per host interface
+podstage web invite --sandbox stream-a   # repeat for more; --all-sandboxes for every one
+podstage web invite --manage             # the new device may manage podstage too
 ```
+
+With one sandbox `podstage web invite` takes it; with several it lists them.
 
 A code has 6 characters, is valid 15 minutes and works once. One invite is live
 at a time, and five wrong tries void it.
@@ -72,10 +79,13 @@ in the assistant and press *Request access*; a browser does the same on
 
 ```bash
 podstage web requests     # who asks, with the number
-podstage web allow <id>   # or: deny
+podstage web allow <id> --sandbox stream-a   # or --all-sandboxes, --manage
+podstage web deny <id>
 ```
 
-Allow on the Devices page or in the tray only when the numbers match. One
+*Allow …* on the Devices page asks what the device may open. The tray lets it in
+directly while there is one sandbox, else it opens the page. Allow only when the
+numbers match. One
 request waits at a time, for 5 minutes. Setup → *Allow access requests* turns
 them off. Details: [security.md](security.md#access-requests).
 
@@ -97,8 +107,9 @@ differences.
 
 Open the invite address and choose *Use this browser instead*, or open
 `http://<host>:47800/login` and type the code. The browser keeps a cookie for
-one year. The browser starts, stops and manages sessions; it does not show
-the stream. The Play view names the host and the app to open in Moonlight.
+one year. The browser starts and stops sessions, and plays them where
+it can ([play.md](play.md#play-in-a-browser)). The Play view also names the host
+and the app to open in Moonlight.
 
 <p align="center">
   <img src="images/web-login.png" width="49%" alt="Sign-in page: code, device name, request access">
@@ -108,12 +119,13 @@ the stream. The Play view names the host and the app to open in Moonlight.
 ## Pair Moonlight
 
 Add the host in Moonlight by its LAN address; Moonlight shows a four-digit PIN.
-Under Manage → Devices → *Pair Moonlight device* choose the waiting device and
-enter its PIN (the tray's entry for the waiting device opens the page), or:
+Under Manage → Devices → *Pair Moonlight device* choose the waiting device, tick
+its sandboxes and enter its PIN (the tray's entry for the waiting device opens
+the page), or:
 
 ```bash
 podstage device pair                   # who waits: address, name, request
-podstage device pair 1234 --request <ID>
+podstage device pair 1234 --request <ID> --sandbox stream-a
 ```
 
 Without `--request` a terminal asks to confirm the one waiting device.
@@ -121,15 +133,53 @@ Check that the address shown with the request is your device's: any device on
 the network can ask to pair under the same name.
 
 The host is one Moonlight entry named after `host.name`; its apps are the
-sandboxes. The service must run: it answers pairing and launches. On the host
-itself use the LAN address too: over `127.0.0.1` packets are lost. Renaming a
-sandbox gives its app a new id in Moonlight.
+sandboxes. The service must run: it answers pairing and launches. A launch that
+needs a decision fails, with the desktop Steam open for example:
+[play.md](play.md#answer-the-questions-before-a-start). On the host itself use
+the LAN address too: over `127.0.0.1` packets are lost. Renaming a sandbox gives
+its app a new id in Moonlight.
 
 ## Use the Android app
 
 A WebView app with *Play here* (the stream inside the app) and *Open in
 Moonlight*. It is built from source, needs Android 8.0 or newer and signs in
 like a browser: [android.md](android.md).
+
+## Give a flatmate their own sandbox
+
+Your own Deck keeps *Play and manage*. The flatmate's device gets one sandbox
+and sees nothing else of the host.
+
+1. Let the device in as above and leave *Play* selected.
+2. Tick *New sandbox for this device* and name it; tick nothing else. The
+   sandbox gets the defaults of *New sandbox*.
+3. On their device the flatmate opens the sandbox and signs in to their own
+   Steam account. Installed games come from your library without a download
+   ([sandboxes.md](sandboxes.md)).
+
+For their second device tick the same sandbox: the list shows who has it
+already, for example *also: tablet*. Both share one session and take turns:
+disconnect on one, continue on the other. Either of them can also stop it.
+
+## Let a device manage
+
+| Right | The device can |
+|---|---|
+| Play | start, stop and stream the sandboxes it may open, and sign in to Steam there |
+| Play and manage | also change settings, games, sandboxes and devices |
+
+The host offers both when you allow a request or create a code, and later under
+Manage → Devices → *Rights …*, or:
+
+```bash
+podstage device right tablet manage
+podstage device right tablet play
+```
+
+Letting a device manage works on the host only. A managing device allows,
+invites and pairs others for playing, and can take the right away. A Moonlight
+always plays only. A device you set to *Play* keeps its sandboxes, *All*
+included, until you [limit it](#limit-a-device-to-sandboxes).
 
 ## Limit a device to sandboxes
 
@@ -141,15 +191,24 @@ podstage device allow tablet --sandbox stream-a --sandbox stream-b
 podstage device allow tablet --all
 ```
 
-A right limits what a device plays. It is no security
-boundary: every signed-in web device can still open Manage.
+A device that plays sees and opens only these. A new sandbox opens for the
+devices set to *All*, not for the others. One that manages can change its own
+list, so there it only keeps the Play view short.
 
 ## Remove a device
 
 Manage → Devices → *Remove*, or `podstage web revoke <id|name>` for a web
 device and `podstage device remove <name>` for any. It applies to the next
-request; a Moonlight device has to pair again. Removing the client's files from
-the device: [maintain.md](maintain.md#remove-the-client).
+request and ends a stream of the device; a Moonlight device has to pair again.
+The Moonlights that a playing device paired are removed with it, those of a
+managing one stay: remove them too if they were on the same device.
+
+When a managing device goes, is set to *Play* or gets fewer sandboxes, a code
+still open and allowed requests nobody picked up end too, also your own. Create
+a new code then.
+
+Removing the client's files from the device:
+[maintain.md](maintain.md#remove-the-client).
 
 ## See what the client changes
 
@@ -170,5 +229,5 @@ should be *As mouse*.
 ## See also
 
 - [play.md](play.md)
-- [security.md](security.md#web-devices)
+- [security.md](security.md#what-a-signed-in-device-can-do)
 - [troubleshooting.md](troubleshooting.md#client)

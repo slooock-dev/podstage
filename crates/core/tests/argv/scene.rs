@@ -131,10 +131,9 @@ pub fn script_managed(fake: &FakeRun, root: &Path, nvidia: bool, manager: Option
         &profile,
         br#"{"defaultAction":"SCMP_ACT_ERRNO","syscalls":[{"names":["kcmp","read"],"action":"SCMP_ACT_ALLOW"}]}"#,
     );
-    let mut info = serde_json::json!({"host": {"security": {"seccompProfilePath": profile}}});
-    if let Some(manager) = manager {
-        info["host"]["cgroupManager"] = manager.into();
-    }
+    let mut info = podstage_testkit::fake_podman::info();
+    info["host"]["security"] = serde_json::json!({"seccompProfilePath": profile});
+    info["host"]["cgroupManager"] = manager.into();
     fake.expect(INFO, ran(0, &info.to_string()));
     if nvidia {
         fake.expect_with(CTK, ran(0, ""), |cmd| {

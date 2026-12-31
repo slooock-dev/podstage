@@ -22,12 +22,14 @@ use crate::fixtures::{IMAGE, IMAGE_DEV, PS, code, ps_json, ps_row, scene, scene_
 /// The listing of every container prune reads before a removal.
 const USERS: &[&str] = &["podman", "ps", "-a", "--format", "json"];
 
-/// Ends a scene: prune never forces, so no call of it in this file carries
-/// `-f` or `--force`; then every expected call came.
+/// Ends a scene: prune never forces but for the LAN switch, so no other
+/// call of it in this file carries `-f` or `--force`; then every expected
+/// call came.
 fn done(fake: &FakeRun) {
     for call in fake.calls() {
         assert!(
-            !call.args.iter().any(|a| a == "-f" || a == "--force"),
+            !call.args.iter().any(|a| a == "-f" || a == "--force")
+                || call.args.last().is_some_and(|a| a == "podstage-lan-id"),
             "{}",
             call.display()
         );
@@ -513,5 +515,48 @@ fn test_prune_removes_dead_sessions_first_and_never_forces() {
         why: KeptWhy::Refused,
     };
     assert_eq!((pruned.count, pruned.kept), (1, vec![refused]));
+    done(&s.fake);
+}
+
+/// The switch of the session LAN runs some seconds past the last session:
+/// it is no user that keeps an old image. Another instance's is.
+#[test]
+fn test_prune_takes_an_idle_lan_switch_off_an_old_image() {
+    covers!("F-SES-10", "F-RUN-05");
+    let s = scene();
+    let list = images_argv(IMAGE);
+    let id = "2".repeat(64);
+    let old = json!([image_row(
+        &id,
+        &[],
+        json!({ "io.podstage.image": IMAGE }),
+        1
+    )])
+    .to_string();
+    let switch = |name: &str, instance: &str| {
+        let labels = json!({ "io.podstage.lan": "1", "io.podstage.instance": instance });
+        json!([user_row(name, &id, "running", labels)]).to_string()
+    };
+    s.fake.expect(PS, ran(0, "[]"));
+    s.fake.expect(&strs(&list), ran(0, &old));
+    s.fake.expect(USERS, ran(0, &switch("podstage-lan", "")));
+    s.fake.expect(
+        &["podman", "rm", "-f", "-t", "0", "--", "podstage-lan-id"],
+        ran(0, ""),
+    );
+    s.fake
+        .expect(&["podman", "image", "rm", "--", &id], ran(0, ""));
+    s.fake.expect(&strs(&list), ran(0, "[]"));
+    let pruned = image::prune(&s.ctx).unwrap();
+    assert_eq!((pruned.count, pruned.kept), (1, vec![]));
+    done(&s.fake);
+
+    s.fake.expect(PS, ran(0, "[]"));
+    s.fake.expect(&strs(&list), ran(0, &old));
+    s.fake
+        .expect(USERS, ran(0, &switch("podstage-lan-dev", "dev")));
+    let pruned = image::prune(&s.ctx).unwrap();
+    let container = "podstage-lan-dev".into();
+    assert_eq!(pruned.kept[0].why, KeptWhy::InUse { container });
     done(&s.fake);
 }

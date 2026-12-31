@@ -95,15 +95,15 @@ fn test_stream_settings_default_to_todays_behaviour() {
     assert_eq!(loaded.token, "t");
     assert_eq!(loaded.stream_of(HOST_A), StreamSettings::default());
     // A client whose screen was never opened streams as before: the
-    // device's mode and no argument beyond the ticket's.
+    // device's mode and no argument beyond the ticket's and the surface.
     let host = FakeHost::start(plain(true));
     let home = Home::new(&format!("echo \"$@\" > \"$dir/args\"\n{}", ends("user")));
     let mut c = Client::new(&host, &home);
     connect_once(&mut c);
     let args = home.read("args");
     let words: Vec<&str> = args.split_whitespace().collect();
-    assert_eq!(words.len(), 3, "{args}");
-    assert_eq!((words[0], words[2]), ("--ticket", "--fullscreen"));
+    assert_eq!(words[0], "--ticket", "{args}");
+    assert_eq!(words[2..], ["--surface", "bigpicture", "--fullscreen"]);
     let stream = host.last("/api/v1/session/stream");
     assert_eq!(
         stream.body["mode"],
@@ -296,6 +296,8 @@ fn test_chosen_settings_reach_podstage_play() {
     assert_eq!(
         words[2..],
         [
+            "--surface",
+            "bigpicture",
             "--fullscreen",
             "--bitrate",
             "50000",
@@ -394,6 +396,20 @@ fn test_stream_screen_says_that_no_codec_is_common() {
 }
 
 #[test]
+fn test_stream_screen_names_what_only_steam_reads() {
+    covers!("F-RMT-09", "F-CLT-09");
+    let host = FakeHost::start(plain(false));
+    let home = home_decoding(r#"["h264"]"#);
+    let mut c = stream_screen_with_av1(&host, &home, H264_HEVC);
+    assert_eq!(c.app.stream_note(), None);
+    c.app.env.steams_pad = true;
+    let note = c.app.stream_note().unwrap_or_default();
+    assert!(note.contains("Steam Input off"), "{note}");
+    c.app.act(Action::Back);
+    assert_eq!(c.app.stream_note(), None, "on this screen alone");
+}
+
+#[test]
 fn test_no_common_codec_starts_no_stream() {
     covers!("F-RMT-09", "F-RMT-01");
     let host = FakeHost::start(plain(true));
@@ -476,6 +492,11 @@ fn test_auto_bitrate_shows_the_mode_of_a_resumed_stream() {
     };
     let mut c = client_with(&host, &home, chosen);
     open_stream(&mut c);
+    // The words of the web UI for a value the device gives.
+    assert_eq!(
+        c.app.stream_value(Field::FrameRate).as_deref(),
+        Some("Automatic (from the device)")
+    );
     let rate = |c: &Client| c.app.stream_value(Field::Bitrate);
     assert_eq!(rate(&c).as_deref(), Some("Automatic (11 Mbit/s)"));
     // Out of Automatic at the figure shown.
@@ -516,4 +537,38 @@ fn test_unknown_setting_value_drops_only_its_field() {
         }
         assert_eq!(ClientState::load(&file).stream_of(HOST_A), want, "{field}");
     }
+}
+
+#[test]
+fn test_the_display_rate_is_taken_from_sdls_fraction() {
+    covers!("F-RMT-07");
+    let rate = podstage_remote::stream::display_rate;
+    assert_eq!(rate(60_000, 1001, 59.94), (60, Some(59_940)));
+    assert_eq!(rate(120_000, 1001, 119.88), (120, Some(119_880)));
+    assert_eq!(rate(24_000, 1001, 23.98), (24, Some(23_976)));
+    assert_eq!(rate(60, 1, 60.0), (60, None));
+    assert_eq!(rate(144_000, 1000, 144.0), (144, None));
+    // No fraction: SDL's rounded value.
+    assert_eq!(rate(0, 0, 59.94), (60, Some(59_940)));
+    // No rate, or nonsense: the caller's default.
+    for (n, d, r) in [
+        (0, 0, 0.0),
+        (-60, 1, -60.0),
+        (1, 0, f32::NAN),
+        (2_000, 1, 2000.0),
+        (1, 2, 0.5),
+    ] {
+        assert_eq!(rate(n, d, r), (0, None), "{n}/{d} {r}");
+    }
+}
+
+#[test]
+fn test_the_exact_rate_goes_with_the_automatic_frame_rate_alone() {
+    covers!("F-RMT-07");
+    let mut settings = StreamSettings::default();
+    assert_eq!(settings.fps_millihz(Some(59_940)), Some(59_940));
+    assert_eq!(settings.fps_millihz(None), None);
+    settings.shift(Field::FrameRate, Shift::On, &device(), &[]);
+    assert!(settings.fps.fps().is_some(), "a chosen rate");
+    assert_eq!(settings.fps_millihz(Some(59_940)), None);
 }

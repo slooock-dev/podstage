@@ -1,4 +1,4 @@
-//! `contracts/host-v2.json` against `podstage_proto::host`: every object
+//! `contracts/host-v3.json` against `podstage_proto::host`: every object
 //! through a full and a minimal sample, the messages of each direction, the
 //! codes and the unknown-key rule. The head's messages are in
 //! `host_contract/head.rs`, `browser.prepare` in `host_contract/browser.rs`,
@@ -30,7 +30,7 @@ mod probe;
 #[path = "host_contract/rules.rs"]
 mod rules;
 
-pub(crate) const CONTRACT_FILE: &str = include_str!("../../../contracts/host-v2.json");
+pub(crate) const CONTRACT_FILE: &str = include_str!("../../../contracts/host-v3.json");
 
 pub(crate) fn contract() -> Contract {
     Contract::load(CONTRACT_FILE).unwrap()
@@ -72,6 +72,7 @@ pub(crate) fn mode() -> Mode {
         width: 1280,
         height: 800,
         fps: 60,
+        fps_millihz: None,
     }
 }
 
@@ -94,6 +95,7 @@ pub(crate) fn prepare_full() -> PrepareRequest {
         app: Some(AppCommand {
             title: "Example Game".into(),
             command: vec!["/home/player/.local/share/podstage/bin/podstage".into()],
+            steam_integration: true,
         }),
         peer: CLIENT,
     }
@@ -146,6 +148,7 @@ pub(crate) fn hello_answer() -> HelloAnswer {
             codecs: 0x0101,
             hdr: false,
             pyrowave: true,
+            fps_millihz: false,
         },
         addresses: vec![Ipv4Addr::new(192, 168, 1, 50)],
         probe: None,
@@ -190,7 +193,7 @@ pub(crate) fn samples() -> Vec<Sample> {
             Request::Stop(PlainRequest { id: 4 }),
             Request::Status(PlainRequest { id: 5 }),
         ),
-        sample("Mode", mode(), mode()),
+        sample("Mode", probe::exact_mode(), mode()),
         sample("Keys", prepare_full().keys, prepare_full().keys),
         sample("Audio", prepare_full().audio, prepare_full().audio),
         sample(
@@ -199,6 +202,7 @@ pub(crate) fn samples() -> Vec<Sample> {
             AppCommand {
                 title: "Demo Racer".into(),
                 command: vec![],
+                steam_integration: false,
             },
         ),
         sample("HelloAnswer", probe::hello_no_codec(), head::hello_answer()),

@@ -12,13 +12,13 @@
 //! the unit (it could start a session while the
 //! rest goes, and the companion goes with it), the head container (it
 //! serves Moonlight and holds the session image), the host files (the
-//! identity and the encoder probe in `data_dir/host`, and the head's
-//! socket folder), the sandboxes when asked (every one the person
+//! identity, the encoder probe and the stream page's certificate in
+//! `data_dir/host`, and the head's socket folder), the sandboxes when asked (every one the person
 //! confirmed is checked first, a refusal of any removes nothing; then each
 //! goes through `sandbox::delete` with its guards), the session images of
-//! this instance, the menu and autostart entries of this install and the
-//! icon. Sessions have no network of their own to remove.
-//! Nothing is followed through a link. The root part (the owner rule and
+//! this instance with the switch of the session LAN, which runs on one of
+//! them, the menu and autostart entries of this install and the icon.
+//! Nothing is followed through a link. The root part (the udev rule and
 //! the modules file, the firewall ports the record names, mDNS when
 //! asked) is planned before anything is removed and returned as one line
 //! for the caller to run.
@@ -143,8 +143,8 @@ fn kept_folders(ctx: &Ctx) -> [UninstallItem; 2] {
     ]
 }
 
-/// The host files: `data_dir/host` (identity, encoder probe), shared by
-/// every instance and removed by the default one's uninstall, and this
+/// The host files: `data_dir/host` (identity, encoder probe, the stream
+/// page's certificate), shared by every instance and removed by the default one's uninstall, and this
 /// instance's head socket folder. The removed row, and the folders it
 /// names that are there.
 fn host_items(ctx: &Ctx) -> (Vec<UninstallItem>, Vec<PathBuf>) {
@@ -331,7 +331,15 @@ pub fn run(
             }
             UninstallKey::Host => remove_host(&inventory.host, &row, &mut done),
             UninstallKey::Sandboxes => remove_sandboxes(ctx, &sandboxes, &row, progress, &mut done),
-            UninstallKey::Images => images::remove_images(ctx, &inventory.images, &row, &mut done),
+            UninstallKey::Images => {
+                // Every session has stopped; the switch of their LAN would
+                // hold the image a few seconds longer. An image it still
+                // holds is kept for `failed`.
+                if let Err(e) = calls::remove_lan(ctx) {
+                    log::warn!("the switch of the session LAN stays: {e}");
+                }
+                images::remove_images(ctx, &inventory.images, &row, &mut done);
+            }
             UninstallKey::Desktop => remove_desktop(ctx, &inventory.desktop, &row, &mut done),
             // Kept always (`kept_folders`): a removed row of them would be
             // the inventory's defect, and the run still removes nothing.

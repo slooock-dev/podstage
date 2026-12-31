@@ -56,6 +56,8 @@ pub fn programs(w: &World) {
     for program in ["pasta", "nvidia-ctk", "nvidia-smi", "modinfo"] {
         w.run().on(program, [""; 0]).not_found();
     }
+    w.run().on("ip", ["-V"]).not_found();
+    w.run().on("nsenter", ["--version"]).not_found();
 }
 
 /// A service on `world` with `config`, a program file at `bin/podstage`

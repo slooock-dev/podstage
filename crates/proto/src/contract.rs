@@ -162,7 +162,7 @@ const DIRECTIONS: &[&str] = &[
     "head_to_service",
 ];
 const METHODS: &[&str] = &["GET", "POST", "PATCH", "DELETE"];
-const CALLERS: &[&str] = &["open", "device", "local", "socket"];
+const CALLERS: &[&str] = &["open", "device", "manage", "local", "socket"];
 const BODIES: &[&str] = &["none", "json", "image"];
 const MEDIA: &[&str] = &["json", "html", "png", "image", "file"];
 const LANES: &[&str] = &["session:<sid>", "maintenance", "checks"];

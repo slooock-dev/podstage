@@ -283,6 +283,42 @@ fn the_stats_entry_toggles_and_back_closes() {
 }
 
 #[test]
+fn the_way_back_shows_over_the_first_pictures() {
+    covers!("F-PLY-06");
+    for (pad, says) in [
+        (true, "hold Select + Start + L1 + R1"),
+        (false, "Ctrl + Alt + Shift + M"),
+    ] {
+        let (hud, mut r) = hud();
+        let drawn = |r: &mut Router, at: u64| format!("{:?}", r.frame(1280.0, at));
+        assert!(!drawn(&mut r, 900).contains("Back to the client"));
+        assert!(hud.pictured(pad, 1_000), "the first picture starts it");
+        assert!(!hud.pictured(pad, 1_016), "and only that one");
+        assert!(hud.visible() && hud.moves() && !hud.is_open());
+        let full = drawn(&mut r, 3_000);
+        assert!(
+            full.contains(says) && full.contains("Opacity(1.0)"),
+            "{full}"
+        );
+        let half = drawn(&mut r, 6_500);
+        assert!(
+            half.contains(says) && half.contains("Opacity(0.5)"),
+            "{half}"
+        );
+        assert!(r.redraw_due(6_600), "it fades over a still picture too");
+        assert!(!drawn(&mut r, 7_000).contains(says));
+        assert!(!hud.visible() && !hud.moves());
+        assert!(!hud.pictured(pad, 9_000), "once a stream");
+    }
+    // Who opens the menu knows the way.
+    let (hud, mut r) = hud();
+    hud.pictured(true, 1_000);
+    hud.open();
+    r.act(Action::Back);
+    assert!(!hud.visible());
+}
+
+#[test]
 fn figures_count_a_second() {
     covers!("F-PLY-08");
     let mut c = Counters::default();
@@ -404,4 +440,16 @@ fn the_pointer_is_captured_only_for_a_session_that_takes_it() {
     ] {
         assert!(!c.wanted());
     }
+}
+
+/// The launch carries the display's rate in hundredths; the stream's `fps`
+/// stays whole.
+#[test]
+fn the_launch_carries_the_exact_display_rate() {
+    covers!("F-PLY-03");
+    let mut t = ticket::parse(FIXTURE.as_bytes()).expect("ticket");
+    assert_eq!(StreamConfig::from_ticket(&t).refresh_x100, 6000);
+    t.fps_millihz = Some(59_940);
+    let c = StreamConfig::from_ticket(&t);
+    assert_eq!((c.fps, c.refresh_x100), (60, 5994));
 }

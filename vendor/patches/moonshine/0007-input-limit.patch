@@ -1,204 +1,436 @@
-Why: a host that takes mouse and keyboard from every client (host.mouse_keyboard) needs one switch that also covers the browser stream, guests and second screens, which carry no paired device's permissions: SessionManager::limit_input sets a limit that every input handler of the session reads, and caps the permissions of the running and of each later client. The permission of every input event is named, so a new kind cannot pass unchecked.
-diff --git a/src/session/manager.rs b/src/session/manager.rs
-index 042811c..c1ff765 100644
---- a/src/session/manager.rs
-+++ b/src/session/manager.rs
-@@ -201,6 +201,11 @@ struct SessionManagerInner {
- 	/// the game ended), for `/serverinfo`; until the device streams again.
- 	last_failures: HashMap<String, &'static str>,
- 
-+	/// The inputs any client of a session may send at most ([`Permissions`] bits), whatever its
-+	/// device may do: see [`SessionManager::limit_input`]. Every input handler of a session holds
-+	/// it.
-+	input_limit: Arc<AtomicU32>,
+Why: a host that takes mouse and keyboard from every client (host.mouse_keyboard) needs one switch that also covers the browser stream, guests and second screens, which carry no paired device's permissions. SessionSettings::input_limit is that switch, set before the manager exists, so no session starts without it; settings that replace the manager's later keep it. It narrows the permission mask the session's input handler reads anyway: ClientInput holds both, is made from the settings alone, and is what the session, its control stream and its input handler take in place of the mask, as JoiningInput is for a joining device's handshake. A rebase that loses the limit at one of them does not build. A handler that a new upstream way in makes through InputHandler::guest with a mask of its own would build: look for one at each raise of the pin. The permission of every input event is named, so a new kind cannot pass unchecked.
+diff --git a/src/session/client_input.rs b/src/session/client_input.rs
+new file mode 100644
+index 0000000..dabd0a1
+--- /dev/null
++++ b/src/session/client_input.rs
+@@ -0,0 +1,182 @@
++//! What the clients of a session may send: their devices' permissions within the limit that the
++//! program which streams for them sets ([`super::manager::SessionSettings::input_limit`]).
 +
- 	/// The DVR, which takes the owner's streams.
- 	dvr: Option<Arc<crate::dvr::Dvr>>,
- 
-@@ -272,6 +277,16 @@ impl SessionManagerInner {
- 		self.last_failures.insert(fingerprint, why);
- 	}
- 
-+	/// The input of a new session: its client's permissions, and the limit that every input
-+	/// handler of the session reads, the owner's and those of its guests and second screens. Until
-+	/// a device is known (the browser, or a launch without a certificate), the client may send any
-+	/// input within the limit.
-+	fn session_input(&self) -> (Arc<AtomicU32>, Arc<AtomicU32>) {
-+		let limit = self.input_limit.load(Ordering::Relaxed);
-+		let permissions = Arc::new(AtomicU32::new(limited(Permissions::SESSION, limit)));
-+		(permissions, self.input_limit.clone())
++use std::sync::Arc;
++use std::sync::atomic::{AtomicU32, Ordering};
++
++use super::manager::SessionSettings;
++use crate::clients::Permissions;
++
++/// The permissions of the client that streams a session, which the session's input handler reads at
++/// each event. It is made from the session's settings alone, every way in keeps to their limit, and
++/// the session, its control stream and its input handler take no plain mask, nor does a joining
++/// device's handshake: a client past the limit would have a mouse and a keyboard, silently.
++pub(crate) struct ClientInput {
++	permissions: Arc<AtomicU32>,
++	limit: u32,
++}
++
++impl ClientInput {
++	/// Of a new session with `settings`, which knows no device yet: any input within their limit. A
++	/// browser's session keeps this, as no device is named for it.
++	pub fn new(settings: &SessionSettings) -> Self {
++		let limit = settings.input_limit;
++		Self {
++			permissions: Arc::new(AtomicU32::new(Permissions::SESSION & limit)),
++			limit,
++		}
 +	}
 +
- 	/// End the places of the guests whose time ended.
- 	fn expire_guests(&mut self) {
- 		for place in self.guest_list.expire(SystemTime::now()) {
-@@ -335,6 +350,7 @@ impl SessionManager {
- 			stats_tx: StatsSender::new(256),
- 			guest_list: GuestList::default(),
- 			last_failures: HashMap::new(),
-+			input_limit: Arc::new(AtomicU32::new(u32::MAX)),
- 			dvr: None,
- 			usb: None,
- 			shutdown,
-@@ -499,9 +515,25 @@ impl SessionManager {
++	/// A device with `permissions` streams the session from now on.
++	pub fn set(&self, permissions: Permissions) {
++		let stream = permissions.0 & Permissions::STREAM;
++		self.permissions.store(stream & self.limit, Ordering::Relaxed);
++	}
++
++	/// For the session's input handler.
++	pub fn shared(&self) -> Arc<AtomicU32> {
++		self.permissions.clone()
++	}
++
++	/// Of a device with `permissions` that joins beside the client.
++	pub fn joining(&self, permissions: Permissions) -> JoiningInput {
++		JoiningInput(permissions.0 & self.limit)
++	}
++}
++
++/// What a joining device may do, within the session's limit. [`ClientInput::joining`] alone makes
++/// one.
++#[derive(Clone, Copy)]
++pub(crate) struct JoiningInput(u32);
++
++impl JoiningInput {
++	pub fn bits(self) -> u32 {
++		self.0
++	}
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++	use crate::config::Config;
++	use crate::session::compositor::input::CompositorInput;
++	use crate::session::stream::control::InputHandler;
++
++	const TAKEN: u32 = Permissions::MOUSE | Permissions::KEYBOARD;
++	const LIMIT: u32 = Permissions::INPUT & !TAKEN;
++	/// More than any device may do.
++	const ANY: Permissions = Permissions(u32::MAX);
++
++	/// Client packets, by their type on the wire: every kind that needs the keyboard or the mouse.
++	const KEYS_AND_MOUSE: [(u32, &[u8]); 9] = [
++		(0x03, &[0, 0x41, 0, 0, 0, 0]), // key down
++		(0x04, &[0, 0x41, 0, 0, 0, 0]), // key up
++		(0x17, b"text"),
++		(0x05, &[0; 32]),        // absolute motion
++		(0x07, &[0; 32]),        // relative motion
++		(0x08, &[1; 32]),        // button down
++		(0x09, &[1; 32]),        // button up
++		(0x0A, &[0; 32]),        // scroll
++		(0x5500_0001, &[0; 32]), // horizontal scroll
++	];
++	const GAMEPAD: (u32, &[u8]) = (0x0C, &[0; 32]);
++	const TOUCH: (u32, &[u8]) = (0x5500_0002, &[0; 32]);
++
++	fn limited(input_limit: u32) -> ClientInput {
++		ClientInput::new(&SessionSettings {
++			input_limit,
++			..SessionSettings::from(&Config::default())
++		})
++	}
++
++	/// The input handler of a session whose client has `input`, as the session makes it.
++	fn owner(input: &ClientInput) -> InputHandler {
++		InputHandler::new(
++			CompositorInput::new(1920, 1080),
++			async_shutdown::ShutdownManager::new(),
++			Default::default(),
++			"test".to_string(),
++			input,
++			Vec::new(),
++		)
++		.expect("an input handler")
++	}
++
++	/// The input handler of a device with every permission that joins beside the client of `input`.
++	fn joined(input: &ClientInput, second_screen: bool) -> InputHandler {
++		let device = Arc::new(AtomicU32::new(input.joining(ANY).bits()));
++		let stop = async_shutdown::ShutdownManager::new();
++		(owner(input).guest(1, stop, device, (1280, 720), None, second_screen)).expect("a guest's input handler")
++	}
++
++	/// Whether `handler` drops the packet for want of a permission. A handler tells it for a while
++	/// after, so each packet takes one of its own.
++	async fn drops(handler: InputHandler, (kind, payload): (u32, &[u8])) -> bool {
++		let (feedback, _) = tokio::sync::mpsc::channel(1);
++		let packet = [&kind.to_le_bytes(), payload].concat();
++		(handler.handle_raw_input(&packet, feedback).await).expect("a packet the handler reads");
++		handler.input_refused()
++	}
++
++	/// With a limit without mouse and keyboard, no client's key, text, motion, button or scroll
++	/// passes: not a browser's or that of a client no device is named for yet, not the launching
++	/// client's, not one that resumes or comes back, whatever its device may do. The session's
++	/// handler is older than each of these clients. Gamepads and touch pass.
++	#[tokio::test]
++	async fn no_client_of_the_session_gets_past_the_input_limit() {
++		let input = limited(LIMIT);
++		let session = Permissions(Permissions::INPUT);
++		for (client, permissions) in [
++			("a browser, or no device yet", None),
++			("the launching client", Some(session)),
++			("a resuming client", Some(ANY)),
++			("the first client again", Some(session)),
++		] {
++			let handlers = KEYS_AND_MOUSE.map(|packet| (owner(&input), packet));
++			let (gamepad, touch, usb) = (owner(&input), owner(&input), owner(&input));
++			if let Some(permissions) = permissions {
++				input.set(permissions);
++			}
++			for (handler, packet) in handlers {
++				assert!(drops(handler, packet).await, "{client}: {packet:x?}");
++			}
++			assert!(!drops(gamepad, GAMEPAD).await, "{client}: gamepad");
++			assert!(!drops(touch, TOUCH).await, "{client}: touch");
++			// A USB device that passes through would bring its own keys.
++			assert!(!usb.may_send_all_input(), "{client}: USB");
++			// No clipboard and no server command beside a limit of inputs.
++			assert_eq!(input.shared().load(Ordering::Relaxed), LIMIT, "{client}");
++		}
++	}
++
++	/// A guest and a second screen keep to the limit too.
++	#[tokio::test]
++	async fn no_joining_device_gets_past_the_input_limit() {
++		let input = limited(LIMIT);
++		for second_screen in [false, true] {
++			for packet in KEYS_AND_MOUSE {
++				let handler = joined(&input, second_screen);
++				assert!(
++					drops(handler, packet).await,
++					"second screen {second_screen}: {packet:x?}"
++				);
++			}
++			assert!(!drops(joined(&input, second_screen), GAMEPAD).await);
++		}
++	}
++
++	/// Without a limit, the packets above pass: the tests above see the limit, not a packet that no
++	/// client may send.
++	#[tokio::test]
++	async fn without_a_limit_every_input_passes() {
++		let input = limited(u32::MAX);
++		assert_eq!(input.shared().load(Ordering::Relaxed), Permissions::SESSION);
++		for packet in KEYS_AND_MOUSE {
++			assert!(!drops(owner(&input), packet).await, "{packet:x?}");
++			assert!(!drops(joined(&input, false), packet).await, "guest: {packet:x?}");
++		}
++		assert!(owner(&input).may_send_all_input());
++		input.set(ANY);
++		assert_eq!(input.shared().load(Ordering::Relaxed), Permissions::STREAM);
++	}
++}
+diff --git a/src/session/current.rs b/src/session/current.rs
+index 65b7aa3..d0fd7c3 100644
+--- a/src/session/current.rs
++++ b/src/session/current.rs
+@@ -1,11 +1,10 @@
+ //! The current session: everything that lives as long as one game does.
+ 
+-use std::sync::Arc;
+-use std::sync::atomic::AtomicU32;
+ use std::time::SystemTime;
+ 
+ use async_shutdown::ShutdownManager;
+ 
++use super::client_input::ClientInput;
+ use super::manager::{SessionPhase, SessionShutdownReason, StreamMove};
+ use super::{ActiveSession, InitializedSession, LaunchedSession, SessionContext, SessionKeysSender};
+ use crate::session::stream::audio::AudioStreamContext;
+@@ -41,9 +40,9 @@ pub(super) struct CurrentSession {
+ 	pub owner: Option<String>,
+ 	/// The last move of the stream to another device (Continue here).
+ 	pub moved: Option<StreamMove>,
+-	/// The inputs the owner's client may send ([`crate::clients::Permissions`] bits). The input
+-	/// handler shares it, so a resume by another device applies its own.
+-	pub input_permissions: Arc<AtomicU32>,
++	/// The inputs the owner's client may send, within the session's limit. The input handler shares
++	/// it, so a resume by another device applies its own.
++	pub input_permissions: ClientInput,
+ 	pub started: SystemTime,
+ }
+ 
+diff --git a/src/session/handshake.rs b/src/session/handshake.rs
+index d442248..6036c19 100644
+--- a/src/session/handshake.rs
++++ b/src/session/handshake.rs
+@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
+ use async_shutdown::ShutdownManager;
+ use tokio::sync::watch;
+ 
++use super::client_input::JoiningInput;
+ use super::manager::{GuestChoices, SessionShutdownReason};
+ use super::{ActiveSession, GuestDevice, SessionKeyData, SessionKeysSender};
+ use crate::clients::Permissions;
+@@ -31,8 +32,8 @@ pub(super) struct GuestHandshake {
+ 	pub name: String,
+ 	/// What it may do as a guest; `None` streams with the device's own permissions.
+ 	pub permission: Option<GuestPermission>,
+-	/// What the device may do.
+-	pub permissions: Permissions,
++	/// What the device may do, within the session's limit.
++	pub permissions: JoiningInput,
+ 	/// The certificate fingerprint of the device.
+ 	pub fingerprint: String,
+ 	pub choices: GuestChoices,
+@@ -48,7 +49,7 @@ impl GuestHandshake {
+ 		id: u32,
+ 		name: &str,
+ 		permission: Option<GuestPermission>,
+-		permissions: Permissions,
++		permissions: JoiningInput,
+ 		fingerprint: &str,
+ 		choices: GuestChoices,
+ 		keys: &SessionKeyData,
+@@ -71,7 +72,7 @@ impl GuestHandshake {
+ 		// A microphone alone sends no input.
+ 		let device_input = match self.choices.media {
+ 			GuestMedia::MicOnly => 0,
+-			_ => self.permissions.0 & Permissions::SESSION,
++			_ => self.permissions.bits() & Permissions::SESSION,
+ 		};
+ 		let input = match self.permission {
+ 			Some(permission) => {
+@@ -438,6 +439,9 @@ impl ActiveSession {
+ #[cfg(test)]
+ mod tests {
+ 	use super::*;
++	use crate::config::Config;
++	use crate::session::client_input::ClientInput;
++	use crate::session::manager::SessionSettings;
+ 	use crate::session::stream::video::VideoFormat;
+ 
+ 	fn keys(id: i64) -> SessionKeyData {
+@@ -483,7 +487,7 @@ mod tests {
+ 			1,
+ 			"guest",
+ 			None,
+-			Permissions(Permissions::INPUT),
++			ClientInput::new(&SessionSettings::from(&Config::default())).joining(Permissions::ALL),
+ 			"fingerprint",
+ 			choices,
+ 			keys,
+diff --git a/src/session/manager.rs b/src/session/manager.rs
+index 042811c..2aca851 100644
+--- a/src/session/manager.rs
++++ b/src/session/manager.rs
+@@ -1,11 +1,12 @@
+ use std::collections::HashMap;
+ use std::sync::Arc;
+-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
++use std::sync::atomic::{AtomicBool, Ordering};
+ use std::time::SystemTime;
+ 
+ use async_shutdown::ShutdownManager;
+ use tokio::sync::{Mutex, broadcast, watch};
+ 
++use super::client_input::ClientInput;
+ use super::current::{CurrentSession, SessionState};
+ use super::handshake::GuestHandshake;
+ use super::{ActiveSession, InitializedSession, SessionContext, SessionKeyData, SessionKeys, SessionKeysSender};
+@@ -124,6 +125,11 @@ pub struct SessionSettings {
+ 	pub inhibit_sleep: bool,
+ 	/// The application sandbox.
+ 	pub sandbox: SandboxConfig,
++	/// What any client may send at most ([`Permissions`] bits), whatever its device may do: a
++	/// Moonlight client, a browser, a guest, a second screen, and a client without a known device.
++	/// Not part of [`Config`]: a program that streams for others sets it, such as to take mouse and
++	/// keyboard from every client.
++	pub input_limit: u32,
+ }
+ 
+ impl From<&Config> for SessionSettings {
+@@ -136,6 +142,7 @@ impl From<&Config> for SessionSettings {
+ 			stream_timeout: config.stream.timeout,
+ 			inhibit_sleep: config.inhibit_sleep,
+ 			sandbox: config.sandbox.clone(),
++			input_limit: u32::MAX,
+ 		}
+ 	}
+ }
+@@ -499,14 +506,19 @@ impl SessionManager {
  			inner.last_failures.remove(fingerprint);
  		}
  		session.owner = fingerprint;
-+		let limit = inner.input_limit.load(Ordering::Relaxed);
- 		session
- 			.input_permissions
+-		session
+-			.input_permissions
 -			.store(permissions.0 & Permissions::STREAM, Ordering::Relaxed);
-+			.store(limited(permissions.0 & Permissions::STREAM, limit), Ordering::Relaxed);
-+	}
-+
-+	/// Limit what every client of this and the next sessions may send to the [`Permissions`] bits
-+	/// of `mask`: a Moonlight client, a browser, a guest, a second screen and a launch without a
-+	/// known device alike. A program that streams for others turns the clients' mouse and keyboard
-+	/// off with it; each input handler drops an input kind outside the mask. Lowering the limit
-+	/// also takes the bits from the running client's permissions (the clipboard and server
-+	/// commands go by them), and they stay off when the limit rises again, until the session's
-+	/// next client. Guests follow the limit both ways.
-+	pub async fn limit_input(&self, mask: u32) {
-+		let guard = self.inner.lock().await;
-+		guard.input_limit.store(mask, Ordering::Relaxed);
-+		if let Some(session) = &guard.session {
-+			session.input_permissions.fetch_and(mask, Ordering::Relaxed);
-+		}
++		session.input_permissions.set(permissions);
  	}
  
- 	/// Replace the settings that sessions are created with. A running session keeps its settings.
-@@ -530,8 +562,7 @@ impl SessionManager {
- 		let keys_tx = keys_channel(&mut context.keys, self.gated())?;
+-	/// Replace the settings that sessions are created with. A running session keeps its settings.
++	/// Replace the settings that sessions are created with. A running session keeps its settings,
++	/// and the manager its input limit: settings made from a [`Config`] have none, and the next
++	/// session's clients would get past it, silently.
+ 	pub async fn update_settings(&self, settings: SessionSettings) {
+-		self.inner.lock().await.settings = settings;
++		let mut guard = self.inner.lock().await;
++		let input_limit = guard.settings.input_limit;
++		guard.settings = SessionSettings {
++			input_limit,
++			..settings
++		};
+ 	}
+ 
+ 	/// Get the current session context if there is an active session; otherwise return `None`.
+@@ -531,7 +543,7 @@ impl SessionManager {
  
  		let stop = ShutdownManager::new();
--		// Until a device is known (the browser, or a launch without a certificate), any input.
+ 		// Until a device is known (the browser, or a launch without a certificate), any input.
 -		let input_permissions = Arc::new(AtomicU32::new(Permissions::SESSION));
-+		let input = guard.session_input();
++		let input_permissions = ClientInput::new(&guard.settings);
  		let session = InitializedSession::new(
  			guard.settings.clone(),
  			guard.address.clone(),
-@@ -540,7 +571,7 @@ impl SessionManager {
+@@ -540,7 +552,7 @@ impl SessionManager {
  			guard.gpu.clone(),
  			stop.clone(),
  			guard.stats_tx.clone(),
 -			input_permissions.clone(),
-+			input.clone(),
++			&input_permissions,
  		)
  		.await;
  		let Ok(session) = session else {
-@@ -563,7 +594,7 @@ impl SessionManager {
- 			keys_tx,
- 			owner: None,
- 			moved: None,
--			input_permissions,
-+			input_permissions: input.0,
- 			started: SystemTime::now(),
- 		});
- 		tracing::info!("Session initialized successfully, waiting to be launched.");
-@@ -1261,6 +1292,11 @@ impl SessionManager {
- 	}
- }
- 
-+/// The bits of `permissions` within the manager's input limit.
-+fn limited(permissions: u32, limit: u32) -> u32 {
-+	permissions & limit
-+}
-+
- /// Whether a resume can hand new keys to a session in `phase`. A launched session (compositor
- /// and app run, no client yet) passes them to the streams it starts at PLAY, an active one stages
- /// them for the resuming client's PLAY. Refusing a launched session leaves a launch whose client
-@@ -1427,6 +1463,22 @@ mod tests {
- 		assert_eq!(at_stream_start.borrow().remote_input_key_id, 2);
- 	}
- 
-+	/// Under a limit without mouse and keyboard no client has them, whatever its device may do
-+	/// and also before a device is known; the other inputs stay.
-+	#[test]
-+	fn the_input_limit_takes_mouse_and_keyboard_from_every_client() {
-+		let limit = Permissions::INPUT & !(Permissions::MOUSE | Permissions::KEYBOARD);
-+		for permissions in [Permissions::SESSION, Permissions::ALL.0 & Permissions::STREAM] {
-+			let granted = limited(permissions, limit);
-+			assert_eq!(granted & (Permissions::MOUSE | Permissions::KEYBOARD), 0);
-+			assert_eq!(
-+				granted,
-+				Permissions::CONTROLLER | Permissions::TOUCH | Permissions::PEN
-+			);
-+		}
-+		assert_eq!(limited(Permissions::SESSION, u32::MAX), Permissions::SESSION);
-+	}
-+
- 	#[test]
- 	fn only_the_device_the_stream_moved_to_keeps_the_move() {
- 		let moved = StreamMove {
-@@ -1468,7 +1520,7 @@ mod tests {
+@@ -833,6 +845,7 @@ impl SessionManager {
+ 		let moved_here = (session.moved.as_ref()).is_some_and(|moved| moved.kept_by(Some(fingerprint)));
+ 		let has_owner = session.owner.is_some();
+ 		let is_owner = session.owner.as_deref() == Some(fingerprint);
++		let permissions = session.input_permissions.joining(permissions);
+ 		let Some(active) = session.active_mut() else {
+ 			return Join::NotAGuest;
+ 		};
+@@ -1468,7 +1481,7 @@ mod tests {
  		let mut keys = SessionKeys::new(vec![1; 16], 1);
  		let keys_tx = keys_channel(&mut keys, manager.gated()).expect("raw keys");
  		let mut guard = manager.inner.lock().await;
 -		let input_permissions = Arc::new(AtomicU32::new(Permissions::SESSION));
-+		let (input_permissions, _) = guard.session_input();
++		let input_permissions = ClientInput::new(&guard.settings);
  		guard.session = Some(CurrentSession {
  			number: 1,
  			state: SessionState::Changing,
-@@ -1526,4 +1578,35 @@ mod tests {
- 		});
+@@ -1490,6 +1503,32 @@ mod tests {
+ 			.map(|session| session.keys_tx.borrow().ids.binding)
  	}
  
-+	/// The limit reaches the running session's client at once, the next client of the session and
-+	/// the next session's first client: none of them keeps mouse, keyboard or the clipboard. A new
-+	/// session's input handlers get the limit the manager holds, not a copy, so that its guests and
-+	/// second screens follow it.
++	/// The manager's sessions take the limit of their settings, before a device is known and for each
++	/// device that streams them after that, also once the settings changed.
 +	#[test]
-+	fn the_input_limit_reaches_every_client_of_the_session() {
++	fn the_input_limit_of_the_settings_holds_for_the_session_s_client() {
 +		let limit = Permissions::INPUT & !(Permissions::MOUSE | Permissions::KEYBOARD);
-+		let left = Permissions::CONTROLLER | Permissions::TOUCH | Permissions::PEN;
-+		let permissions = async |manager: &SessionManager| {
++		let input = async |manager: &SessionManager| {
 +			let guard = manager.inner.lock().await;
-+			guard
-+				.session
-+				.as_ref()
-+				.map(|session| session.input_permissions.load(Ordering::Relaxed))
++			let session = guard.session.as_ref().expect("a session");
++			session.input_permissions.shared().load(Ordering::Relaxed)
 +		};
 +		with_manager(true, async |manager| {
++			let settings = SessionSettings::from(&Config::default());
++			assert_eq!(settings.input_limit, u32::MAX, "no limit of its own");
++			manager.inner.lock().await.settings.input_limit = limit;
++			manager.update_settings(settings).await;
 +			hold_session(manager).await;
-+			assert_eq!(permissions(manager).await, Some(Permissions::SESSION));
-+			manager.limit_input(limit).await;
-+			assert_eq!(manager.inner.lock().await.input_limit.load(Ordering::Relaxed), limit);
-+			assert_eq!(permissions(manager).await, Some(left), "the running client");
-+			manager
-+				.set_session_client(Some("device".to_string()), Permissions::ALL)
-+				.await;
-+			assert_eq!(permissions(manager).await, Some(left), "a resuming client");
-+			let guard = manager.inner.lock().await;
-+			let (next, handlers) = guard.session_input();
-+			assert_eq!(next.load(Ordering::Relaxed), left, "the next session's first client");
-+			assert!(Arc::ptr_eq(&handlers, &guard.input_limit), "the limit itself");
++			assert_eq!(input(manager).await, limit, "no device yet");
++			for device in ["first", "second", "first"] {
++				manager
++					.set_session_client(Some(device.to_string()), Permissions::ALL)
++					.await;
++				assert_eq!(input(manager).await, limit, "{device}");
++			}
 +		});
 +	}
- }
++
+ 	/// A gated manager's new session keys admit no address until their SETUP, also those of a
+ 	/// browser's session, which sends none; without a gate they admit every address.
+ 	#[test]
 diff --git a/src/session/mod.rs b/src/session/mod.rs
-index 0d82f8d..16e60b5 100644
+index 0d82f8d..3bbaacf 100644
 --- a/src/session/mod.rs
 +++ b/src/session/mod.rs
-@@ -180,7 +180,7 @@ impl InitializedSession {
+@@ -46,6 +46,7 @@ pub(crate) mod accessibility;
+ pub mod application;
+ pub mod browser;
+ pub mod compositor;
++mod client_input;
+ mod current;
+ pub(crate) mod guest_list;
+ pub(crate) mod handshake;
+@@ -180,7 +181,7 @@ impl InitializedSession {
  		gpu: GpuContext,
  		stop: ShutdownManager<SessionShutdownReason>,
  		stats_tx: StatsSender,
 -		input_permissions: Arc<AtomicU32>,
-+		input: (Arc<AtomicU32>, Arc<AtomicU32>),
++		input_permissions: &client_input::ClientInput,
  	) -> Result<Self, ()> {
  		let SessionSettings {
  			compositor: compositor_config,
-@@ -244,7 +244,7 @@ impl InitializedSession {
- 			address,
- 			handles.input,
- 			device_tag,
--			input_permissions,
-+			input,
- 			stop.clone(),
- 			context.extensions.controllers.clone(),
- 		)?;
 diff --git a/src/session/stream/control/input/mod.rs b/src/session/stream/control/input/mod.rs
-index d2ac1a1..40bc389 100644
+index dbcccd7..1b4fc6a 100644
 --- a/src/session/stream/control/input/mod.rs
 +++ b/src/session/stream/control/input/mod.rs
 @@ -101,7 +101,17 @@ impl InputEvent {
@@ -220,209 +452,26 @@ index d2ac1a1..40bc389 100644
  		}
  	}
  
-@@ -176,6 +186,10 @@ pub(crate) struct InputHandler {
- 	gamepad_tx: mpsc::Sender<(InputEvent, mpsc::Sender<FeedbackCommand>)>,
- 	/// The inputs the session's device may send ([`Permissions`] bits).
- 	permissions: Arc<AtomicU32>,
-+	/// The inputs any client of the session may send at most ([`Permissions`] bits), whatever its
-+	/// own permissions: `SessionManager::limit_input`. The owner's handler and those of its
-+	/// guests and second screens share it.
-+	limit: Arc<AtomicU32>,
- 	gamepad_config: GamepadConfig,
- 	device_tag: String,
- 	/// The session's one pointer, which the owner and the guests share.
-@@ -242,6 +256,7 @@ impl InputHandler {
- 		gamepad_config: GamepadConfig,
- 		device_tag: String,
- 		permissions: Arc<AtomicU32>,
-+		limit: Arc<AtomicU32>,
- 		prepared: Vec<crate::extensions::PreparedController>,
- 	) -> Result<Self, ()> {
- 		Self::start(
-@@ -249,7 +264,7 @@ impl InputHandler {
- 			stop_session_manager,
- 			gamepad_config,
- 			device_tag,
--			permissions,
-+			(permissions, limit),
- 			Client::Owner,
- 			PointerShare::default(),
- 			prepared,
-@@ -264,7 +279,7 @@ impl InputHandler {
+@@ -241,7 +251,7 @@ impl InputHandler {
  		stop_session_manager: ShutdownManager<SessionShutdownReason>,
  		gamepad_config: GamepadConfig,
  		device_tag: String,
 -		permissions: Arc<AtomicU32>,
-+		(permissions, limit): (Arc<AtomicU32>, Arc<AtomicU32>),
- 		client: Client,
- 		pointer: PointerShare,
++		permissions: &crate::session::client_input::ClientInput,
  		prepared: Vec<crate::extensions::PreparedController>,
-@@ -304,6 +319,7 @@ impl InputHandler {
- 			compositor,
- 			gamepad_tx,
- 			permissions,
-+			limit,
+ 	) -> Result<Self, ()> {
+ 		Self::start(
+@@ -249,7 +259,7 @@ impl InputHandler {
+ 			stop_session_manager,
  			gamepad_config,
  			device_tag,
- 			pointer,
-@@ -316,7 +332,8 @@ impl InputHandler {
- 	/// The input handler of a guest beside the owner of `self`: the same compositor and pointer,
- 	/// and its own gamepads, which come after the owner's as the next players and stop with
- 	/// `stop`. `id` is the guest's number in the guest list. `permissions` are the inputs the
--	/// guest may send, without touch and pen. Its stream is `stream` in size.
-+	/// guest may send, without touch and pen, within the session's limit. Its stream is `stream`
-+	/// in size.
- 	pub fn guest(
- 		&self,
- 		id: u32,
-@@ -339,7 +356,7 @@ impl InputHandler {
- 				..self.gamepad_config.clone()
- 			},
- 			self.device_tag.clone(),
 -			permissions,
-+			(permissions, self.limit.clone()),
- 			Client::Guest {
- 				id,
- 				stream,
-@@ -440,7 +457,8 @@ impl InputHandler {
- 
- 	async fn handle_input(&self, event: InputEvent, feedback: mpsc::Sender<FeedbackCommand>) -> Result<(), ()> {
- 		let needed = event.permission();
--		let mut allowed = self.permissions.load(Ordering::Relaxed);
-+		// The session's limit holds for every client: the owner, its guests and second screens.
-+		let mut allowed = self.permissions.load(Ordering::Relaxed) & self.limit.load(Ordering::Relaxed);
- 		if matches!(self.client, Client::Guest { .. }) {
- 			allowed &= !GUEST_NEVER;
- 		}
-@@ -626,9 +644,10 @@ impl InputHandler {
- 		&self.device_tag
- 	}
- 
--	/// Whether the client has every input permission.
-+	/// Whether the client has every input permission, within the session's limit.
- 	pub fn may_send_all_input(&self) -> bool {
--		self.permissions.load(Ordering::Relaxed) & Permissions::INPUT == Permissions::INPUT
-+		let allowed = self.permissions.load(Ordering::Relaxed) & self.limit.load(Ordering::Relaxed);
-+		allowed & Permissions::INPUT == Permissions::INPUT
- 	}
- 
- 	/// Handle a client's message about the sound of its pads.
-@@ -1181,7 +1200,112 @@ fn second_screen_point(point: (f64, f64), screen: (f64, f64), stream: (u32, u32)
- 
- #[cfg(test)]
- mod tests {
--	use super::InputEvent;
-+	use super::{InputEvent, InputEventType};
-+	use crate::clients::Permissions;
-+
-+	/// The event of a client packet of `kind` with `payload`.
-+	fn packet(kind: InputEventType, payload: &[u8]) -> InputEvent {
-+		let mut buffer = (kind as u32).to_le_bytes().to_vec();
-+		buffer.extend_from_slice(payload);
-+		InputEvent::from_bytes(&buffer).expect("a packet")
-+	}
-+
-+	/// The client's keys, text, pointer motion, buttons and scroll need the keyboard or the mouse
-+	/// permission, so a session without them drops exactly these; its gamepad, touch and pen
-+	/// need neither.
-+	#[test]
-+	fn mouse_and_keyboard_events_need_their_permission() {
-+		use InputEventType::*;
-+		let (zeros, left, key_a) = ([0u8; 32], [1u8; 32], [0, 0x41, 0, 0, 0, 0]);
-+		let without = Permissions::INPUT & !(Permissions::MOUSE | Permissions::KEYBOARD);
-+		for event in [
-+			packet(KeyDown, &key_a),
-+			packet(KeyUp, &key_a),
-+			packet(Utf8Text, b"text"),
-+		] {
-+			assert_eq!(event.permission(), Permissions::KEYBOARD, "{event:?}");
-+			assert_eq!(event.permission() & without, 0);
-+		}
-+		for event in [
-+			packet(MouseMoveAbsolute, &zeros),
-+			packet(MouseMoveRelative, &zeros),
-+			packet(MouseButtonDown, &left),
-+			packet(MouseButtonUp, &left),
-+			packet(MouseScrollVertical, &zeros),
-+			packet(MouseScrollHorizontal, &zeros),
-+		] {
-+			assert_eq!(event.permission(), Permissions::MOUSE, "{event:?}");
-+			assert_eq!(event.permission() & without, 0);
-+		}
-+		for event in [
-+			packet(GamepadUpdate, &zeros),
-+			packet(Touch, &zeros),
-+			packet(Pen, &zeros),
-+		] {
-+			assert_ne!(event.permission() & without, 0, "{event:?}");
-+		}
-+	}
-+
-+	/// Whether `handler` dropped a key press for want of permission.
-+	async fn refuses_a_key(handler: &super::InputHandler) -> bool {
-+		let (feedback, _) = tokio::sync::mpsc::channel(1);
-+		let key = packet(InputEventType::KeyDown, &[0, 0x41, 0, 0, 0, 0]);
-+		let _ = handler.handle_input(key, feedback).await;
-+		handler.input_refused()
-+	}
-+
-+	/// The session's limit holds for the owner's handler and for each guest's and second screen's,
-+	/// whatever their own permissions, follows a change of the limit, and keeps USB devices from
-+	/// passing through.
-+	#[tokio::test]
-+	async fn the_session_s_input_limit_holds_for_every_client() {
-+		use std::sync::Arc;
-+		use std::sync::atomic::{AtomicU32, Ordering};
-+		let limit = Arc::new(AtomicU32::new(u32::MAX));
-+		let stop = async_shutdown::ShutdownManager::new();
-+		let all = || Arc::new(AtomicU32::new(Permissions::SESSION));
-+		let owner = super::InputHandler::new(
-+			super::CompositorInput::new(1920, 1080),
-+			stop.clone(),
-+			super::GamepadConfig::default(),
-+			"test".to_string(),
-+			all(),
-+			limit.clone(),
-+			Vec::new(),
-+		)
-+		.expect("the owner's handler");
-+		let guest = |id, second_screen| {
-+			owner
-+				.guest(id, stop.clone(), all(), (1280, 720), None, second_screen)
-+				.expect("a guest's handler")
-+		};
-+		let (first_guest, first_screen) = (guest(1, false), guest(2, true));
-+		assert!(
-+			owner.may_send_all_input(),
-+			"no limit: the owner may pass a USB device through"
-+		);
-+		assert!(!refuses_a_key(&owner).await, "no limit: the owner types");
-+		assert!(!refuses_a_key(&first_guest).await, "no limit: a guest types");
-+		assert!(!refuses_a_key(&first_screen).await, "no limit: a second screen types");
-+		limit.store(
-+			Permissions::INPUT & !(Permissions::MOUSE | Permissions::KEYBOARD),
-+			Ordering::Relaxed,
-+		);
-+		let (later_guest, later_screen) = (guest(3, false), guest(4, true));
-+		for (client, handler) in [
-+			("owner", &owner),
-+			("guest", &first_guest),
-+			("second screen", &first_screen),
-+			("later guest", &later_guest),
-+			("later second screen", &later_screen),
-+		] {
-+			assert!(refuses_a_key(handler).await, "{client}");
-+		}
-+		assert!(
-+			!owner.may_send_all_input(),
-+			"a USB device passes no input around the limit"
-+		);
-+	}
- 
- 	#[test]
- 	fn a_second_screen_point_lands_on_the_second_output() {
++			permissions.shared(),
+ 			Client::Owner,
+ 			PointerShare::default(),
+ 			prepared,
 diff --git a/src/session/stream/control/mod.rs b/src/session/stream/control/mod.rs
-index fdd83ec..856a30f 100644
+index fdd83ec..6237381 100644
 --- a/src/session/stream/control/mod.rs
 +++ b/src/session/stream/control/mod.rs
 @@ -457,7 +457,7 @@ impl ControlStream {
@@ -430,15 +479,19 @@ index fdd83ec..856a30f 100644
  		compositor_input: CompositorInput,
  		device_tag: String,
 -		input_permissions: Arc<std::sync::atomic::AtomicU32>,
-+		(input_permissions, input_limit): (Arc<std::sync::atomic::AtomicU32>, Arc<std::sync::atomic::AtomicU32>),
++		input_permissions: &crate::session::client_input::ClientInput,
  		stop_session_manager: ShutdownManager<SessionShutdownReason>,
  		prepared_controllers: Vec<crate::extensions::PreparedController>,
  	) -> Result<Self, ()> {
-@@ -467,6 +467,7 @@ impl ControlStream {
- 			config.gamepad.clone(),
- 			device_tag,
- 			input_permissions,
-+			input_limit,
- 			prepared_controllers,
- 		)?);
- 
+diff --git a/tools/src/bin/bench.rs b/tools/src/bin/bench.rs
+index b26d1c7..2507dcb 100644
+--- a/tools/src/bin/bench.rs
++++ b/tools/src/bin/bench.rs
+@@ -706,6 +706,7 @@ async fn run_benchmark(
+ 			stream_timeout: STREAM_TIMEOUT_SECS,
+ 			inhibit_sleep: false,
+ 			sandbox: moonshine::config::SandboxConfig::default(),
++			input_limit: u32::MAX,
+ 		},
+ 		"127.0.0.1".to_string(),
+ 		"moonshine-bench",

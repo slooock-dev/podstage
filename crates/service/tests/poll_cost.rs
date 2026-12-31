@@ -75,6 +75,7 @@ fn test_a_state_poll_lists_podman_once_beside_sessions_and_the_tick() {
             kept: Vec::new(),
             app: None,
             mouse_keyboard: true,
+            lan: None,
         };
         state::save(&world.ctx(), &Sid::parse(sid).unwrap(), &record).unwrap();
     }

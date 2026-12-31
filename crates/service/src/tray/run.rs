@@ -32,7 +32,7 @@ use podstage_core::ops::settings::Opened;
 use podstage_core::run::{Caller, Ctx};
 use podstage_proto::api::{CheckStatus, DoctorReport, JobKind, State, WebPage};
 use podstage_proto::{ApiError, Code, Sid};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinHandle};
 
@@ -360,7 +360,12 @@ impl Tray {
             Action::Session(sid) => {
                 self.open_on(Some(WebPage::Session), Some(sid), out).await;
             }
-            Action::Call { route, body } => self.call(route, body, out).await,
+            Action::Call { route, body } => self.call(route, Vec::new(), body, out).await,
+            Action::Allow { request, sandbox } => {
+                let body = json!({ "right": "play", "sandboxes": [sandbox] });
+                self.call("devices.allow", vec![("request", request)], body, out)
+                    .await;
+            }
         }
     }
 
@@ -400,13 +405,20 @@ impl Tray {
     /// its page: Quit refused because something runs opens the quit
     /// dialog, a blocked start the Sessions page. Any other refusal is a
     /// notice and a log line.
-    async fn call(&mut self, route: &'static str, body: Value, out: &mut impl Outputs) {
+    async fn call(
+        &mut self,
+        route: &'static str,
+        captures: Vec<(&'static str, String)>,
+        body: Value,
+        out: &mut impl Outputs,
+    ) {
         let shared = self.shared.clone();
         let map = match body {
             Value::Object(map) => map,
             _ => Map::new(),
         };
-        let called = tokio::task::spawn_blocking(move || shared.call_local(route, map)).await;
+        let called =
+            tokio::task::spawn_blocking(move || shared.call_local(route, captures, map)).await;
         let refused = match called {
             Ok(Ok(answer)) => {
                 if route == "play.start"
@@ -431,9 +443,11 @@ impl Tray {
                     refused.detail
                 );
                 let lang = self.current_lang();
-                out.notice(
-                    Notice::text(&lang, refusal_text(&lang, &refused)).on_click(WebPage::Session),
-                );
+                let page = match route {
+                    "devices.allow" => WebPage::Devices,
+                    _ => WebPage::Session,
+                };
+                out.notice(Notice::text(&lang, refusal_text(&lang, &refused)).on_click(page));
             }
         }
     }

@@ -13,12 +13,18 @@
 //! Documentation and the development recipe are no inputs (see
 //! [`source_hash`]).
 //!
+//! The files the recipe would compile may have come with the program
+//! (`prebuilt`): they derive from the hashed sources and are no input of
+//! their own, so an image built either way is current.
+//!
 //! Labels on the image: [`SRC_HASH_LABEL`] (from the Containerfile, its
-//! value passed as `SRC_HASH`), [`IMAGE_LABEL`] (the image name, set by
-//! the build; it marks what this program built for this instance), and on
-//! a development variant [`DEV_VARIANT_LABEL`].
+//! value passed as `SRC_HASH`), [`HOST_BUILD_LABEL`] (the same with
+//! `HOST_BUILD`), [`CONTRACT_LABEL`] (the host contract its streamer
+//! speaks), [`IMAGE_LABEL`] (the image name, set by the build; it marks
+//! what this program built for this instance), and on a development variant
+//! [`DEV_VARIANT_LABEL`].
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -30,11 +36,13 @@ use podstage_proto::Code;
 use sha2::{Digest, Sha256};
 
 pub use super::prune::{KeptImage, KeptWhy, Pruned, prune};
-pub use facts::{Cache, FACTS_AGE, Facts, facts, id, labels};
+pub use facts::{CONTRACT_LABEL, Cache, FACTS_AGE, Facts, facts, id, labels, other_contract};
 pub(crate) use facts::{ImageRow, images, images_cmd};
+pub use prebuilt::{HostBuild, PREBUILT, SOURCE};
 
 mod bundle;
 mod facts;
+mod prebuilt;
 
 use super::calls::failure;
 use crate::error::{Error, Result};
@@ -44,6 +52,9 @@ use crate::run::{Cmd, Ctx, Outcome, Progress};
 
 /// sha256 of the sources an image was built from.
 pub const SRC_HASH_LABEL: &str = "io.podstage.src-hash";
+
+/// How the stream host got into the image: [`PREBUILT`] or [`SOURCE`].
+pub const HOST_BUILD_LABEL: &str = "io.podstage.host-build";
 
 /// Set by the recipe itself, so a build outside [`build`] carries it too.
 /// Every recipe of this and later versions has it; an image with the
@@ -86,6 +97,11 @@ const LEFTOVER_ENDINGS: &[&str] = &["~", ".swp", ".swo", ".orig", ".rej"];
 /// Lines of the build output an error carries, the last ones.
 const TAIL_LINES: usize = 12;
 
+/// How a line of the recipe's own scripts starts that tells the person what
+/// went wrong (`arch-install.sh`); the error of a failed build starts with
+/// the last one.
+const SAID: &str = "podstage: ";
+
 /// Characters kept of each of those lines. A podman error line fits; a
 /// longer line is a step's command or a tool's log line, whose start says
 /// what it is, and 12 lines this wide stay readable in a dialog.
@@ -115,27 +131,29 @@ pub fn label(ctx: &Ctx, image: &str, key: &str) -> Result<Option<String>> {
     Ok(labels(ctx, image)?.map(|mut all| all.remove(key).unwrap_or_default()))
 }
 
-/// Whether the session image of this instance needs a build: it is
-/// missing, its source hash is empty or not the one of the embedded
-/// sources, or it is a development variant.
+/// Whether the session image of this instance needs a build: it is missing
+/// or not [`is_current`].
 pub fn is_stale(ctx: &Ctx) -> Result<bool> {
-    let Some(labels) = labels(ctx, &ctx.paths.session_image())? else {
-        return Ok(true);
-    };
-    if labels.contains_key(DEV_VARIANT_LABEL) {
-        return Ok(true);
-    }
+    let labels = labels(ctx, &ctx.paths.session_image())?;
+    Ok(!labels.is_some_and(|labels| is_current(&labels)))
+}
+
+/// Whether an image with `labels` is built from the embedded sources: its
+/// source hash is theirs, and it is no development variant.
+pub fn is_current(labels: &HashMap<String, String>) -> bool {
     let built_from = labels.get(SRC_HASH_LABEL).map_or("", String::as_str);
-    Ok(built_from.is_empty() || built_from != source_hash())
+    !labels.contains_key(DEV_VARIANT_LABEL) && !built_from.is_empty() && built_from == source_hash()
 }
 
 /// Stages the embedded sources under `data_dir/setup/image/` (a file is
 /// written only when it differs, a file that is no source is removed),
-/// then `podman build -t <image> --build-arg SRC_HASH=<hash> --label
-/// io.podstage.image=<image> <staged folder>`. Each progress line of the
-/// build (see [`Steps`]) goes to `progress` while it runs; on a failure
-/// the error carries the last 12 lines of podman's output, each cut to 200
-/// characters. Holds the image
+/// with the files that came prebuilt if [`HostBuild`] takes them, then
+/// `podman build -t <image> --build-arg SRC_HASH=<hash> --build-arg
+/// HOST_BUILD=<prebuilt|source> --label io.podstage.image=<image> <staged
+/// folder>`. `progress` gets the way taken first, then each progress line of
+/// the build (see [`Steps`]) while it runs; on a failure the error carries
+/// what the recipe said last ([`SAID`]) and the last 12 lines of podman's
+/// output, each cut to 200 characters. Holds the image
 /// lock (`data_dir/setup/image.lock`, no wait): instances share the stage,
 /// and a stage rewritten during a build gives an image whose hash names
 /// other sources, silently. `Code::Busy` while another build or prune
@@ -143,17 +161,12 @@ pub fn is_stale(ctx: &Ctx) -> Result<bool> {
 /// refused before anything is written there.
 pub fn build(ctx: &Ctx, progress: &dyn Progress) -> Result<()> {
     let _image = image_lock(ctx)?;
-    let dir = stage(ctx)?;
-    let image = ctx.paths.session_image();
-    let cmd = Cmd::new("podman")
-        .args(["build", "-t", &image, "--build-arg"])
-        .arg(format!("SRC_HASH={}", source_hash()))
-        .arg("--label")
-        .arg(format!("{IMAGE_LABEL}={image}"))
-        .arg(&dir)
-        .timeout(BUILD_TIMEOUT)
-        .max_output(BUILD_KEPT);
+    let host = HostBuild::of(&ctx.paths, &source_hash());
+    progress.step(&host.line());
+    stage(&stage_dir(ctx), &host)?;
+    let cmd = build_cmd(ctx, &host);
     let mut steps = Steps::default();
+    let mut said = String::new();
     let mut tail = VecDeque::with_capacity(TAIL_LINES);
     let outcome = ctx.run.run_lines(&cmd, &mut |_, line| {
         let line = String::from_utf8_lossy(line);
@@ -161,14 +174,18 @@ pub fn build(ctx: &Ctx, progress: &dyn Progress) -> Result<()> {
         if line.trim().is_empty() {
             return;
         }
-        if tail.len() == TAIL_LINES {
-            tail.pop_front();
-        }
         let mut kept: String = line.chars().take(TAIL_WIDTH).collect();
         if kept.len() < line.len() {
             kept.push_str("...");
         }
-        tail.push_back(kept);
+        if let Some(text) = kept.strip_prefix(SAID) {
+            said = format!("{text}\n");
+        } else {
+            if tail.len() == TAIL_LINES {
+                tail.pop_front();
+            }
+            tail.push_back(kept);
+        }
         if let Some(step) = steps.feed(line) {
             progress.step(&step);
         }
@@ -180,7 +197,7 @@ pub fn build(ctx: &Ctx, progress: &dyn Progress) -> Result<()> {
             Err(Error::new(
                 Code::Internal,
                 format!(
-                    "{} failed (exit {status}):\n{}",
+                    "{said}{} failed (exit {status}):\n{}",
                     cmd.display(),
                     tail.join("\n")
                 ),
@@ -188,6 +205,48 @@ pub fn build(ctx: &Ctx, progress: &dyn Progress) -> Result<()> {
         }
         other => Err(failure(&cmd, other)),
     }
+}
+
+/// The `podman build` of [`build`] over the staged folder.
+fn build_cmd(ctx: &Ctx, host: &HostBuild) -> Cmd {
+    let image = ctx.paths.session_image();
+    Cmd::new("podman")
+        .args(["build", "-t", &image, "--build-arg"])
+        .arg(format!("SRC_HASH={}", source_hash()))
+        .arg("--build-arg")
+        .arg(format!("HOST_BUILD={}", host.stage()))
+        .arg("--label")
+        .arg(format!("{IMAGE_LABEL}={image}"))
+        .arg(stage_dir(ctx))
+        .timeout(BUILD_TIMEOUT)
+        .max_output(BUILD_KEPT)
+}
+
+/// The command [`build`] would run now, for a setup plan.
+pub(crate) fn planned(ctx: &Ctx) -> String {
+    build_cmd(ctx, &HostBuild::of(&ctx.paths, &source_hash())).display()
+}
+
+/// Writes what [`build`] stages into `dir`, a new or an empty folder, for a
+/// build outside this program (`tools/build_appimage.sh`). Returns the
+/// source hash and the way [`build`] would take.
+pub fn write_recipe(ctx: &Ctx, dir: &Path) -> Result<(String, HostBuild)> {
+    let empty = match fs::read_dir(dir) {
+        Ok(mut entries) => entries.next().is_none(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+        Err(e) => return Err(Error::io("list", dir, &e)),
+    };
+    // The stage removes every file that is no input.
+    if !empty {
+        return Err(Error::new(
+            Code::Invalid,
+            format!("{} is not empty", dir.display()),
+        ));
+    }
+    let hash = source_hash();
+    let host = HostBuild::of(&ctx.paths, &hash);
+    stage(dir, &host)?;
+    Ok((hash, host))
 }
 
 /// Picks the progress lines out of the output of `podman build`, from
@@ -368,14 +427,22 @@ fn hash_of<P: AsRef<Path>, B: AsRef<[u8]>>(inputs: &[(P, B)]) -> String {
     fsx::hex(&h.finalize())
 }
 
-/// Writes the image inputs to `data_dir/setup/image/` and removes every
-/// other file there. A file that holds its content already is not
-/// written. Every folder an input lies in is checked first and refused as
-/// a link or a file, before anything is written.
-fn stage(ctx: &Ctx) -> Result<PathBuf> {
-    let dir = ctx.paths.data_dir.join("setup").join("image");
-    real_dir(&dir)?;
-    let inputs = inputs();
+/// The build context: `data_dir/setup/image`.
+fn stage_dir(ctx: &Ctx) -> PathBuf {
+    ctx.paths.data_dir.join("setup").join("image")
+}
+
+/// Writes the image inputs and the prebuilt files of `host` to `dir` and
+/// removes every other file there. A file that holds its content already is
+/// not written. Every folder an input lies in is checked first and refused
+/// as a link or a file, before anything is written.
+fn stage(dir: &Path, host: &HostBuild) -> Result<()> {
+    real_dir(dir)?;
+    let mut inputs: Vec<(PathBuf, &[u8])> = inputs();
+    if let HostBuild::Prebuilt(files) = host {
+        let staged = Path::new(prebuilt::STAGED_DIR);
+        inputs.extend(files.iter().map(|(p, b)| (staged.join(p), b.as_slice())));
+    }
     let folders: BTreeSet<&Path> = inputs
         .iter()
         .flat_map(|(path, _)| path.ancestors().skip(1))
@@ -388,8 +455,7 @@ fn stage(ctx: &Ctx) -> Result<PathBuf> {
         fsx::write_if_changed(&dir.join(path), bytes)?;
     }
     let keep: Vec<&Path> = inputs.iter().map(|(path, _)| path.as_path()).collect();
-    remove_others(&dir, &keep)?;
-    Ok(dir)
+    remove_others(dir, &keep)
 }
 
 /// Removes every file below `dir` whose path relative to it is not in

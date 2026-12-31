@@ -218,6 +218,24 @@ pub fn auto_bitrate_mbps(mode: &StreamMode) -> u32 {
     default_bitrate_kbps(mode.width, mode.height, mode.fps) / 1000
 }
 
+/// A display's refresh rate as the stream asks it: whole frames per second,
+/// and the exact thousandths where they differ. SDL's fraction
+/// (`numerator` over `denominator`) before its rounded `refresh_rate`;
+/// (0, none) for a display that names none.
+pub fn display_rate(numerator: i32, denominator: i32, refresh_rate: f32) -> (u32, Option<u32>) {
+    let millihz = if numerator > 0 && denominator > 0 {
+        let (n, d) = (i64::from(numerator), i64::from(denominator));
+        (n * 1000 + d / 2) / d
+    } else {
+        (f64::from(refresh_rate) * 1000.0).round() as i64
+    };
+    let Ok(millihz @ 1_000..=1_000_000) = u32::try_from(millihz) else {
+        return (0, None);
+    };
+    let fps = (millihz + 500) / 1000;
+    (fps, (millihz != fps * 1000).then_some(millihz))
+}
+
 /// The codecs the Stream screen offers: Automatic, then each one the
 /// device's `podstage-play` decodes (`device`) and the host's last ticket
 /// named (`host_codecs`, 0 while none came). A choice the host cannot
@@ -297,6 +315,12 @@ impl StreamSettings {
             height,
             fps: self.fps.fps().unwrap_or(device.fps),
         }
+    }
+
+    /// The exact rate of [`Self::mode`]: the device's where the frame rate
+    /// is Automatic, none for a chosen one.
+    pub fn fps_millihz(&self, device: Option<u32>) -> Option<u32> {
+        device.filter(|_| self.fps.fps().is_none())
     }
 
     /// The mode of the next stream to a device of mode `device`: a

@@ -1,4 +1,4 @@
-//! Host contract level 2, `contracts/host-v2.json`: the messages between
+//! Host contract level 3, `contracts/host-v3.json`: the messages between
 //! the service (the CLI's stop included) and a session's streamer on
 //! `share_dir(sid)/host.sock`, and between the service (a calling action
 //! of any surface included) and the head on `head.sock` ([`head`]). One
@@ -33,7 +33,7 @@ pub use wire::*;
 
 /// `version` of the contract file, the major: [`compatible`] compares it.
 /// The image label `io.podstage.host-contract` carries the same number.
-pub const CONTRACT: u32 = 2;
+pub const CONTRACT: u32 = 3;
 
 /// Longest line either side reads, without its LF.
 pub const MAX_LINE_BYTES: usize = 65_536;
@@ -341,6 +341,17 @@ pub struct Mode {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    /// The exact rate in thousandths of a frame per second where it is not
+    /// `fps * 1000`; it rounds to `fps` ([`exact_fps`](crate::stream::exact_fps)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps_millihz: Option<u32>,
+}
+
+impl Mode {
+    /// The exact rate, thousandths of a frame per second.
+    pub fn millihz(&self) -> u32 {
+        self.fps_millihz.unwrap_or(self.fps.saturating_mul(1000))
+    }
 }
 
 /// The input stream's AES key: `key` 32 hex digits (GameStream `rikey`),
@@ -363,6 +374,11 @@ pub struct Audio {
 pub struct AppCommand {
     pub title: String,
     pub command: Vec<String>,
+    /// True lets Steam control the streamer's compositor, which runs the
+    /// app; false is for an app without Steam, whose window a compositor
+    /// under Steam's control never shows. Never left out: read as false,
+    /// Steam would not size its window, silently.
+    pub steam_integration: bool,
 }
 
 /// `codecs`: the GameStream `ServerCodecModeSupport` bit mask.
@@ -371,6 +387,10 @@ pub struct Capabilities {
     pub codecs: u32,
     pub hdr: bool,
     pub pyrowave: bool,
+    /// `prepare` takes [`Mode::fps_millihz`]. Absent reads as false: a
+    /// streamer without it refuses a request that carries the key.
+    #[serde(default)]
+    pub fps_millihz: bool,
 }
 
 /// `prepare` succeeded: the RTSP port to give the client; `resumed` true

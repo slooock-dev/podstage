@@ -19,7 +19,7 @@ use crate::web_support::{Site, fixture};
 
 fn device(id: &str, name: &str, kind: &str, sandboxes: Value) -> Value {
     json!({"id": id, "name": name, "created": 1800000000, "kind": kind,
-        "last_seen": null, "sandboxes": sandboxes})
+        "last_seen": null, "sandboxes": sandboxes, "right": "play"})
 }
 
 fn devices_site() -> Site {
@@ -102,8 +102,9 @@ fn devices_page_sets_the_lines_of_a_card_tight() {
     let noted = tag.split("data-pitch=\"").nth(1).expect("pitches");
     let noted = noted.split('"').next().expect("pitches");
     let pitches: Vec<u32> = noted.split(',').map(|p| p.parse().expect("px")).collect();
-    // One between the request's two lines, two in each device card.
-    assert_eq!(pitches.len(), 5, "{noted}");
+    // One between the request's two lines, two in the Moonlight's card and
+    // three in the browser's, which has its right as well.
+    assert_eq!(pitches.len(), 6, "{noted}");
     assert!(pitches.iter().all(|p| (15..=30).contains(p)), "{noted}");
 }
 
@@ -168,8 +169,7 @@ fn devices_page_edits_sandboxes() {
         &s,
         "after(900, '[data-key=\"sandboxes-d1\"]');
          after(1200, '.m-dialog input[name=all]');
-         after(1300, '.m-dialog input[value=\"stream-a\"]');
-         after(1400, '.m-dialog input[value=\"stream-c\"]');
+         after(1300, '.m-dialog input[value=\"stream-b\"]');
          after(1600, '.m-dialog [data-action=\"devices.sandboxes\"]');",
     );
     page(&s, "devices", 4000);
@@ -199,25 +199,27 @@ fn devices_page_edits_sandboxes() {
 }
 
 #[test]
-fn one_sandbox_shows_no_sandboxes_column() {
+fn one_sandbox_is_a_choice_only_for_a_device_that_plays() {
     if !present() {
         return;
     }
-    covers!("F-DEV-03", "F-WEB-12");
+    covers!("F-DEV-03", "F-DEV-18", "F-WEB-12");
     let s = devices_site();
     let mut state = fixture("one-sandbox", "state");
     state["host"]["up"] = json!(true);
     s.answer("GET", "/api/v1/state", 200, state);
+    let mut manages = device("d2", "laptop", "web", json!(null));
+    manages["right"] = json!("manage");
     s.answer(
         "GET",
         "/api/v1/auth/devices",
         200,
-        json!({"devices": [device("d1", "tablet", "web", json!(null))], "current": null}),
+        json!({"devices": [device("d1", "tablet", "web", json!(null)), manages], "current": null}),
     );
     let dom = page(&s, "devices", 3000);
-    assert!(dom.contains("tablet"), "{dom}");
-    assert!(!dom.contains("Sandboxes:"), "{dom}");
-    assert!(!has_action(&dom, "devices.sandboxes"), "{dom}");
+    assert_eq!(dom.matches("Sandboxes:").count(), 1, "{dom}");
+    assert!(dom.contains("data-key=\"sandboxes-d1\""), "{dom}");
+    assert!(!dom.contains("sandboxes-d2"), "{dom}");
 }
 
 fn device_settings() -> Value {
@@ -287,28 +289,21 @@ fn host_path_settings_are_read_only_for_a_device() {
 }
 
 #[test]
-fn close_desktop_steam_names_the_pad_limit() {
+fn close_desktop_steam_says_nothing_of_controllers() {
     if !present() {
         return;
     }
     covers!("F-WEB-10");
-    let dom = page(&site(), "setup", 3000);
-    let line = element(&dom, "class=\"muted m-pad-limit\"", "</p>");
-    assert!(
-        line.contains("started again during a session") && line.contains("session's controllers"),
-        "{line}"
-    );
-
-    let s = site();
-    let mut off = settings();
-    off["host"]["close_desktop_steam"] = json!(false);
-    s.answer("GET", "/api/v1/settings", 200, off);
-    let dom = page(&s, "setup", 3000);
-    let line = element(&dom, "class=\"muted m-pad-limit\"", "</p>");
-    assert!(
-        line.contains("A running desktop Steam also reacts to the session's controllers."),
-        "{line}"
-    );
+    for closes in [true, false] {
+        let s = site();
+        let mut set = settings();
+        set["host"]["close_desktop_steam"] = json!(closes);
+        s.answer("GET", "/api/v1/settings", 200, set);
+        let dom = page(&s, "setup", 3000);
+        assert!(dom.contains("Close the desktop Steam when a session starts"));
+        // A session's controllers are closed to the desktop, whatever this says.
+        assert!(!dom.contains("session's controllers"), "{dom}");
+    }
 }
 
 #[test]
@@ -441,6 +436,11 @@ fn the_invite_page_folds_the_client_for_a_browser_that_is_not_linux() {
     }
 }
 
+/// Add device, stream-a ticked, Create code.
+const NEW_CODE: &str = "after(800, '[data-action=\"devices.invite\"]');
+    after(1100, '.m-dialog input[value=\"stream-a\"]');
+    after(1300, '.m-dialog [data-action=\"devices.invite\"]');";
+
 #[test]
 fn devices_page_offers_the_client_for_a_new_device_with_a_package() {
     if !present() {
@@ -453,7 +453,7 @@ fn devices_page_offers_the_client_for_a_new_device_with_a_package() {
     let s = devices_site();
     s.answer("GET", "/api/v1/hello", 200, hello_with_client());
     s.answer("POST", "/api/v1/auth/invite", 200, invite.clone());
-    script(&s, "after(800, '[data-action=\"devices.invite\"]');");
+    script(&s, NEW_CODE);
     let dom = page(&s, "devices", 3000);
     assert!(dom.contains("href=\"/client/podstage.AppImage\""), "{dom}");
     assert!(
@@ -471,7 +471,7 @@ fn devices_page_offers_the_client_for_a_new_device_with_a_package() {
     // no_client_package.
     let s = devices_site();
     s.answer("POST", "/api/v1/auth/invite", 200, invite);
-    script(&s, "after(800, '[data-action=\"devices.invite\"]');");
+    script(&s, NEW_CODE);
     let dom = page(&s, "devices", 3000);
     assert!(dom.contains("ABCD2345"), "{dom}");
     for gone in ["/client", "install.sh", "Download client"] {

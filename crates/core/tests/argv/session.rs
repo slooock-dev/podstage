@@ -80,7 +80,6 @@ fn test_only_listed_env_reaches_the_container() {
     assert_eq!(
         keys,
         [
-            "DISABLE_GAMESCOPE_WSI",
             "PS_DATA_DIR",
             "PS_HDR",
             "PS_SESSION",
@@ -111,6 +110,7 @@ fn test_only_listed_env_reaches_the_container() {
         ("FOO", "1"),
         ("PS_SESSION", "stream-b"),
         ("PS_DATA_DIR", "/elsewhere"),
+        ("PS_LAN", "10.77.0.2/24"),
         ("PS_HDR", "x"),
     ] {
         let mut parts = s.parts();
@@ -126,15 +126,15 @@ fn test_only_listed_env_reaches_the_container() {
     // The runtime session takes a diagnostic variable (`runtime start
     // --env`), never one the host sets.
     let home = dir(&s.root().join("runtime-home"));
-    let wait = BTreeMap::from([("PS_GAMESCOPE_WAIT_S".into(), "30".into())]);
+    let probe = BTreeMap::from([("VK_LOADER_DEBUG".into(), "layer".into())]);
     let spec = s
         .gather(
             &Sid::RUNTIME,
             Mode::Shell,
-            Parts::runtime(home.clone(), wait),
+            Parts::runtime(home.clone(), probe),
         )
         .unwrap();
-    assert_eq!(env_of(&argv::args(&spec))["PS_GAMESCOPE_WAIT_S"], "30");
+    assert_eq!(env_of(&argv::args(&spec))["VK_LOADER_DEBUG"], "layer");
     let host = BTreeMap::from([("STEAM_COMPAT_MOUNTS".into(), "/".into())]);
     let e = s
         .gather_bare(&Sid::RUNTIME, Mode::Shell, Parts::runtime(home, host))

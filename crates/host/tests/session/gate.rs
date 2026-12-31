@@ -175,3 +175,66 @@ fn a_loopback_prepare_admits_loopback_and_the_sessions_addresses_never_the_map_g
         assert!(h.admit(from, RtspStep::Play), "{from:?}");
     }
 }
+
+/// Another session on the LAN between the sessions is no client, whatever
+/// address a prepare names: neither its own nor, for a client that came
+/// through loopback, this session's address there.
+#[test]
+fn a_session_on_the_lan_admits_no_address_of_it() {
+    covers!("F-SES-10", "F-HST-09");
+    let (this, other) = ([192, 0, 2, 2], [192, 0, 2, 3]);
+    let h = Harness::start_on_lan("192.0.2.2/24", "http://localhost");
+    let mut c = h.greeted();
+    for (id, peer) in (2..).zip(["192.0.2.3", "::ffff:192.0.2.3", "loopback", "host"]) {
+        assert_eq!(c.ask(&prepare_from(id, peer))["ok"], true, "{peer}");
+        for from in [other, this] {
+            assert!(!h.admit(from, RtspStep::Options), "{peer}: {from:?}");
+            assert!(
+                !h.admit(from, RtspStep::Setup("video".into())),
+                "{peer}: {from:?}"
+            );
+        }
+    }
+    // The clients elsewhere stay as they were.
+    let client = [203, 0, 113, 60];
+    assert_eq!(c.ask(&prepare_from(8, "203.0.113.60"))["ok"], true);
+    assert!(!h.admit(other, RtspStep::Setup("video".into())));
+    assert!(h.admit(client, RtspStep::Setup("video".into())));
+    assert!(!h.admit(other, RtspStep::Setup("audio".into())));
+    assert!(h.admit(client, RtspStep::Play));
+}
+
+/// The session's address on the LAN is none of its own: not for a client
+/// that came through loopback, and not in the `hello`, from which the
+/// service names the address a client on the host connects to. Here the
+/// machine's own address stands for it.
+#[test]
+fn the_lan_address_is_not_one_of_the_sessions_own() {
+    covers!("F-SES-10", "F-HST-09");
+    let Some(own) = own_addresses().first().copied() else {
+        return;
+    };
+    let cidr = format!("{}.{}.{}.{}/24", own[0], own[1], own[2], own[3]);
+    let h = Harness::start_on_lan(&cidr, "http://localhost");
+    let mut c = h.connect();
+    let hello = c.ask(r#"{"type":"hello","id":1,"contract":3,"peer":"service"}"#);
+    let named = hello["addresses"].as_array().cloned().unwrap_or_default();
+    let own_text = IpAddr::from(own).to_string();
+    assert!(!named.iter().any(|a| *a == *own_text), "{hello}");
+    assert_eq!(c.ask(&prepare_from(2, "loopback"))["ok"], true);
+    assert!(!h.admit(own, RtspStep::Options));
+    assert!(h.admit([127, 0, 0, 1], RtspStep::Options));
+}
+
+#[test]
+fn prepare_with_a_rate_that_is_no_form_of_fps_is_a_bad_request() {
+    covers!("F-HST-08");
+    let h = Harness::start(60);
+    let mut c = h.greeted();
+    let line = prepare_line(2, "steamdeck", None);
+    let line = line.replace(r#""fps":60"#, r#""fps":60,"fps_millihz":59000"#);
+    assert!(line.contains("fps_millihz"), "{line}");
+    let answer = c.ask(&line);
+    assert_eq!(answer["error"]["code"], "bad_request", "{answer}");
+    assert!(h.engine.book().launches.is_empty());
+}

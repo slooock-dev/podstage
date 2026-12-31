@@ -1,10 +1,10 @@
 //! What the core reads from the operating system directly, outside the
 //! runner: behind seams a test replaces, the clock, the process table of
 //! `/proc`, the ports held on the host and a socket's peer; plain, the
-//! link to this process's program and the addresses of the network
-//! interfaces. Other files below `/proc/self` (its mount table, its
-//! descriptors) are read where they are used. Also the one place of
-//! `unsafe` in the crate; each block names its reason.
+//! link to this process's program, the addresses of the network
+//! interfaces and System V message queues. Other files below `/proc/self`
+//! (its mount table, its descriptors) are read where they are used. Also
+//! the one place of `unsafe` in the crate; each block names its reason.
 
 #![allow(unsafe_code)]
 
@@ -22,12 +22,14 @@ use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
 mod net;
 mod ports;
 mod procs;
+mod queue;
 pub use net::{interface_addresses, interface_ipv4};
 pub use ports::{Port, Proto};
 pub use procs::{
     ORPHAN_SWEEP, OwnChild, ProcRead, ProcStat, Procs, Reaper, Signal, SystemProcs, adopt_orphans,
     become_child_subreaper, spawn_own,
 };
+pub use queue::MessageQueue;
 
 /// Whole seconds since the Unix epoch of `t`; a time before it is 0.
 pub fn unix_secs(t: SystemTime) -> u64 {

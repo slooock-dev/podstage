@@ -21,10 +21,24 @@ fn german() -> &'static HashMap<String, String> {
     })
 }
 
+/// The language of the environment, the one rule of every program:
+/// `PS_LANG`, else the first of `LC_ALL`, `LC_MESSAGES`, `LANG` that is set
+/// and not empty. `de` when that value starts with `de`, else `en`. `var`
+/// reads a variable.
+pub fn env_lang(var: impl Fn(&str) -> Option<String>) -> &'static str {
+    let value = ["PS_LANG", "LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .find_map(|name| var(name).filter(|v| !v.is_empty()));
+    match value {
+        Some(v) if v.starts_with("de") => "de",
+        _ => "en",
+    }
+}
+
 /// `key` in `lang` with its `{name}` placeholders filled from `args`. For
 /// `lang == "de"` the German entry; for any other language, and for a key
-/// without an entry, the key itself. The caller names the language;
-/// nothing here reads the environment. `xtask catalog` finds the key only
+/// without an entry, the key itself. The caller names the language
+/// ([`env_lang`]). `xtask catalog` finds the key only
 /// as a string literal in the call or in `tr_key!`.
 pub fn tr(lang: &str, key: &str, args: &[(&str, &str)]) -> String {
     let text = match lang {
@@ -63,4 +77,44 @@ pub fn fill(text: &str, args: &[(&str, &str)]) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::env_lang;
+
+    #[test]
+    fn test_one_rule_names_the_language_of_the_environment() {
+        podstage_testkit::covers!("F-TRY-01", "F-I18-03");
+        let cases: &[(&[(&str, &str)], &str)] = &[
+            (&[], "en"),
+            (&[("LANG", "de_DE.UTF-8")], "de"),
+            (&[("LANG", "de-DE")], "de"),
+            (&[("LANG", "en_US.UTF-8")], "en"),
+            (&[("LANG", "C")], "en"),
+            (&[("LANG", "fr_FR")], "en"),
+            // The first set variable decides, a language without a catalog too.
+            (&[("LC_ALL", "fr_FR"), ("LANG", "de_DE")], "en"),
+            (&[("LC_ALL", "C"), ("LANG", "de_DE")], "en"),
+            (&[("LC_ALL", "en_US"), ("LC_MESSAGES", "de_DE")], "en"),
+            (&[("LC_MESSAGES", "de_DE"), ("LANG", "en_US")], "de"),
+            (&[("LC_ALL", ""), ("LANG", "de_DE")], "de"),
+            // LANGUAGE is not read.
+            (&[("LANGUAGE", "de:en")], "en"),
+            (&[("LANG", "en_US"), ("LANGUAGE", "de")], "en"),
+            // PS_LANG wins when set and not empty.
+            (&[("PS_LANG", "en"), ("LC_ALL", "de_DE")], "en"),
+            (&[("PS_LANG", "de"), ("LANG", "en_US")], "de"),
+            (&[("PS_LANG", "fr"), ("LANG", "de_DE")], "en"),
+            (&[("PS_LANG", ""), ("LANG", "de_DE")], "de"),
+        ];
+        for (env, want) in cases {
+            let got = env_lang(|name| {
+                env.iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, v)| (*v).to_owned())
+            });
+            assert_eq!(got, *want, "{env:?}");
+        }
+    }
 }

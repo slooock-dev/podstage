@@ -156,15 +156,13 @@ fn test_one_stamp_in_manifest_env_and_state() {
         let env = env_of(&s.last_run());
         let get = |k: &str| env.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
         assert_eq!(get("PS_STARTED"), Some(since.to_string()));
-        // The preview interval reaches the app command, never the container.
-        assert!(!format!("{env:?}").contains("PS_THUMBNAIL"), "{env:?}");
-        (env, session["app"]["command"].to_string())
+        (env, session["preview_interval_s"].clone())
     };
     let first = s.start("stream-a").unwrap();
     assert_eq!(first.since, 1_800_000_000);
-    let (env, app) = check(first.since);
+    let (env, preview) = check(first.since);
     let has = |k: &str, v: &str| env.iter().any(|(key, val)| key == k && val == v);
-    assert!(!app.contains("gamescopectl screenshot"), "{app}");
+    assert!(preview.is_null(), "{preview}");
     assert!(has("PS_DYNAMIC_RES", "enabled"));
     assert!(has("PS_PERF_METRICS", "enabled"));
     // One listing before the run, the session of the older install in it:
@@ -185,9 +183,9 @@ fn test_one_stamp_in_manifest_env_and_state() {
     s.w.advance(Duration::from_secs(60));
     let second = s.start("stream-a").unwrap();
     assert!(second.since > first.since);
-    let (env, app) = check(second.since);
+    let (env, preview) = check(second.since);
     let has = |k: &str, v: &str| env.iter().any(|(key, val)| key == k && val == v);
-    assert!(app.contains("sleep 7"), "{app}");
+    assert_eq!(preview, 7);
     assert!(has("PS_DYNAMIC_RES", "disabled"));
     assert!(!env.iter().any(|(k, _)| k == "PS_PERF_METRICS"));
 }

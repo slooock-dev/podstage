@@ -122,9 +122,10 @@ fn test_patch_changes_what_it_names_through_the_locked_update() {
     // A patch changes only what it names; experimental per key.
     let mut patch = SettingsPatch::default();
     patch.host.perf_metrics = Some(false);
+    patch.host.session_lan = Some(false);
     patch.experimental.insert("hdr".to_owned(), false);
     let after = settings::patch(&ctx, Caller::Local, patch).unwrap();
-    assert!(!after.host.perf_metrics);
+    assert!(!after.host.perf_metrics && now.host.session_lan && !after.host.session_lan);
     assert_eq!(after.host.max_sessions, 5);
     assert_eq!(after.app.game_dirs, now.app.game_dirs);
     assert!(!after.experimental["hdr"]);

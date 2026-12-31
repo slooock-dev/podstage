@@ -1,7 +1,11 @@
-//! Peer-to-peer D-Bus for the tests: two ends of one socket pair, no bus
-//! daemon, nothing of the machine's. Both ends live in the test process.
+//! D-Bus for the tests, nothing of the machine's: two ends of one socket
+//! pair in the test process, or a private `dbus-daemon` for what needs a
+//! bus (names and their owners).
 
+use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use zbus::connection::Builder;
@@ -37,4 +41,26 @@ pub async fn pair(
             .await
             .expect("handshake in time");
     (server.expect("server end"), client.expect("client end"))
+}
+
+const DBUS_DAEMON: &str = "/usr/bin/dbus-daemon";
+
+/// A `dbus-daemon` on a socket in `dir`; its address.
+pub fn daemon(dir: &Path) -> (Child, String) {
+    assert!(
+        Path::new(DBUS_DAEMON).exists(),
+        "{DBUS_DAEMON} is missing: the bus tests need it"
+    );
+    let mut child = Command::new(DBUS_DAEMON)
+        .args(["--session", "--nofork", "--print-address=1", "--nopidfile"])
+        .arg(format!("--address=unix:path={}", dir.join("bus").display()))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start dbus-daemon");
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .expect("read the bus address");
+    (child, line.trim().to_owned())
 }

@@ -149,13 +149,13 @@ fn test_blocker_text_becomes_the_launch_error() {
     assert_eq!(failure.status, Code::Blocked.http_status());
     assert_eq!(
         failure.text,
-        "The streaming image is not built. Build it first."
+        "The streaming image is missing or outdated. Build it, then start the session again."
     );
     assert_eq!(
         play::failure(&e, "de").text,
         podstage_core::i18n::tr(
             "de",
-            "The streaming image is not built. Build it first.",
+            "The streaming image is missing or outdated. Build it, then start the session again.",
             &[]
         )
     );
@@ -178,7 +178,7 @@ fn test_failed_device_start_leaves_no_reservation() {
     assert_eq!(failure.code, HostCode::LaunchFailed);
     assert_eq!(
         failure.text,
-        "The streaming image is not built. Build it first."
+        "The streaming image is missing or outdated. Build it, then start the session again."
     );
 }
 
@@ -279,11 +279,14 @@ fn test_refusals_a_device_can_meet_carry_their_sentence() {
     let failure = play::failure(&held, "en");
     assert_eq!(failure.code, HostCode::InUse);
     assert_eq!(failure.status, 409);
-    assert_eq!(failure.text, "stream-a is in use by tablet.");
+    assert_eq!(
+        failure.text,
+        "stream-a is in use by tablet. Disconnect there first."
+    );
     let unknown = play::held(&sid("stream-a"), None);
     assert_eq!(
         play::failure(&unknown, "de").text,
-        "stream-a wird gerade von einem anderen Gerät genutzt."
+        "stream-a wird gerade von einem anderen Gerät genutzt. Dort zuerst trennen."
     );
     let late = play::still_starting_text("en", "stream-a");
     assert_eq!(
@@ -452,7 +455,12 @@ fn test_a_zero_or_malformed_mode_is_refused_before_any_prepare() {
     let (s, device) = tablet_holds(21200);
     for (width, height, fps) in [(0, 0, 0), (1920, 1080, 0), (0, 1080, 60), (9000, 1080, 60)] {
         let mut call = launch_of("stream-a");
-        call.mode = Mode { width, height, fps };
+        call.mode = Mode {
+            width,
+            height,
+            fps,
+            fps_millihz: None,
+        };
         let e = play::device_launch_on(&s.ctx, &device, call, &s.host).unwrap_err();
         assert_eq!(e.code, Code::Invalid, "{e}");
         assert!(e.detail.contains("mode"), "{e}");
@@ -541,4 +549,23 @@ fn test_a_home_whose_folder_is_missing_is_named_to_the_device() {
     assert_ne!(german, failure.text, "no German entry");
     assert!(!disk.exists());
     assert_eq!(s.runs.load(Ordering::SeqCst), 0);
+}
+
+/// Moonlight's fractional rate goes on to the prepare; one that is no form
+/// of `fps` is refused before it.
+#[test]
+fn test_a_launch_carries_its_exact_rate_to_the_prepare() {
+    covers!("F-HST-05");
+    let s = scene(24000);
+    proven(&s);
+    s.runs();
+    let device = deck(&s);
+    let mut call = launch_of("stream-a");
+    call.mode.fps_millihz = Some(59_000);
+    let e = play::device_launch_on(&s.ctx, &device, call.clone(), &s.host).unwrap_err();
+    assert_eq!(e.code, Code::Invalid, "{e}");
+    call.mode.fps_millihz = Some(59_940);
+    play::device_launch_on(&s.ctx, &device, call, &s.host).unwrap();
+    let prepare = s.streamers.lock().unwrap()[0].prepares().pop().unwrap();
+    assert_eq!(prepare.mode.fps_millihz, Some(59_940));
 }

@@ -1,12 +1,14 @@
 //! The overlay drawn offscreen over a made-up picture at the reference size
-//! and at 1920x1080: the open menu and the stats chip. With
+//! and at 1920x1080: the open menu, the stats chip and the way back over
+//! the first pictures. With
 //! `PODSTAGE_UI_SHOTS` set to a folder, each picture is written there as
 //! PNG for a look. One test: SDL belongs to the thread that started it.
 
 use podstage_play::events::Event;
 use podstage_play::overlay::Hud;
 use podstage_play::stats;
-use podstage_sdlui::widgets::{Frame, Image};
+use podstage_sdlui::sdl3;
+use podstage_sdlui::widgets::{Frame, Image, color};
 use podstage_sdlui::{Action, Cache, Hints, Next, Options, Rect, Screen, Ui};
 
 /// A made-up picture: sky, ground and a sun.
@@ -74,7 +76,11 @@ fn the_overlay_draws_at_both_sizes() {
         std::fs::create_dir_all(dir).expect("shot folder");
     }
     for (width, height) in [(1280, 800), (1920, 1080)] {
-        for (name, open) in [("overlay-menu", true), ("overlay-stats", false)] {
+        for (name, open, tip) in [
+            ("overlay-menu", true, false),
+            ("overlay-stats", false, false),
+            ("overlay-tip", false, true),
+        ] {
             podstage_sdlui::headless();
             let options = Options {
                 title: "shots".into(),
@@ -87,7 +93,14 @@ fn the_overlay_draws_at_both_sizes() {
             let mut ui = Ui::new(options, Box::new(screen)).expect("window");
             let creator = ui.textures();
             let mut cache = Cache::new(&creator).expect("cache");
+            if tip {
+                assert!(hud.pictured(true, sdl3::timer::ticks()));
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
             let shot = ui.shot(&mut cache).expect("shot");
+            // The capsule's end left of the text, in the middle of the foot.
+            let foot = (0..width).any(|x| shot.pixel(x, height * 736 / 800) == color::SURFACE);
+            assert_eq!(foot, tip, "{name}");
             // Open, the scrim darkens the picture's sky in the corner.
             let corner = shot.pixel(width - 4, 4);
             assert_eq!(corner.2 < 100, open, "{name}: {corner:?}");

@@ -22,7 +22,8 @@ podman build -f containers/control-rs/Containerfile -t podstage-control .
 The image holds the `podstage` binary, `podman-remote` as `podman` and `ip`
 (iproute2): the web service accepts only the host's own names and addresses in
 `Host`, and reads the addresses with `ip`. The session images stay on the
-host's podman.
+host's podman. *Build image* from here compiles the streaming host on your
+machine: this image brings no compiled files for it.
 
 ## Run with compose
 
@@ -49,6 +50,8 @@ podman compose -f containers/control-rs/compose.yaml up -d --build
   mounts.
 - Set `close_desktop_steam = false` in `podstage.toml`: the container cannot
   close the desktop Steam.
+- *Play here* in a browser on another device also needs `lan = true` under
+  `[web]`; the container's `--bind lan` alone does not offer it.
 - `restart: unless-stopped` covers crashes only: after a reboot, start it again
   or use the Quadlet unit below.
 
@@ -81,6 +84,8 @@ section starts it at login. After a rebuild of the image,
 - Parts of `podstage doctor` (host tools, udev, display checks) and the GPU
   load on the Sessions page.
 - Uninstall from the web: run `podstage uninstall` on the host.
+- The LAN between the sessions: `podman-remote` cannot enter their networks.
+  Set `session_lan = false`, else every session says that it could not join.
 - Discovery: the container has no system bus, so nothing is announced over
   mDNS. Add the host by address in Moonlight and in the podstage client.
 

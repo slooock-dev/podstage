@@ -1,13 +1,14 @@
 //! The command line as a process: host setup, settings, the web commands
 //! and the command set as a whole. No service runs.
 
+#[path = "cli/devices.rs"]
+mod devices;
 #[path = "cli/pairing.rs"]
 mod pairing;
 mod support;
 
-use podstage_core::auth::{devices, invite};
 use podstage_testkit::covers;
-use support::{CERT, Cli};
+use support::Cli;
 
 #[test]
 fn test_doctor_prints_the_checks_and_exits_by_the_result() {
@@ -58,6 +59,8 @@ fn test_setup_stages_the_rules_and_never_elevates() {
     cli.ok(&["setup", "--applied"]);
     let fixed = cli.run(&["setup", "--fix-all"]);
     assert!(fixed.code < 2, "{fixed:?}");
+    let rule = "71-podstage-session.rules /etc/udev/rules.d/71-podstage-session.rules";
+    assert!(fixed.out.contains(rule), "{fixed:?}");
     let calls = cli.calls();
     assert!(!calls.contains("sudo "), "{calls}");
     assert!(!calls.contains("pkexec "), "{calls}");
@@ -131,6 +134,9 @@ fn test_config_prints_and_sets() {
     cli.ok(&["config", "perf-metrics", "off"]);
     assert_eq!(cli.ok(&["config", "perf-metrics"]).out, "off\n");
     assert_eq!(cli.ok(&["config", "mouse-keyboard"]).out, "on\n");
+    assert_eq!(cli.ok(&["config", "session-lan"]).out, "on\n");
+    cli.ok(&["config", "session-lan", "off"]);
+    assert_eq!(cli.ok(&["config", "session-lan"]).out, "off\n");
     assert_eq!(cli.ok(&["config", "max-sessions"]).out, "3\n");
     let set = cli.ok(&["config", "max-sessions", "2"]);
     assert_eq!(
@@ -233,7 +239,7 @@ fn test_web_invite_devices_and_revoke() {
         "ip",
         "echo '2: eth0 inet 192.168.1.50/24 scope global eth0'",
     );
-    let invite = cli.ok(&["web", "invite"]);
+    let invite = cli.ok(&["web", "invite", "--all-sandboxes"]);
     assert!(invite.out.starts_with("Invite code: "), "{invite:?}");
     assert!(invite.out.contains("/i/"), "{invite:?}");
     assert!(invite.out.contains("valid 15 minutes"), "{invite:?}");
@@ -246,149 +252,6 @@ fn test_web_invite_devices_and_revoke() {
         unknown.err.contains("not_found") || unknown.err.contains("bad_device"),
         "{unknown:?}"
     );
-}
-
-/// A Moonlight device and a signed-in one in the register.
-fn two_devices(cli: &Cli) {
-    let ctx = cli.ctx();
-    devices::add_moonlight(&ctx, "steamdeck", CERT).unwrap();
-    let invite = invite::create(&ctx, None).unwrap();
-    invite::redeem(&ctx, invite.code.as_str(), "tablet").unwrap();
-}
-
-/// The row of `device list` for `name`, split into its columns.
-fn row(list: &str, name: &str) -> Vec<String> {
-    list.lines()
-        .map(|l| l.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
-        .find(|c| c.first().is_some_and(|n| n == name))
-        .unwrap_or_else(|| panic!("no row for {name} in {list}"))
-}
-
-#[test]
-fn test_device_list_names_kind_last_seen_and_sandboxes() {
-    covers!("F-DEV-11");
-    let cli = Cli::new();
-    cli.two();
-    assert_eq!(cli.ok(&["device", "list"]).out, "No devices signed in.\n");
-    two_devices(&cli);
-    let list = cli.ok(&["device", "list"]).out;
-    let head: Vec<&str> = list.lines().next().unwrap().split_whitespace().collect();
-    assert_eq!(head, ["NAME", "KIND", "LAST-SEEN", "SANDBOXES"], "{list}");
-    assert_eq!(
-        row(&list, "steamdeck"),
-        ["steamdeck", "moonlight", "-", "all"]
-    );
-    assert_eq!(row(&list, "tablet")[1], "web");
-}
-
-#[test]
-fn test_device_allow_sets_all_or_a_list() {
-    covers!("F-DEV-11");
-    let cli = Cli::new();
-    cli.two();
-    two_devices(&cli);
-    cli.ok(&["device", "allow", "steamdeck", "--sandbox", "stream-b"]);
-    let list = cli.ok(&["device", "list"]).out;
-    assert_eq!(row(&list, "steamdeck")[3], "stream-b", "{list}");
-    // One value per flag, repeated; the flags and the name in either order.
-    for args in [
-        &[
-            "steamdeck",
-            "--sandbox",
-            "stream-a",
-            "--sandbox",
-            "stream-b",
-        ][..],
-        &[
-            "--sandbox",
-            "stream-a",
-            "--sandbox",
-            "stream-b",
-            "steamdeck",
-        ],
-    ] {
-        cli.ok(&["device", "allow", "steamdeck", "--all"]);
-        cli.ok(&[&["device", "allow"], args].concat());
-        let list = cli.ok(&["device", "list"]).out;
-        assert_eq!(row(&list, "steamdeck")[3], "stream-a,stream-b", "{args:?}");
-    }
-    cli.ok(&["device", "allow", "--sandbox", "stream-b", "steamdeck"]);
-    let list = cli.ok(&["device", "list"]).out;
-    assert_eq!(row(&list, "steamdeck")[3], "stream-b", "{list}");
-    let help = cli.ok(&["device", "allow", "--help"]).out;
-    assert!(
-        help.contains("<--all|--sandbox <SANDBOX>> <NAME>"),
-        "{help}"
-    );
-    cli.ok(&["device", "allow", "steamdeck", "--all"]);
-    assert_eq!(row(&cli.ok(&["device", "list"]).out, "steamdeck")[3], "all");
-    let unknown = cli.run(&["device", "allow", "podstage", "--all"]);
-    assert_eq!(unknown.code, 1, "{unknown:?}");
-    assert!(unknown.err.contains("not_found"), "{unknown:?}");
-    for args in [
-        &["device", "allow", "steamdeck"][..],
-        &[
-            "device",
-            "allow",
-            "steamdeck",
-            "--all",
-            "--sandbox",
-            "stream-a",
-        ],
-    ] {
-        assert_eq!(cli.run(args).code, 2, "{args:?}");
-    }
-}
-
-#[test]
-fn test_device_allow_unknown_sandbox_exits_2() {
-    covers!("F-DEV-11");
-    let cli = Cli::new();
-    cli.two();
-    two_devices(&cli);
-    let ran = cli.run(&[
-        "device",
-        "allow",
-        "steamdeck",
-        "--sandbox",
-        "stream-a",
-        "--sandbox",
-        "stream-c",
-    ]);
-    assert_eq!(ran.code, 2, "{ran:?}");
-    assert!(ran.err.contains("stream-c"), "{ran:?}");
-    // Nothing was written.
-    assert_eq!(row(&cli.ok(&["device", "list"]).out, "steamdeck")[3], "all");
-}
-
-#[test]
-fn test_device_remove_and_web_revoke_are_one_action() {
-    covers!("F-DEV-11", "F-CLI-12");
-    let cli = Cli::new();
-    two_devices(&cli);
-    let ran = cli.ok(&["device", "remove", "steamdeck"]);
-    assert!(ran.out.contains("steamdeck"), "{ran:?}");
-    cli.ok(&["web", "revoke", "tablet"]);
-    assert_eq!(cli.ok(&["web", "devices"]).out, "No devices signed in.\n");
-    let gone = cli.run(&["device", "remove", "steamdeck"]);
-    assert_eq!(gone.code, 1, "{gone:?}");
-    assert!(gone.err.contains("not_found"), "{gone:?}");
-}
-
-#[test]
-fn test_web_allow_is_refused_while_requests_are_off() {
-    covers!("F-CLI-13", "T-CLI-08");
-    let cli = Cli::new();
-    assert_eq!(
-        cli.ok(&["web", "requests"]).out,
-        "No device is asking for access.\n"
-    );
-    let missing = cli.run(&["web", "deny", "0000"]);
-    assert_eq!(missing.code, 1, "{missing:?}");
-    cli.config("schema = 1\n\n[web]\naccess_requests = false\n");
-    let refused = cli.run(&["web", "allow", "0000"]);
-    assert_eq!(refused.code, 1, "{refused:?}");
-    assert!(refused.err.contains("requests_off"), "{refused:?}");
 }
 
 #[test]

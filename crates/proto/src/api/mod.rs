@@ -78,6 +78,7 @@ pub const COMMON_CODES: &[Code] = &[
     Code::Unauthorized,
     Code::BadOrigin,
     Code::LocalOnly,
+    Code::ManageOnly,
     Code::NotFound,
     Code::MethodNotAllowed,
     Code::Timeout,
@@ -150,15 +151,20 @@ impl Method {
 }
 
 /// Who may call a route: `Open` without a token, `Device` with a token over
-/// TCP (and every local caller), `Local` a local caller only (the unix
-/// socket or a local web session), `Socket` the unix socket only: a local
-/// web session is refused there, so no TCP request mints what makes a local
-/// caller.
+/// TCP, `Manage` with the token of a device whose right is manage, `Local`
+/// a local caller only (the unix socket or a local web session), `Socket`
+/// the unix socket only: a local web session is refused there, so no TCP
+/// request mints what makes a local caller. A local caller also passes
+/// `Device` and `Manage`.
+///
+/// A route that names none is `Manage` ([`Route::new`]): a new route is
+/// closed to a device that only plays until the contract opens it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Caller {
     Open,
     Device,
+    Manage,
     Local,
     Socket,
 }
@@ -237,7 +243,7 @@ impl Route {
             id,
             method,
             path,
-            caller: Caller::Device,
+            caller: Caller::Manage,
             body,
             request: None,
             response: None,
@@ -254,6 +260,13 @@ impl Route {
     const fn open(self) -> Route {
         Route {
             caller: Caller::Open,
+            ..self
+        }
+    }
+
+    const fn device(self) -> Route {
+        Route {
+            caller: Caller::Device,
             ..self
         }
     }

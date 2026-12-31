@@ -43,6 +43,7 @@ impl Rig {
             kept: Vec::new(),
             app: None,
             mouse_keyboard: true,
+            lan: None,
         };
         state::save(&ctx, &a, &record).unwrap();
     }

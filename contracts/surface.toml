@@ -181,12 +181,21 @@ page = "session"
 route = "play.finish_login"
 surfaces = ["web"]
 
-# The Android app plays the browser stream in its own page. Starts a session
-# that does not run first (play.start).
+# The Android app plays the browser stream in its own page, a browser in a
+# tab the host serves over https (Hello.stream_page). Starts a session that
+# does not run first (play.start).
 [[action]]
 id = "session.play_here"
 page = "session"
 route = "play.stream"
+surfaces = ["web"]
+
+# The answer of the dialog that explains the browser's certificate warning.
+[[action]]
+id = "session.open_tab"
+page = "session"
+route = ""
+no_route = "opens the stream page in a new tab"
 surfaces = ["web"]
 
 # The bridge of the Android app opens what session/connect names.
@@ -981,6 +990,13 @@ surfaces = ["web", "cli"]
 cli = "config perf-metrics"
 
 [[action]]
+id = "setup.session_lan"
+page = "setup"
+route = "settings.patch"
+surfaces = ["web", "cli"]
+cli = "config session-lan"
+
+[[action]]
 id = "setup.guide_hold"
 page = "setup"
 route = "settings.patch"
@@ -1106,6 +1122,14 @@ page = "devices"
 route = "devices.rename"
 surfaces = ["web", "cli"]
 cli = "device allow"
+
+# To manage only in a local session: any other caller is refused.
+[[action]]
+id = "devices.right"
+page = "devices"
+route = "devices.rename"
+surfaces = ["web", "cli"]
+cli = "device right"
 
 [[action]]
 id = "devices.invite"
@@ -1629,6 +1653,16 @@ page = "games"
 source = "games.sources:rows[].duplicate"
 
 [[field]]
+id = "games.source_start_file"
+page = "games"
+source = "games.sources:rows[].start_file"
+
+[[field]]
+id = "games.source_warnings"
+page = "games"
+source = "games.sources:rows[].warnings"
+
+[[field]]
 id = "games.source_save_hint"
 page = "games"
 source = "games.sources:rows[].save_hint"
@@ -1916,6 +1950,11 @@ source = "play.state:sessions[].sandbox"
 id = "devices.name"
 page = "devices"
 source = "devices.list:devices[].name"
+
+[[field]]
+id = "devices.may"
+page = "devices"
+source = "devices.list:devices[].right"
 
 [[field]]
 id = "devices.created"

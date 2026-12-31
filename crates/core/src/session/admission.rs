@@ -20,12 +20,12 @@
 use std::path::PathBuf;
 
 use podstage_proto::api::{BLOCKERS, StartAnswer};
-use podstage_proto::host::CONTRACT;
 use podstage_proto::{Blocker, Code, Sid};
 
 use crate::config::{ASK, Config, SandboxConfig, Surface};
 use crate::paths::GPU_VENDOR_VAR;
 use crate::podman::calls::{Inspect, OLD_CONTAINER};
+use crate::podman::image::other_contract;
 use crate::steam::Fact;
 
 mod between;
@@ -33,8 +33,8 @@ mod between;
 use between::between_sessions;
 
 use super::{
-    CONTRACT_LABEL, Facts, GameWrites, HostLock, Image, Kind, LAUNCHER_LABEL, Listing,
-    RESOLUTION_PRESETS, SessionInfo,
+    Facts, GameWrites, HostLock, Image, Kind, LAUNCHER_LABEL, Listing, RESOLUTION_PRESETS,
+    SessionInfo,
 };
 
 /// The blockers a start of `sid` of `kind` meets, given the sessions that
@@ -297,19 +297,14 @@ fn machine_gates(sid: &Sid, facts: &Facts, out: &mut Found) {
         );
     }
     match &facts.image {
-        Image::Present { contract, .. }
-            if *sid != Sid::RUNTIME && *contract != CONTRACT.to_string() =>
-        {
-            let detail = if contract.is_empty() {
-                format!("the session image carries no streamer (no label {CONTRACT_LABEL})")
-            } else {
-                format!(
-                    "the session image's streamer speaks host contract {contract}, this build {CONTRACT} (label {CONTRACT_LABEL})"
-                )
-            };
-            out.add(Code::ImageMissing, detail, Vec::new());
+        Image::Present { contract, .. } => {
+            let other = (*sid != Sid::RUNTIME)
+                .then(|| other_contract(contract))
+                .flatten();
+            if let Some(detail) = other {
+                out.add(Code::ImageMissing, detail, Vec::new());
+            }
         }
-        Image::Present { .. } => {}
         Image::Missing => out.add(
             Code::ImageMissing,
             "the session image is not built",

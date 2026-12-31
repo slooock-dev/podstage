@@ -259,7 +259,7 @@ fn test_poll_refusals() {
 }
 
 #[test]
-fn test_invite_urls_and_the_link_invite() {
+fn test_invite_urls() {
     let world = World::new();
     world
         .run()
@@ -283,7 +283,7 @@ fn test_invite_urls_and_the_link_invite() {
     // Another device: the address its browser used.
     let answer = send(
         &svc,
-        &post("/api/v1/auth/invite", json!({"link": true}))
+        &post("/api/v1/auth/invite", json!({"right": "play"}))
             .set("Host", &format!("192.168.1.50:{port}"))
             .bearer(&device),
     );
@@ -293,7 +293,7 @@ fn test_invite_urls_and_the_link_invite() {
         invite["url"],
         format!("http://192.168.1.50:{port}/i/{code}")
     );
-    assert_eq!(invite["device"], "steamdeck");
+    assert_eq!(invite["device"], Value::Null);
     svc.stop().unwrap();
 }
 
@@ -304,12 +304,10 @@ fn test_invite_and_logout_refusals() {
     let device = token(&world);
     local(&svc, &post("/api/v1/auth/invite", json!({"link": true}))).refused(400, "invalid");
     local(&svc, &post("/api/v1/auth/logout", json!({}))).refused(400, "invalid");
+    let link = post("/api/v1/auth/invite", json!({"link": true})).bearer(&device);
+    send(&svc, &link).refused(403, "local_only");
     fs::write(store(&world, "devices.json"), "{").unwrap();
-    send(
-        &svc,
-        &post("/api/v1/auth/invite", json!({"link": true})).bearer(&device),
-    )
-    .refused(500, "store_invalid");
+    send(&svc, &link).refused(500, "store_invalid");
     svc.stop().unwrap();
 }
 

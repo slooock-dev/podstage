@@ -159,7 +159,7 @@ fn test_a_held_login_stream_is_not_continued_before_the_ticket() {
         c.until("the refusal", |a| {
             a.local.get(&sid("stream-a")).is_some_and(|l| l.failed)
         });
-        let busy = format!("stream-a is in use by {holder}.");
+        let busy = format!("stream-a is in use by {holder}. Disconnect there first.");
         assert!(c.text().contains(&busy), "{}", c.text());
         assert_eq!(host.count(FINISH), 0, "{holder}");
     }
@@ -169,7 +169,7 @@ fn test_a_held_login_stream_is_not_continued_before_the_ticket() {
 fn test_quit_ends_a_watched_login_stream_without_waiting_for_the_host() {
     covers!("R-CLT-05", "F-RMT-06");
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let listed = AtomicUsize::new(0);
+    let looked = AtomicUsize::new(0);
     let routes = login_plain(|| {
         refuse(
             409,
@@ -178,12 +178,12 @@ fn test_quit_ends_a_watched_login_stream_without_waiting_for_the_host() {
         )
     });
     let host = FakeHost::start(move |r: &Req| match r.path.as_str() {
-        "/api/v1/sandboxes" => {
+        CHECK => {
             // Every look of the watcher hangs, as with a slow podman.
-            if listed.fetch_add(1, Ordering::Relaxed) > 0 {
+            if looked.fetch_add(1, Ordering::Relaxed) > 0 {
                 std::thread::sleep(std::time::Duration::from_secs(12));
             }
-            ok(sandboxes("bootstrapped"))
+            ok(check(false))
         }
         _ => routes(r),
     });
@@ -195,7 +195,7 @@ fn test_quit_ends_a_watched_login_stream_without_waiting_for_the_host() {
     });
     c.app.act(Action::Confirm);
     until("the watcher's look", || {
-        host.count("/api/v1/sandboxes") == 2 && !home.read("pid").is_empty()
+        host.count(CHECK) == 2 && !home.read("pid").is_empty()
     });
     let began = std::time::Instant::now();
     c.app.shutdown();

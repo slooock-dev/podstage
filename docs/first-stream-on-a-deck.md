@@ -27,17 +27,17 @@ A tray icon appears and the browser opens the web UI at
 In the card *Access from the network*, Setup asks *Allow devices in your
 network to reach podstage?* Answer *Yes*. The service now starts at login and
 listens at `http://192.168.1.50:47800` for signed-in devices; with firewalld
-or ufw the port opens in step 3. Before the answer nothing outside the host
-reaches it.
+or ufw the port opens in step 3. Before the answer the web UI answers on the
+host only.
 
 ### 3. Pass the setup checks
 
 *Preflight checks* lists what needs attention first and folds the passed checks
-into one line. Press *Fix all*: the root fixes (the udev rules for client input,
+into one line. Press *Fix all*: the root fixes (the udev rules for gamepads,
 the firewall ports) run behind one password prompt, the rest without one.
 
 <p align="center">
-  <img src="images/web-manage-setup-fix.png" width="70%" alt="Setup page: a failed check, two warnings and Fix all">
+  <img src="images/web-manage-setup-fix.png" width="70%" alt="Setup page: failed checks, warnings and Fix all">
 </p>
 
 A row that stays red or amber has its own fix button or names what to install.
@@ -45,15 +45,15 @@ Details: [install.md](install.md#pass-the-setup-checks).
 
 ### 4. Build the session image
 
-Press *Build image*. It compiles the streaming host and takes some minutes,
-once per version. Then the `image` check is green, the line above the list
-reads *All set* (*Ready, n warning(s).* while a warning is left) and a
+Press *Build image*. It downloads the packages of the image and takes some
+minutes, once per version. Then the `image` check is green, the line above the
+list reads *All set* (*Ready, n warning(s).* while a warning is left) and a
 notification says *Ready to stream*.
 
 ### 5. Look at the standard sandbox
 
-Manage → Sandboxes shows `sandbox-steam`, without a Steam login yet. It is
-enough for one person; more sandboxes come later
+Manage → Sandboxes shows `sandbox-steam`, your first virtual gaming PC, without
+a Steam login yet. It is enough for one person; more sandboxes come later
 ([sandboxes.md](sandboxes.md#create-a-sandbox)). The Steam login happens on the
 Deck in step 9.
 
@@ -67,7 +67,8 @@ This step can wait until after the first stream.
 
 ### 7. Create the invite
 
-Manage → Devices → *Add device*. The page shows a 6-character code and
+Manage → Devices → *Add device* → *Create code*. *Play* and the only sandbox are
+selected, which is all the Deck needs. The page shows a 6-character code and
 `http://192.168.1.50:47800/i/<code>`, valid 15 minutes, for one device.
 
 ## On the Steam Deck

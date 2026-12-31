@@ -240,6 +240,7 @@ fn test_the_state_shows_a_device_no_progress_of_a_local_job() {
             svc.jobs()
                 .read(&id, Some(&Caller::Local))
                 .unwrap()
+                .unwrap()
                 .progress
                 .is_some()
         });

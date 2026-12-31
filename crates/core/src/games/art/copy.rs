@@ -82,8 +82,20 @@ pub fn fence(ctx: &Ctx, cfg: &Config) -> Fence {
 /// says. Nothing outside what the fence leaves open is opened, listed or
 /// read for it.
 pub fn read(fence: &Fence, value: &str) -> Result<Picture, NoPicture> {
-    let path = Path::new(value.trim());
-    if !path.is_absolute() || !picture_name(path) {
+    fetch(fence, Path::new(value.trim()), true)
+}
+
+/// [`read`] of a picture whose file has no picture's name, for the host's
+/// own copy of what a game source names ([`super::take_unnamed`]): never
+/// for a value a stored entry holds, which a session's write can redirect.
+pub(super) fn read_unnamed(fence: &Fence, value: &str) -> Result<Picture, NoPicture> {
+    fetch(fence, Path::new(value.trim()), false)
+}
+
+/// The picture at `path`; `named`: only under a picture's name, as written
+/// and as found.
+fn fetch(fence: &Fence, path: &Path, named: bool) -> Result<Picture, NoPicture> {
+    if !path.is_absolute() || (named && !picture_name(path)) {
         return Err(NoPicture::Name);
     }
     let unreadable = |e: std::io::Error| NoPicture::Unreadable(fsx::errno_name(&e));
@@ -93,7 +105,7 @@ pub fn read(fence: &Fence, value: &str) -> Result<Picture, NoPicture> {
         Walked::Missing(_) => return Err(NoPicture::Missing),
         Walked::Refused(_) => return Err(NoPicture::Fenced),
     };
-    if !picture_name(&found.real) {
+    if named && !picture_name(&found.real) {
         return Err(NoPicture::Target);
     }
     let (Kind::Regular, Some(name)) = (found.kind, &found.name) else {
@@ -115,7 +127,7 @@ pub fn read(fence: &Fence, value: &str) -> Result<Picture, NoPicture> {
     Ok(Picture { data, ext })
 }
 
-fn picture_name(path: &Path) -> bool {
+pub(super) fn picture_name(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| NAMES.contains(&e.to_string_lossy().to_lowercase().as_str()))
 }

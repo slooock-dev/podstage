@@ -86,6 +86,7 @@ fn prepared(s: &Scene, name: &str, since: u64) {
             width: 1920,
             height: 1080,
             fps: 60,
+            fps_millihz: None,
         }),
         codec: None,
     };

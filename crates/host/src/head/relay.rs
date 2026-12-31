@@ -187,6 +187,8 @@ impl SessionBackend for Relay {
                         width: request.width,
                         height: request.height,
                         fps: request.refresh_rate,
+                        fps_millihz: Some(request.refresh_rate_millihz)
+                            .filter(|&m| m != request.refresh_rate.saturating_mul(1000)),
                     },
                     keys,
                     audio: Audio {

@@ -1,13 +1,15 @@
-//! `cargo xtask notices --target T --package P... --out FILE [--std FILE]`:
-//! the third-party notice of the Rust crates a shipped binary links.
+//! `cargo xtask notices --target T --package P... --out FILE [--std FILE]
+//! [--manifest-path FILE]`: the third-party notice of the Rust crates a
+//! shipped binary links.
 //!
 //! The crates come from `cargo tree` (normal dependencies of each package
 //! with the features it builds with), their folders from `cargo metadata`;
 //! each crate's name, version, licence and its own licence and copyright
 //! files follow. A crate without such a file is listed with its authors.
-//! Workspace members are podstage itself and are left out. `--std` copies
-//! the copyright report of the Rust standard library, which every binary
-//! links too.
+//! Workspace members are podstage itself and are left out. `--manifest-path`
+//! names another workspace, a vendored one: its members are listed too.
+//! `--std` copies the copyright report of the Rust standard library, which
+//! every binary links too.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -52,10 +54,12 @@ struct Args {
     packages: Vec<String>,
     out: PathBuf,
     std: Option<PathBuf>,
+    manifest: Option<String>,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
     let (mut target, mut packages, mut out, mut std) = (None, Vec::new(), None, None);
+    let mut manifest = None;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{arg} needs a value"));
@@ -64,6 +68,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--package" => packages.push(value()?),
             "--out" => out = Some(PathBuf::from(value()?)),
             "--std" => std = Some(PathBuf::from(value()?)),
+            "--manifest-path" => manifest = Some(value()?),
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -75,6 +80,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         packages,
         out: out.ok_or("no --out")?,
         std,
+        manifest,
     })
 }
 
@@ -93,15 +99,20 @@ fn output(program: &str, args: &[&str]) -> Result<String, String> {
     String::from_utf8(out.stdout).map_err(|e| format!("{program}: {e}"))
 }
 
-/// `(name, version)` of every crate `package` links.
-fn linked(cargo: &str, target: &str, package: &str) -> Result<BTreeSet<(String, String)>, String> {
-    let tree = output(
-        cargo,
-        &[
-            "tree", "--locked", "-e", "normal", "--target", target, "--prefix", "none", "--format",
-            "{p}", "-p", package,
-        ],
-    )?;
+/// `(name, version)` of every crate `package` links; `workspace` is what
+/// names cargo another workspace than this one.
+fn linked(
+    cargo: &str,
+    target: &str,
+    package: &str,
+    workspace: &[&str],
+) -> Result<BTreeSet<(String, String)>, String> {
+    let mut args = vec![
+        "tree", "--locked", "-e", "normal", "--target", target, "--prefix", "none", "--format",
+        "{p}", "-p", package,
+    ];
+    args.extend(workspace);
+    let tree = output(cargo, &args)?;
     Ok(tree
         .lines()
         // A procedural macro runs in the compiler and is not linked.
@@ -196,24 +207,28 @@ fn entry(package: &Value) -> Result<String, String> {
     Ok(out)
 }
 
-/// The notice of `packages` built for `target`.
-fn render(target: &str, packages: &[String]) -> Result<String, String> {
+/// The notice of `packages` built for `target`, members of the workspace of
+/// `manifest` or of this one.
+fn render(target: &str, packages: &[String], manifest: Option<&str>) -> Result<String, String> {
+    let workspace: Vec<&str> = manifest
+        .into_iter()
+        .flat_map(|path| ["--manifest-path", path])
+        .collect();
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     let mut wanted = BTreeSet::new();
     for package in packages {
-        wanted.extend(linked(&cargo, target, package)?);
+        wanted.extend(linked(&cargo, target, package, &workspace)?);
     }
-    let meta = output(
-        &cargo,
-        &[
-            "metadata",
-            "--locked",
-            "--format-version",
-            "1",
-            "--filter-platform",
-            target,
-        ],
-    )?;
+    let mut args = vec![
+        "metadata",
+        "--locked",
+        "--format-version",
+        "1",
+        "--filter-platform",
+        target,
+    ];
+    args.extend(&workspace);
+    let meta = output(&cargo, &args)?;
     let meta: Value = serde_json::from_str(&meta).map_err(|e| format!("cargo metadata: {e}"))?;
     let list = |key: &str| {
         meta.get(key)
@@ -224,6 +239,7 @@ fn render(target: &str, packages: &[String]) -> Result<String, String> {
     let own: BTreeSet<String> = list("workspace_members")
         .iter()
         .filter_map(Value::as_str)
+        .filter(|_| manifest.is_none())
         .map(str::to_owned)
         .collect();
     let mut entries = BTreeMap::new();
@@ -257,7 +273,7 @@ fn copy_std(to: &Path) -> Result<(), String> {
 /// `cargo xtask notices`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let args = parse(args)?;
-    let text = render(&args.target, &args.packages)?;
+    let text = render(&args.target, &args.packages, args.manifest.as_deref())?;
     let write = |path: &Path, text: &str| {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -281,7 +297,7 @@ mod tests {
     fn test_notices_hold_every_linked_crate_and_its_license() {
         covers!("F-PKG-04");
         let target = "x86_64-unknown-linux-gnu";
-        let text = render(target, &["podstage-play".to_owned()]).unwrap();
+        let text = render(target, &["podstage-play".to_owned()], None).unwrap();
         for part in [
             "\nsdl3 ",
             "\nsdl3-sys ",
@@ -294,11 +310,30 @@ mod tests {
         // Workspace members and procedural macros are not listed.
         assert!(!text.contains("\npodstage-sdlui "), "{text:.400}");
         assert!(!text.contains("\nserde_derive "));
-        let remote = render(target, &["podstage-remote".to_owned()]).unwrap();
+        let remote = render(target, &["podstage-remote".to_owned()], None).unwrap();
         assert!(
             remote.contains("\nrustls ") || remote.contains("\nregex "),
             "core deps"
         );
+    }
+
+    /// The session image's files: the stream host links the vendored stream
+    /// library, the Vulkan layer comes from a workspace of its own whose
+    /// members are third-party code.
+    #[test]
+    fn test_notices_cover_the_files_of_the_session_image() {
+        covers!("F-PKG-03", "F-RUN-05");
+        let target = "x86_64-unknown-linux-gnu";
+        let packages = ["podstage-host".to_owned(), "podstage-launcher".to_owned()];
+        let text = render(target, &packages, None).unwrap();
+        for part in ["\ntokio-enet ", "\naws-lc-sys ", "\nsdl3-ttf-sys "] {
+            assert!(text.contains(part), "{part:?}");
+        }
+        assert!(!text.contains("\npodstage-core "));
+        let manifest = "../vendor/src/ferriscope/Cargo.toml";
+        let text = render(target, &["ferriscope-wsi".to_owned()], Some(manifest)).unwrap();
+        assert!(text.contains("\nferriscope-wsi "), "{text:.400}");
+        assert!(!text.contains("\npodstage-"), "{text:.400}");
     }
 
     #[test]

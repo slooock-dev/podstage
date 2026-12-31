@@ -9,7 +9,6 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
@@ -25,10 +24,10 @@ use podstage_testkit::{World, covers};
 use zbus::fdo::DBusProxy;
 use zbus::{OwnedVariant, Variant};
 
+use crate::common::bus::daemon;
 use crate::common::tray::quit_stand_in;
 use crate::common::{opts, start_with};
 
-const DAEMON: &str = "/usr/bin/dbus-daemon";
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const WAIT: Duration = podstage_testkit::wait::LIVENESS;
 
@@ -147,26 +146,6 @@ impl Drop for Reaped {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-}
-
-/// A `dbus-daemon` on a socket in `dir`; its address.
-fn daemon(dir: &Path) -> (Child, String) {
-    assert!(
-        Path::new(DAEMON).exists(),
-        "{DAEMON} is missing: the tray's bus test needs it"
-    );
-    let mut child = Command::new(DAEMON)
-        .args(["--session", "--nofork", "--print-address=1", "--nopidfile"])
-        .arg(format!("--address=unix:path={}", dir.join("bus").display()))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("start dbus-daemon");
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .expect("read the bus address");
-    (child, line.trim().to_owned())
 }
 
 async fn until<F: std::future::Future<Output = bool>>(what: &str, mut done: impl FnMut() -> F) {

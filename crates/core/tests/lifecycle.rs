@@ -6,6 +6,8 @@ use podstage_testkit::session_scene as scene;
 
 #[path = "lifecycle/input.rs"]
 mod input;
+#[path = "lifecycle/lan.rs"]
+mod lan;
 #[path = "lifecycle/leftovers.rs"]
 mod leftovers;
 #[path = "lifecycle/links.rs"]
@@ -22,3 +24,5 @@ mod start;
 mod steam;
 #[path = "lifecycle/stop.rs"]
 mod stop;
+#[path = "lifecycle/tools.rs"]
+mod tools;

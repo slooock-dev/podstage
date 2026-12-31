@@ -2,7 +2,7 @@
 
 use podstage_proto::api::*;
 
-use super::common::Sample;
+use super::common::{Sample, sid};
 
 pub fn f_pair_request() -> PairRequest {
     PairRequest {
@@ -103,11 +103,15 @@ pub fn m_access_cancel() -> AccessCancel {
 }
 
 pub fn f_invite_request() -> InviteRequest {
-    InviteRequest { link: true }
+    InviteRequest {
+        link: true,
+        right: Some(DeviceRight::Play),
+        sandboxes: Some(Some(vec![sid("stream-a")])),
+    }
 }
 
 pub fn m_invite_request() -> InviteRequest {
-    InviteRequest { link: false }
+    InviteRequest::default()
 }
 
 pub fn f_invite() -> Invite {

@@ -14,6 +14,7 @@ pub mod invites;
 pub mod jobs;
 pub mod local_session;
 pub mod manage;
+pub mod tls;
 pub mod tray;
 
 use std::io::{Read, Write};
@@ -22,8 +23,9 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
-use podstage_core::ops::devices;
+use podstage_core::ops::devices::{self, Ask};
 use podstage_core::run::Caller;
+use podstage_proto::api::DeviceRight;
 use podstage_proto::contract::check_sample;
 use podstage_service::routes::{Answer as Reply, Req, ReqBody};
 use podstage_service::{Running, ServeOpts, Shared};
@@ -101,11 +103,20 @@ pub fn start_body(world: &World) -> Running {
     )
 }
 
-/// A signed-in device's token.
+/// The token of a signed-in device that manages: what most routes ask.
 pub fn token(world: &World) -> String {
+    signed_in(world, "steamdeck", DeviceRight::Manage)
+}
+
+/// The token of a new web device `name` with the right `right`.
+pub fn signed_in(world: &World, name: &str, right: DeviceRight) -> String {
     let ctx = world.ctx();
-    let invite = devices::invite(&ctx, Caller::Local, false).expect("invite");
-    devices::pair(&ctx, invite.code.as_str(), "steamdeck")
+    let ask = Ask {
+        right: Some(right),
+        sandboxes: None,
+    };
+    let invite = devices::invite(&ctx, Caller::Local, false, ask).expect("invite");
+    devices::pair(&ctx, invite.code.as_str(), name)
         .expect("pair")
         .into_string()
 }

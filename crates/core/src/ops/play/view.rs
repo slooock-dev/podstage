@@ -57,7 +57,8 @@ pub(super) fn entry(ctx: &Ctx, cfg: &Config, s: &SessionInfo) -> SessionEntry {
         quality: None,
         first_frame: None,
         launch: None,
-        mouse_keyboard: record.map(|r| r.mouse_keyboard),
+        mouse_keyboard: record.as_ref().map(|r| r.mouse_keyboard),
+        lan: record.and_then(|r| r.lan),
     }
 }
 
@@ -88,6 +89,7 @@ pub(super) fn foreign_entry() -> SessionEntry {
         first_frame: None,
         launch: None,
         mouse_keyboard: None,
+        lan: None,
     }
 }
 

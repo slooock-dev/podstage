@@ -127,7 +127,8 @@ fn line(route: &Value) -> Result<String, String> {
         text(route, "path")?
     );
     match text(route, "caller")? {
-        "device" => {}
+        "manage" => {}
+        "device" => out.push_str(".device()"),
         "open" => out.push_str(".open()"),
         "local" => out.push_str(".local()"),
         "socket" => out.push_str(".socket()"),
@@ -228,6 +229,15 @@ mod tests {
             line(&get).unwrap(),
             "Route::new(\"a.list\", Method::Get, \"/a\").open().media(Media::Html)"
         );
+        // The builders' own default needs no word; the wider one is named.
+        for (caller, word) in [("manage", ""), ("device", ".device()")] {
+            let mut r = get.clone();
+            r["caller"] = json!(caller);
+            assert_eq!(
+                line(&r).unwrap(),
+                format!("Route::new(\"a.list\", Method::Get, \"/a\"){word}.media(Media::Html)")
+            );
+        }
     }
 
     #[test]

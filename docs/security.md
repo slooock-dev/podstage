@@ -1,141 +1,132 @@
 # Security
 
-What podstage isolates, what it does not, and who can do what. In short: a
-trusted LAN, one user, and a container for compatibility rather than
-containment.
+podstage is made for a gaming PC in your own home. Keep it in your network, sign
+in only devices you trust, and there is little else to think about. This page
+says what podstage takes care of and what it leaves to you.
 
-## Network
+## Keep it at home
 
-podstage is built for a local, trusted network. The stream, the pairing
-endpoints and the web service listen on the LAN and belong nowhere else: never
-forward their ports to the internet, never run them on a network you do not
-control.
+Never forward podstage's ports to the internet, and don't run it in a network
+you share with strangers. The web UI speaks plain http, so anyone who can listen
+in on your network can read what a device sends, its sign-in included.
 
-- Streaming requires a completed pairing (Moonlight) or a signed-in device
-  (podstage client, browser).
-- Pairing: the PIN is entered on the host, a signed-in device or the CLI, and
-  pairs only the request it names by a random id. The host shows the requesting
-  address before the name. Each pairing step runs once and in order, one pairing
-  at a time: a second device that asks while one request waits fails both, and
-  during a handshake it is refused.
-- A session answers the stream handshake of Moonlight and the podstage client
-  only from the address of the launch or resume, sends video and audio only
-  there and takes control traffic only from there. Without that address
-  nothing is sent or accepted. The binding is to an IP address: any program
-  that sends from it counts as the client.
-- The session's streamer serves no web pages, offers no client microphone and
-  publishes no microphone port. The browser stream page ships only in the
-  Android app.
-- The web service speaks plain http. Codes, tokens and everything a device sends
-  cross the LAN unencrypted. Access from the network is off until you allow it.
+At first the web UI answers only on the PC itself. Other devices reach it once
+you allow [access from the network](install.md#allow-access-from-the-network).
+Moonlight's pairing is the exception: it answers as soon as podstage runs, but
+without a PIN that you enter, nobody gets further there.
 
-## Web devices
+## Who gets in
 
-A signed-in device can do almost everything you can:
+| Device | Gets in with | Can then |
+|---|---|---|
+| podstage client, browser | a code that you create, or a request that you allow | play; manage podstage too, if you let it |
+| Moonlight | a PIN that you enter | play |
+| any other device in your network | nothing | see the sign-in page and ask for access |
 
-- It can start any program as your user. A game entry sets the program, its
-  arguments, its environment and its writable folders, and a session runs it.
-  Treat a device token like a shell login.
-- Revoke a lost or retired device: Manage → Devices or `podstage web revoke
-  <device>`. A revoke applies to the next request.
-- A device's sandbox rights limit what it plays. They are no security boundary:
-  every web device can still open Manage.
-- Only the host itself changes host paths (`extra_mounts`, `library_rw`, the
-  sandbox and game folders), LAN access, the login start and quits podstage.
-  Root steps are never run for a device; it gets the command to run on the host.
-- *Allow access from the network* off (`[web] lan`) keeps the service on
-  `127.0.0.1`.
+A new device only plays, in the sandboxes you tick when you let it in. It sees
+no others. To let it manage podstage as well, pick *Play and manage* there, or
+later under Manage → Devices, at your PC. A device can't do that, not even one
+that manages.
 
-What the service guards: a code is single use, valid 15 minutes, and void after
-five wrong tries. The host stores only sha256 hashes of codes and tokens.
-Requests must name one of this host's names or addresses in `Host`, and
-state-changing requests from a browser must come from the same origin. Cookies
-are not bound to a port: a browser sends the device token to any other web
-service on the same host name, so trust every service on the host as you trust
-podstage. A device's file picker lists only the configured game folders. The
-podstage client follows no redirect and uses no proxy, either would carry the
-token to another host.
+What somebody plays runs in the Steam account signed in to that sandbox. So give
+a guest or a flatmate [a sandbox of their
+own](devices.md#give-a-flatmate-their-own-sandbox).
 
-The local web session on the host signs in with a one-time ticket, and the API
-socket under `$XDG_RUNTIME_DIR` is not mounted into any session.
-
-## Limits of the web UI
-
-- **Root steps run only in a local session**, behind pkexec. A device gets the
-  command to run on the host instead.
-- **Host paths are host-only.** `extra_mounts`, `library_rw`, the sandbox
-  folder, the game folders, access from the network and the login start change
-  only on the host. A device's file picker lists the configured game folders
-  only.
-- **Codes and tokens**: a code is 6 characters, letters and digits without
-  look-alikes; one invite is live at a time. The token is a cookie (`HttpOnly`,
-  `SameSite=Strict`, one year) for browsers and a bearer token for the podstage
-  client.
-- **Uploads**: art takes PNG or JPEG up to 16 MiB; own copies are editable in
-  the browser up to 500 KiB.
-- **Plain http.** Use it on a LAN you trust.
+podstage sends a stream only to the address that started or resumed it and takes
+input only from there. Your microphone stays off: podstage's client and pages
+never record, and Moonlight's microphone finds no open port.
 
 ## Access requests
 
-A client or a browser on the sign-in page without a code can ask for access. It
-is answered on the Devices page, in the tray, or with `podstage web allow|deny
-<id>`.
+A device without a code can ask to be let in. Your PC and the device then show
+the same two-digit number. Compare the numbers, not the names: a device can call
+itself anything.
 
-- A request can do nothing until it is allowed. It carries a device name; the
-  host shows it with the connection's own address and a two-digit check number
-  the requester shows too. Allow only when both numbers match.
-- The token goes once, in the answer to the poll of the request's holder, who
-  alone knows the poll secret. The id the host shows proves nothing.
-- One request waits at a time, for 5 minutes; an address may ask once per 30 s,
-  and not for 5 minutes after a deny. Any device on the LAN can hold that slot:
-  the invite code and the off switch remain.
-- A client killed while waiting leaves its request until it expires; deny it, or
-  let it run out.
-- A device whose pickup got lost (the client died after the allow) is in the
-  device list without a working client: revoke it.
-- Switching *Allow access requests* off (`[web] access_requests`) refuses new
-  requests and denies the pending ones.
+A request you did not expect is best denied, or left to expire after five
+minutes. If you never use requests, switch *Allow access requests* off in Setup;
+codes keep working.
 
-## The container
+## What a signed-in device can do
 
-Sessions run as your user; after the one-time setup nothing needs root. The
-container is a compatibility sandbox, not a security boundary.
+**A device that plays** starts and stops the sandboxes you open to it, streams
+them and signs in to Steam there. It changes no settings, games or sandboxes and
+lets nobody else in. It cannot close the Steam on your desktop either: when that
+is in the way of a session, somebody at the PC has to close it. Setup → *Also for
+remote starts, without asking* lets a start from any device close it.
 
-- Each session has its own network namespace; only its stream ports are
-  published.
-- The session's sound runs on a PipeWire instance inside its container. No host
-  sound server is reached.
-- Of the host's devices games get only the GPU's nodes (`/dev/dri`, NVIDIA's,
-  `/dev/kfd`, `/dev/dxg`), `/dev/fuse`, `/dev/ntsync` and the session's own
-  pads, from an allowlist by device class and kernel name. Every other device
-  stays out, also of a kind the list does not know: the host's other HID and
-  USB devices (controllers, mice, keyboards, security keys), its cameras,
-  sound devices, terminals and serial ports, I2C and other buses, disks,
-  clocks, `kvm`, `tun` and `rfkill`. A node bound for a device that is
-  unplugged during a session can reach the next device the kernel gives its
-  number.
-- Steam libraries and the read-only folders of non-Steam games are overlay
-  lowerdirs: a hostile game cannot modify host game files, and its writes stay
-  in per-sandbox storage.
-- Exceptions written directly: the per-sandbox `library_rw` option, `:rw`
-  folders, a umu prefix and the desktop's prefix of a game that uses it.
-- A running desktop Steam also takes input from the session's Xbox, Switch,
-  DualSense and virtual pads; a session start closes it unless you turn
-  `close_desktop_steam` off. A DualSense it opens at any time, the others when
-  they appear while it runs.
-- Otherwise treat games with the same trust you would on the desktop.
-- Sandboxes hold logged-in Steam credentials. Do not share or publish them.
+**A device that manages** can do nearly everything you can. It can edit a game,
+and with it choose which program runs as your user and which folders that
+program may write to. Think of it as somebody with a login to your PC, and keep
+it to the one or two devices you really manage podstage from.
 
-## Supply chain
+- **Lost or sold a device?** Remove it under Manage → Devices, or with `podstage
+  web revoke <device>`. Its next request is refused, and a stream it plays ends
+  within seconds. If it could manage, a code still open and requests just
+  allowed end with it, also your own. Then look through the list for devices you
+  don't know, Moonlights included: it may have let some in, and those stay until
+  you remove them.
+- **Devices from before this version** can still manage. Set those that only
+  play to *Play* and check their sandboxes: *All* is still every sandbox.
 
-The images are built locally from a digest-pinned base, a sha256-verified
-umu-launcher and the streaming host compiled from vendored sources at pinned
-versions with the patches of `vendor/patches/`. Releases ship the AppImage with a
-`.sha256`; `podstage web fetch-client` and the podstage client's update refuse a
-package whose checksum does not match.
+Some things only work at the PC itself: steps that need your password, the
+folders and the write access you give a sandbox, access from the network, the
+start at login and quitting podstage.
 
-## See also
+## The certificate warning
 
-- [devices.md](devices.md)
-- [architecture.md](architecture.md)
-- [configuration.md](configuration.md#ports)
+*Play here* needs an encrypted page, because browsers play the stream only
+there. Nobody official can vouch for a PC in your living room, so podstage signs
+the certificate itself, and your browser asks whether you trust it.
+
+Go on if you are at home and the address in the bar is your PC's. Chrome and
+Edge remember that for a week and for every port of the address, Firefox for
+good and for this port only.
+
+If the warning comes back sooner for the same address, stop. Another device may be answering at that
+address, and it could take over the stream and the Steam that is signed in
+there. The one harmless reason is a new certificate: you get one by deleting
+`~/.local/share/podstage/host/stream-page.json` and restarting podstage.
+
+## What a game can reach
+
+| A game gets | It does not get |
+|---|---|
+| the home folder of its sandbox | your own home folder |
+| your game library, read-only | write access to it: changes stay in the sandbox |
+| the GPU and the session's gamepads | your keyboard, mouse, controllers, cameras, disks and USB devices |
+| sound of its own | your PC's sound |
+| the internet and your network, as any program on your PC | |
+
+This keeps games out of each other's way and off your desktop. It is not a cage
+for malware: a game still runs as your user, so play here what you would also
+play on the desktop.
+
+It holds the other way round too: a session's gamepads belong to the session. The
+programs on your desktop don't get them, not even a Steam that is running there.
+
+- **You can open more.** Folders you add with `:rw`, game updates written to the
+  host library and a Proton prefix shared with the desktop let a game change
+  your own files there.
+- **Several sandboxes share a small LAN**, so that LAN games find each other. A
+  session reaches what the others open on it, as between PCs in one home. Turn
+  it off with `podstage config session-lan off`; running sessions leave it at
+  their next start.
+- **A sandbox holds a Steam login.** Treat its folder like a password: don't
+  pass it on, and mind where its backups go.
+
+After the setup nothing in podstage needs root.
+
+## Where the software comes from
+
+Your PC builds the session image itself. Every part is pinned and checked: the
+base image, the signed Arch packages of one particular day, and umu-launcher.
+The stream server comes ready-made in the AppImage and is built from the sources
+in this repository; from a checkout your PC compiles it.
+
+- Security fixes in Arch packages reach you with the next podstage release.
+- The checksum beside a release shows that your download is complete. It does
+  not prove who made it.
+
+How all of this works in detail: [access](architecture.md#access),
+[devices in a session](architecture.md#input-isolation) and
+[the image](architecture.md#parts).

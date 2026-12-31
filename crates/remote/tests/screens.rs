@@ -113,6 +113,25 @@ fn test_refused_games_and_saves_elsewhere_have_a_line() {
 }
 
 #[test]
+fn test_a_session_that_could_not_join_the_lan_has_a_line() {
+    covers!("F-RMT-03", "F-SES-10");
+    let lines = |lan: serde_json::Value| {
+        let mut entry = session("stream-a");
+        entry["lan"] = lan;
+        notices("en", &serde_json::from_value(entry).expect("entry"))
+    };
+    assert_eq!(
+        lines(json!(false)),
+        ["LAN games do not find this session. The host's log names the cause."]
+    );
+    // Joined, not to join, and a host from before the field.
+    assert!(lines(json!(true)).is_empty());
+    assert!(lines(serde_json::Value::Null).is_empty());
+    let before = serde_json::from_value(session("stream-a")).expect("entry");
+    assert!(notices("en", &before).is_empty());
+}
+
+#[test]
 fn test_the_hint_names_the_part_that_falls_behind() {
     covers!("F-RMT-04");
     let mut entry = session("stream-a");
@@ -130,8 +149,8 @@ fn test_the_hint_names_the_part_that_falls_behind() {
     );
     entry["quality"] = quality(json!("network"));
     let lossy = serde_json::from_value(entry).expect("entry");
-    let lines = quality_lines("en", &lossy, Some(25.0), 60);
-    assert_eq!(lines.last().expect("hint"), "The network drops packets.");
+    // Lost packets give no line, also from a host that still names them.
+    assert_eq!(quality_lines("en", &lossy, Some(5.0), 60).len(), 1);
 }
 
 #[test]

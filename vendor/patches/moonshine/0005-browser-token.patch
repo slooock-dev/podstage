@@ -24,7 +24,7 @@ index 1878e6b..026f777 100644
  	let certificate = std::mem::replace(
  		&mut options.stream_certificate,
 diff --git a/ui/src/stream.rs b/ui/src/stream.rs
-index f193b7e..2212eeb 100644
+index f193b7e..7441f2a 100644
 --- a/ui/src/stream.rs
 +++ b/ui/src/stream.rs
 @@ -3,7 +3,9 @@

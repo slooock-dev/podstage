@@ -1,5 +1,5 @@
 //! A stand-in for a session's streamer: the streamer's side of the host
-//! contract (`contracts/host-v2.json`) on `share/host.sock`, with no stream
+//! contract (`contracts/host-v3.json`) on `share/host.sock`, with no stream
 //! behind it. The binary `fake-streamer --share DIR --contract N
 //! [--die-after S]` runs it in the dev image; a test runs it in its own
 //! process ([`serve`]) or on a thread ([`Streamer::start`]).
@@ -76,6 +76,9 @@ pub struct Options {
     pub mute: bool,
     /// The codec mask `hello` names (1, H.264, by default). Tests only.
     pub codecs: u32,
+    /// `hello` names no `fps_millihz`, as a streamer from before it. Tests
+    /// only.
+    pub whole_rates_only: bool,
     /// The probe's cause `hello` names (none by default). Tests only.
     pub probe: Option<ProbeProblem>,
     /// A `prepare` or `browser.prepare` is answered only once this file
@@ -101,6 +104,7 @@ impl Options {
             die_after: None,
             mute: false,
             codecs: 1,
+            whole_rates_only: false,
             probe: None,
             hold_prepare: None,
             hold_hello: None,
@@ -339,6 +343,7 @@ fn connection(conn: UnixStream, shared: &Shared) {
                         codecs: shared.opts.codecs,
                         hdr: false,
                         pyrowave: false,
+                        fps_millihz: !shared.opts.whole_rates_only,
                     },
                     addresses: shared.opts.addresses.clone(),
                     probe: shared.opts.probe.clone(),

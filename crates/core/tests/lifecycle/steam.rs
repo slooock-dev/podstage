@@ -8,14 +8,17 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use podstage_core::auth::rights::Grant;
+use podstage_core::auth::{devices, invite};
 use podstage_core::lease;
 use podstage_core::locks;
-use podstage_core::run::{Cmd, Outcome};
+use podstage_core::run::{Caller, Cmd, Outcome};
 use podstage_core::sandbox::hostlogin;
+use podstage_core::session::lifecycle;
 use podstage_core::steam::Fact;
 use podstage_proto::Code;
-use podstage_proto::api::Surface;
-use podstage_testkit::{FakeProcs, covers};
+use podstage_proto::api::{DeviceRight, Surface};
+use podstage_testkit::{FakeProcs, Lines, covers};
 
 use super::scene::*;
 use super::start::blocker_codes;
@@ -280,4 +283,78 @@ fn test_big_picture_without_steam_is_refused() {
     assert!(s.record("stream-a").is_none());
     // Without a surface the launcher starts.
     s.start("stream-a").unwrap();
+}
+
+/// A device that only plays.
+fn tablet(s: &Scene) -> devices::Device {
+    let inv = invite::create(&s.ctx, None, Grant::of(DeviceRight::Play)).unwrap();
+    let token = invite::redeem(&s.ctx, inv.code.as_str(), "tablet").unwrap();
+    devices::verify(&s.ctx, token.as_str()).unwrap().unwrap()
+}
+
+/// The answer to close the desktop's Steam, of a device lowered while its
+/// start waited for the session lock, is none; what the host set closes it
+/// for every device.
+#[test]
+fn test_a_device_of_play_closes_the_desktop_steam_by_the_setting_only() {
+    covers!("F-SES-08", "F-DEV-16");
+    for (host, closes) in [
+        ("close_desktop_steam = false", false),
+        (
+            "close_desktop_steam = true\nclose_desktop_steam_remote = true",
+            true,
+        ),
+    ] {
+        let s = taken_over(23600, host);
+        desktop_steam(&s);
+        let procs = s.procs.clone();
+        s.w.run().on("steam", SHUTDOWN).answer_with(move |_| {
+            procs.remove(DESKTOP_STEAM);
+            ran_ok()
+        });
+        let caller = Caller::Device(tablet(&s).id);
+        let mut asked = req("stream-a");
+        asked.confirm_desktop_steam = true;
+        let started = lifecycle::start_on(&s.ctx, caller, &asked, &Lines::default(), &s.host);
+        if closes {
+            started.unwrap();
+        } else {
+            assert_eq!(
+                blocker_codes(&started.unwrap_err()),
+                [Code::DesktopSteamAccount]
+            );
+            assert!(no_run(&s));
+        }
+    }
+}
+
+/// The surface a person asks for becomes the sandbox's; one a device that
+/// only plays asks for runs its session and changes no setting. "Always
+/// close the desktop Steam" from a device lowered while its start waited
+/// for the session lock is no answer.
+#[test]
+fn test_a_device_of_play_stores_nothing_with_its_start() {
+    covers!("F-SES-08", "F-DEV-16");
+    let s = scene(23300);
+    s.config("steam = true\n", "");
+    let tablet = tablet(&s);
+    let start = |asked: &podstage_proto::api::StartRequest| {
+        s.runs();
+        let caller = Caller::Device(tablet.id.clone());
+        lifecycle::start_on(&s.ctx, caller, asked, &Lines::default(), &s.host).unwrap();
+        lifecycle::stop(&s.ctx, &sid("stream-a"), None).unwrap();
+    };
+    let before = std::fs::read(s.ctx.paths.config_file()).unwrap();
+    let mut asked = launcher("stream-a");
+    asked.always_close_desktop_steam = true;
+    start(&asked);
+    assert_eq!(std::fs::read(s.ctx.paths.config_file()).unwrap(), before);
+    devices::set_right(&s.ctx, "tablet", DeviceRight::Manage).unwrap();
+    start(&asked);
+    let after = std::fs::read_to_string(s.ctx.paths.config_file()).unwrap();
+    assert!(after.contains("surface = \"podstage\""), "{after}");
+    assert!(
+        after.contains("close_desktop_steam_remote = true"),
+        "{after}"
+    );
 }

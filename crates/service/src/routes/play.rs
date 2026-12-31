@@ -73,7 +73,7 @@ fn start(shared: &Shared, req: Req) -> Answer {
     let body = start_body(&req)?;
     let caller = req.caller()?;
     play::start_request(&shared.ctx, &caller, &body)?;
-    let spec = Spec::for_route(&req.route, Some(body.sandbox.clone()))?;
+    let spec = Spec::for_route(&req.route, Some(body.sandbox.clone()))?.by(&caller);
     let ctx = shared.ctx.clone();
     let (gated, gate_as) = (body.clone(), caller.clone());
     let id = shared.jobs.start(
@@ -89,7 +89,7 @@ fn stop(shared: &Shared, req: Req) -> Answer {
     let body: StopRequest = req.json()?;
     let caller = req.caller()?;
     rights::require(&shared.ctx, &caller, &body.sandbox)?;
-    let spec = Spec::for_route(&req.route, Some(body.sandbox.clone()))?;
+    let spec = Spec::for_route(&req.route, Some(body.sandbox.clone()))?.by(&caller);
     let ctx = shared.ctx.clone();
     let (gated, gate_as) = (body.clone(), caller.clone());
     let id = shared.jobs.start(
@@ -187,7 +187,7 @@ fn login(shared: &Shared, req: Req) -> Answer {
     client_sid("sandbox", body.sandbox.clone())?;
     let caller = req.caller()?;
     play::login_request(&shared.ctx, &caller, &body)?;
-    let spec = Spec::for_route(&req.route, Some(body.sandbox.clone()))?;
+    let spec = Spec::for_route(&req.route, Some(body.sandbox.clone()))?.by(&caller);
     let ctx = shared.ctx.clone();
     let (gated, gate_as) = (body.clone(), caller.clone());
     let id = shared.jobs.start(
@@ -203,7 +203,7 @@ fn finish_login(shared: &Shared, req: Req) -> Answer {
     client_sid("sandbox", body.sandbox.clone())?;
     let caller = req.caller()?;
     rights::require(&shared.ctx, &caller, &body.sandbox)?;
-    let spec = Spec::for_route(&req.route, Some(body.sandbox.clone()))?;
+    let spec = Spec::for_route(&req.route, Some(body.sandbox.clone()))?.by(&caller);
     let ctx = shared.ctx.clone();
     let (gated, gate_as) = (body.clone(), caller.clone());
     let id = shared.jobs.start(

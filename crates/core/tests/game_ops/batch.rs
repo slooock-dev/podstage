@@ -286,3 +286,56 @@ fn test_a_device_scan_reference_walks_nothing_outside_the_game_folders() {
     assert_eq!(res.skipped[0].code, Code::SourceGone, "{res:?}");
     assert_eq!(config_text(&f), before);
 }
+
+/// A picture of Heroic's cache has no picture's file name, which every
+/// reader of an art value asks for: the add copies it into the artwork
+/// folder. One that is gone by then costs the picture, not the game.
+#[test]
+fn test_a_cover_without_a_file_extension_is_copied_at_the_add() {
+    covers!("F-GAC-16", "F-SRC-02", "R-GAM-18");
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfixture";
+    let f = fix("");
+    let home = f.ctx().paths.home.clone().unwrap();
+    let root = home.join(".config/heroic");
+    let run = home.join("games/run.sh");
+    podstage_testkit::script(&run, "#!/bin/sh\n");
+    let url = |name: &str| format!("https://images.example.com/{name}.png");
+    put(
+        root.join("sideload_apps/library.json"),
+        serde_json::json!({"games": [
+            {"app_name": "side1", "title": "Sample Quest", "art_square": url("square"),
+             "art_cover": url("cover"), "install": {"executable": run, "platform": "linux"}}]})
+        .to_string(),
+    );
+    let cache = |name: &str| {
+        let digest = fsx::sha256(&mut url(name).as_bytes()).unwrap();
+        root.join("images-cache").join(fsx::hex(&digest))
+    };
+    put(cache("square"), PNG);
+    // A link of the cache into a sandbox HOME is not read through.
+    let inside = f.home("stream-a").join("picture");
+    put(&inside, PNG);
+    std::os::unix::fs::symlink(&inside, cache("cover")).unwrap();
+    let req = serde_json::from_value(serde_json::json!({"items": [
+        {"source": "heroic", "ref": {"key": "heroic:sideload:side1"}}]}))
+    .unwrap();
+    let res = games::batch_add(&f.ctx(), device(), req, &Quiet).unwrap();
+    assert!(res.skipped.is_empty(), "{res:?}");
+    let g = raw(&f, res.added_items[0].id.as_str());
+    let stored = std::path::Path::new(&g.art.grid);
+    assert!(
+        stored.starts_with(f.ctx().paths.art_dir().join("_shared")),
+        "{g:?}"
+    );
+    assert_eq!(
+        stored.extension().and_then(|e| e.to_str()),
+        Some("png"),
+        "{g:?}"
+    );
+    assert_eq!(fs::read(stored).unwrap(), PNG);
+    assert_eq!(g.art.wide, "", "{g:?}");
+    assert!(cache("square").is_file(), "the cache is only read");
+    // The front ends are served it.
+    let game = games::get(&f.ctx(), local(), &g.id).unwrap();
+    assert_eq!(game.art_slots.len(), 1, "{game:?}");
+}

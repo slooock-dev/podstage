@@ -6,11 +6,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use podstage_proto::GameId;
-use podstage_proto::api::{GameKind, GameNew, GameSource, Note, PrefixMode, SourceRef, SourceRow};
+use podstage_proto::api::{
+    GameKind, GameNew, GameSource, Note, PrefixMode, SourceRef, SourceRow, StartKind,
+};
 
 use crate::config::{self, RawGame};
 
-use super::{english, joined, note, plain};
+use super::{Lead, english, joined, note, plain};
 
 /// Reasons shared by the readers (catalog keys of the surfaces).
 pub(crate) const NOT_FOUND: &str = crate::tr_key!("not found on disk");
@@ -47,6 +49,10 @@ pub(crate) struct Cand {
     pub own_files: Vec<String>,
     /// The desktop Steam shortcut the row stands for; 0 for none.
     pub desktop_appid: u32,
+    /// The start file below its game folder and its kind, in a scan's list.
+    pub start: Option<(String, StartKind)>,
+    /// The links its start depends on that leave the game folder.
+    pub leads: Vec<Lead>,
     /// The source the row is a record of when another source lists it
     /// (the scan's desktop shortcut rows); None: the listing source.
     pub source: Option<GameSource>,
@@ -77,6 +83,8 @@ impl Cand {
             host_lock: String::new(),
             own_files: Vec::new(),
             desktop_appid: 0,
+            start: None,
+            leads: Vec::new(),
             source: None,
             runs_with: String::new(),
             notes: Vec::new(),
@@ -245,6 +253,7 @@ impl Cand {
                 target: None,
             },
         };
+        let (start_file, start_kind) = self.start.unzip();
         SourceRow {
             r#ref,
             source,
@@ -263,6 +272,9 @@ impl Cand {
             save_candidates: Vec::new(),
             entry,
             default_pick: self.pick && self.blocked.is_none(),
+            start_file,
+            start_kind,
+            warnings: Vec::new(),
         }
     }
 }

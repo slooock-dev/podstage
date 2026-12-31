@@ -56,9 +56,10 @@ use super::{
 /// Once the config names the new name, every device list that names
 /// `sid` names `new`, written after the config lock is released (the
 /// auth store lock comes before it). A register that cannot be written
-/// then is logged and the rename stands: the lists keep the old name,
-/// the device loses the renamed sandbox, and a sandbox added later under
-/// the old name would open for it.
+/// then is logged and the rename stands: the lists keep the old name and
+/// the device loses the renamed sandbox. A sandbox that takes the old name
+/// later, by an add or a rename, drops it from the lists first
+/// (`auth::devices::forget_unknown`).
 pub fn rename(ctx: &Ctx, sid: &Sid, new: &Sid) -> Result<SandboxConfig> {
     if let Some(problem) = name_problem(new) {
         return Err(field("name", problem));
@@ -73,6 +74,9 @@ pub fn rename(ctx: &Ctx, sid: &Sid, new: &Sid) -> Result<SandboxConfig> {
     let cfg = config::load(ctx)?;
     let old = find(&cfg, sid)?.clone();
     moves::unfinished(ctx, &cfg, sid)?;
+    // As for an add: no device list may open the sandbox through a name a
+    // crash left behind.
+    devices::forget_unknown(ctx, new)?;
     if new == sid {
         return Ok(old);
     }

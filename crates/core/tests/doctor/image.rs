@@ -1,7 +1,9 @@
 //! The session image and the builds an earlier rebuild left behind.
 
 use podstage_core::run::Outcome;
+use podstage_core::session::CONTRACT_LABEL;
 use podstage_proto::api::CheckStatus::{Fail, Ok, Warn};
+use podstage_proto::host::CONTRACT;
 use podstage_testkit::covers;
 use serde_json::json;
 
@@ -33,9 +35,10 @@ fn test_image_missing_stale_and_current() {
 
     // Present with a hash of other sources: stale.
     w.sim.on(EXISTS, ran(0, ""));
+    let contract = CONTRACT.to_string();
     w.sim.on(
         INSPECT,
-        inspect_with(json!({ "io.podstage.src-hash": "0123" })),
+        inspect_with(json!({ "io.podstage.src-hash": "0123", CONTRACT_LABEL: contract })),
     );
     let row = w.row("image");
     assert_eq!(row.status, Warn);
@@ -43,8 +46,25 @@ fn test_image_missing_stale_and_current() {
     assert_eq!(row.fix.unwrap().id, "image.build");
 
     // Without a hash label (a plain `podman build`) it is stale too.
-    w.sim.on(INSPECT, inspect_with(json!({})));
+    w.sim
+        .on(INSPECT, inspect_with(json!({ CONTRACT_LABEL: contract })));
     assert_eq!(w.row("image").status, Warn);
+
+    // The image of 0.11, or one that names no contract: every start is
+    // refused on it, as without an image.
+    for (labels, theirs) in [
+        (
+            json!({ "io.podstage.src-hash": "0123", CONTRACT_LABEL: "2" }),
+            "host contract 2",
+        ),
+        (json!({ "io.podstage.src-hash": "0123" }), "no streamer"),
+    ] {
+        w.sim.on(INSPECT, inspect_with(labels));
+        let row = w.row("image");
+        assert_eq!(row.status, Fail, "{}", row.detail);
+        assert!(row.detail.contains(theirs), "{}", row.detail);
+        assert_eq!(row.fix.unwrap().id, "image.build");
+    }
 
     // Built from the sources of this binary: current, no fix.
     let hash = podstage_core::podman::image::source_hash();
@@ -59,10 +79,30 @@ fn test_image_missing_stale_and_current() {
     );
     assert!(row.fix.is_none());
 
+    // Its label says how the stream host got there.
+    for (how, said) in [
+        ("prebuilt", "stream host prebuilt"),
+        ("source", "stream host compiled here"),
+    ] {
+        w.sim.on(
+            INSPECT,
+            inspect_with(json!({ "io.podstage.src-hash": hash, "io.podstage.host-build": how })),
+        );
+        let row = w.row("image");
+        assert_eq!(
+            (row.status, row.detail),
+            (Ok, format!("{IMAGE} is current, {said}"))
+        );
+    }
+
     // A development variant is never current.
     w.sim.on(
         INSPECT,
-        inspect_with(json!({ "io.podstage.src-hash": hash, "io.podstage.dev-variant": "fake" })),
+        inspect_with(json!({
+            "io.podstage.src-hash": hash,
+            "io.podstage.dev-variant": "fake",
+            CONTRACT_LABEL: contract,
+        })),
     );
     assert_eq!(w.row("image").status, Warn);
 }

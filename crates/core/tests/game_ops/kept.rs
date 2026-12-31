@@ -42,9 +42,29 @@ fn test_list_probes_no_lock_and_reads_no_vault() {
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].appears_in.len(), 2);
     games::get(&f.ctx(), local(), &id).unwrap();
-    // The probes are status's: the vault that does not read is its error.
-    let e = games::status(&f.ctx(), local(), &id).unwrap_err();
-    assert!(e.detail.contains("state.json"), "{e:?}");
+    // The probes are status's: the vault that does not read shows there.
+    let s = games::status(&f.ctx(), local(), &id).unwrap();
+    assert_eq!(s.saves_status[0].status, VaultStatus::Problem);
+}
+
+/// A state entry past the pairs `pairs.json` lists belongs to a removed
+/// pair: its old conflict does not hold the vault, as in the saves status.
+#[test]
+fn test_status_ignores_the_conflict_of_a_removed_pair() {
+    covers!("F-GAC-01", "F-SAV-04");
+    let f = fix(SHARED);
+    let vault = f.data().join("saves/_shared/example-game");
+    put(
+        vault.join("pairs.json"),
+        json!([{"host": "/srv/saves/example", "sandbox": "/y"}]).to_string(),
+    );
+    let state = json!({"pairs": {
+        "0": {"status": "synced", "manifest": {}},
+        "1": {"status": "conflict", "conflict": {}},
+    }});
+    put(vault.join("state.json"), state.to_string());
+    let s = games::status(&f.ctx(), local(), &gid("example-game")).unwrap();
+    assert_eq!(s.saves_status[0].status, VaultStatus::Synced);
 }
 
 #[test]

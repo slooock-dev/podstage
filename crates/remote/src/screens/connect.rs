@@ -8,7 +8,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use podstage_client::ClientError;
-use podstage_core::i18n::code_sentence;
+use podstage_core::i18n::{close_at_host, code_sentence};
+use podstage_core::ops::play::reader::SEE_HOST;
 use podstage_proto::{Code, Sid};
 use podstage_sdlui::widgets::color;
 use podstage_sdlui::{Action, Bind, Frame, Hints, tr};
@@ -139,20 +140,29 @@ pub fn status_text(lang: &str, sandbox: &Sid, status: &Status) -> (String, color
         Status::Connecting => (tr(lang, "Connecting to the stream ...", &[]), muted),
         Status::Streaming => (String::new(), muted),
         Status::Blocked(code) => (blocker_text(lang, *code, ""), color::DANGER),
+        Status::CloseAtHost => (close_at_host(lang), error),
         Status::InUse(device) => (
             tr(
                 lang,
-                "{sandbox} is in use by {device}.",
+                "{sandbox} is in use by {device}. Disconnect there first.",
                 &[("sandbox", sandbox.as_str()), ("device", device)],
             ),
             error,
         ),
         Status::StartFailed(detail) => (
-            format!("{}\n{detail}", tr(lang, "The session did not start.", &[])),
+            format!(
+                "{}\n{}",
+                tr(lang, "The session did not start.", &[]),
+                said(lang, detail)
+            ),
             error,
         ),
         Status::Refused(detail) => (
-            tr(lang, "The host refused: {detail}", &[("detail", detail)]),
+            tr(
+                lang,
+                "The host refused: {detail}",
+                &[("detail", &said(lang, detail))],
+            ),
             error,
         ),
         Status::SessionEnded => (tr(lang, "The session ended on the host.", &[]), error),
@@ -218,6 +228,16 @@ fn clean(detail: &str) -> String {
 }
 
 /// The catalog sentence of `code`, else the host's detail or the code.
+/// The host's detail as it is, but its stand-in for one a device that only
+/// plays does not read in the page's language.
+fn said(lang: &str, detail: &str) -> String {
+    if detail == SEE_HOST {
+        tr(lang, "The log on the host names the reason.", &[])
+    } else {
+        detail.to_owned()
+    }
+}
+
 pub(super) fn blocker_text(lang: &str, code: Code, detail: &str) -> String {
     code_sentence(lang, code).unwrap_or_else(|| {
         if detail.is_empty() {
@@ -246,6 +266,7 @@ impl App {
             sandbox: sandbox.clone(),
             login,
             mode: stream.mode(&self.env.mode),
+            fps_millihz: stream.fps_millihz(self.env.fps_millihz),
             pointer: self.state.pointer_of(sandbox.as_str()),
             stream,
             retry_pause: flow::RETRY_PAUSE.min(self.env.pause * 4),
@@ -430,7 +451,7 @@ impl App {
                 question, focus, ..
             } => {
                 let title = match question.code {
-                    Code::DesktopSteam | Code::DesktopSteamAccount => {
+                    Code::DesktopSteam | Code::DesktopSteamAccount if question.yes => {
                         tr(lang, "Close desktop Steam?", &[])
                     }
                     _ => tr(lang, "Start anyway?", &[]),
@@ -444,7 +465,11 @@ impl App {
                         Reply::No => tr(lang, "No", &[]),
                     })
                     .collect::<Vec<_>>();
-                let text = blocker_text(lang, question.code, "");
+                let text = if question.yes {
+                    blocker_text(lang, question.code, "")
+                } else {
+                    close_at_host(lang)
+                };
                 (title, text, labels, *focus)
             }
             Ask::Resolution { choices, focus, .. } => {
@@ -475,7 +500,10 @@ impl App {
 
 /// The answers a question offers, in the order shown; no is last.
 fn replies(question: &Question) -> Vec<Reply> {
-    let mut all = vec![Reply::Yes];
+    let mut all = Vec::new();
+    if question.yes {
+        all.push(Reply::Yes);
+    }
     if question.always {
         all.push(Reply::Always);
     }
@@ -492,11 +520,14 @@ mod tests {
 
     #[test]
     fn test_a_question_offers_no_last() {
-        let q = Question {
+        let mut q = Question {
             code: Code::DesktopSteamAccount,
+            yes: true,
             always: false,
             leave_out: true,
         };
         assert_eq!(replies(&q), vec![Reply::Yes, Reply::LeaveOut, Reply::No]);
+        q.yes = false;
+        assert_eq!(replies(&q), vec![Reply::LeaveOut, Reply::No]);
     }
 }

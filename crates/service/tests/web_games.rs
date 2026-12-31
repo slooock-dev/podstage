@@ -1,7 +1,7 @@
 //! The Games page and the game editor, loaded in headless Chromium over
 //! canned answers (`web_support`).
 
-use podstage_testkit::browser::present;
+use podstage_testkit::browser::{open, present};
 use podstage_testkit::covers;
 use serde_json::{Value, json};
 
@@ -234,6 +234,131 @@ fn a_batch_note_with_semicolons_is_one_sentence() {
         dom.contains("direkt als »example-game« hinzugefügt; Präfix nicht kopiert: disk full"),
         "{dom}"
     );
+}
+
+/// The scan's answer: a Linux game whose start needs a dead link, a desktop
+/// shortcut's row, and a row of a host that names no start file.
+fn scan_site() -> Site {
+    let link = note(
+        "The start needs the link {link} to {target}, which is missing in the session. After \
+         adding, enter {folder} under 'Folders in the session' in the editor, or replace the \
+         link with a copy.",
+        json!({"link": "bin/build", "target": "~/Projects/demo/release/game",
+            "folder": "~/Projects/demo/release"}),
+        json!({}),
+    );
+    let mut script = source_row();
+    script["name"] = json!("Demo Racer");
+    script["source"] = json!("scan");
+    script["prefix_choices"] = json!([]);
+    script["prefix"] = json!(null);
+    script["runs_with"] = json!("Linux");
+    script["notes"] = json!([]);
+    script["start_file"] = json!("bin/start.sh");
+    script["start_kind"] = json!("script");
+    script["warnings"] = json!([link]);
+    let mut desktop = source_row();
+    desktop["start_file"] = json!("game/Example.exe");
+    desktop["start_kind"] = json!("windows-exe");
+    let mut plain = source_row();
+    plain["name"] = json!("Sample Quest");
+    plain["source"] = json!("scan");
+    let result = json!({"added_items": [{"index": 0, "id": "demo-racer"}], "skipped": [],
+        "library_rw": [], "pinned": {}, "notes": []});
+    let s = add_site(source_row(), result);
+    s.answer(
+        "POST",
+        "/api/v1/game-sources/scan",
+        202,
+        json!({"job": "j3"}),
+    );
+    s.answer(
+        "GET",
+        "/api/v1/jobs/j3",
+        200,
+        job(json!({"source": "scan", "rows": [script, desktop, plain]})),
+    );
+    s
+}
+
+/// A scan row names its start file and kind, a desktop shortcut's row says
+/// where it is from, and a link the start would miss is said across the
+/// row, read out with its box; on a phone too.
+#[test]
+fn a_scan_row_names_its_start_file_and_a_dead_link() {
+    let Some(browser) = open() else {
+        return;
+    };
+    covers!("F-UI-07", "F-SRC-05", "F-WEB-14");
+    let s = scan_site();
+    let page = browser.page();
+    page.goto(&s.url("/#games"));
+    page.click("games.add_batch");
+    page.click_on("[data-key=\"source:scan\"]");
+    page.wait_for("[data-key=\"row:Demo Racer\"]");
+    let of = |row: &str, rest: &str| format!("[data-key=\"row:{row}\"] {rest}");
+    let count =
+        |selector: String| page.eval(&format!("document.querySelectorAll({selector:?}).length"));
+    assert_eq!(
+        page.text(&of("Demo Racer", ".m-add-start")),
+        "bin/start.sh · Shell-Skript"
+    );
+    assert_eq!(
+        page.text(&of("Example Game", ".m-add-start")),
+        "game/Example.exe · Windows-Programm · aus Desktop-Steam"
+    );
+    assert_eq!(count(of("Sample Quest", ".m-add-start")), 0);
+    assert_eq!(count(".m-add-warn".into()), 1);
+    // No prefix to name, no dash either.
+    assert_eq!(page.text(&of("Demo Racer", "> :nth-child(4)")), "");
+    let warning = "Der Start braucht den Link bin/build auf ~/Projects/demo/release/game, das in \
+                   der Session fehlt. Nach dem Hinzufügen ~/Projects/demo/release im Editor unter \
+                   »Ordner in der Session« eintragen oder den Link durch eine Kopie ersetzen.";
+    let described = "document.getElementById(document.querySelector(
+        '[data-key=\"row:Demo Racer\"] input').getAttribute('aria-describedby')).textContent";
+    assert_eq!(page.eval(described), json!(warning));
+
+    page.resize(400, 700);
+    page.wait_until("getComputedStyle(document.querySelector('.m-add-head')).display === 'none'");
+    let fits = page.eval(
+        "(() => { const row = document.querySelector('[data-key=\"row:Demo Racer\"]');
+           const box = (q) => row.querySelector(q).getBoundingClientRect();
+           const [name, warn, own] = [box('.m-add-name'), box('.m-add-warn'), row.getBoundingClientRect()];
+           row.querySelector('input').scrollIntoView({ block: 'nearest' });
+           const at = box('.m-add-warn');
+           return { across: Math.abs(warn.left - name.left) < 1 && Math.abs(warn.right - own.right) < 1,
+             below: warn.top >= name.bottom, inside: own.right <= innerWidth,
+             seen: at.top >= 0 && at.bottom <= innerHeight }; })()",
+    );
+    assert_eq!(
+        fits,
+        json!({"across": true, "below": true, "inside": true, "seen": true})
+    );
+}
+
+/// The warning says what to do after the add: the dialog stays open with it.
+#[test]
+fn a_row_added_with_a_warning_keeps_the_dialog_open() {
+    let Some(browser) = open() else {
+        return;
+    };
+    covers!("F-UI-07");
+    let s = scan_site();
+    let page = browser.page();
+    page.goto(&s.url("/#games"));
+    page.click("games.add_batch");
+    page.click_on("[data-key=\"source:scan\"]");
+    page.wait_for("[data-key=\"row:Demo Racer\"]");
+    // Only the row with the warning.
+    page.eval(
+        "document.querySelectorAll('.m-add-list .m-add-check input:checked').forEach((n) => {
+           if (!n.closest('.m-add-warned')) n.click(); })",
+    );
+    page.click_on("[data-key=\"add-batch\"]");
+    page.wait_until(
+        "document.querySelector('.m-add-warned .m-add-note')?.textContent === 'hinzugefügt'",
+    );
+    assert_eq!(s.sent("POST", "/api/v1/games/batch").len(), 1);
 }
 
 /// The add dialog offers every save folder of a Wine-runner row; the batch

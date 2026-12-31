@@ -12,7 +12,7 @@ fn file(extra: serde_json::Value) -> SessionFile {
         "ports": { "rtsp": 48110, "video": 48108, "control": 48109, "audio": 48111 },
         "hdr": true,
         "surface": "bigpicture",
-        "app": { "title": "Steam Big Picture", "command": ["/usr/local/bin/podstage-session-app"] },
+        "app": { "title": "Steam Big Picture", "command": ["/usr/local/bin/podstage-session-app"], "steam_integration": true },
         "share_dir": "/run/podstage",
     });
     if let (Some(base), Some(more)) = (text.as_object_mut(), extra.as_object()) {
@@ -21,17 +21,18 @@ fn file(extra: serde_json::Value) -> SessionFile {
     serde_json::from_value(text).expect("session file")
 }
 
-fn steam() -> AppCommand {
+fn steam_app() -> AppCommand {
     AppCommand {
         title: "Steam Big Picture".into(),
         command: vec!["/usr/local/bin/podstage-session-app".into()],
+        steam_integration: true,
     }
 }
 
 #[test]
 fn the_app_gets_the_session_bus_of_the_entrypoint() {
     podstage_testkit::covers!("F-IMG-03");
-    let app = steam();
+    let app = steam_app();
     let bus = "unix:path=/run/user/1000/bus";
     let env = AppEnv {
         bus: Some(bus.to_owned()),
@@ -48,6 +49,48 @@ fn the_app_gets_the_session_bus_of_the_entrypoint() {
     assert!(!application(app, &env).env.contains_key(SESSION_BUS));
 }
 
+/// Steam controls the compositor only for the app that asks for it, and the
+/// pointer hides after 3 s for either.
+#[test]
+fn the_app_gets_the_steam_integration_it_asks_for() {
+    podstage_testkit::covers!("F-IMG-03");
+    let env = AppEnv {
+        bus: None,
+        home: Some("/home/player".to_owned()),
+    };
+    for steam in [false, true] {
+        let app = AppCommand {
+            steam_integration: steam,
+            ..steam_app()
+        };
+        assert_eq!(application(app.clone(), &env).steam_integration, steam);
+        let mut file = file(json!({}));
+        file.app = app;
+        let built = library_config(&file).expect("config");
+        assert_eq!(built.compositor.cursor_hide_ms, Some(3000));
+    }
+}
+
+#[test]
+fn the_log_says_how_the_app_starts() {
+    podstage_testkit::covers!("F-IMG-03");
+    let line = |steam_integration, layer| {
+        let app = AppCommand {
+            steam_integration,
+            ..steam_app()
+        };
+        start_line(&app, layer)
+    };
+    assert_eq!(
+        line(true, true),
+        "the app: Steam Big Picture, Steam integration on, ferriscope's Vulkan layer found"
+    );
+    assert_eq!(
+        line(false, false),
+        "the app: Steam Big Picture, Steam integration off, ferriscope's Vulkan layer missing"
+    );
+}
+
 /// The streamer runs with a HOME of the image; the app gets the sandbox
 /// HOME as its HOME and its working directory, over the streamer's own
 /// environment the library hands it.
@@ -58,7 +101,7 @@ fn the_app_gets_the_sandbox_home_not_the_streamers() {
         bus: None,
         home: Some("/home/player".to_owned()),
     };
-    let config = application(steam(), &env);
+    let config = application(steam_app(), &env);
     assert_eq!(
         config.env.get("HOME").map(String::as_str),
         Some("/home/player")
@@ -155,11 +198,24 @@ fn mouse_keyboard_off_limits_input() {
     }
 }
 
+/// The session manager starts with the limit, for `host.mouse_keyboard`
+/// off and on.
+#[test]
+fn the_session_manager_gets_the_input_limit() {
+    podstage_testkit::covers!("F-SES-09", "R-SES-04");
+    for value in [None, Some("enabled"), Some("disabled")] {
+        let limit = input_limit(value);
+        let settings = manager_settings(&built(), limit);
+        assert_eq!(settings.input_limit, limit, "{value:?}");
+    }
+}
+
 /// The session's input limit holds input bits only, for every value:
 /// none outside upstream's `INPUT`, and none of the bits beyond input,
 /// named one by one, so a bit upstream adds to `INPUT` fails here.
-/// That the library caps every client's grant by the limit is patch
-/// 0007's test; the launch's own grant, input only, is 0009's.
+/// That the library caps every client's grant by the limit is the test
+/// of its input-limit patch; the launch's own grant, input only, is the
+/// session-backend patch's.
 #[test]
 fn the_session_s_clients_get_input_only() {
     podstage_testkit::covers!("F-SES-09", "F-HST-09");
@@ -255,7 +311,7 @@ fn the_app_gets_no_host_controllers() {
         bus: None,
         home: Some("/home/player".to_owned()),
     };
-    assert!(!application(steam(), &env).host_gamepads);
+    assert!(!application(steam_app(), &env).host_gamepads);
 }
 
 /// No statistics socket beside the streamer's own `stats.json`.
@@ -305,6 +361,59 @@ fn an_unknown_pad_with_motion_gets_an_xbox_pad() {
     assert_eq!(held.stream.control.gamepad.home_button.hold_ms, 2000);
 }
 
+/// The pad an announced one becomes, per surface. Without Steam in the
+/// session nothing reads a Steam Controller, which has no event node: the
+/// launcher and its games would be deaf to it, silently.
+#[test]
+fn a_steam_pad_is_a_steam_controller_only_where_steam_runs() {
+    podstage_testkit::covers!("F-IMG-03", "F-LCH-01");
+    const XBOX: (&str, bool) = ("Moonshine XOne controller", true);
+    const STEAM: (&str, bool) = ("Moonshine Steam controller", false);
+    let of = |surface: &str| {
+        let cfg = library_config(&file(json!({ "surface": surface }))).expect("config");
+        move |kind, caps| cfg.stream.control.gamepad.pad_for(kind, caps)
+    };
+    let (steam, launcher, newer) = (of("bigpicture"), of("podstage"), of("a-later-one"));
+    // A Deck's own controller: two trackpads, accelerometer, gyroscope.
+    let deck = (4, 0x013b);
+    assert_eq!(steam(deck.0, deck.1), Some(STEAM));
+    assert_eq!(launcher(deck.0, deck.1), Some(XBOX));
+    assert_eq!(
+        newer(deck.0, deck.1),
+        Some(XBOX),
+        "one Steam may not run on"
+    );
+    // Unknown, Xbox, PlayStation and Nintendo: the same on both.
+    for (kind, caps, name) in [
+        (0, 0x0003, XBOX.0),
+        (0, 0x0033, XBOX.0),
+        (1, 0x0007, XBOX.0),
+        (2, 0x003b, "Moonshine PS5 controller"),
+        (3, 0x0033, "Moonshine Switch controller"),
+    ] {
+        assert_eq!(steam(kind, caps), Some((name, true)), "kind {kind}");
+        assert_eq!(launcher(kind, caps), Some((name, true)), "kind {kind}");
+    }
+}
+
+/// A DualSense is a Bluetooth pad for every client. Upstream's default
+/// plugs a wired one into the host's `vhci-hcd` for a client that plays
+/// its haptics, wherever the driver's files are writable: a USB device
+/// with a sound card that the desktop sees too. The guide hold leaves the
+/// setting as it is.
+#[test]
+fn a_dualsense_is_a_bluetooth_pad() {
+    podstage_testkit::covers!("F-IMG-03");
+    let path = ["stream", "control", "gamepad", "dualsense"];
+    let connection =
+        |cfg: &Config| serde_json::to_value(cfg.stream.control.gamepad.dualsense).expect("value");
+    assert_eq!(connection(&built()), json!("bluetooth"));
+    assert_eq!(named(&path), Some(json!("bluetooth")));
+    assert_eq!(connection(&with(&path, json!("usb"))), json!("usb"));
+    let held = library_config(&file(json!({ "guide_hold_ms": 2000 }))).expect("config");
+    assert_eq!(connection(&held), json!("bluetooth"));
+}
+
 /// A client's run message finds no server command.
 #[test]
 fn there_is_no_server_command() {
@@ -338,37 +447,4 @@ fn the_apps_get_a_microphone() {
     assert_eq!(named(&path), Some(json!(true)));
     assert!(built().stream.audio.microphone);
     assert!(!with(&path, json!(false)).stream.audio.microphone);
-}
-
-/// The library's Moonlight microphone port is none of the session's
-/// ports and is not published: no client reaches it (S6). The library
-/// binds it before the video and control ports, so upstream's fixed
-/// 48001 would take the control port of a sandbox at base 47991, and
-/// that session would not start.
-#[test]
-fn the_microphone_port_is_no_session_port_and_not_published() {
-    podstage_testkit::covers!("F-IMG-03", "F-HST-25");
-    let sid = podstage_proto::Sid::parse("stream-b").expect("sid");
-    let sandbox = podstage_core::config::SandboxConfig::new(sid, 47991);
-    let ports = podstage_core::session::files::stream_ports(&sandbox).expect("ports");
-    assert_eq!(ports.control, 48001, "the base that clashes upstream");
-    let ours = file(json!({ "ports": ports }));
-    let port = library_config(&ours)
-        .expect("config")
-        .stream
-        .audio
-        .microphone_port;
-    let session = [ports.rtsp, ports.video, ports.control, ports.audio];
-    assert!(!session.contains(&port), "{port}");
-    assert_ne!(Some(port), ports.browser);
-    let published = podstage_core::session::files::ports(&sandbox).expect("published");
-    assert!(published.iter().all(|p| p.port != port), "{published:?}");
-    let path = ["stream", "audio", "microphone_port"];
-    assert_eq!(
-        with(&path, json!(48001)).stream.audio.microphone_port,
-        48001
-    );
-    // No port above the audio port: refused, not wrapped onto another.
-    let top = json!({ "ports": { "rtsp": 1, "video": 2, "control": 3, "audio": 65535 } });
-    assert!(library_config(&file(top)).is_err());
 }

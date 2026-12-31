@@ -19,6 +19,8 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+#[path = "image_scripts/arch_install.rs"]
+mod arch_install;
 #[path = "image_scripts/dbus.rs"]
 mod dbus;
 #[path = "image_scripts/dbus_daemon.rs"]

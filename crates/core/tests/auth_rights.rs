@@ -4,23 +4,29 @@
 //! register, and the host paths a device reads but never changes. podman
 //! never runs: a scripted runner answers where a sandbox op asks.
 
+#[path = "auth_rights/ended.rs"]
+mod ended;
+#[path = "auth_rights/grant.rs"]
+mod grant;
 #[path = "auth_rights/lists.rs"]
 mod lists;
+#[path = "auth_rights/right.rs"]
+mod right;
 
 use std::fs;
 use std::time::Duration;
 
-use podstage_core::auth::devices::{self, Device};
+use podstage_core::auth::devices::{self, Change, Device};
 use podstage_core::auth::invite;
-use podstage_core::auth::rights::{self, Sandboxes};
+use podstage_core::auth::rights::{self, Grant, Sandboxes};
 use podstage_core::error::Error;
 use podstage_core::locks;
 use podstage_core::ops::devices as device_ops;
 use podstage_core::ops::sandboxes as sandbox_ops;
 use podstage_core::ops::settings::{self, SettingsPatch};
 use podstage_core::run::{Caller, Ctx};
-use podstage_proto::api::{DeviceKind, HomeRootMove, SandboxNew, SandboxPatch};
-use podstage_proto::{Code, DeviceId};
+use podstage_proto::api::{DeviceKind, DeviceRight, HomeRootMove, SandboxNew, SandboxPatch};
+use podstage_proto::{Code, DeviceId, Sid};
 use podstage_testkit::{Lines, covers, fake_run, sid};
 use serde_json::json;
 
@@ -63,7 +69,7 @@ fn sandboxes(ctx: &Ctx, names: &[&str]) {
 
 /// A web device named `name`, signed in through an invite.
 fn sign_in(ctx: &Ctx, name: &str) -> (Device, String) {
-    let inv = invite::create(ctx, None).unwrap();
+    let inv = invite::create(ctx, None, Grant::of(DeviceRight::Play)).unwrap();
     let token = invite::redeem(ctx, inv.code.as_str(), name)
         .unwrap()
         .into_string();
@@ -89,22 +95,23 @@ fn test_may_open() {
     devices::set_sandboxes(&w.ctx, listed.id.as_str(), only(&["stream-a", "stream-c"])).unwrap();
     let unknown = podstage_testkit::device();
     let open = |caller: &Caller, name: &str| rights::may_open(&w.ctx, caller, &sid(name)).unwrap();
-    for name in [
-        "stream-a",
-        "stream-b",
-        "stream-c",
-        "runtime",
-        "not-configured",
-    ] {
+    for name in ["stream-a", "stream-b", "stream-c", "not-configured"] {
         assert!(open(&Caller::Local, name), "local: {name}");
         assert!(open(&as_device(&all), name), "all: {name}");
         assert!(!open(&unknown, name), "unknown device: {name}");
     }
+    // The runtime session is no sandbox to play in.
+    let runtime = |caller: &Caller| rights::may_open(&w.ctx, caller, &Sid::RUNTIME).unwrap();
+    let (manages, _) = w.sign_in("laptop");
+    devices::set_right(&w.ctx, "laptop", DeviceRight::Manage).unwrap();
+    assert!(runtime(&Caller::Local));
+    assert!(runtime(&as_device(&manages)));
+    assert!(!runtime(&as_device(&all)), "a device that only plays");
     assert!(open(&as_device(&listed), "stream-a"));
     assert!(open(&as_device(&listed), "stream-c"));
     assert!(!open(&as_device(&listed), "stream-b"), "not listed");
     assert!(
-        !open(&as_device(&listed), "runtime"),
+        !runtime(&as_device(&listed)),
         "a list never opens the runtime session"
     );
     let e = rights::require(&w.ctx, &as_device(&listed), &sid("stream-b")).unwrap_err();
@@ -149,18 +156,39 @@ fn test_set_sandboxes_names_configured_sandboxes_only() {
     }
     // Name and rights in one write; a refused name writes neither.
     let id = deck.id.as_str();
-    let e =
-        device_ops::patch(&w.ctx, Caller::Local, id, Some("a\u{0}b"), Some(only(&[]))).unwrap_err();
+    let e = device_ops::patch(
+        &w.ctx,
+        Caller::Local,
+        id,
+        Change {
+            name: Some("a\u{0}b"),
+            sandboxes: Some(only(&[])),
+            ..Change::default()
+        },
+    )
+    .unwrap_err();
     assert_eq!(e.code, Code::BadDevice);
     assert_eq!(rights_of(&w.ctx, &deck), Sandboxes::All);
-    let e = device_ops::patch(&w.ctx, Caller::Local, "../x", None, Some(only(&[]))).unwrap_err();
+    let e = device_ops::patch(
+        &w.ctx,
+        Caller::Local,
+        "../x",
+        Change {
+            sandboxes: Some(only(&[])),
+            ..Change::default()
+        },
+    )
+    .unwrap_err();
     assert_eq!(e.code, Code::NotFound);
     let done = device_ops::patch(
         &w.ctx,
         Caller::Local,
         id,
-        Some("tablet"),
-        Some(only(&["stream-a"])),
+        Change {
+            name: Some("tablet"),
+            sandboxes: Some(only(&["stream-a"])),
+            ..Change::default()
+        },
     )
     .unwrap();
     assert_eq!(
@@ -172,8 +200,8 @@ fn test_set_sandboxes_names_configured_sandboxes_only() {
 #[test]
 fn test_a_device_edits_its_own_rights() {
     covers!("F-DEV-03");
-    // Rights are a play filter, not a security boundary (design 6.6):
-    // every device may change every device's rights, its own included.
+    // A managing device changes the sandboxes of every device, its own
+    // included; the service lets no other get here.
     let w = AuthWorld::new();
     sandboxes(&w.ctx, &["stream-a", "stream-b"]);
     let (deck, _) = w.sign_in("steamdeck");
@@ -185,12 +213,23 @@ fn test_a_device_edits_its_own_rights() {
         &w.ctx,
         me.clone(),
         deck.id.as_str(),
-        None,
-        Some(Sandboxes::All),
+        Change {
+            sandboxes: Some(Sandboxes::All),
+            ..Change::default()
+        },
     )
     .unwrap();
     assert!(rights::may_open(&w.ctx, &me, &sid("stream-b")).unwrap());
-    device_ops::patch(&w.ctx, me, tablet.id.as_str(), None, Some(only(&[]))).unwrap();
+    device_ops::patch(
+        &w.ctx,
+        me,
+        tablet.id.as_str(),
+        Change {
+            sandboxes: Some(only(&[])),
+            ..Change::default()
+        },
+    )
+    .unwrap();
     assert_eq!(rights_of(&w.ctx, &tablet), only(&[]));
 }
 

@@ -28,7 +28,7 @@ use podstage_proto::api::{Origin, StartRequest, Started};
 use podstage_proto::host::{CONTRACT, ProbeCause, ProbeProblem};
 
 use crate::fake_streamer::{Options, Streamer};
-use crate::{FakeProcs, PodmanFake, World, fail, lock, must, wait};
+use crate::{FakeProcs, PodmanFake, World, fail, fake_podman, lock, must, wait};
 
 pub use crate::{Lines, put, sid};
 
@@ -137,10 +137,9 @@ pub fn bare(base: u16) -> Scene {
     w.run()
         .on("podman", ["info", "--format", "json"])
         .answer_with(move |_| {
-            let info = serde_json::json!({"host": {
-                "cgroupManager": *lock(&named),
-                "security": {"seccompProfilePath": profile},
-            }});
+            let mut info = fake_podman::info();
+            info["host"]["cgroupManager"] = serde_json::json!(*lock(&named));
+            info["host"]["security"] = serde_json::json!({"seccompProfilePath": profile});
             Outcome::Ran {
                 status: 0,
                 out: info.to_string(),
@@ -202,6 +201,7 @@ pub fn record(home: PathBuf, owner: &str, started: u64, container: Option<String
         kept: Vec::new(),
         app: None,
         mouse_keyboard: true,
+        lan: None,
     }
 }
 
@@ -247,13 +247,21 @@ impl Scene {
     }
 
     /// Rewrites the config: `a` and `b` go into the entries of stream-a
-    /// and stream-b, `tail` after them (games, host settings).
+    /// and stream-b, `tail` after them (games, host settings). The sessions
+    /// join no LAN unless `tail` sets `session_lan`.
     pub fn config(&self, a: &str, b: &str) {
         self.config_with(a, b, "");
     }
 
     pub fn config_with(&self, a: &str, b: &str, tail: &str) {
         let (pa, pb) = (self.base, self.base + 300);
+        let tail = match tail.contains("session_lan") {
+            true => tail.to_owned(),
+            false if tail.contains("[host]\n") => {
+                tail.replacen("[host]\n", "[host]\nsession_lan = false\n", 1)
+            }
+            false => format!("{tail}\n[host]\nsession_lan = false\n"),
+        };
         let steam = |extra: &str| {
             if extra.contains("steam =") {
                 String::new()

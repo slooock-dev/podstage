@@ -69,6 +69,7 @@ pub(crate) fn kept_state_with(ctx: &Ctx, kept: &[&str]) {
         kept: kept.iter().map(|k| (*k).to_owned()).collect(),
         app: None,
         mouse_keyboard: true,
+        lan: None,
     };
     let sid = podstage_proto::Sid::parse("stream-a").unwrap();
     state::save(ctx, &sid, &record).unwrap();
@@ -220,7 +221,7 @@ fn test_the_hand_off_lets_a_running_session_pass() {
 /// A root part to run: the owner rule and a ufw port of this install, and
 /// the head running beside the session.
 fn with_root_part(w: &World, ctx: &Ctx, p: &PodmanFake) -> (String, String) {
-    let rule = system_file(w, udev::OWNER_RULE, "rule\n");
+    let rule = system_file(w, udev::SESSION_RULE, "rule\n");
     system_file(w, "/usr/sbin/ufw", "");
     system_file(w, "/etc/ufw/ufw.conf", "ENABLED=yes\n");
     let ports = "*filter\n-A ufw-user-input -p tcp --dport 47989 -j ACCEPT\n";

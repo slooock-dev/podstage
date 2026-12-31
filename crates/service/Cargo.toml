@@ -23,6 +23,10 @@ hyper-util = { version = "0.1.22", features = ["tokio"] }
 log.workspace = true
 podstage-core.workspace = true
 podstage-proto.workspace = true
+# The certificate and the TLS of the stream page. aws-lc-rs as in the stream
+# host: rustls' `ring` feature beside it would leave the workspace's test
+# builds without a default provider.
+rcgen = { version = "0.14.8", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustix = { workspace = true, features = ["process", "system"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -31,13 +35,16 @@ sha2.workspace = true
 subtle.workspace = true
 ksni = { version = "0.4.0", default-features = false, features = ["tokio"] }
 zbus = { version = "6.9.0", default-features = false, features = ["tokio"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs"] }
 tokio = { workspace = true, features = ["fs", "macros", "net", "rt", "signal", "sync", "time"] }
 
 [dev-dependencies]
 zbus = { version = "6.9.0", default-features = false, features = ["tokio", "p2p", "bus-impl", "proxy", "service"] }
 podstage-service = { path = ".", features = ["stand-ins"] }
 podstage-testkit.workspace = true
+socket2 = { version = "0.6.7", features = ["all"] }
 tempfile.workspace = true
+x509-parser = "0.18.1"
 
 [[test]]
 name = "all"

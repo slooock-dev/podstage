@@ -11,6 +11,8 @@ use podstage_testkit::session_scene as scene;
 
 #[path = "hostlink/attached.rs"]
 mod attached;
+#[path = "hostlink/contract.rs"]
+mod contract;
 #[path = "hostlink/requests.rs"]
 mod requests;
 #[path = "hostlink/runtime.rs"]

@@ -6,6 +6,8 @@
 
 #[path = "podman_image/bundle.rs"]
 mod bundle;
+#[path = "podman_image/prebuilt.rs"]
+mod prebuilt;
 
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -213,6 +215,7 @@ fn test_a_slow_look_never_stalls_a_peek() {
     s.fake.finish();
 }
 
+/// A build of a program without prebuilt files.
 fn build_argv<'a>(image: &'a str, hash_arg: &'a str, label: &'a str, dir: &'a str) -> Vec<&'a str> {
     vec![
         "podman",
@@ -221,6 +224,8 @@ fn build_argv<'a>(image: &'a str, hash_arg: &'a str, label: &'a str, dir: &'a st
         image,
         "--build-arg",
         hash_arg,
+        "--build-arg",
+        "HOST_BUILD=source",
         "--label",
         label,
         dir,
@@ -383,7 +388,10 @@ Successfully tagged localhost/podstage-session:latest
     };
     s.fake.expect(&argv, answer);
     image::build(&s.ctx, &seen).unwrap();
-    let lines = seen.lines.lock().unwrap().clone();
+    let mut lines = seen.lines.lock().unwrap().clone();
+    // How the stream host is built is said before podman starts.
+    let (first, during) = lines.remove(0);
+    assert!(first.contains("compiled here") && !during, "{first}");
     assert!(lines.iter().all(|(_, during)| *during), "{lines:?}");
     let lines: Vec<String> = lines.into_iter().map(|(l, _)| l).collect();
     assert_eq!(
@@ -415,6 +423,7 @@ Successfully tagged localhost/podstage-session:latest
         .lock()
         .unwrap()
         .iter()
+        .skip(1)
         .map(|(l, _)| l.clone())
         .collect();
     assert_eq!(lines, ["STEP 1/4: FROM x", "STEP 2/4: RUN false"]);

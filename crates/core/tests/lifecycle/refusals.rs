@@ -56,6 +56,7 @@ fn other_record(s: &Scene) -> Record {
         kept: Vec::new(),
         app: None,
         mouse_keyboard: true,
+        lan: None,
     }
 }
 

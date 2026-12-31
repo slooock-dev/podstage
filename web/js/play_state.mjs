@@ -40,8 +40,8 @@ export function moonlightBridge(scope) {
 }
 
 // The bridge where the Android app can also play the browser stream in its
-// own page (canPlay), else null. A browser has no bridge; this page is plain
-// http, which is no secure context for a browser stream.
+// own page (canPlay), else null. A browser has no bridge; there the stream
+// page opens in a tab (play_tab.mjs).
 export function playerBridge(scope) {
   const bridge = scope ? scope.podstageAndroid : null;
   return bridge && typeof bridge.play === "function" && typeof bridge.canPlay === "function"
@@ -54,12 +54,27 @@ export function playerBlocked(scope) {
   return Boolean(bridge && typeof bridge.canPlay === "function" && bridge.canPlay() === false);
 }
 
+// The refresh rate of the display, where the Android app names it, else null.
+// A browser tells a page none: its stream page measures it.
+export function refreshRate(scope) {
+  const bridge = scope ? scope.podstageAndroid : null;
+  return bridge && typeof bridge.refreshRate === "function" ? bridge.refreshRate() : null;
+}
+
+// A refresh rate as a stream's fps: whole Hz, at most the page modes' limit of
+// the contract; 60 when the device names none.
+function streamFps(rate) {
+  const fps = Math.round(Number(rate));
+  return Number.isFinite(fps) && fps >= 10 ? Math.min(240, fps) : 60;
+}
+
 // The mode a stream to this device's screen asks for: landscape, even sizes,
-// inside the page modes of the contract. The page knows no refresh rate.
-export function screenMode(screen, ratio) {
+// the display's rate, inside the page modes of the contract.
+export function screenMode(screen, ratio, rate) {
   const sides = [screen.width, screen.height].map((side) => Math.round(side * (ratio || 1)));
   const fit = (value, min, max) => Math.min(max, Math.max(min, value)) & ~1;
-  return { width: fit(Math.max(...sides), 320, 7680), height: fit(Math.min(...sides), 200, 4320), fps: 60 };
+  const size = { width: fit(Math.max(...sides), 320, 7680), height: fit(Math.min(...sides), 200, 4320) };
+  return { ...size, fps: streamFps(rate) };
 }
 
 // The running containers of an older version.

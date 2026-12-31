@@ -1,0 +1,689 @@
+Why: podstage shows a small preview of every session, and ferriscope's own screenshot reads the whole picture back and encodes the PNG on the compositor's thread. `SessionSettings::thumbnails` gives the program that streams a small SDR copy of the newest picture every few seconds, made on the GPU after the encoder has read the picture; unset, nothing is made.
+diff --git a/src/session/manager.rs b/src/session/manager.rs
+index 898c47b..ab6e46d 100644
+--- a/src/session/manager.rs
++++ b/src/session/manager.rs
+@@ -24,7 +24,9 @@ use crate::session::stream::client_ids::{Binding, ClientIds};
+ use crate::session::stream::control::guests::GuestMedia;
+ use crate::session::stream::control::input::pointer::OWNER;
+ use crate::session::stream::control::{ControlStreamConfig, GuestJoin};
+-use crate::session::stream::video::{StatsSender, StreamEvent, StreamInfo, VideoStreamConfig, VideoStreamContext};
++use crate::session::stream::video::{
++	StatsSender, StreamEvent, StreamInfo, Thumbnails, VideoStreamConfig, VideoStreamContext,
++};
+ 
+ const SESSION_SHUTDOWN_TIMEOUT_SECS: u64 = 10;
+ 
+@@ -137,6 +139,9 @@ pub struct SessionSettings {
+ 	/// Not part of [`Config`]: a program that streams for others sets it, such as to take mouse and
+ 	/// keyboard from every client.
+ 	pub input_limit: u32,
++	/// Small copies of the streamed picture, for a program that shows them. Read when the manager
++	/// is made, not with a later change of the settings. Not part of [`Config`].
++	pub thumbnails: Option<Thumbnails>,
+ }
+ 
+ impl From<&Config> for SessionSettings {
+@@ -150,6 +155,7 @@ impl From<&Config> for SessionSettings {
+ 			inhibit_sleep: config.inhibit_sleep,
+ 			sandbox: config.sandbox.clone(),
+ 			input_limit: u32::MAX,
++			thumbnails: None,
+ 		}
+ 	}
+ }
+@@ -339,6 +345,7 @@ impl SessionManager {
+ 			tracing::error!("Failed to create delay shutdown token: {e:?}");
+ 		})?;
+ 
++		let stats_tx = StatsSender::new(256).with_thumbnails(settings.thumbnails.clone());
+ 		let inner = SessionManagerInner {
+ 			settings,
+ 			gpu,
+@@ -346,7 +353,7 @@ impl SessionManager {
+ 			address,
+ 			session: None,
+ 			sessions: 0,
+-			stats_tx: StatsSender::new(256),
++			stats_tx: stats_tx.clone(),
+ 			guest_list: GuestList::default(),
+ 			last_failures: HashMap::new(),
+ 			dvr: None,
+@@ -356,7 +363,6 @@ impl SessionManager {
+ 			_delay_token: delay_token,
+ 		};
+ 
+-		let stats_tx = inner.stats_tx.clone();
+ 		let inner = Arc::new(Mutex::new(inner));
+ 
+ 		Ok(Self {
+diff --git a/src/session/stream/video/mod.rs b/src/session/stream/video/mod.rs
+index 32f6436..fd94d76 100644
+--- a/src/session/stream/video/mod.rs
++++ b/src/session/stream/video/mod.rs
+@@ -338,6 +338,27 @@ pub enum StreamEvent {
+ 	Stopped,
+ }
+ 
++/// Small copies of the streamed picture for a program that shows them: of the owner's stream, from
++/// its first picture on, also while its client is away. SDR also for an HDR stream.
++#[derive(Clone, Debug)]
++pub struct Thumbnails {
++	/// The time from one to the next.
++	pub every: std::time::Duration,
++	/// The width in pixels; a narrower picture keeps its own. The height follows the picture.
++	pub width: u32,
++	/// Who gets them. While its channel is full, none is made.
++	pub to: mpsc::Sender<Thumbnail>,
++}
++
++/// One of the [`Thumbnails`].
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Thumbnail {
++	pub width: u32,
++	pub height: u32,
++	/// The pixels from the top left, four bytes each: red, green, blue and an opaque alpha, sRGB.
++	pub rgba: Vec<u8>,
++}
++
+ /// Where the video pipeline sends its [`StreamEvent`]s. It also keeps the stream in progress, so
+ /// a reader that joins partway through can be told what it missed.
+ #[derive(Clone)]
+@@ -347,6 +368,8 @@ pub struct StatsSender {
+ 	/// reader reads it and subscribes, so a reader sees each start and end exactly once: in this,
+ 	/// or as an event.
+ 	current: Arc<std::sync::Mutex<Option<StreamInfo>>>,
++	/// The session's thumbnails, if a program asked for them.
++	thumbnails: Option<Thumbnails>,
+ }
+ 
+ impl StatsSender {
+@@ -354,9 +377,18 @@ impl StatsSender {
+ 		Self {
+ 			events: broadcast::channel(capacity).0,
+ 			current: Default::default(),
++			thumbnails: None,
+ 		}
+ 	}
+ 
++	pub(crate) fn with_thumbnails(self, thumbnails: Option<Thumbnails>) -> Self {
++		Self { thumbnails, ..self }
++	}
++
++	pub(crate) fn thumbnails(&self) -> Option<&Thumbnails> {
++		self.thumbnails.as_ref()
++	}
++
+ 	/// Every event from now on.
+ 	pub(crate) fn subscribe(&self) -> broadcast::Receiver<StreamEvent> {
+ 		self.events.subscribe()
+diff --git a/src/session/stream/video/pipeline/encode_loop.rs b/src/session/stream/video/pipeline/encode_loop.rs
+index b5fa54f..05acb91 100644
+--- a/src/session/stream/video/pipeline/encode_loop.rs
++++ b/src/session/stream/video/pipeline/encode_loop.rs
+@@ -17,6 +17,7 @@ use super::dmabuf::{CachedImport, DmaBufImporter, DmaBufPlane};
+ use super::encoder::StreamEncoder;
+ use super::light::{Light, LightMeter, LightSource};
+ use super::slow_game::SlowGame;
++use super::thumbnail::ThumbnailMaker;
+ use super::{
+ 	ConsumerMessage, FrameContext, MAX_FRAMES_IN_FLIGHT, PacketBatch, VideoPipelineInner, always_hdr,
+ 	drm_fourcc_to_input, dynamic_hdr, fence, frame_colors, injects_hdr, is_hdr, session_colors,
+@@ -29,7 +30,7 @@ use crate::session::stream::video::rate::{
+ 	self, Outcome, RateRequest, RateResult, Reason, Shape, Status, StreamChange,
+ };
+ use crate::session::stream::video::rate_control::ClientBitrate;
+-use crate::session::stream::video::{ReferenceRequest, StreamReset, VideoDynamicRange, VideoStreamContext};
++use crate::session::stream::video::{ReferenceRequest, StreamReset, Thumbnails, VideoDynamicRange, VideoStreamContext};
+ 
+ /// What the client and the session ask of the encoder while it runs.
+ pub(super) struct Requests {
+@@ -164,6 +165,8 @@ pub(super) struct EncodeLoop<'a> {
+ 	hdr_state_tx: watch::Sender<HdrModeState>,
+ 	/// Measures the pictures, for the HDR formats that tell the screen about each of them.
+ 	light_meter: Option<LightMeter>,
++	/// Makes small copies of the pictures, for a program that shows them.
++	thumbnails: Option<ThumbnailMaker>,
+ 
+ 	last_frame_at: Instant,
+ 	/// When the last warning of dropped frames was.
+@@ -178,6 +181,7 @@ impl<'a> EncodeLoop<'a> {
+ 		requests: Requests,
+ 		encoded: EncodedFrames,
+ 		hdr_state_tx: watch::Sender<HdrModeState>,
++		thumbnails: Option<Thumbnails>,
+ 	) -> Self {
+ 		let ctx = &pipeline.context;
+ 		let shape = Shape::of(ctx);
+@@ -221,6 +225,7 @@ impl<'a> EncodeLoop<'a> {
+ 			},
+ 			hdr_state_tx,
+ 			light_meter,
++			thumbnails: thumbnails.map(|settings| ThumbnailMaker::new(settings, now)),
+ 			last_frame_at: now,
+ 			last_drop_warning: None,
+ 		}
+@@ -244,14 +249,17 @@ impl<'a> EncodeLoop<'a> {
+ 			});
+ 			match frames.recv_timeout(wait) {
+ 				// While the client is away, the captures are dropped before the encoder.
+-				Ok(_) if self.away => {},
++				Ok(frame) if self.away => self.show_unencoded(&frame),
+ 				Ok(frame) => {
+ 					if self.encode(frame)?.is_break() {
+ 						tracing::debug!("Packet consumer gone; stopping encoding loop.");
+ 						break;
+ 					}
+ 				},
+-				Err(ferriscope::RecvTimeoutError::Timeout) => self.without_frame(repeat_at)?,
++				Err(ferriscope::RecvTimeoutError::Timeout) => {
++					self.without_frame(repeat_at)?;
++					self.refresh_thumbnail();
++				},
+ 				Err(ferriscope::RecvTimeoutError::Disconnected) => {
+ 					tracing::debug!("Frame channel disconnected - compositor stopped");
+ 					let _ = stop.trigger_shutdown(SessionShutdownReason::CompositorStopped);
+@@ -633,8 +641,11 @@ impl<'a> EncodeLoop<'a> {
+ 				// frame interval.
+ 				if let Err(e) = import.source().wait_released() {
+ 					tracing::warn!("Failed to wait for the encoder to read a frame: {e}");
+-				} else if inject_hdr {
+-					self.measure_light(&import, content);
++				} else {
++					if inject_hdr {
++						self.measure_light(&import, content);
++					}
++					self.show_in_thumbnails(import.clone(), content);
+ 				}
+ 				if !consumer_there {
+ 					return Ok(ControlFlow::Break(()));
+@@ -825,12 +836,7 @@ impl<'a> EncodeLoop<'a> {
+ 		};
+ 		let started = Instant::now();
+ 		let (image, format, size) = import.image();
+-		let source = match content {
+-			FrameColorSpace::Srgb => LightSource::Srgb,
+-			FrameColorSpace::ScrgbLinear => LightSource::Scrgb,
+-			FrameColorSpace::Bt2020Pq => LightSource::Pq,
+-		};
+-		match meter.measure(image, format, size, source) {
++		match meter.measure(image, format, size, light_source(content)) {
+ 			Ok(light) => {
+ 				let _ = self.encoded.light.send(light);
+ 			},
+@@ -841,6 +847,45 @@ impl<'a> EncodeLoop<'a> {
+ 		}
+ 		tracing::trace!("Measured the picture in {:?}.", started.elapsed());
+ 	}
++
++	/// The thumbnails show this picture from now on. Its frame is not dropped yet.
++	fn show_in_thumbnails(&mut self, import: Arc<CachedImport>, content: FrameColorSpace) {
++		if let Some(maker) = &mut self.thumbnails {
++			maker.show(import, light_source(content));
++			self.refresh_thumbnail();
++		}
++	}
++
++	/// A picture the encoder does not get: the thumbnails go on while the client is away.
++	fn show_unencoded(&mut self, frame: &ferriscope::Frame) {
++		if self.thumbnails.is_none() {
++			return;
++		}
++		match self.import(frame) {
++			Ok((import, _)) => self.show_in_thumbnails(import, color_space(&frame.info.colour)),
++			Err(e) => tracing::debug!("No thumbnail of a frame: {e}"),
++		}
++	}
++
++	/// Make a thumbnail of the newest picture, when one is due.
++	fn refresh_thumbnail(&mut self) {
++		let Some(maker) = &mut self.thumbnails else {
++			return;
++		};
++		if let Err(e) = maker.refresh(&self.context, Instant::now()) {
++			tracing::warn!("Failed to make a thumbnail, so this stream makes no more: {e}");
++			self.thumbnails = None;
++		}
++	}
++}
++
++/// What a frame's pixels are, for the shaders that read them.
++fn light_source(content: FrameColorSpace) -> LightSource {
++	match content {
++		FrameColorSpace::Srgb => LightSource::Srgb,
++		FrameColorSpace::ScrgbLinear => LightSource::Scrgb,
++		FrameColorSpace::Bt2020Pq => LightSource::Pq,
++	}
+ }
+ 
+ /// The time between two frames at a rate in millihertz.
+diff --git a/src/session/stream/video/pipeline/light.rs b/src/session/stream/video/pipeline/light.rs
+index 0ffc6a7..63d8367 100644
+--- a/src/session/stream/video/pipeline/light.rs
++++ b/src/session/stream/video/pipeline/light.rs
+@@ -157,8 +157,9 @@ pub(super) struct LightMeter {
+ 	fence: vk::Fence,
+ 	buffer: vk::Buffer,
+ 	memory: vk::DeviceMemory,
+-	/// The buffer's memory, as the CPU sees it.
++	/// The buffer's memory, as the CPU sees it, and its length.
+ 	result: *mut u32,
++	words: usize,
+ }
+ 
+ // SAFETY: `result` points into `memory`, which the meter owns, and only `&mut self` uses it.
+@@ -166,6 +167,12 @@ unsafe impl Send for LightMeter {}
+ 
+ impl LightMeter {
+ 	pub fn new(context: VideoContext) -> Result<Self, String> {
++		Self::with_shader(context, SHADER, RESULT_WORDS)
++	}
++
++	/// Runs `shader` in place of the light's, which writes `words`. It takes the same constants and
++	/// bindings; [`Self::read`] returns what it wrote.
++	pub fn with_shader(context: VideoContext, shader: &[u8], words: usize) -> Result<Self, String> {
+ 		if !context.has_push_descriptor() {
+ 			return Err("the driver has no push descriptors".into());
+ 		}
+@@ -182,13 +189,14 @@ impl LightMeter {
+ 			buffer: vk::Buffer::null(),
+ 			memory: vk::DeviceMemory::null(),
+ 			result: std::ptr::null_mut(),
++			words,
+ 		};
+ 		// What was made before an error goes with the meter: Vulkan ignores null handles.
+-		meter.create().map_err(|e| format!("Vulkan: {e}"))?;
++		meter.create(shader).map_err(|e| format!("Vulkan: {e}"))?;
+ 		Ok(meter)
+ 	}
+ 
+-	fn create(&mut self) -> Result<(), vk::Result> {
++	fn create(&mut self, shader: &[u8]) -> Result<(), vk::Result> {
+ 		let device = self.context.device();
+ 		let binding = |binding, kind| {
+ 			vk::DescriptorSetLayoutBinding::default()
+@@ -204,7 +212,7 @@ impl LightMeter {
+ 		let push_constants = [vk::PushConstantRange::default()
+ 			.stage_flags(vk::ShaderStageFlags::COMPUTE)
+ 			.size(PUSH_CONSTANTS_SIZE)];
+-		let code = ash::util::read_spv(&mut std::io::Cursor::new(SHADER))
++		let code = ash::util::read_spv(&mut std::io::Cursor::new(shader))
+ 			.map_err(|_| vk::Result::ERROR_INITIALIZATION_FAILED)?;
+ 		// SAFETY: the create infos and what they point to live through the calls, the handles are
+ 		// this device's, and the buffer's memory stays mapped until it is freed.
+@@ -253,7 +261,7 @@ impl LightMeter {
+ 					.command_buffer_count(1),
+ 			)?[0];
+ 			self.fence = device.create_fence(&vk::FenceCreateInfo::default(), None)?;
+-			let size = (RESULT_WORDS * size_of::<u32>()) as u64;
++			let size = (self.words * size_of::<u32>()) as u64;
+ 			self.buffer = device.create_buffer(
+ 				&vk::BufferCreateInfo::default()
+ 					.size(size)
+@@ -287,6 +295,20 @@ impl LightMeter {
+ 		size: (u32, u32),
+ 		source: LightSource,
+ 	) -> Result<Option<Light>, vk::Result> {
++		let groups = (size.0.div_ceil(GROUP_PIXELS), size.1.div_ceil(GROUP_PIXELS));
++		(self.read(image, format, size, source, groups)).map(Light::from_result)
++	}
++
++	/// Run the shader over `image`, as [`Self::measure`] says, in `groups`, with `size` as its size
++	/// constant, and return what it wrote.
++	pub fn read(
++		&mut self,
++		image: vk::Image,
++		format: vk::Format,
++		size: (u32, u32),
++		source: LightSource,
++		groups: (u32, u32),
++	) -> Result<&[u32], vk::Result> {
+ 		let view_info = vk::ImageViewCreateInfo::default()
+ 			.image(image)
+ 			.view_type(vk::ImageViewType::TYPE_2D)
+@@ -296,14 +318,11 @@ impl LightMeter {
+ 		// is done with the view, the commands and the buffer.
+ 		unsafe {
+ 			let view = self.context.device().create_image_view(&view_info, None)?;
+-			let done = self.run(image, view, size, source);
++			let done = self.run(image, view, size, source, groups);
+ 			let device = self.context.device();
+ 			device.destroy_image_view(view, None);
+ 			done?;
+-			Ok(Light::from_result(std::slice::from_raw_parts(
+-				self.result,
+-				RESULT_WORDS,
+-			)))
++			Ok(std::slice::from_raw_parts(self.result, self.words))
+ 		}
+ 	}
+ 
+@@ -316,6 +335,7 @@ impl LightMeter {
+ 		view: vk::ImageView,
+ 		(width, height): (u32, u32),
+ 		source: LightSource,
++		groups: (u32, u32),
+ 	) -> Result<(), vk::Result> {
+ 		let device = self.context.device();
+ 		let commands = self.commands;
+@@ -366,7 +386,7 @@ impl LightMeter {
+ 		// SAFETY: as `measure` and this function's contract say; the fence makes the CPU wait for
+ 		// the GPU before the buffer is read or written again.
+ 		unsafe {
+-			self.result.write_bytes(0, RESULT_WORDS);
++			self.result.write_bytes(0, self.words);
+ 			device.begin_command_buffer(
+ 				commands,
+ 				&vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+@@ -383,7 +403,7 @@ impl LightMeter {
+ 			device.cmd_bind_pipeline(commands, compute, self.pipeline);
+ 			(self.push_descriptor).cmd_push_descriptor_set(commands, compute, self.layout, 0, &descriptors);
+ 			device.cmd_push_constants(commands, self.layout, vk::ShaderStageFlags::COMPUTE, 0, &constants);
+-			device.cmd_dispatch(commands, width.div_ceil(GROUP_PIXELS), height.div_ceil(GROUP_PIXELS), 1);
++			device.cmd_dispatch(commands, groups.0, groups.1, 1);
+ 			device.cmd_pipeline_barrier(
+ 				commands,
+ 				shader,
+diff --git a/src/session/stream/video/pipeline/mod.rs b/src/session/stream/video/pipeline/mod.rs
+index 1989992..52476c8 100644
+--- a/src/session/stream/video/pipeline/mod.rs
++++ b/src/session/stream/video/pipeline/mod.rs
+@@ -12,6 +12,7 @@ mod hdr_dynamic;
+ mod hdr_sei;
+ mod light;
+ mod slow_game;
++mod thumbnail;
+ 
+ use std::sync::Arc;
+ use std::sync::atomic::AtomicUsize;
+@@ -869,8 +870,9 @@ impl VideoPipelineInner {
+ 			resets: reset_request_rx,
+ 			changes: rate_rx,
+ 		};
++		let thumbnails = stats_tx.thumbnails().cloned();
+ 		let (consumer, encoded) = self.spawn_consumer(&runtime, packet_tx, idr_tx, stats_tx, sink);
+-		let result = EncodeLoop::new(&self, context, encoder, requests, encoded, hdr_metadata_tx)
++		let result = EncodeLoop::new(&self, context, encoder, requests, encoded, hdr_metadata_tx, thumbnails)
+ 			.run(frames, &stop_session_manager);
+ 		// The loop dropped its end: wait until the consumer sent the packets that remain. This
+ 		// runs on a plain OS thread outside the runtime, so block on the task handle.
+diff --git a/src/session/stream/video/pipeline/thumbnail.comp b/src/session/stream/video/pipeline/thumbnail.comp
+new file mode 100644
+index 0000000..fdd6505
+--- /dev/null
++++ b/src/session/stream/video/pipeline/thumbnail.comp
+@@ -0,0 +1,70 @@
++#version 450
++// A small SDR copy of a picture, one RGBA pixel in each word. See `thumbnail.rs`.
++//
++// Compile it with: glslc -x glsl --target-env=vulkan1.1 -O thumbnail.comp -o thumbnail.spv
++
++layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
++
++// What the picture holds. As in `light.comp`.
++#define SOURCE_SRGB  0u
++#define SOURCE_SCRGB 1u
++#define SOURCE_PQ    2u
++
++layout(push_constant) uniform PushConstants {
++	// The copy's size.
++	uvec2 size;
++	uint source;
++	// The luminance of 1.0, for a source that is not PQ.
++	float white_nits;
++} params;
++
++layout(binding = 0) uniform sampler2D picture;
++
++layout(std430, binding = 1) writeonly buffer Thumbnail {
++	uint pixels[];
++} thumbnail;
++
++// What SDR white is in HDR content. Everything brighter is white in the copy.
++const float SDR_WHITE_NITS = 203.0;
++
++const float M1 = 0.1593017578125;
++const float M2 = 78.84375;
++const float C1 = 0.8359375;
++const float C2 = 18.8515625;
++const float C3 = 18.6875;
++
++vec3 sdr(vec3 rgb) {
++	if (params.source == SOURCE_SRGB)
++		return clamp(rgb, 0.0, 1.0);
++	vec3 nits = rgb * params.white_nits;
++	if (params.source == SOURCE_PQ) {
++		vec3 power = pow(clamp(rgb, 0.0, 1.0), vec3(1.0 / M2));
++		nits = 10000.0 * pow(max(power - C1, 0.0) / (C2 - C3 * power), vec3(1.0 / M1));
++		// BT.2020 primaries to BT.709.
++		const mat3 narrower = mat3(
++			1.6605, -0.1246, -0.0182,
++			-0.5876, 1.1329, -0.1006,
++			-0.0728, -0.0083, 1.1187
++		);
++		nits = narrower * nits;
++	}
++	vec3 linear = clamp(nits / SDR_WHITE_NITS, 0.0, 1.0);
++	return mix(1.055 * pow(linear, vec3(1.0 / 2.4)) - 0.055, linear * 12.92, lessThanEqual(linear, vec3(0.0031308)));
++}
++
++void main() {
++	uvec2 at = gl_GlobalInvocationID.xy;
++	if (any(greaterThanEqual(at, params.size)))
++		return;
++	// The mean of the picture's pixels under this one, at most 8x8 of them.
++	vec2 covers = vec2(textureSize(picture, 0)) / vec2(params.size);
++	uvec2 count = clamp(uvec2(ceil(covers)), uvec2(1u), uvec2(8u));
++	vec3 sum = vec3(0.0);
++	for (uint y = 0u; y < count.y; y++) {
++		for (uint x = 0u; x < count.x; x++) {
++			vec2 inside = (vec2(x, y) + 0.5) / vec2(count);
++			sum += sdr(textureLod(picture, (vec2(at) + inside) / vec2(params.size), 0.0).rgb);
++		}
++	}
++	thumbnail.pixels[at.y * params.size.x + at.x] = packUnorm4x8(vec4(sum / float(count.x * count.y), 1.0));
++}
+diff --git a/src/session/stream/video/pipeline/thumbnail.rs b/src/session/stream/video/pipeline/thumbnail.rs
+new file mode 100644
+index 0000000..5f1bdad
+--- /dev/null
++++ b/src/session/stream/video/pipeline/thumbnail.rs
+@@ -0,0 +1,157 @@
++//! A small copy of the picture now and then, for a program that shows what a session streams
++//! ([`Thumbnails`]).
++//!
++//! A compute shader (`thumbnail.comp`) shrinks the captured picture on the GPU, after the encoder
++//! has read it and before its buffer goes back to the compositor, as for its light (`light.rs`).
++//! The encode is already queued then, so the copy does not delay the picture.
++//!
++//! The compositor sends no picture while nothing changes. The newest one is then read again from
++//! its buffer, which the compositor writes only when it has something new to show: at worst a
++//! thumbnail made at that moment shows parts of both.
++
++use std::sync::Arc;
++use std::time::Instant;
++
++use pixelforge::VideoContext;
++
++use super::dmabuf::CachedImport;
++use super::light::{LightMeter, LightSource};
++use crate::session::stream::video::{Thumbnail, Thumbnails};
++
++const SHADER: &[u8] = include_bytes!("thumbnail.spv");
++
++/// The pixels that one shader group writes in each direction.
++const GROUP_PIXELS: u32 = 8;
++
++/// Makes the thumbnails of one stream.
++pub(super) struct ThumbnailMaker {
++	settings: Thumbnails,
++	/// The shader and its result buffer, for thumbnails of this size.
++	shader: Option<((u32, u32), LightMeter)>,
++	/// When the next one is due.
++	due: Instant,
++	/// The newest picture. This keeps its memory, not its place in the compositor's pool.
++	newest: Option<(Arc<CachedImport>, LightSource)>,
++}
++
++impl ThumbnailMaker {
++	pub fn new(settings: Thumbnails, now: Instant) -> Self {
++		Self {
++			settings,
++			shader: None,
++			due: now,
++			newest: None,
++		}
++	}
++
++	/// `picture` is the newest from now on. The encoder has read and released it, or never got it.
++	pub fn show(&mut self, picture: Arc<CachedImport>, source: LightSource) {
++		self.newest = Some((picture, source));
++	}
++
++	/// Make a thumbnail of the newest picture and give it to the reader, when one is due.
++	pub fn refresh(&mut self, context: &VideoContext, now: Instant) -> Result<(), String> {
++		let Some((picture, source)) = self.newest.clone() else {
++			return Ok(());
++		};
++		if !self.is_due(now) {
++			return Ok(());
++		}
++		self.make(context, &picture, source)?;
++		tracing::debug!("Made a thumbnail in {:?}.", now.elapsed());
++		Ok(())
++	}
++
++	/// Whether the picture at `now` gets a thumbnail; the next is then due an interval later. None
++	/// while the reader still has the last one.
++	fn is_due(&mut self, now: Instant) -> bool {
++		if now < self.due || self.settings.to.capacity() == 0 {
++			return false;
++		}
++		self.due = now + self.settings.every;
++		true
++	}
++
++	fn make(&mut self, context: &VideoContext, picture: &CachedImport, source: LightSource) -> Result<(), String> {
++		let (image, format, size) = picture.image();
++		let small = thumbnail_size(self.settings.width, size);
++		let shader = match &mut self.shader {
++			Some((made_for, shader)) if *made_for == small => shader,
++			shader => {
++				let words = small.0 as usize * small.1 as usize;
++				let made = LightMeter::with_shader(context.clone(), SHADER, words)?;
++				&mut shader.insert((small, made)).1
++			},
++		};
++		let groups = (small.0.div_ceil(GROUP_PIXELS), small.1.div_ceil(GROUP_PIXELS));
++		let pixels = shader
++			.read(image, format, small, source, groups)
++			.map_err(|e| format!("Vulkan: {e}"))?;
++		let thumbnail = Thumbnail {
++			width: small.0,
++			height: small.1,
++			rgba: pixels.iter().flat_map(|pixel| pixel.to_le_bytes()).collect(),
++		};
++		// The reader is gone, or its place was taken since: the next one is an interval away.
++		let _ = self.settings.to.try_send(thumbnail);
++		Ok(())
++	}
++}
++
++/// The size of a picture's thumbnail: at most `width` wide, with the picture's shape and an even
++/// height.
++fn thumbnail_size(width: u32, (picture_width, picture_height): (u32, u32)) -> (u32, u32) {
++	let width = width.min(picture_width).max(1);
++	let height = f64::from(picture_height) * f64::from(width) / f64::from(picture_width.max(1));
++	(width, ((height / 2.0).round() as u32 * 2).max(2))
++}
++
++#[cfg(test)]
++mod tests {
++	use std::time::Duration;
++
++	use tokio::sync::mpsc;
++
++	use super::*;
++
++	#[test]
++	fn a_thumbnail_keeps_the_shape_of_the_picture() {
++		for (picture, size) in [
++			((1920, 1080), (640, 360)),
++			((2560, 1440), (640, 360)),
++			((1280, 800), (640, 400)),
++			((3440, 1440), (640, 268)),
++			((1080, 1920), (640, 1138)),
++			// Never enlarged.
++			((320, 200), (320, 200)),
++			((1, 1), (1, 2)),
++		] {
++			assert_eq!(thumbnail_size(640, picture), size, "{picture:?}");
++		}
++	}
++
++	#[test]
++	fn a_thumbnail_is_due_once_per_interval_and_not_before_the_last_was_read() {
++		let (to, mut reader) = mpsc::channel(1);
++		let settings = Thumbnails {
++			every: Duration::from_secs(10),
++			width: 640,
++			to: to.clone(),
++		};
++		let start = Instant::now();
++		let at = |secs| start + Duration::from_secs(secs);
++		let mut maker = ThumbnailMaker::new(settings, start);
++		assert!(maker.is_due(at(0)), "the first picture");
++		assert!(!maker.is_due(at(9)));
++		assert!(maker.is_due(at(10)));
++		let thumbnail = Thumbnail {
++			width: 1,
++			height: 1,
++			rgba: vec![0; 4],
++		};
++		to.try_send(thumbnail).unwrap();
++		assert!(!maker.is_due(at(25)), "the reader still has the last one");
++		reader.try_recv().unwrap();
++		assert!(maker.is_due(at(26)));
++	}
++}
+diff --git a/src/session/stream/video/pipeline/thumbnail.spv b/src/session/stream/video/pipeline/thumbnail.spv
+new file mode 100644
+index 0000000000000000000000000000000000000000..037a4ba09dab6af225aae8dcaa963e40881345ee
+GIT binary patch
+literal 4036
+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
+
+literal 0
+HcmV?d00001
+

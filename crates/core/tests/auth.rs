@@ -11,12 +11,15 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use podstage_core::auth::devices::Change;
+use podstage_core::auth::rights::Grant;
 use podstage_core::auth::{devices, invite, requests};
 use podstage_core::error::Error;
 use podstage_core::locks;
-use podstage_core::ops::devices as ops;
+use podstage_core::ops::devices::{self as ops, Ask};
 use podstage_core::paths::Paths;
 use podstage_core::run::{Caller, Ctx};
+use podstage_proto::api::DeviceRight;
 use podstage_proto::{Code, DeviceId};
 use podstage_testkit::covers;
 
@@ -34,7 +37,7 @@ fn test_store_holds_hashes_only() {
     fs::create_dir_all(w.ctx.paths.state_dir()).unwrap();
     fs::DirBuilder::new().mode(0o755).create(w.web()).unwrap();
 
-    let inv = invite::create(&w.ctx, None).unwrap();
+    let inv = invite::create(&w.ctx, None, Grant::of(DeviceRight::Play)).unwrap();
     let code = inv.code.as_str().to_owned();
     let stored = w.raw("invite.json");
     assert!(!stored.contains(&code), "{stored}");
@@ -55,7 +58,7 @@ fn test_store_holds_hashes_only() {
     assert!(!stored.contains(&poll), "{stored}");
     assert!(stored.contains(&sha256_hex(&poll)), "{stored}");
 
-    let _again = invite::create(&w.ctx, None).unwrap();
+    let _again = invite::create(&w.ctx, None, Grant::of(DeviceRight::Play)).unwrap();
     let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&w.web()), 0o700);
     for name in ["devices.json", "invite.json", "requests.json"] {
@@ -92,7 +95,7 @@ fn test_token_check_compares_every_hash() {
     let w = World::new();
     let signed: Vec<_> = (0..5).map(|i| w.sign_in(&format!("tablet {i}"))).collect();
     let (third, _) = &signed[3];
-    let link = ops::invite(&w.ctx, Caller::Device(third.id.clone()), true).unwrap();
+    let link = invite::create(&w.ctx, Some(&third.id), Grant::of(DeviceRight::Play)).unwrap();
     let linked = invite::redeem(&w.ctx, link.code.as_str(), "tablet")
         .unwrap()
         .into_string();
@@ -130,7 +133,7 @@ fn test_corrupt_device_store_refuses() {
     covers!("R-AUT-03", "T-AUT-04");
     let w = World::new();
     let (device, token) = w.sign_in("steamdeck");
-    let inv = invite::create(&w.ctx, None).unwrap();
+    let inv = invite::create(&w.ctx, None, Grant::of(DeviceRight::Play)).unwrap();
     let good = w.raw("devices.json");
     let schema_two = good.replacen("\"schema\":1", "\"schema\":2", 1);
     let bool_for_int = good.replacen(&format!("\"created\":{T0}"), "\"created\":true", 1);
@@ -170,7 +173,7 @@ fn test_corrupt_device_store_refuses() {
         );
         check(devices::sign_out(&w.ctx, &token), "sign out");
         check(
-            invite::create(&w.ctx, Some(&device.id)).map(drop),
+            invite::create(&w.ctx, Some(&device.id), Grant::of(DeviceRight::Play)).map(drop),
             "link invite",
         );
         // Never overwritten, and the invite spent no try.
@@ -196,7 +199,7 @@ fn test_sign_out_ends_one_token_and_the_device_with_its_last() {
     covers!("F-AUT-02", "F-AUT-05", "T-AUT-05");
     let w = World::new();
     let (deck, first) = w.sign_in("steamdeck");
-    let inv = ops::invite(&w.ctx, Caller::Device(deck.id.clone()), true).unwrap();
+    let inv = invite::create(&w.ctx, Some(&deck.id), Grant::of(DeviceRight::Play)).unwrap();
     let client = invite::redeem(&w.ctx, inv.code.as_str(), "x")
         .unwrap()
         .into_string();
@@ -213,7 +216,7 @@ fn test_sign_out_ends_one_token_and_the_device_with_its_last() {
 
     // Revoke ends every token of the device, at the next check.
     let (tablet, one) = w.sign_in("tablet");
-    let inv = ops::invite(&w.ctx, Caller::Device(tablet.id.clone()), true).unwrap();
+    let inv = invite::create(&w.ctx, Some(&tablet.id), Grant::of(DeviceRight::Play)).unwrap();
     let two = ops::pair(&w.ctx, inv.code.as_str(), "x").unwrap();
     ops::revoke(&w.ctx, Caller::Local, tablet.id.as_str()).unwrap();
     assert_eq!(devices::verify(&w.ctx, &one).unwrap(), None);
@@ -240,7 +243,16 @@ fn test_device_management_by_caller() {
 
     // A device caller renames any device, as the local caller does; a name
     // is made unique, the device's own name aside.
-    let renamed = ops::patch(&w.ctx, me(), tablet.id.as_str(), Some("Podstage"), None).unwrap();
+    let renamed = ops::patch(
+        &w.ctx,
+        me(),
+        tablet.id.as_str(),
+        Change {
+            name: Some("Podstage"),
+            ..Change::default()
+        },
+    )
+    .unwrap();
     assert_eq!(
         (renamed.name.as_str(), renamed.created),
         ("Podstage", T0 + 10)
@@ -249,17 +261,46 @@ fn test_device_management_by_caller() {
         &w.ctx,
         Caller::Local,
         deck.id.as_str(),
-        Some("PODSTAGE"),
-        None,
+        Change {
+            name: Some("PODSTAGE"),
+            ..Change::default()
+        },
     )
     .unwrap();
     assert_eq!(renamed.name, "PODSTAGE 2");
-    let renamed = ops::patch(&w.ctx, me(), deck.id.as_str(), Some("podstage 2"), None).unwrap();
+    let renamed = ops::patch(
+        &w.ctx,
+        me(),
+        deck.id.as_str(),
+        Change {
+            name: Some("podstage 2"),
+            ..Change::default()
+        },
+    )
+    .unwrap();
     assert_eq!((renamed.name.as_str(), renamed.created), ("podstage 2", T0));
-    let e = ops::patch(&w.ctx, me(), deck.id.as_str(), Some("a\u{0}"), None).unwrap_err();
+    let e = ops::patch(
+        &w.ctx,
+        me(),
+        deck.id.as_str(),
+        Change {
+            name: Some("a\u{0}"),
+            ..Change::default()
+        },
+    )
+    .unwrap_err();
     assert_eq!(e.code, Code::BadDevice);
     for caller in [me(), Caller::Local] {
-        let e = ops::patch(&w.ctx, caller, "ffffffff", Some("deck"), None).unwrap_err();
+        let e = ops::patch(
+            &w.ctx,
+            caller,
+            "ffffffff",
+            Change {
+                name: Some("deck"),
+                ..Change::default()
+            },
+        )
+        .unwrap_err();
         assert_eq!(e.code, Code::NotFound);
     }
 
@@ -333,7 +374,7 @@ fn test_a_local_caller_has_no_sign_in_to_link_or_end() {
     let (deck, token) = w.sign_in("steamdeck");
     let before = w.raw("devices.json");
 
-    let e = ops::invite(&w.ctx, Caller::Local, true).unwrap_err();
+    let e = ops::invite(&w.ctx, Caller::Local, true, Ask::default()).unwrap_err();
     assert_eq!(e.code, Code::Invalid);
     assert!(!w.file("invite.json").exists());
     let e = ops::logout(&w.ctx, Caller::Local, &token).unwrap_err();
@@ -347,7 +388,9 @@ fn test_a_local_caller_has_no_sign_in_to_link_or_end() {
 
     // A plain invite needs no sign-in.
     assert_eq!(
-        ops::invite(&w.ctx, Caller::Local, false).unwrap().device,
+        ops::invite(&w.ctx, Caller::Local, false, Ask::default())
+            .unwrap()
+            .device,
         None
     );
 }
@@ -377,7 +420,7 @@ fn test_secrets_never_reach_an_error_or_a_log() {
 fn refusals() -> (Vec<Error>, u8) {
     let w = World::new();
     let (deck, token) = w.sign_in("steamdeck");
-    let inv = invite::create(&w.ctx, None).unwrap();
+    let inv = invite::create(&w.ctx, None, Grant::of(DeviceRight::Play)).unwrap();
     let code = inv.code.as_str().to_owned();
     let wrong = other_code(&code);
     let mut errors = vec![
@@ -388,8 +431,10 @@ fn refusals() -> (Vec<Error>, u8) {
             &w.ctx,
             Caller::Device(deck.id.clone()),
             deck.id.as_str(),
-            Some(&token),
-            None,
+            Change {
+                name: Some(&token),
+                ..Change::default()
+            },
         )
         .unwrap_err(),
     ];
@@ -417,7 +462,7 @@ fn refusals() -> (Vec<Error>, u8) {
     errors.push(requests::ask(&w.ctx, "tablet", "192.0.2.61").unwrap_err());
     errors.push(requests::ask(&w.ctx, "tablet", "192.0.2.60").unwrap_err());
     errors.push(requests::ask(&w.ctx, "", "192.0.2.62").unwrap_err());
-    requests::allow(&w.ctx, &ticket.id).unwrap();
+    requests::allow(&w.ctx, &ticket.id, Grant::of(DeviceRight::Play)).unwrap();
     let good = w.raw("devices.json");
     w.put("devices.json", "{");
     errors.push(requests::poll(&w.ctx, &ticket.id, &poll).unwrap_err());
@@ -475,7 +520,7 @@ fn auth_helper_process() {
     match *role {
         "cli" => {
             for i in 0..20 {
-                let inv = invite::create(&ctx, None).unwrap();
+                let inv = invite::create(&ctx, None, Grant::of(DeviceRight::Play)).unwrap();
                 invite::redeem(&ctx, inv.code.as_str(), &format!("steamdeck {i:02}")).unwrap();
             }
         }
@@ -523,7 +568,7 @@ fn test_cli_and_service_edit_under_one_lock() {
     let ctx = Ctx::system(Paths::under(root));
     let mut seeded = Vec::new();
     for i in 0..20 {
-        let inv = invite::create(&ctx, None).unwrap();
+        let inv = invite::create(&ctx, None, Grant::of(DeviceRight::Play)).unwrap();
         let token = invite::redeem(&ctx, inv.code.as_str(), &format!("tablet {i:02}")).unwrap();
         seeded.push(devices::verify(&ctx, token.as_str()).unwrap().unwrap().id);
     }

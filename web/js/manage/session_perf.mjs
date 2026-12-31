@@ -1,5 +1,5 @@
-// The Performance card of the Sessions page: the session's frame rate, the
-// host's load and its encoder sessions, patched in place.
+// The Performance card of the Sessions page: the session's frame rate and the
+// host's load, patched in place.
 
 import { el } from "../dom.mjs";
 import { t } from "../i18n.mjs";
@@ -30,15 +30,11 @@ function updatePerf(f, state, s) {
   setLoad(f.load.cpu, load.cpu_percent, load.cpu_percent === null || load.cpu_percent === undefined ? ""
     : `${Math.round(load.cpu_percent)} %`);
   setLoad(f.load.ram, ratio(load.ram_used_mb, load.ram_total_mb), mb(load.ram_used_mb, load.ram_total_mb));
-  const n = gpu.encoder_sessions;
-  f.encoderRow.hidden = n === null || n === undefined;
-  f.encoder.textContent = f.encoderRow.hidden ? "" : String(n);
 }
 
 // { node, update(state, session) }
 export function perfCard() {
-  const f = { fps: el("span", { class: "mono" }), encoder: el("span", { class: "mono" }), load: {} };
-  f.encoderRow = info(t("Encoder sessions"), f.encoder);
+  const f = { fps: el("span", { class: "mono" }), load: {} };
   for (const key of ["gpu", "vram", "cpu", "ram"]) {
     f.load[key] = { bar: el("meter", { min: "0", max: "100", value: "0" }), text: el("span", { class: "mono" }) };
   }
@@ -46,7 +42,6 @@ export function perfCard() {
     el("div", { class: "m-grid" },
       info("FPS", f.fps),
       ["gpu", "vram", "cpu", "ram"].map((key) =>
-        info(key.toUpperCase(), el("span", { class: "m-meter" }, f.load[key].bar, f.load[key].text))),
-      f.encoderRow));
+        info(key.toUpperCase(), el("span", { class: "m-meter" }, f.load[key].bar, f.load[key].text)))));
   return { node, update: (state, session) => updatePerf(f, state, session) };
 }

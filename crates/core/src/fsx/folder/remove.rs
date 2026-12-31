@@ -1,13 +1,13 @@
 //! The removal of a [`Folder`]'s entries: one file or link, or a whole
-//! tree that stops at a mount point below it.
+//! tree that stops at a mount point below it; and whether an entry is one.
 
 use std::ffi::OsStr;
 use std::io;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::path::PathBuf;
 
 use rustix::fs as at;
-use rustix::fs::AtFlags;
+use rustix::fs::{AtFlags, Mode, OFlags};
 use rustix::io::Errno;
 
 use super::{Folder, Kind, Meta, check_name, failpoint};
@@ -67,6 +67,17 @@ impl Folder {
         self.remove_tree(name, start, true)
     }
 
+    /// Whether entry `name`, a link not followed, lies on another mount
+    /// than this folder: a mount point, or another device. An overlay that
+    /// has this folder in a layer shows what lies below such a mount, not
+    /// what is read here.
+    pub fn crosses(&self, name: &OsStr) -> io::Result<bool> {
+        check_name(name)?;
+        let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let entry = at::openat(&self.fd, name, flags, Mode::empty())?;
+        Ok(place(entry.as_fd())?.crosses(self.place()?))
+    }
+
     fn remove_tree(&self, name: &OsStr, start: Place, writable: bool) -> io::Result<()> {
         match self.lstat(name)? {
             None => Ok(()),
@@ -98,29 +109,33 @@ impl Folder {
         }
     }
 
-    /// The device and mount of this folder: `fstat` for the device (a test
-    /// sets one with [`failpoint::device`]), `statx` for the mount id and
-    /// whether the folder is a mount root, where the kernel names them.
     fn place(&self) -> io::Result<Place> {
-        let dev = match failpoint::device_of_folder(self.fd.as_fd()) {
-            Some(dev) => dev,
-            None => at::fstat(&self.fd)?.st_dev,
-        };
-        let want = at::StatxFlags::MNT_ID;
-        let (mnt, mount_root) = match at::statx(&self.fd, "", AtFlags::EMPTY_PATH, want) {
-            Ok(st) => (
-                (st.stx_mask & want.bits() != 0).then_some(st.stx_mnt_id),
-                st.stx_attributes_mask
-                    .contains(at::StatxAttributes::MOUNT_ROOT)
-                    && st.stx_attributes.contains(at::StatxAttributes::MOUNT_ROOT),
-            ),
-            Err(Errno::NOSYS) => (None, false),
-            Err(e) => return Err(e.into()),
-        };
-        Ok(Place {
-            dev,
-            mnt,
-            mount_root,
-        })
+        place(self.fd.as_fd())
     }
+}
+
+/// The device and mount of what `fd` holds: `fstat` for the device (a test
+/// sets one with [`failpoint::device`]), `statx` for the mount id and
+/// whether it is a mount root, where the kernel names them.
+fn place(fd: BorrowedFd<'_>) -> io::Result<Place> {
+    let dev = match failpoint::device_of_folder(fd) {
+        Some(dev) => dev,
+        None => at::fstat(fd)?.st_dev,
+    };
+    let want = at::StatxFlags::MNT_ID;
+    let (mnt, mount_root) = match at::statx(fd, "", AtFlags::EMPTY_PATH, want) {
+        Ok(st) => (
+            (st.stx_mask & want.bits() != 0).then_some(st.stx_mnt_id),
+            st.stx_attributes_mask
+                .contains(at::StatxAttributes::MOUNT_ROOT)
+                && st.stx_attributes.contains(at::StatxAttributes::MOUNT_ROOT),
+        ),
+        Err(Errno::NOSYS) => (None, false),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(Place {
+        dev,
+        mnt,
+        mount_root,
+    })
 }

@@ -40,7 +40,7 @@ use tokio::sync::{Notify, broadcast, watch};
 
 use crate::engine::{Engine, Event, Launch, Resume};
 use crate::session::answers::{answer, cancelled, checked, launch_failed, refuse};
-use crate::session::gate::{RtspGate, Sources};
+use crate::session::gate::{LanRange, RtspGate, Sources};
 use crate::session::marks::{Pending, UnderWay};
 use crate::session::state::{Admission, Prepared, Seen, Tracker, grace_over};
 use crate::session::stats::Counter;
@@ -60,6 +60,8 @@ pub struct Options {
     pub hold: Duration,
     /// None outside tests ([`Probe`]).
     pub probe: Option<Probe>,
+    /// The LAN between the sessions, for a session on it.
+    pub lan: Option<LanRange>,
     /// The wall clock outside tests. A test steps its own: a hold then
     /// ends when the test says, not after real time a loaded machine may
     /// overrun before the test's next step.
@@ -90,12 +92,14 @@ pub enum Point<'a> {
 
 /// `session [--config PATH]`, `app` what the apps get from the streamer's
 /// environment (their session bus and the sandbox HOME), `input` the most
-/// a client may send ([`crate::engine::input_limit`]). The sandbox HOME is
+/// a client may send ([`crate::engine::input_limit`]), `lan` the LAN
+/// between the sessions when this one is on it. The sandbox HOME is
 /// checked first: without it nothing starts.
 pub fn run(
     args: &[String],
     app: crate::engine::AppEnv,
     input: u32,
+    lan: Option<LanRange>,
     build: String,
 ) -> Result<(), String> {
     app.check()?;
@@ -120,6 +124,7 @@ pub fn run(
             build,
             hold: state::HOLD,
             probe: None,
+            lan,
             clock: Arc::new(|| podstage_core::sys::unix_secs(SystemTime::now())),
         };
         serve(engine, gate, opts, ended).await
@@ -211,6 +216,8 @@ pub struct Streamer<E> {
     build: String,
     tick: Duration,
     grace: Option<Duration>,
+    /// [`Options::lan`].
+    lan: Option<LanRange>,
     capabilities: Capabilities,
     /// `HelloAnswer.addresses`, read once at the start ([`own_addresses`]).
     addresses: Vec<Ipv4Addr>,
@@ -257,7 +264,8 @@ impl<E: Engine> Streamer<E> {
         let states = watch::channel(tracker.state().clone()).0;
         Streamer {
             capabilities: engine.capabilities(),
-            addresses: own_addresses(),
+            addresses: own_addresses(opts.lan),
+            lan: opts.lan,
             grace: config::grace(&opts.file),
             engine,
             gate,
@@ -432,7 +440,7 @@ impl<E: Engine> Streamer<E> {
     /// addresses read now for one that came through loopback. A list that
     /// does not read leaves loopback, with this log line.
     fn sources(&self, peer: Peer) -> Sources {
-        Sources::of(peer, self.file.map_guest_addr, || {
+        Sources::of(peer, self.file.map_guest_addr, self.lan, || {
             podstage_core::sys::interface_addresses().unwrap_or_else(|e| {
                 tracing::warn!("the session's interface addresses do not read: {e}");
                 Vec::new()
@@ -528,19 +536,20 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The session's IPv4 addresses but loopback, each once, in `getifaddrs`
-/// order: the host addresses pasta copied into the session's namespace
+/// The session's IPv4 addresses but loopback and the one on `lan`, the LAN
+/// between the sessions, each once, in `getifaddrs` order: the host addresses pasta copied into the session's namespace
 /// when the container started, which stay as they were while the session
 /// runs. The service names one in a ticket for a client on the host, so
 /// that client's stream arrives through pasta's tap path from the
 /// map-guest address. A list that does not read is empty, with this log
 /// line, and such a ticket stays on loopback.
-fn own_addresses() -> Vec<Ipv4Addr> {
+fn own_addresses(lan: Option<LanRange>) -> Vec<Ipv4Addr> {
     match podstage_core::sys::interface_ipv4() {
         Ok(pairs) => {
             let mut out: Vec<Ipv4Addr> = Vec::new();
             for (_, address) in pairs {
-                if !out.contains(&address) {
+                let on_lan = lan.is_some_and(|lan| lan.contains(address.into()));
+                if !on_lan && !out.contains(&address) {
                     out.push(address);
                 }
             }

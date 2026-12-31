@@ -8,6 +8,7 @@ use clap::{Subcommand, ValueEnum};
 use podstage_core::error::{Error, Result};
 use podstage_core::ops;
 use podstage_core::podman::argv::Mode;
+use podstage_core::podman::image::{self, HostBuild};
 use podstage_core::run::Caller;
 use podstage_core::session::SessionInfo;
 use podstage_core::session::lifecycle::{self, RuntimeStart};
@@ -41,6 +42,11 @@ enum Command {
     },
     /// Build the session image.
     Build,
+    /// Write what `build` hands podman into an empty folder, for
+    /// tools/build_appimage.sh: prints the source hash, then `prebuilt` or
+    /// `source` as the way `build` would take.
+    #[command(hide = true)]
+    Recipe { dir: PathBuf },
     /// Remove images left over from earlier builds.
     PruneImages,
     /// Stop a session: NAME, --all, or the only one that runs.
@@ -87,6 +93,14 @@ pub fn run(env: &Env, args: Args) -> ExitCode {
         Command::Build => body(|| {
             let built = ops::setup::build_image(&env.ctx, Caller::Local, &Print)?;
             println!("{} ({})", built.message, built.image);
+            Ok(ExitCode::SUCCESS)
+        }),
+        Command::Recipe { dir } => body(|| {
+            let (hash, host) = image::write_recipe(&env.ctx, &dir)?;
+            println!("{hash}\n{}", host.stage());
+            if let HostBuild::Source(why) = host {
+                eprintln!("{why}");
+            }
             Ok(ExitCode::SUCCESS)
         }),
         Command::PruneImages => body(|| prune(env)),

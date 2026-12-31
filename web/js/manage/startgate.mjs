@@ -5,7 +5,7 @@
 // needs no change here.
 
 import { api } from "../api.mjs";
-import { codeText, t } from "../i18n.mjs";
+import { blockerText, t } from "../i18n.mjs";
 import { RESOLUTION_PRESETS } from "../play_state.mjs";
 import { ask } from "./shell.mjs";
 
@@ -45,7 +45,7 @@ function choicesOf(answer, blocker) {
 }
 
 export function sentences(blockers) {
-  return blockers.map((b) => codeText(b.code, b.detail)).join(" ");
+  return blockers.map(blockerText).join(" ");
 }
 
 // One round over the blockers: {fields} with the answer picked, {error} when
@@ -57,7 +57,7 @@ async function answerFor(name, blockers, question) {
   const choices = blocker.answers.flatMap((a) => choicesOf(a, blocker));
   if (!choices.length) return { error: sentences(blockers) };
   choices[0][2] = true;
-  const picked = await question(name, [codeText(blocker.code, blocker.detail)], choices);
+  const picked = await question(name, [blockerText(blocker)], choices);
   return picked === null ? null : { fields: picked };
 }
 

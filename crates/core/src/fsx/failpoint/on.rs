@@ -108,7 +108,8 @@ pub fn clear_hook() {
 /// scan of its source `path`, `move conclude` between a failed step of a
 /// sandbox move and the read of the config `path` that decides it, `lutris
 /// read` between the last row of the Lutris database `path` and the check
-/// that the file did not change.
+/// that the file did not change, `upper compare` before file `path` (its
+/// name) of an overlay upper is compared with the desktop's.
 pub fn reached(name: &str, path: &Path) {
     HOOK.with(|h| {
         if let Some(hook) = h.borrow().as_ref() {

@@ -34,6 +34,7 @@ fn running_session(ctx: &Ctx) -> Sid {
         kept: Vec::new(),
         app: None,
         mouse_keyboard: true,
+        lan: None,
     };
     state::save(ctx, &a, &record).unwrap();
     fs::create_dir_all(ctx.paths.share_dir(&a)).unwrap();
@@ -162,4 +163,24 @@ fn test_the_tick_brings_a_stream_to_the_tray() {
         ]
     );
     svc.stop().unwrap();
+}
+
+#[test]
+fn test_the_tick_hands_the_streaming_sessions_on() {
+    covers!("F-HST-32");
+    let rig = Rig::new(CONFIG);
+    let ctx = rig.world.ctx();
+    let a = running_session(&ctx);
+    rig.pod
+        .container("podstage-stream-a")
+        .id(CONTAINER)
+        .state("running")
+        .image(IMAGE)
+        .add();
+    write(&ctx, &a, StreamPhase::Streaming);
+    let svc = rig.serve();
+    let streaming = svc.shared().companion.streaming();
+    until("the stream", || streaming.borrow().contains(&a));
+    write(&ctx, &a, StreamPhase::Grace);
+    until("its end", || streaming.borrow().is_empty());
 }

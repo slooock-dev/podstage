@@ -9,7 +9,9 @@
 // entry (POST games/batch, a maintenance job). A Wine-runner row lists its
 // save folders; the ticked ones go as their host paths, which the host
 // matches against what it finds again. Rows that are listed
-// already or cannot be added are greyed. Host strings reach the page as
+// already or cannot be added are greyed. A scan row names its start file
+// and kind below the name, and the links its start would miss in a session
+// across the row. Host strings reach the page as
 // text nodes; the English note pieces of a source are translated where the
 // catalog has them.
 
@@ -19,7 +21,7 @@ import { focus, focusables } from "../focus.mjs";
 import { codeText, t, tk } from "../i18n.mjs";
 import { pickPath } from "./filepicker.mjs";
 import { BY_HAND, SOURCES, batchItems, confirmCodes, defaultPick, noteKey, rowNoteKey, sourceLabelKey, sourceRows,
-  switchesSandboxes } from "./games_model.mjs";
+  startKindKey, switchesSandboxes } from "./games_model.mjs";
 import { ask, closeDialog, openDialog } from "./shell.mjs";
 import { jobRefusal, prefixLabel, refusal, sizeText } from "./util.mjs";
 
@@ -93,6 +95,29 @@ export function rowNote(row, local) {
   return rowNoteKey(row, tk, local).map(tk).join("; ");
 }
 
+// The line below a scan row's name: its start file and kind, and that a
+// row the scan lists is a desktop shortcut. Null for a row without them
+// (the record sources, an older host).
+function startLine(row) {
+  if (!row.start_file) return null;
+  const rest = [row.start_kind ? t(startKindKey(row.start_kind)) : "",
+    row.source === "desktop-steam" ? t("from Desktop Steam") : ""].filter(Boolean);
+  return el("span", { class: "m-add-start muted" }, el("span", { class: "mono" }, row.start_file),
+    rest.map((text) => ` · ${text}`));
+}
+
+let warnIds = 0;
+
+// What the start of the row would miss in a session, a sentence each; null
+// without one.
+function warnLines(row) {
+  const warnings = row.warnings || [];
+  if (!warnings.length) return null;
+  warnIds += 1;
+  return el("div", { class: "m-add-warn warn", id: `m-add-warn-${warnIds}` },
+    warnings.map((w) => el("p", {}, tk(noteKey(w, tk)))));
+}
+
 // A skip or a batch note: its own note in this page's language, else the
 // host's text (error details are English).
 function outcomeText(entry) {
@@ -119,9 +144,10 @@ export function openAddGames({ local, onByHand, onAdded }) {
   const nav = el("div", { class: "m-add-sources", role: "group", "aria-label": t("Source") });
   const folders = el("div", { class: "m-row", hidden: true });
   const note = el("p", { class: "muted", role: "status" });
+  const prefixHead = el("span", {});
   const head = el("div", { class: "m-add-row m-add-head muted" },
     el("span", {}), el("span", {}, t("Game")), el("span", {}, t("Runs with")),
-    el("span", {}, t("Prefix")), el("span", {}, t("Note")));
+    prefixHead, el("span", {}, t("Note")));
   const list = el("div", { class: "m-add-list" });
   const addButton = el("button", { type: "button", class: "primary", "data-focus": true, "data-key": "add-batch",
     "data-action": "games.add_batch", onclick: () => add() });
@@ -160,8 +186,9 @@ export function openAddGames({ local, onByHand, onAdded }) {
 
   function renderRow(r) {
     const usable = !r.blocked && !r.duplicate;
+    const warn = warnLines(r);
     const check = el("input", { type: "checkbox", "data-focus": true, "aria-label": r.name,
-      disabled: !usable || r.pick.added });
+      "aria-describedby": warn && warn.id, disabled: !usable || r.pick.added });
     // The label around the box is the touch target (40 px).
     const checkLabel = el("label", { class: "m-add-check" }, check);
     check.checked = r.pick.checked;
@@ -182,16 +209,18 @@ export function openAddGames({ local, onByHand, onAdded }) {
         renderList();
       });
     } else {
-      prefix = el("span", {}, r.prefix_choices.length ? prefixLabel(r.prefix_choices[0]) : "-");
+      // A Linux game has no prefix: the cell stays empty.
+      prefix = el("span", {}, r.prefix_choices.length ? prefixLabel(r.prefix_choices[0]) : "");
     }
     const saveRow = r.pick.prefix === "shared" ? renderSaves(r, usable) : null;
     const text = r.pick.result || rowNote(r, local);
-    return el("div", { class: `m-add-row${usable ? "" : " muted"}`, "data-key": `row:${r.name}` },
+    return el("div", { class: `m-add-row${usable ? "" : " muted"}${warn ? " m-add-warned" : ""}`, "data-key": `row:${r.name}` },
       checkLabel,
-      el("span", { class: "m-add-name" }, r.name),
+      el("span", { class: "m-add-name" }, r.name, startLine(r)),
       el("span", { class: "m-wrap" }, r.runs_with),
       prefix,
       el("span", { class: `m-wrap m-add-note${r.pick.failed ? " warn" : ""}` }, text),
+      warn,
       saveRow);
   }
 
@@ -240,6 +269,7 @@ export function openAddGames({ local, onByHand, onAdded }) {
         : selected === "scan" && !dirs.length ? t("Add a folder that holds your games.")
           : t("No games found.");
       head.hidden = !l.rows.length;
+      prefixHead.textContent = l.rows.some((r) => r.prefix_choices.length) ? t("Prefix") : "";
       list.replaceChildren(...l.rows.map(renderRow));
     }
     count();
@@ -329,7 +359,8 @@ export function openAddGames({ local, onByHand, onAdded }) {
 
   // Adds the checked rows of the shown source in one batch; the library_rw
   // question names the sandboxes and is asked once. Closes when every row
-  // went in without a note, else shows each row's outcome.
+  // went in without a note or a warning, else shows each row's outcome: a
+  // warning says what to do after the add.
   async function add() {
     const rows = checked();
     if (!rows.length || busy) return;
@@ -374,8 +405,10 @@ export function openAddGames({ local, onByHand, onAdded }) {
     const addedIdx = new Set(out.added_items.map((x) => x.index));
     const notes = new Map();
     for (const n of out.notes) notes.set(n.index, [...(notes.get(n.index) || []), outcomeText(n)]);
-    if (out.added_items.length) onAdded(t("{n} games added.", { n: out.added_items.length }));
-    if (!skipped.size && !notes.size) {
+    if (out.added_items.length) onAdded(out.added_items.length === 1
+      ? t("1 game added.") : t("{n} games added.", { n: out.added_items.length }));
+    const warned = rows.some((r) => (r.warnings || []).length);
+    if (!skipped.size && !notes.size && !warned) {
       closeDialog(layer);
       return;
     }

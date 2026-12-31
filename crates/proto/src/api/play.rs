@@ -4,8 +4,8 @@
 use std::fmt;
 use std::net::IpAddr;
 
-use super::is_false;
 use super::jobs::JobSummary;
+use super::{DeviceRight, is_false};
 use crate::codes::Blocker;
 use crate::host::{Codec, Open, StreamPhase};
 use crate::ids::{GameId, Sid};
@@ -13,7 +13,8 @@ use crate::session_files::LaunchState;
 use serde::{Deserialize, Serialize};
 
 /// `GET /api/v1/state`. `config_rev` changes with every config write; `hint` asks the surfaces
-/// to show the note on an old config.
+/// to show the note on an old config; `right` is what the reader may do, manage where a
+/// service without rights leaves it out.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct State {
     pub sessions: Vec<SessionEntry>,
@@ -26,6 +27,11 @@ pub struct State {
     pub hint: bool,
     #[serde(deserialize_with = "crate::unknown::read")]
     pub caller: CallerKind,
+    #[serde(
+        default = "DeviceRight::absent",
+        deserialize_with = "crate::unknown::read"
+    )]
+    pub right: DeviceRight,
 }
 
 /// One running or reserved session, sorted by `since`. `foreign` marks a session of an older
@@ -35,7 +41,9 @@ pub struct State {
 /// (reserved, foreign). `launch`: the queued game Steam holds at a confirmation it does not show
 /// on the stream; null while none is held, any game runs or no stream of this start runs.
 /// `mouse_keyboard`: `host.mouse_keyboard` as the session started, which its streamer keeps;
-/// null for a session whose state does not read (foreign).
+/// null for a session whose state does not read (foreign). `lan`: the session is on the LAN
+/// between the sessions, false for one that could not join it; null for one that was not to join
+/// (`host.session_lan` off, one sandbox) or has not yet.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionEntry {
     pub sandbox: Option<Sid>,
@@ -68,6 +76,7 @@ pub struct SessionEntry {
     pub first_frame: Option<bool>,
     pub launch: Option<LaunchHold>,
     pub mouse_keyboard: Option<bool>,
+    pub lan: Option<bool>,
 }
 
 /// A queued game launch Steam holds (`launch.json`): `app` the launched id in decimal digits,
@@ -170,6 +179,10 @@ pub struct HostInfo {
     pub up: bool,
     pub port: u16,
     pub mouse_keyboard: bool,
+    /// The service takes [`StreamRequest::fps_millihz`]. Absent reads as
+    /// false: a service without it refuses a request that carries the key.
+    #[serde(default)]
+    pub fps_millihz: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -186,6 +199,7 @@ pub struct GpuLoad {
     pub percent: Option<f64>,
     pub vram_used_mb: Option<u64>,
     pub vram_total_mb: Option<u64>,
+    /// Always null: no driver counts the streamer's Vulkan encoders.
     pub encoder_sessions: Option<u32>,
 }
 
@@ -283,6 +297,11 @@ pub struct StreamRequest {
     pub sandbox: Sid,
     pub kind: StreamKind,
     pub mode: StreamMode,
+    /// The exact rate of `mode.fps` in thousandths of a frame per second
+    /// (59940 for 60), absent for a whole one. Sent only to a service whose
+    /// [`HostInfo::fps_millihz`] says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps_millihz: Option<u32>,
 }
 
 /// A stream's picture: width and height in pixels, frames per second.
@@ -354,6 +373,11 @@ pub struct NativeTicket {
     pub app_id: u32,
     pub keys: TicketKeys,
     pub mode: StreamMode,
+    /// The exact rate of `mode.fps`, as [`StreamRequest::fps_millihz`]; absent
+    /// for a whole one. Beside `mode`, not in it: readers of a mode refuse
+    /// unknown keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps_millihz: Option<u32>,
     pub audio: StreamAudio,
     pub codecs: u32,
     pub hdr: bool,

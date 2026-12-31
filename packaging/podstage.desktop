@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=podstage
-Comment=Headless Steam streaming sandbox manager
+Comment=One PC, one game library, a virtual gaming PC for everyone who plays
 Exec=podstage
 Icon=podstage
 Terminal=false

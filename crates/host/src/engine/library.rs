@@ -3,6 +3,8 @@
 
 use moonshine::clients::Permissions;
 use moonshine::config::{ApplicationConfig, Config};
+use moonshine::session::manager::SessionSettings;
+use podstage_proto::api::Surface;
 use podstage_proto::host::AppCommand;
 use podstage_proto::session_files::SessionFile;
 use podstage_proto::session_files::paths::APP_SHARE;
@@ -22,7 +24,7 @@ pub const APP_HOME: &str = "PS_APP_HOME";
 pub const MOUSE_KEYBOARD: &str = "PS_MOUSE_KEYBOARD";
 
 /// The most any client of the session may send
-/// (`SessionManager::limit_input`), from [`MOUSE_KEYBOARD`]: input alone,
+/// (`SessionSettings::input_limit`), from [`MOUSE_KEYBOARD`]: input alone,
 /// so no client gets the clipboard, a server command or a file, and no
 /// mouse or keyboard for `disabled`. Any other value, or none, passes
 /// them.
@@ -32,6 +34,26 @@ pub fn input_limit(mouse_keyboard: Option<&str>) -> u32 {
     } else {
         Permissions::INPUT
     }
+}
+
+/// The manifest of ferriscope's Vulkan layer, which the image installs: a
+/// 64-bit game presents through it to the streamer's compositor.
+pub(super) const WSI_LAYER: &str =
+    "/usr/share/vulkan/implicit_layer.d/VkLayer_FERRISCOPE_wsi.x86_64.json";
+
+/// The pointer hides after this many ms at rest.
+const CURSOR_HIDE_MS: u64 = 3000;
+
+/// How the session's `app` runs, for the log; `layer`: [`WSI_LAYER`] is
+/// there. Without the layer every game presents through Xwayland, without
+/// HDR and pacing feedback, and nothing else says so.
+pub(super) fn start_line(app: &AppCommand, layer: bool) -> String {
+    format!(
+        "the app: {}, Steam integration {}, ferriscope's Vulkan layer {}",
+        app.title,
+        if app.steam_integration { "on" } else { "off" },
+        if layer { "found" } else { "missing" }
+    )
 }
 
 /// What the app gets from the streamer's environment beyond the library's
@@ -66,7 +88,8 @@ impl AppEnv {
 /// bus Steam crash-loops, silently but for its own log; the library's
 /// sandbox user manager, the one other source of the variable, does not
 /// start in the container, its cgroup is read-only) and the sandbox HOME
-/// as `HOME` and working directory, in place of the streamer's.
+/// as `HOME` and working directory, in place of the streamer's. Steam
+/// controls the compositor only where the app says so.
 pub(super) fn application(app: AppCommand, env: &AppEnv) -> ApplicationConfig {
     let mut vars = std::collections::BTreeMap::new();
     if let Some(bus) = &env.bus {
@@ -85,7 +108,18 @@ pub(super) fn application(app: AppCommand, env: &AppEnv) -> ApplicationConfig {
         launch_timeout_secs: 5,
         env: vars,
         working_directory: env.home.as_ref().map(std::path::PathBuf::from),
+        steam_integration: app.steam_integration,
         ..Default::default()
+    }
+}
+
+/// The session manager's settings: `config`'s, and no client past `input`
+/// ([`input_limit`]). Left out, every client has its mouse and keyboard,
+/// silently.
+pub(super) fn manager_settings(config: &Config, input: u32) -> SessionSettings {
+    SessionSettings {
+        input_limit: input,
+        ..SessionSettings::from(config)
     }
 }
 
@@ -143,20 +177,29 @@ fn settings(file: &SessionFile) -> Result<serde_json::Value, String> {
                 "command": [],
                 "quick_suspend": false,
                 // A pad of unknown kind gets an Xbox pad, also with motion
-                // sensors, as in 0.11. A Steam pad (kind or Valve's ID)
-                // gets upstream's Steam Controller; no switch keeps 0.11's
-                // Xbox pad for it.
-                "gamepad": { "motion_profile": "off" },
+                // sensors. A Steam pad (kind or Valve's ID) gets the
+                // library's Steam Controller where Steam runs, which alone
+                // reads it: it has no event node, so on another surface
+                // every program would be deaf to the pad, silently. A
+                // DualSense is a Bluetooth pad: the library plugs a wired
+                // one into the host's `vhci-hcd` where it may, a USB device
+                // with a sound card on the host.
+                "gamepad": {
+                    "motion_profile": "off",
+                    "dualsense": "bluetooth",
+                    "steam_controller": file.surface.known() == Some(Surface::Bigpicture),
+                },
             },
             "audio": {
                 "port": file.ports.audio,
-                // The apps' microphone source, fed by the browser stream.
+                // The apps' microphone source, fed by the browser stream. The
+                // library's port for it stays shut: the server is gated
+                // (patch 0001).
                 "microphone": true,
-                "microphone_port": microphone_port(file)?,
                 "headphone_surround": false,
             },
         },
-        "compositor": { "hdr": file.hdr },
+        "compositor": { "hdr": file.hdr, "cursor_hide_ms": CURSOR_HIDE_MS },
         "sandbox": {
             "read_only": [share],
             "writable": [share.join(APP_SHARE)],
@@ -176,25 +219,6 @@ fn settings(file: &SessionFile) -> Result<serde_json::Value, String> {
         }
     }
     Ok(cfg)
-}
-
-/// The port of the library's Moonlight microphone listener: GameStream's
-/// own place, one above audio, inside the session's network. The session
-/// does not publish it and a gated server offers it to no client (S6).
-/// The library binds it before the video and control ports and only warns
-/// when it cannot: at a session port the stream would not start, as with
-/// upstream's fixed 48001 for a sandbox whose control port is 48001.
-fn microphone_port(file: &SessionFile) -> Result<u16, String> {
-    let p = &file.ports;
-    match p.audio.checked_add(1) {
-        Some(port) if ![p.rtsp, p.video, p.control].contains(&port) && p.browser != Some(port) => {
-            Ok(port)
-        }
-        _ => Err(format!(
-            "no microphone port beside the session's ports (audio {})",
-            p.audio
-        )),
-    }
 }
 
 #[cfg(test)]

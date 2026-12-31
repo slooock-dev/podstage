@@ -13,12 +13,14 @@ use std::time::{Duration, Instant};
 
 use podstage_core::auth::lock_wait;
 use podstage_core::auth::requests::{self, AccessState};
+use podstage_core::auth::rights::Grant;
 use podstage_core::fsx;
 use podstage_core::locks;
-use podstage_core::ops::devices as ops;
+use podstage_core::ops::devices::{self as ops, Ask};
 use podstage_core::ops::settings;
 use podstage_core::run::Caller;
 use podstage_proto::Code;
+use podstage_proto::api::DeviceRight;
 use podstage_testkit::covers;
 
 use crate::auth_support::{
@@ -74,13 +76,13 @@ fn test_requests_switched_off() {
     covers!("F-AUT-04");
     let w = World::new();
     let early = ask(&w, "tablet", A);
-    requests::allow(&w.ctx, &early.id).unwrap();
+    requests::allow(&w.ctx, &early.id, Grant::of(DeviceRight::Play)).unwrap();
     let waiting = ask(&w, "steamdeck", B);
 
     // Switched off through the settings: final for what waits.
     switch(&w, false);
     assert_eq!(refused(&w, "tablet", "192.0.2.62"), Code::RequestsOff);
-    let e = ops::allow(&w.ctx, Caller::Local, &waiting.id).unwrap_err();
+    let e = ops::allow(&w.ctx, Caller::Local, &waiting.id, Ask::default()).unwrap_err();
     assert_eq!(e.code, Code::RequestsOff);
     assert!(requests::pending(&w.ctx).is_empty());
     let listed = ops::requests(&w.ctx, Caller::Local).unwrap();
@@ -97,7 +99,7 @@ fn test_requests_switched_off() {
     switch(&w, true);
     assert!(ops::requests(&w.ctx, Caller::Local).unwrap().enabled);
     assert!(requests::pending(&w.ctx).is_empty());
-    let e = ops::allow(&w.ctx, Caller::Local, &waiting.id).unwrap_err();
+    let e = ops::allow(&w.ctx, Caller::Local, &waiting.id, Ask::default()).unwrap_err();
     assert_eq!(e.code, Code::NotFound);
     let next = ask(&w, "tablet", "192.0.2.62");
     assert!(matches!(poll(&w, &waiting), AccessState::Denied));
@@ -123,7 +125,7 @@ fn test_a_failed_deny_at_the_switch_off_is_caught_by_the_switch_on() {
     let logged = |text: &str| log_lines().iter().any(|l| l.contains(text));
     assert!(logged("the pending ones not denied"));
     assert_eq!(requests::pending(&w.ctx).len(), 1, "the deny did not fail");
-    let e = ops::allow(&w.ctx, Caller::Local, &first.id).unwrap_err();
+    let e = ops::allow(&w.ctx, Caller::Local, &first.id, Ask::default()).unwrap_err();
     assert_eq!(e.code, Code::RequestsOff);
     // The switch-on denies it before the switch is on.
     switch(&w, true);
@@ -133,7 +135,7 @@ fn test_a_failed_deny_at_the_switch_off_is_caught_by_the_switch_on() {
             .requests
             .is_empty()
     );
-    let e = ops::allow(&w.ctx, Caller::Local, &first.id).unwrap_err();
+    let e = ops::allow(&w.ctx, Caller::Local, &first.id, Ask::default()).unwrap_err();
     assert_eq!(e.code, Code::NotFound);
     assert!(matches!(poll(&w, &first), AccessState::Denied));
 
@@ -145,7 +147,7 @@ fn test_a_failed_deny_at_the_switch_off_is_caught_by_the_switch_on() {
     assert_eq!(requests::pending(&w.ctx).len(), 1);
     switch(&w, true);
     assert!(requests::pending(&w.ctx).is_empty());
-    let e = ops::allow(&w.ctx, Caller::Local, &second.id).unwrap_err();
+    let e = ops::allow(&w.ctx, Caller::Local, &second.id, Ask::default()).unwrap_err();
     assert_eq!(e.code, Code::NotFound);
 }
 
@@ -207,7 +209,7 @@ fn test_a_switch_on_across_a_switch_off_without_the_store_lock_is_refused() {
     });
     assert_eq!(config(&w), off);
     assert_eq!(requests::pending(&w.ctx).len(), 1);
-    let e = ops::allow(&w.ctx, Caller::Local, &waiting.id).unwrap_err();
+    let e = ops::allow(&w.ctx, Caller::Local, &waiting.id, Ask::default()).unwrap_err();
     assert_eq!(e.code, Code::RequestsOff);
 }
 
@@ -266,7 +268,7 @@ fn test_an_allow_that_waited_through_a_switch_off_is_refused() {
     let waiting = ask(&w, "steamdeck", B);
     let held = locks::file_lock(&w.file("auth.lock"), Duration::ZERO).unwrap();
     thread::scope(|s| {
-        let allow = s.spawn(|| ops::allow(&w.ctx, Caller::Local, &waiting.id));
+        let allow = s.spawn(|| ops::allow(&w.ctx, Caller::Local, &waiting.id, Ask::default()));
         thread::sleep(Duration::from_millis(300));
         // What a switch-off writes under the store lock it holds.
         w.set_access_requests(false);

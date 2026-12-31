@@ -281,7 +281,10 @@ fn a_blocker_without_answer_ends_the_start_with_its_sentence() {
     );
     script(&s, &click(700, "session.start"));
     let dom = page(&s, "session", 4000);
-    assert!(dom.contains("The streaming image is not built."), "{dom}");
+    assert!(
+        dom.contains("The streaming image is missing or outdated."),
+        "{dom}"
+    );
     assert!(s.sent("POST", "/api/v1/session/start").is_empty());
 }
 
@@ -458,6 +461,28 @@ fn the_logs_follow_the_chosen_sandbox() {
 }
 
 #[test]
+fn times_take_the_format_of_the_browsers_language() {
+    if !present() {
+        return;
+    }
+    covers!("F-WEB-11");
+    let s = site();
+    let line = json!({"sandbox": "stream-a", "t": "2027-01-15T13:05:06.007+00:00", "msg": "hello"});
+    s.answer(
+        "GET",
+        "/api/v1/logs",
+        200,
+        json!({"lines": [line], "cursor": "1"}),
+    );
+    script(
+        &s,
+        "Object.defineProperty(navigator, 'language', { value: 'de-DE' });",
+    );
+    let dom = page(&s, "logs", 6000);
+    assert!(dom.contains(":05:06,007</span>"), "{dom}");
+}
+
+#[test]
 fn a_device_is_renamed_and_no_client_is_offered() {
     if !present() {
         return;
@@ -469,7 +494,7 @@ fn a_device_is_renamed_and_no_client_is_offered() {
         "/api/v1/auth/devices/d1",
         200,
         json!({"id": "d1", "name": "steamdeck", "created": 1, "kind": "web", "last_seen": null,
-            "sandboxes": null}),
+            "sandboxes": null, "right": "play"}),
     );
     script(
         &s,

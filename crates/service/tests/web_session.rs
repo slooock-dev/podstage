@@ -46,13 +46,59 @@ fn sessions_page_shows_quality_and_hint() {
     ] {
         assert_eq!(value(&dom, caption), Some(expected), "{caption}: {dom}");
     }
-    assert!(dom.contains("Packets get lost on the way"), "{dom}");
+    // Lost packets are a figure, no warning.
+    assert!(!dom.contains("Packets get lost"), "{dom}");
     let dom = page(
         &streaming(|s| s["sessions"][0]["quality"]["hint"] = json!("host")),
         "session",
         3000,
     );
     assert!(dom.contains("The host encodes slower"), "{dom}");
+}
+
+/// The course of the figures beside them: a band for each one the stream
+/// has, from the second answer on.
+#[test]
+fn sessions_page_draws_the_course_of_the_figures() {
+    if !present() {
+        return;
+    }
+    covers!("F-WEB-07");
+    // Not the aria-hidden of the drawings.
+    const HIDDEN: &str = " hidden=\"\"";
+    let band = |dom: &str, key: &str| {
+        let at = dom.find(&format!("data-band=\"{key}\"")).expect("band");
+        let start = dom[..at].rfind('<').expect("tag");
+        let end = at + dom[at..].find("</svg>").expect("drawing");
+        dom[start..end].to_owned()
+    };
+    let dom = page(&streaming(|_| {}), "session", 5000);
+    for (key, worst) in [
+        ("fps", "min 60 fps"),
+        ("bitrate", "max 20.0 Mbit/s"),
+        ("encode", "max 3.2 ms"),
+        ("roundTrip", "max 8 ms"),
+        ("loss", "max 2.5 %"),
+    ] {
+        let band = band(&dom, key);
+        assert!(band.contains(worst), "{key}: {band}");
+        assert!(
+            band.contains("m-course-line") && band.contains("d=\"M "),
+            "{key}: {band}"
+        );
+        assert!(!band.contains(HIDDEN), "{key}: {band}");
+    }
+    assert!(dom.contains("1 min ago"), "{dom}");
+
+    let site = streaming(|s| s["sessions"][0]["quality"]["loss_percent"] = json!(null));
+    let dom = page(&site, "session", 5000);
+    assert!(band(&dom, "loss").contains(HIDDEN), "{dom}");
+    assert!(!band(&dom, "fps").contains(HIDDEN), "{dom}");
+
+    let site = streaming(|s| s["sessions"][0]["quality"] = json!(null));
+    let dom = page(&site, "session", 5000);
+    let course = element(&dom, "class=\"m-course\"", ">");
+    assert!(course.contains(HIDDEN), "{course}");
 }
 
 #[test]
@@ -137,11 +183,12 @@ fn sessions_page_shows_refused_and_saves_lines() {
     if !present() {
         return;
     }
-    covers!("F-WEB-07");
+    covers!("F-WEB-07", "F-SES-10");
     let dom = page(
         &streaming(|s| {
             s["sessions"][0]["refused"] = json!([{"game": "example-game", "name": "Example Game",
                 "holder": null, "at": 1}]);
+            s["sessions"][0]["lan"] = json!(false);
             s["sessions"][0]["saves_elsewhere"] = json!([{"game": "demo-racer",
                 "name": "Demo Racer", "holder": "stream-a", "at": 1}]);
         }),
@@ -153,7 +200,15 @@ fn sessions_page_shows_refused_and_saves_lines() {
         dom.contains("Demo Racer runs without save sync: its saves sync in stream-a."),
         "{dom}"
     );
+    let no_lan = "LAN games do not find this session.";
+    assert!(dom.contains(no_lan), "{dom}");
     assert!(!dom.contains("null"), "{dom}");
+    // On the LAN, and one that was not to join.
+    for lan in [json!(true), json!(null)] {
+        let site = streaming(|s| s["sessions"][0]["lan"] = lan.clone());
+        let dom = page(&site, "session", 3000);
+        assert!(!dom.contains(no_lan), "{lan}: {dom}");
+    }
 }
 
 #[test]
@@ -251,7 +306,7 @@ fn sessions_page_shows_the_streams_mode_as_resolution() {
     let dom = page(&following(false), "session", 3000);
     assert_eq!(
         value(&dom, "Resolution"),
-        Some("follows the device, otherwise 1080p60"),
+        Some("Automatic (from the device), otherwise 1080p60"),
         "{dom}"
     );
     assert_eq!(value(&dom, "Frame rate"), None, "{dom}");
@@ -274,4 +329,12 @@ fn play_shows_the_streams_mode_as_resolution() {
     ));
     let dom = s.dom("/", 4000);
     assert!(dom.contains("1280x800 at 60 fps"), "session: {dom}");
+
+    let s = following(false);
+    s.script(play);
+    let dom = s.dom("/", 3000);
+    assert!(
+        dom.contains(">Automatic (from the device)</span>"),
+        "tile: {dom}"
+    );
 }

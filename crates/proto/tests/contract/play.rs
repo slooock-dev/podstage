@@ -18,6 +18,7 @@ pub fn f_state() -> State {
         old_config_present: true,
         hint: true,
         caller: CallerKind::Local,
+        right: DeviceRight::Manage,
     }
 }
 
@@ -32,6 +33,7 @@ pub fn m_state() -> State {
         old_config_present: true,
         hint: true,
         caller: CallerKind::Device,
+        right: DeviceRight::Play,
     }
 }
 
@@ -60,6 +62,7 @@ pub fn f_session_entry() -> SessionEntry {
         first_frame: Some(true),
         launch: Some(f_launch_hold()),
         mouse_keyboard: Some(false),
+        lan: Some(true),
     }
 }
 
@@ -88,6 +91,7 @@ pub fn m_session_entry() -> SessionEntry {
         first_frame: None,
         launch: None,
         mouse_keyboard: None,
+        lan: None,
     }
 }
 
@@ -250,6 +254,7 @@ pub fn m_session_limits() -> SessionLimits {
 pub fn f_host_info() -> HostInfo {
     HostInfo {
         name: "podstage".into(),
+        fps_millihz: false,
         load: Some(f_host_load()),
         up: true,
         port: 47989,
@@ -260,6 +265,7 @@ pub fn f_host_info() -> HostInfo {
 pub fn m_host_info() -> HostInfo {
     HostInfo {
         name: "podstage".into(),
+        fps_millihz: false,
         load: None,
         up: false,
         port: 47989,

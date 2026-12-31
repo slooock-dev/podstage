@@ -50,7 +50,10 @@ pub struct Note {
 /// prefix_choices is empty (a native row is added with prefix_mode none, a blocked row is not
 /// added). entry holds the fields an add takes; blocked says why it cannot be added (empty when
 /// it can). save_candidates are the save folders of the source prefix of a Wine-runner row
-/// (empty for every other row), newest first.
+/// (empty for every other row), newest first. start_file is the file a row of the scan's list
+/// starts, below its game folder, and start_kind its kind; both are left out in the lists of the
+/// record sources. warnings name what the start of the game would miss in a session, a symbolic
+/// link out of the mounted folders.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SourceRow {
     pub r#ref: SourceRef,
@@ -75,6 +78,16 @@ pub struct SourceRow {
     pub save_candidates: Vec<SaveCandidate>,
     pub entry: GameNew,
     pub default_pick: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_file: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::unknown::read"
+    )]
+    pub start_kind: Option<StartKind>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<Note>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -195,6 +208,18 @@ str_enum! {
         Manual = "manual",
         Heroic = "heroic",
         Lutris = "lutris",
+    }
+}
+
+str_enum! {
+    /// The kind of file a scan row starts; desktop-entry when only a .desktop file in the game
+    /// folder says that the file starts the game.
+    StartKind {
+        Script = "script",
+        Program = "program",
+        WindowsExe = "windows-exe",
+        AppImage = "appimage",
+        DesktopEntry = "desktop-entry",
     }
 }
 

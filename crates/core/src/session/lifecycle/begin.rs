@@ -1,11 +1,13 @@
 //! The long part of a start, after its reservation and under its session
 //! lock (R-RUN-01, R-SAV-28): the Steam clients in the way, the port
-//! probe, the provisioning, the games (leave-out, carry, seed, Proton
-//! build check, shortcuts, save plan; a login has neither provisioning nor
-//! games), the session files and the session binary, the arguments
+//! probe, the provisioning (without Steam only the compat tool links), the
+//! games (leave-out, carry, seed, Proton build check, shortcuts, save
+//! plan; a login has none of this), the session files and the session
+//! binary, the arguments
 //! through `podman::argv::gather` (whose link check walks every row and
 //! bind again at every start), the dead own container removed, `podman
-//! run`, and the state rewritten with the container id.
+//! run`, the session LAN joined ([`lan`]), and the state rewritten with the
+//! container id.
 //!
 //! Everything after the leave-out reads the one kept list: a game dropped
 //! on the way is neither mounted nor autostarted, and its shortcut is not
@@ -39,7 +41,7 @@ use crate::session::files::{self, SessionGames};
 use crate::session::{Kind, gates};
 
 use super::state::{self, Record};
-use super::{runs_steam, steam};
+use super::{lan, runs_steam, steam};
 
 /// How long the stream ports may stay held before the start gives up
 /// (R-RUN-11).
@@ -72,7 +74,8 @@ pub(super) struct Begin<'a> {
     /// A login provisions nothing and keeps no game.
     pub kind: Kind,
     /// An explicit surface of the request becomes the sandbox's
-    /// ([`gates::remember`]); false for the start after a login.
+    /// ([`gates::remember`]); false for the start after a login and for one
+    /// of a device that only plays.
     pub remember: bool,
     pub surface: Surface,
     pub taken_over: bool,
@@ -125,12 +128,20 @@ impl Begin<'_> {
         let same_account =
             steam && steam::desktop(ctx, &cfg, self.req, &home, self.taken_over, self.progress)?;
         ports::probe_on(&*ctx.procs, &files::ports(&entry)?, PORT_WAIT)?;
-        if steam && self.kind == Kind::Play {
-            match provision::run_with(ctx, sid, self.progress, self.podman.as_ref()) {
-                Ok(_) => {}
+        if self.kind == Kind::Play {
+            // Without Steam only the custom compat tools are linked: the
+            // games list names a custom Proton by its path in the HOME.
+            let (step, done) = if steam {
+                let run = provision::run_with(ctx, sid, self.progress, self.podman.as_ref());
+                ("provisioning", run.map(drop))
+            } else {
+                let linked = provision::link_tools(ctx, &home, self.progress);
+                ("linking the custom compat tools", linked)
+            };
+            match done {
+                Ok(()) => {}
                 Err(e) if hostlogin::skippable(&e) => {
-                    self.progress
-                        .step(&format!("provisioning skipped: {}", e.detail));
+                    self.progress.step(&format!("{step} skipped: {}", e.detail));
                 }
                 Err(e) => return Err(e.into()),
             }
@@ -168,7 +179,7 @@ impl Begin<'_> {
             dest: b.host,
             read_only: false,
         }));
-        let spec = argv::gather_at(ctx, &cfg, sid, Mode::Stream, parts, self.on)?;
+        let mut spec = argv::gather_at(ctx, &cfg, sid, Mode::Stream, parts, self.on)?;
         for left in &spec.left_out {
             self.progress.step(&left_out_line(left));
         }
@@ -177,10 +188,26 @@ impl Begin<'_> {
         // reconciles their vaults.
         state::save(ctx, sid, &self.record)?;
         self.clear_dead()?;
+        // Last before the run: the switch ends by itself without a session.
+        spec.lan = match lan::plan(ctx, &cfg, sid) {
+            Some(Ok(lan)) => Some(lan),
+            Some(Err(e)) => {
+                self.without_lan(&e);
+                None
+            }
+            None => None,
+        };
         let container = run(ctx, &spec).map_err(|error| Failed {
             keep_state: error.code == Code::NoAnswer,
             error,
         })?;
+        // Before the start returns: nothing is launched in the session yet.
+        if let Some(lan) = &spec.lan {
+            match lan::join(ctx, sid, lan, &container) {
+                Ok(()) => self.record.lan = Some(true),
+                Err(e) => self.without_lan(&e),
+            }
+        }
         // The rewrite is the reap's measure (R-RUN-06): a run that took
         // long is never taken for a dead one.
         self.record.container = Some(container.clone());
@@ -192,6 +219,17 @@ impl Begin<'_> {
 
     fn clear_dead(&self) -> Result<()> {
         clear_dead(self.ctx, self.sid, self.podman.as_ref())
+    }
+
+    /// The session runs without the LAN, for `why`: said once in the log
+    /// and in the start's lines, and kept in the state for the surfaces.
+    fn without_lan(&mut self, why: &Error) {
+        self.record.lan = Some(false);
+        log::warn!("{}: runs without the session LAN: {why}", self.sid);
+        self.progress.step(&format!(
+            "LAN games do not find this session: {}",
+            why.detail
+        ));
     }
 
     /// The games of the session: the shown ones less those left out
@@ -455,19 +493,46 @@ fn left_out_line(left: &LeftOut) -> String {
 /// own: without one it runs in conmon's cgroup, and the game would take the
 /// forwarders' weight.
 pub(super) fn commands(ctx: &Ctx, spec: &RunSpec) -> (Cmd, Option<Cmd>) {
-    let args = argv::args(spec);
-    let plain = Cmd::new("podman").args(&args);
+    detached(ctx, slice(spec), &argv::args(spec))
+}
+
+fn slice(spec: &RunSpec) -> Option<String> {
+    spec.cgroup_parent
+        .then(|| format!("--slice={}", cgroup::FORWARDER_SLICE))
+}
+
+/// `podman` with `args` plain, and in a scope of its own (in `slice`) when
+/// this process runs as a unit.
+fn detached(ctx: &Ctx, slice: Option<String>, args: &[String]) -> (Cmd, Option<Cmd>) {
+    let plain = Cmd::new("podman").args(args);
     let scoped = ctx.paths.under_unit.then(|| {
-        let slice = spec
-            .cgroup_parent
-            .then(|| format!("--slice={}", cgroup::FORWARDER_SLICE));
         Cmd::new("systemd-run")
             .args(["--user", "--scope", "--quiet", "--collect"])
             .args(slice)
             .args(["--", "podman"])
-            .args(&args)
+            .args(args)
     });
     (plain, scoped)
+}
+
+/// `podman` with `args`, which start a container that outlives this
+/// process, within `limit`: in a scope under a unit, plain when
+/// `systemd-run` is missing. The outcome, and the program it is of.
+pub(super) fn run_detached(
+    ctx: &Ctx,
+    slice: Option<String>,
+    args: &[String],
+    limit: Duration,
+) -> (&'static str, Outcome) {
+    const PLAIN: &str = "podman run";
+    let (plain, scoped) = detached(ctx, slice, args);
+    if let Some(scoped) = scoped {
+        match ctx.run.run(&scoped.timeout(limit)) {
+            Outcome::NotFound => {}
+            other => return ("podman run in a systemd-run scope", other),
+        }
+    }
+    (PLAIN, ctx.run.run(&plain.timeout(limit)))
 }
 
 /// `podman run` of `spec`, in a scope of its own when this process runs as
@@ -480,15 +545,7 @@ pub(super) fn commands(ctx: &Ctx, spec: &RunSpec) -> (Cmd, Option<Cmd>) {
 /// container may run).
 pub(super) fn run(ctx: &Ctx, spec: &RunSpec) -> Result<String> {
     cgroup::weigh(ctx, spec.cgroup_parent);
-    let (plain, scoped) = commands(ctx, spec);
-    const PLAIN: &str = "podman run";
-    let (ran, outcome) = match scoped {
-        Some(scoped) => match ctx.run.run(&scoped.timeout(RUN_TIMEOUT)) {
-            Outcome::NotFound => (PLAIN, ctx.run.run(&plain.timeout(RUN_TIMEOUT))),
-            other => ("podman run in a systemd-run scope", other),
-        },
-        None => (PLAIN, ctx.run.run(&plain.timeout(RUN_TIMEOUT))),
-    };
+    let (ran, outcome) = run_detached(ctx, slice(spec), &argv::args(spec), RUN_TIMEOUT);
     let id = |out: &str| {
         out.lines()
             .map(str::trim)

@@ -19,7 +19,7 @@ mod pairing;
 pub mod supervise;
 pub mod tick;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -30,7 +30,8 @@ use podstage_core::run::Ctx;
 use podstage_core::session::headlink::Head;
 use podstage_proto::Sid;
 use podstage_proto::api::PendingPairing;
-use podstage_proto::host::{HeadApp, HeadDevice};
+use podstage_proto::host::{HeadApp, HeadDevice, StreamPhase};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::server::Shared;
@@ -114,6 +115,8 @@ pub struct Companion {
     /// The stream of each running session at the last tick, None before
     /// the first; the tray tells its changes.
     streams: Mutex<Option<Streams>>,
+    /// The sessions of `streams` a device receives frames from.
+    streaming: watch::Sender<BTreeSet<Sid>>,
 }
 
 impl Companion {
@@ -173,8 +176,23 @@ impl Companion {
     pub fn set_streams(&self, streams: Streams) -> bool {
         let mut kept = lock(&self.streams);
         let changed = kept.as_ref() != Some(&streams);
+        let live: BTreeSet<Sid> = streams
+            .iter()
+            .filter(|(_, s)| s.state.known() == Some(StreamPhase::Streaming))
+            .map(|(sid, _)| sid.clone())
+            .collect();
         *kept = Some(streams);
+        self.streaming.send_if_modified(|was| {
+            let differs = *was != live;
+            *was = live;
+            differs
+        });
         changed
+    }
+
+    /// Follows the sessions a device receives frames from now.
+    pub fn streaming(&self) -> watch::Receiver<BTreeSet<Sid>> {
+        self.streaming.subscribe()
     }
 
     /// Holds `sid` for `device` while the guard lives; the holder's

@@ -11,21 +11,20 @@ import { api } from "../api.mjs";
 import { el } from "../dom.mjs";
 import { t } from "../i18n.mjs";
 import { every, registerPage } from "./shell.mjs";
-import { button, enc, playRefusal } from "./util.mjs";
+import { button, enc, playRefusal, timeText } from "./util.mjs";
 
 const POLL_MS = 2000;
 const KEEP = 2000;
 const FIRST_LINES = 200;
 const PAGE_LINES = 1000;
 
-// "HH:MM:SS.mmm" on this browser's clock of the ISO time (with offset) the
+// The time of day, to the millisecond, of the ISO time (with offset) the
 // host sends, the whole value when it is no time.
-function clock(iso) {
+function stamp(iso) {
   const at = new Date(iso || "");
   if (Number.isNaN(at.getTime())) return iso || "";
-  const pad = (n, width = 2) => String(n).padStart(width, "0");
-  return `${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`
-    + `.${pad(at.getMilliseconds(), 3)}`;
+  return timeText(at, { hour: "2-digit", minute: "2-digit", second: "2-digit",
+    fractionalSecondDigits: 3 });
 }
 
 function mount(content) {
@@ -92,7 +91,7 @@ function mount(content) {
     const frag = document.createDocumentFragment();
     for (const line of res.lines) {
       frag.append(el("div", { class: "m-log-line" },
-        el("span", { class: "muted" }, clock(line.t)), " ",
+        el("span", { class: "muted" }, stamp(line.t)), " ",
         chosen ? null : el("span", { class: "muted" }, `${line.sandbox} `), String(line.msg)));
     }
     out.append(frag);

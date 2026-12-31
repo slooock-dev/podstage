@@ -1,11 +1,11 @@
 name: Release assets
 
-# Attaches the AppImage (host programs and client, built with podman in
-# pinned containers), its .sha256 and its .zsync (update information), and
-# the migration script with its .sha256, to a published GitHub release. The
-# release itself is created by hand (gh release create vX.Y.Z), after the tag is pushed. `podstage web
-# fetch-client` downloads both and refuses an AppImage without a matching
-# checksum.
+# Attaches the AppImage (host programs, client and the compiled files of the
+# session image, built with podman in pinned containers), its .sha256 and its
+# .zsync (update information), and the migration script with its .sha256, to a
+# published GitHub release. The release itself is created by hand (gh release
+# create vX.Y.Z), after the tag is pushed. `podstage web fetch-client`
+# downloads both and refuses an AppImage without a matching checksum.
 #
 # The build runs third-party code and gets no token that writes; only the
 # publish job, which runs none, may change the release.
@@ -25,6 +25,19 @@ jobs:
         with:
           ref: ${{ github.event.release.tag_name }}
           persist-credentials: false
+      # The release is public by now: a tag whose workspace version was not
+      # bumped stops here, not after the whole build.
+      - name: Version bumped for the tag
+        run: grep -qxF "version = \"${TAG#v}\"" Cargo.toml
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+      # The build needs about 15 GB in the podman store and the target folder,
+      # more than the runner may have free beside its preinstalled SDKs. The
+      # build uses none of them.
+      - name: Free disk space
+        run: |
+          sudo rm -rf --one-file-system /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
       # The workspace loads no member without vendor/src.
       - name: Fetch the vendored sources
         run: tools/fetch_vendor.sh
@@ -33,6 +46,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends zsync
           tools/build_appimage.sh
+          df -h /
       # A tag whose workspace version was not bumped would ship an AppImage named
       # after the previous release.
       - name: Version matches the tag

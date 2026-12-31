@@ -45,6 +45,9 @@ fn test_the_scan_lists_a_folders_desktop_shortcut() {
         [PrefixMode::Desktop, PrefixMode::Shared]
     );
     assert_eq!(desk[0].entry.desktop_appid, Some(EXAMPLE_ID));
+    let shown = serde_json::to_value(desk[0]).unwrap();
+    assert_eq!(shown["start_file"], "Example.exe", "{shown}");
+    assert_eq!(shown["start_kind"], "windows-exe");
 
     // A shortcut that cannot be taken over leaves the scan row and says why.
     let q = rows

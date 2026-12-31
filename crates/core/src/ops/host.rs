@@ -258,16 +258,23 @@ pub struct Started {
 /// `ensure_caps`; a head container of this instance left from an earlier
 /// run is stopped first. The session image is looked up anew
 /// through `image`, which then holds what the head runs.
-/// `Code::ImageMissing` without the session image, before anything runs:
-/// the supervisor waits for the image on that code.
+/// `Code::ImageMissing` without a session image this build can talk to,
+/// before anything runs: the supervisor waits for the image on that code.
 pub fn start_head(ctx: &Ctx, image: &image::Cache) -> Result<Started> {
     image.forget();
-    let Some(id) = image.get(ctx)?.map(|f| f.id) else {
-        return Err(Error::new(
+    let missing = |why: &str| {
+        Error::new(
             Code::ImageMissing,
-            "the session image is not built; run `podstage runtime build` or the doctor's fix",
-        ));
+            format!("{why}; run `podstage runtime build` or the doctor's fix"),
+        )
     };
+    let facts = image
+        .get(ctx)?
+        .ok_or_else(|| missing("the session image is not built"))?;
+    if let Some(why) = facts.unfit() {
+        return Err(missing(&why));
+    }
+    let id = facts.id;
     ensure_identity(ctx)?;
     ensure_caps(ctx, &id)?;
     let cfg = config::load(ctx)?;

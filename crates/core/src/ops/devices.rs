@@ -1,20 +1,28 @@
-//! Devices, invites and access requests for every surface. A signed-in
-//! device does what the local caller does (the client contract's `auth.*`
-//! and `devices.*` routes): either lists, renames, revokes and sets the
-//! sandboxes of any device, the calling one included (rights are a play
-//! filter, not a security boundary: design 6.6), lists the waiting
-//! requests, allows or denies any of them, and creates a plain invite. The
-//! caller decides only these:
+//! Devices, invites and access requests for every surface. Whoever gets
+//! here manages (the service refuses a device that only plays before its
+//! handler) and does what the local caller does: lists, renames, revokes
+//! and sets the sandboxes of any device, the calling one included, lowers
+//! any to play, lists the waiting requests, allows or denies any of them,
+//! and creates an invite. The caller decides only these:
 //!
+//! - Manage is granted by the local caller alone ([`granted`]): with an
+//!   allow, an invite or a change of a device. A device that asks for it
+//!   is refused `local_only`, also for its own record and also where the
+//!   device has it already.
+//! - A new device that only plays opens the sandboxes the request names
+//!   ([`Ask`]); a request that names none gives it those the caller opens,
+//!   never more. One that manages opens every sandbox.
 //! - `current` of the device list is the calling device, None for the
 //!   local caller.
 //! - A link invite and a logout act on the caller's own sign-in: the
 //!   device and the token come from the caller's authentication, never
 //!   from a request body (R-AUT-07, F-AUT-02). A local caller has none:
-//!   `invalid`.
+//!   `invalid`. A link invite is refused to a device as well: it manages,
+//!   and so would whoever redeemed the code.
 //! - Revoke names a device by id; the local caller also by name, an id
 //!   winning over an equal name (F-AUT-05: by id, the CLI also by name).
-//!   [`set_sandboxes`] takes both forms and is the local caller's only.
+//!   [`set_sandboxes`] and [`set_right`] take both forms and are the
+//!   local caller's only.
 //! - While access requests are off, the request list of a device caller
 //!   is empty; the local caller sees what waits (the CLI lists the store
 //!   as it is).
@@ -30,18 +38,18 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
-use podstage_proto::api::{DeviceKind, PendingList, PendingPairing};
+use podstage_proto::api::{DeviceKind, DeviceRight, PendingList, PendingPairing};
 use podstage_proto::host::{MAX_PAIR_REQUEST_BYTES, PairDone, Pending};
 use podstage_proto::{Code, DeviceId};
 
 use crate::auth::Secret;
-use crate::auth::devices::{self, Device};
+use crate::auth::devices::{self, Change, Device};
 use crate::auth::invite::{self, Invite};
 use crate::auth::requests::{self, AccessRequest, AccessState, AccessTicket};
-use crate::auth::rights::{self, Sandboxes};
+use crate::auth::rights::{self, Grant, Sandboxes};
 use crate::config::{self, has_category_c};
 use crate::error::{Error, Result};
-use crate::ops::host;
+use crate::ops::{host, local_only};
 use crate::run::{Caller, Ctx};
 use crate::session::headlink::{self, Head};
 
@@ -93,6 +101,13 @@ pub fn base_urls(ip: IpAddr, lan: &[Ipv4Addr], host: &str, port: u16) -> Vec<Str
     hosts.iter().map(|h| format!("http://{h}:{port}")).collect()
 }
 
+/// What a request lets a new device do; None asks for nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ask {
+    pub right: Option<DeviceRight>,
+    pub sandboxes: Option<Sandboxes>,
+}
+
 fn not_found() -> Error {
     Error::new(Code::NotFound, "no device with this id")
 }
@@ -107,20 +122,63 @@ pub fn list(ctx: &Ctx, caller: Caller) -> Result<DeviceList> {
     })
 }
 
-/// Changes the name and the sandboxes of device `device` (its id) in one
-/// write (`devices::patch`), for any caller and any device, the calling
-/// one included. `not_found` for an unknown id or one of another form,
-/// `bad_device` for a refused name, `invalid` (field `sandboxes`) for a
-/// name that is no configured sandbox.
-pub fn patch(
-    ctx: &Ctx,
-    _caller: Caller,
-    device: &str,
-    name: Option<&str>,
-    sandboxes: Option<Sandboxes>,
-) -> Result<Device> {
+/// The right `caller` grants with `asked`, play where it asks for none.
+/// `local_only` for a device that asks for manage: the one check every way
+/// to a managing device goes through.
+fn granted(caller: &Caller, asked: Option<DeviceRight>) -> Result<DeviceRight> {
+    let right = asked.unwrap_or(DeviceRight::Play);
+    if right != DeviceRight::Play {
+        local_only(caller, "letting a device manage")?;
+    }
+    Ok(right)
+}
+
+/// What `caller` gives a new device with `ask`: the right by [`granted`],
+/// and for playing the sandboxes it names, else those the caller opens. A
+/// device that manages opens every sandbox: a list beside it is `invalid`
+/// (field `sandboxes`), as it would limit nothing.
+fn grant(ctx: &Ctx, caller: &Caller, ask: Ask) -> Result<Grant> {
+    let right = granted(caller, ask.right)?;
+    let sandboxes = match ask.sandboxes {
+        Some(Sandboxes::Only(_)) if right.manages() => {
+            return Err(config::field(
+                "sandboxes",
+                "a device that manages opens every sandbox",
+            ));
+        }
+        Some(asked) => asked,
+        None if right.manages() => Sandboxes::All,
+        None => rights::of(ctx, caller)?,
+    };
+    Ok(Grant {
+        right,
+        sandboxes,
+        by: match caller {
+            Caller::Device(id) => Some(id.clone()),
+            Caller::Local => None,
+        },
+    })
+}
+
+/// Changes the name, the sandboxes and the right of device `device` (its
+/// id) in one write (`devices::patch`), the calling one included.
+/// `local_only` before anything else for a device that asks for manage
+/// ([`granted`]), `not_found` for an unknown id or one of another form,
+/// `bad_device` for a refused name, `invalid` for a name that is no
+/// configured sandbox (field `sandboxes`) and for a Moonlight device that
+/// shall manage (field `right`).
+pub fn patch(ctx: &Ctx, caller: Caller, device: &str, change: Change) -> Result<Device> {
+    if change.right.is_some() {
+        granted(&caller, change.right)?;
+    }
     let id = DeviceId::parse(device).map_err(|_| not_found())?;
-    devices::patch(ctx, &id, name, sandboxes)
+    devices::patch(ctx, &id, change)
+}
+
+/// Sets the right of `device`, an id or, an id winning, a name: for the
+/// local caller's command line, as [`set_sandboxes`].
+pub fn set_right(ctx: &Ctx, device: &str, right: DeviceRight) -> Result<Device> {
+    devices::set_right(ctx, device, right)
 }
 
 /// Sets the sandboxes of `device`, an id or, an id winning, a name
@@ -142,16 +200,18 @@ pub fn revoke(ctx: &Ctx, caller: Caller, device: &str) -> Result<()> {
     }
 }
 
-/// A new invite; `link` ties it to the calling device.
-pub fn invite(ctx: &Ctx, caller: Caller, link: bool) -> Result<Invite> {
-    match (link, caller) {
-        (false, _) => invite::create(ctx, None),
-        (true, Caller::Device(id)) => invite::create(ctx, Some(&id)),
-        (true, Caller::Local) => Err(Error::new(
+/// A new invite for a device that gets what `ask` asks for ([`grant`]). A
+/// link invite is refused to every caller (see the module).
+pub fn invite(ctx: &Ctx, caller: Caller, link: bool, ask: Ask) -> Result<Invite> {
+    let grant = grant(ctx, &caller, ask)?;
+    if link {
+        local_only(&caller, "adding a sign-in to a device that manages")?;
+        return Err(Error::new(
             Code::Invalid,
             "a link invite needs a signed-in device; the host has none",
-        )),
+        ));
     }
+    invite::create(ctx, None, grant)
 }
 
 /// Whether `code` is the live invite's; a wrong one spends a try.
@@ -183,8 +243,10 @@ pub fn requests(ctx: &Ctx, caller: Caller) -> Result<AccessRequestList> {
     })
 }
 
-pub fn allow(ctx: &Ctx, _caller: Caller, request: &str) -> Result<()> {
-    requests::allow(ctx, request)
+/// Allows `request` with what `ask` asks for ([`grant`]); refused, the
+/// request goes on waiting.
+pub fn allow(ctx: &Ctx, caller: Caller, request: &str, ask: Ask) -> Result<()> {
+    requests::allow(ctx, request, grant(ctx, &caller, ask)?)
 }
 
 pub fn deny(ctx: &Ctx, _caller: Caller, request: &str) -> Result<()> {
@@ -200,13 +262,13 @@ pub fn check_pin(pin: &str) -> Result<()> {
 }
 
 /// Hands `pin` to the Moonlight pairing request `request`, stores the
-/// paired certificate as a device that opens what `caller` opens (a device
-/// never hands out more than it has; the local caller opens every sandbox;
-/// a certificate paired already keeps its device and rights), paired by a
-/// device caller, and sends the head the new
+/// paired certificate as a device that opens `sandboxes`, without them
+/// what `caller` opens (a certificate paired already keeps its device and
+/// sandboxes), paired by a device caller, and sends the head the new
 /// list at once: the head serves a certificate only once `devices.set`
 /// lists it. `invalid` (field `pin`) unless the PIN is four digits, (field
-/// `request`) unless the id is 1 to 64 bytes, `host_offline` without a
+/// `request`) unless the id is 1 to 64 bytes, (field `sandboxes`) for a
+/// name that is no sandbox, `host_offline` without a
 /// proven head, `image_missing` for a head of another contract,
 /// `no_pending` when that request is gone, `pair_failed`, and
 /// `too_many` when the device would take the list past the head socket's
@@ -215,15 +277,25 @@ pub fn check_pin(pin: &str) -> Result<()> {
 /// stores nothing, and again on the real certificate.
 /// A list the head does not take after the device is stored is a warn
 /// line: the companion sends it again.
-pub fn pair_moonlight(ctx: &Ctx, caller: Caller, request: &str, pin: &str) -> Result<Device> {
+pub fn pair_moonlight(
+    ctx: &Ctx,
+    caller: Caller,
+    request: &str,
+    pin: &str,
+    sandboxes: Option<Sandboxes>,
+) -> Result<Device> {
     check_pin(pin)?;
     if request.is_empty() || request.len() > MAX_PAIR_REQUEST_BYTES {
         return Err(config::field("request", "names no pairing request"));
     }
-    room(ctx, &caller)?;
+    let sandboxes = match sandboxes {
+        Some(asked) => devices::configured(ctx, asked)?,
+        None => rights::of(ctx, &caller)?,
+    };
+    room(ctx, sandboxes.clone())?;
     let mut head = Head::connect(ctx, HEAD_CONNECT).map_err(offline)?;
     let done = head.pair_pin(request, pin, PAIR_WAIT).map_err(gone)?;
-    let device = register(ctx, &caller, &done)?;
+    let device = register(ctx, &caller, &done, sandboxes)?;
     let told = devices::moonlight(ctx)
         .and_then(|paired| host::head_devices(ctx, paired))
         .and_then(|list| head.devices_set(list));
@@ -235,7 +307,7 @@ pub fn pair_moonlight(ctx: &Ctx, caller: Caller, request: &str, pin: &str) -> Re
 
 /// Room in the head's list for one more device before its certificate is
 /// known: the list with a stand-in of [`RESERVED_CERT`] base64 characters.
-fn room(ctx: &Ctx, caller: &Caller) -> Result<()> {
+fn room(ctx: &Ctx, sandboxes: Sandboxes) -> Result<()> {
     let id = DeviceId::parse("00000000")
         .map_err(|e| Error::new(Code::Internal, format!("a stand-in id: {e}")))?;
     let stand_in = Device {
@@ -244,7 +316,8 @@ fn room(ctx: &Ctx, caller: &Caller) -> Result<()> {
         created: 0,
         kind: DeviceKind::Moonlight,
         last_seen: None,
-        sandboxes: rights::of(ctx, caller)?,
+        sandboxes,
+        right: DeviceRight::Play,
     };
     let cert = format!(
         "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
@@ -265,7 +338,9 @@ fn fits(ctx: &Ctx, paired: Vec<(Device, String, String)>) -> Result<()> {
     ))
 }
 
-fn register(ctx: &Ctx, caller: &Caller, done: &PairDone) -> Result<Device> {
+/// `sandboxes` were checked before the handshake; a name gone since is left
+/// out (`devices::still_configured`), Moonlight is paired by then.
+fn register(ctx: &Ctx, caller: &Caller, done: &PairDone, sandboxes: Sandboxes) -> Result<Device> {
     let by = match caller {
         Caller::Device(id) => Some(id),
         Caller::Local => None,
@@ -275,7 +350,7 @@ fn register(ctx: &Ctx, caller: &Caller, done: &PairDone) -> Result<Device> {
         &client_name(&done.name),
         &done.cert,
         by,
-        || rights::of(ctx, caller),
+        || devices::still_configured(ctx, sandboxes),
         |paired| fits(ctx, paired.to_vec()),
     )
     .map_err(|e| {

@@ -119,7 +119,7 @@ fn test_job_wait_polls_until_done() {
                 // Ended before the next read, so that read is `done`.
                 let _ = release.send(());
                 wait::until_some("the end of the job", || {
-                    let job = jobs.read(&id, Some(&Caller::Local))?;
+                    let job = jobs.read(&id, Some(&Caller::Local)).unwrap()?;
                     (job.state != JobState::Running).then_some(())
                 });
             }

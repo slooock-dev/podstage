@@ -221,6 +221,10 @@ pub struct SessionFile {
     /// Every page needs a token.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub browser_origins: Vec<String>,
+    /// The streamer writes the preview each time this many seconds passed.
+    /// Absent: it writes none, the preview is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_interval_s: Option<u64>,
 }
 
 /// The stream ports by role; `browser` the browser stream's (UDP).

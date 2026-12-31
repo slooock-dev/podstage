@@ -31,7 +31,7 @@ pub(super) fn failed_job(ui: &mut dyn Ui, e: ClientError) -> Result<Outcome, Cli
         return Err(e);
     };
     match refused.blockers.as_ref().and_then(|b| b.first()) {
-        Some(first) => ui.status(Status::Blocked(first.code)),
+        Some(first) => ui.status(super::blocked(first)),
         None => ui.status(Status::StartFailed(refused.detail.clone())),
     }
     Ok(Outcome::Blocked)
@@ -42,9 +42,12 @@ pub(super) fn ticket(
     client: &Client,
     req: &Request,
     ui: &mut dyn Ui,
+    takes_millihz: bool,
 ) -> Result<Result<NativeTicket, Outcome>, ClientError> {
     let ask = StreamRequest {
         sandbox: req.sandbox.clone(),
+        // A host that does not say so refuses the key.
+        fps_millihz: req.fps_millihz.filter(|_| takes_millihz),
         kind: StreamKind::Native,
         mode: req.mode.clone(),
     };

@@ -19,6 +19,8 @@ nvidia.com/gpu=all
 --security-opt
 label=disable
 --userns=keep-id
+--group-add
+2900
 --network
 pasta:--map-guest-addr,169.254.1.2
 -p
@@ -78,8 +80,6 @@ unmask=/proc/*
 <root>/data/locks:<root>/data/locks:ro
 -v
 <root>/data/homes/stream-a:/home/player
--e
-DISABLE_GAMESCOPE_WSI=1
 -e
 PS_DATA_DIR=<root>/data
 -e

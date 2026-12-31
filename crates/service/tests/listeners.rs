@@ -421,7 +421,7 @@ fn test_state_answers_the_contract_shape() {
     assert_eq!(
         state["host"],
         json!({"name": "podstage", "load": null, "up": false, "port": 47989,
-            "mouse_keyboard": true})
+            "mouse_keyboard": true, "fps_millihz": true})
     );
     assert_eq!(state["sandboxes"][0]["name"], "stream-a");
     // The gates hold: this sandbox was never set up.

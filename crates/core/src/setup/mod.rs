@@ -1,5 +1,5 @@
 //! Setup and uninstall: what puts this install's footprint on the host and
-//! takes it off again. The owner rule and the modules file (`udev`), the
+//! takes it off again. The udev rule and the modules file (`udev`), the
 //! fixes behind the doctor's fix ids (`fix`), the user unit (`unit`), the
 //! menu and autostart entries and the AppImage's place (`desktop`), the
 //! uninstall (`uninstall`), the update check (`update`) and opening the web
@@ -206,18 +206,6 @@ pub fn install_unit(ctx: &Ctx) -> Result<bool> {
 pub fn refresh_entries(ctx: &Ctx, install: &Install) -> Result<Vec<PathBuf>> {
     let _lock = files_lock(ctx)?;
     desktop::refresh(ctx, install)
-}
-
-/// The login name, from `id -un`. It goes into the owner rule.
-pub(crate) fn login(ctx: &Ctx) -> Result<String> {
-    let cmd = Cmd::new("id").arg("-un").timeout(Duration::from_secs(10));
-    match ctx.run.run(&cmd) {
-        Outcome::Ran { status: 0, out, .. } if !out.trim().is_empty() => Ok(out.trim().to_owned()),
-        _ => Err(Error::new(
-            Code::Internal,
-            "the name of this user cannot be told (id -un)",
-        )),
-    }
 }
 
 /// `path` as text a unit, a desktop entry or a shell line can carry

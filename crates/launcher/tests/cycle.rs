@@ -133,6 +133,44 @@ fn a_slow_start_is_reported_once_and_a_new_window_hides() {
     s.await_sleeper("example-game");
 }
 
+/// No window list holds a Wayland window: the focus it takes from the
+/// launcher stands for it.
+#[test]
+fn a_lost_focus_is_the_games_window_only_while_one_is_awaited() {
+    podstage_testkit::covers!("F-LCH-03", "R-LCH-03");
+    let s = Scene::new();
+    s.games(STARTED, "", &[("example-game", "Example Game")]);
+    s.sleeper("example-game");
+    let mut f = flow(&s);
+    // Nothing starts: a lost focus means nothing, then or later.
+    f.focus(true);
+    f.focus(false);
+    assert_eq!(f.tick(0), Event::None);
+    f.play(&id(), 0).expect("start");
+    f.focus(false);
+    assert_eq!(f.tick(500), Event::None, "never had it since the start");
+    f.focus(true);
+    assert_eq!(f.tick(1000), Event::None);
+    // Back before the next look: no window that stays.
+    f.focus(false);
+    f.focus(true);
+    assert_eq!(f.tick(1500), Event::None);
+    f.focus(false);
+    assert_eq!(f.tick(2000), Event::Window);
+    // The game shows, a second window of it changes nothing.
+    assert_eq!(f.tick(2500), Event::None);
+    // The running overlay: its window maps without the focus, gets it, and
+    // loses it to a new window of the game.
+    f.watch_windows();
+    f.focus(false);
+    assert_eq!(f.tick(3000), Event::None);
+    f.focus(true);
+    assert_eq!(f.tick(3500), Event::None);
+    f.focus(false);
+    assert_eq!(f.tick(4000), Event::Window);
+    s.await_sleeper("example-game");
+}
+
 #[test]
 fn exit_line_from_this_start_only() {
     podstage_testkit::covers!("F-LCH-11", "T-LCH-04");

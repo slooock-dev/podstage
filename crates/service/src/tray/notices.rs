@@ -282,11 +282,15 @@ mod tests {
         podstage_testkit::covers!("F-TRY-01");
         assert_eq!(
             reason("en", Some(Code::ImageMissing), "detail").as_deref(),
-            Some("The streaming image is not built. Build it first.")
+            Some(
+                "The streaming image is missing or outdated. Build it, then start the session again."
+            )
         );
         assert_eq!(
             reason("de", Some(Code::ImageMissing), "detail").as_deref(),
-            Some("Das Streaming-Image ist nicht gebaut. Zuerst bauen.")
+            Some(
+                "Das Streaming-Image fehlt oder ist veraltet. Image bauen, dann die Session neu starten."
+            )
         );
         assert_eq!(
             reason("de", Some(Code::Internal), "an English detail").as_deref(),

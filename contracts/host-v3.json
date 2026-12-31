@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "notes": [
     "Scope: the messages between the service and a session's streamer on host.sock (the CLI's stop included), and between the service (a calling action of any surface included) and the head on head.sock (note Head socket, 0.11 design 6.3). The head never talks to a streamer: admission and rights stay in the core, which the service runs for the head's calls.",
     "Transport: a unix stream socket host.sock in the session's share dir (share_dir(sid) = $XDG_RUNTIME_DIR/podstage-sessions/<sid>/ on the host, bound at /run/podstage in the container). The streamer creates it with mode 0600 and removes it when it exits. The name host.sock does not tell the service who listens on it: the share dir is writable from inside the session (the app sandbox sees it read-only except its app folder, the session's other processes write it), and the service proves the listener before it sends more than hello (note Peer proof).",
@@ -16,7 +16,7 @@
     "Peer check (normative): the app sandbox inside the session reaches host.sock (an app gets a hello answer), so a game could send prepare, cancel or stop. On every accepted connection, before reading a line, the streamer reads SO_PEERCRED and keeps the connection only when (a) pid is 0, or (b) /proc/<pid>/ns/pid of the peer and /proc/self/ns/pid of the streamer name the same pid namespace (equal device and inode). Otherwise, and when the link cannot be read, it closes the connection without an answer. (a) holds for the service and the CLI: they run outside the container's pid namespace, and the kernel reports a peer it cannot name in the reader's pid namespace as pid 0. (b) holds for processes of the session outside the app sandbox (the entrypoint, podman exec). The app sandbox runs in a child pid namespace: its pid is visible to the streamer, its namespace differs, it is refused. uid is not checked: under --userns=keep-id the service, the streamer and the app run as the same uid, and a uid the streamer's user namespace does not map reads as the overflow uid 65534. A failure of this check is silent for the game and for the user: keep it.",
     "Peer check, open points: under rootless podman with --userns=keep-id, with and without --init and from a child pid namespace inside the container, the streamer reads the service as pid 0. Between connect and the /proc read the peer can exit and its pid be reused. The streamer closes that window with SO_PEERPIDFD (Linux 6.5) where the kernel has it: the pidfd's fdinfo gives the peer's pid in the streamer's pid namespace (0 outside it, admitted; -1 once it exited, refused) and its NSpid list (one entry: this namespace, admitted; more: a child namespace, refused). On an older kernel it reads SO_PEERCRED and /proc, with the window. Whether processes of the session outside the app sandbox need the socket at all is not decided; the rule admits them. A /run entry the app sandbox filters is not taken: it depends on the sandbox's mount list.",
     "Peer proof (normative): the peer check above guards the streamer's side only. A process of the session, a game included, can unlink host.sock in the writable share dir and bind a listener of its own under that name. The service would send it hello, prepare (with the input stream's keys and the device id), cancel and stop, and believe its answers. Rule: the service sends nothing but hello on a connection whose peer it has not proven to be this session's streamer; hello carries no secret. Without the proof it closes the connection and the stream does not start. A failure of this rule is silent: the game reads the input key and can feed the stream input, or fake a stopped stream. The proof: the service reads SO_PEERCRED on the connected socket in its own pid namespace and holds the peer proven when /proc/<pid>/ns/pid of that pid and of the container's init (podman container inspect --format {{.State.Pid}} of this instance's container id, never a name) name the same pid namespace. A pid of 0 (the listener lives outside the service's pid namespace), no init, another namespace or a link that cannot be read is not proven: the service sends nothing more on that connection; a start needs only hello, a stop goes on with podman stop.",
-    "Peer proof, decided: the rule above compares the pid namespace of the container's init rather than the init itself, because the streamer runs as a child of the image's init (catatonit, podman --init): the service reads the streamer's host pid, which without an init is State.Pid and with --init a child of it, both in the container's pid namespace. A listener in a child pid namespace inside the container (the shape of the app sandbox) reads another namespace and is not proven. Handing the service a descriptor into the container instead (podman run --preserve-fds) is not taken. Limits: every process in the container's own pid namespace passes the proof. What runs there is the host's: each podman exec of the service (the final reconcile at a stop, a resolve request, the save commands) and the entrypoint's save watcher run the host binary bound read-only at /run/podstage-bin/podstage from outside the HOME, which no process of the session can write. The stream host runs with a HOME of the image that no session writes, so its Vulkan loader reads no manifest a game wrote; the entrypoint's two D-Bus daemons read the image's bus config, which names no service directory, so neither starts a program a game named, and lets no program own org.freedesktop.systemd1, the name the streamer asks for an app's base environment. The staged copy in the HOME (/home/player/.local/share/podstage/bin/podstage), which the app can overwrite, runs only inside the app sandbox (the stubs, gamescope's helpers), in a child pid namespace that is not proven. prepare carries the stream keys of every device launch: a process of the container's own pid namespace that binds the socket reads them, answers hello (which decides whether a start goes on or its container is stopped) and receives stop (whose answer makes a later \"no such container\" count as stopped). What runs in that namespace is the host's. A pid reused between the SO_PEERCRED read and the /proc read passes only as a process of the container's namespace; SO_PEERPIDFD closes that window once the service reads it.",
+    "Peer proof, decided: the rule above compares the pid namespace of the container's init rather than the init itself, because the streamer runs as a child of the image's init (catatonit, podman --init): the service reads the streamer's host pid, which without an init is State.Pid and with --init a child of it, both in the container's pid namespace. A listener in a child pid namespace inside the container (the shape of the app sandbox) reads another namespace and is not proven. Handing the service a descriptor into the container instead (podman run --preserve-fds) is not taken. Limits: every process in the container's own pid namespace passes the proof. What runs there is the host's: each podman exec of the service (the final reconcile at a stop, a resolve request, the save commands) and the entrypoint's save watcher run the host binary bound read-only at /run/podstage-bin/podstage from outside the HOME, which no process of the session can write. The stream host runs with a HOME of the image that no session writes, so its Vulkan loader reads no manifest a game wrote; the entrypoint's two D-Bus daemons read the image's bus config, which names no service directory, so neither starts a program a game named, and lets no program own org.freedesktop.systemd1, the name the streamer asks for an app's base environment. The staged copy in the HOME (/home/player/.local/share/podstage/bin/podstage), which the app can overwrite, runs only inside the app sandbox (the stubs, the frame time probe), in a child pid namespace that is not proven. prepare carries the stream keys of every device launch: a process of the container's own pid namespace that binds the socket reads them, answers hello (which decides whether a start goes on or its container is stopped) and receives stop (whose answer makes a later \"no such container\" count as stopped). What runs in that namespace is the host's. A pid reused between the SO_PEERCRED read and the /proc read passes only as a process of the container's namespace; SO_PEERPIDFD closes that window once the service reads it.",
     "Head peer rule (normative): no session mounts head.sock or its folder. A process that reaches the socket could send subscribe and receive the input keys of every launch, or send devices.set and pair.pin and change which devices the head serves; a failure of this rule is silent: keep it. The rule is the mount list: the head reads no peer credentials, since every process that reaches the socket runs on the host as the user, or is the head. Every caller (note Head socket) proves the head as the service proves a streamer (note Peer proof): it sends nothing but hello, and answers no request, on a connection whose listener does not live in the pid namespace of the head container's init (podman container inspect --format {{.State.Pid}} of the head container's id)."
   ],
   "codes": {
@@ -227,12 +227,12 @@
       "nullable": []
     },
     "Mode": {
-      "note": "Pixels and frames per second.",
+      "note": "Pixels and frames per second. fps_millihz: the exact rate in thousandths of a frame per second where it is not fps * 1000; it rounds to fps, halves up. A request that carries it goes only to a streamer whose Capabilities.fps_millihz is true: an earlier one refuses the key.",
       "emitter": "service, head",
       "readers": ["streamer", "service"],
-      "fields": {"width": "integer", "height": "integer", "fps": "integer"},
+      "fields": {"fps_millihz": "integer", "width": "integer", "height": "integer", "fps": "integer"},
       "required": ["width", "height", "fps"],
-      "optional": [],
+      "optional": ["fps_millihz"],
       "nullable": []
     },
     "Keys": {
@@ -254,11 +254,11 @@
       "nullable": []
     },
     "AppCommand": {
-      "note": "The app of a stream session: a title and an argv, run in the app sandbox.",
+      "note": "The app of a stream session: a title and an argv, run in the app sandbox. steam_integration: true lets Steam control the streamer's compositor, which runs the app; false is for an app without Steam, whose window a compositor under Steam's control never shows. Required: read as false for Steam, Steam never sizes its window, silently.",
       "emitter": "service",
       "readers": ["streamer"],
-      "fields": {"title": "string", "command": "array<string>"},
-      "required": ["title", "command"],
+      "fields": {"title": "string", "command": "array<string>", "steam_integration": "boolean"},
+      "required": ["title", "command", "steam_integration"],
       "optional": [],
       "nullable": []
     },
@@ -275,11 +275,11 @@
       "nullable": []
     },
     "Capabilities": {
-      "note": "codecs: the GameStream ServerCodecModeSupport bit mask. pyrowave: the browser stream's intra-only codec.",
+      "note": "codecs: the GameStream ServerCodecModeSupport bit mask. pyrowave: the browser stream's intra-only codec. fps_millihz: prepare takes Mode.fps_millihz; absent reads as false.",
       "emitter": "streamer, head",
       "readers": ["service"],
-      "fields": {"codecs": "integer", "hdr": "boolean", "pyrowave": "boolean"},
-      "required": ["codecs", "hdr", "pyrowave"],
+      "fields": {"fps_millihz": "boolean", "codecs": "integer", "hdr": "boolean", "pyrowave": "boolean"},
+      "required": ["codecs", "hdr", "pyrowave", "fps_millihz"],
       "optional": [],
       "nullable": []
     },

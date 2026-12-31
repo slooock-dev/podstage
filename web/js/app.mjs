@@ -8,15 +8,20 @@
 // Manage pages also get {page, pages, show(name)}. local is true in a local
 // web session (state.caller): only then may a page show an action that needs
 // the host's desktop.
+//
+// A device that only plays (state.right) has no Manage: no switch, and an
+// address into Manage shows Play with one line. The host refuses such a
+// device whatever the page shows; the right is read with every state answer,
+// so a page that is open follows a change.
 
 import { api, report } from "./api.mjs";
 import { append, clear, el } from "./dom.mjs";
 import { bindKeys, focus, focusFirst } from "./focus.mjs";
 import { bindGamepad, connected, onMenu } from "./gamepad.mjs";
-import { browserLang, loadCatalog, pickLang, t } from "./i18n.mjs";
+import { browserLang, codeText, loadCatalog, pickLang, t } from "./i18n.mjs";
 // Register themselves through registerPlay and registerManage below.
 import "./play.mjs";
-import "./manage/shell.mjs";
+import { closeDialogs } from "./manage/shell.mjs";
 
 // Counts what was put on screen and what the person opened: the first run's
 // jump holds only while it has not moved.
@@ -112,7 +117,7 @@ function renderManage(root, ctx, name) {
   });
 }
 
-function renderBar(hello, mode, setMode) {
+function renderBar({ hello, plays }, mode, setMode) {
   const other = mode === "play" ? "manage" : "play";
   const label = other === "play" ? t("Back to Play") : t("Manage");
   // A host named like the program (the default) adds nothing to the brand.
@@ -120,7 +125,7 @@ function renderBar(hello, mode, setMode) {
   append(clear(document.getElementById("bar")), [
     el("span", { class: "brand" }, "podstage"),
     host ? el("span", { class: "host" }, host) : null,
-    el("button", {
+    plays ? null : el("button", {
       id: "mode-switch", type: "button", "data-focus": true,
       onclick: () => setMode(other),
     }, label),
@@ -130,12 +135,35 @@ function renderBar(hello, mode, setMode) {
 // The switch stores the choice; the first pick on a page load does not, so
 // it follows the device until the user chooses.
 function setMode(shell, mode) {
+  if (shell.plays && mode === "manage") {
+    renderPlaysOnly();
+    return;
+  }
   try {
     localStorage.setItem(MODE_KEY, mode);
   } catch {
     // Storage disabled: the choice lasts for this page.
   }
   show(shell, mode);
+}
+
+// In place of the Manage page a device that only plays asked for.
+function renderPlaysOnly() {
+  const node = document.getElementById("hint");
+  clear(node).append(
+    el("p", { role: "status", id: "plays-only" }, codeText("manage_only")),
+    el("button", { type: "button", "data-focus": true, onclick: () => {
+      dropPlaysOnly();
+      focusPlay(document.getElementById("play"));
+    } }, t("Dismiss")));
+  node.hidden = false;
+}
+
+function dropPlaysOnly() {
+  if (!document.getElementById("plays-only")) return;
+  const node = document.getElementById("hint");
+  node.hidden = true;
+  clear(node);
 }
 
 // The note on an old config, until a person dismisses it (the host remembers
@@ -159,14 +187,14 @@ function renderHint() {
   node.hidden = false;
 }
 
-// Who the host says reads it, and whether the old config note is due. A
-// failed read says no to both; Play polls the state on its own.
+// Who the host says reads it and what it may do, and whether the old config
+// note is due. A failed read says no to all; Play polls the state on its own.
 async function loadState() {
   try {
     const state = await api.get("state");
-    return { local: state.caller === "local", hint: state.hint === true };
+    return { local: state.caller === "local", plays: state.right === "play", hint: state.hint === true };
   } catch {
-    return { local: false, hint: false };
+    return { local: false, plays: false, hint: false };
   }
 }
 
@@ -175,7 +203,7 @@ function show(shell, mode, page) {
   const { hello } = shell;
   const switchTo = (next) => setMode(shell, next);
   document.body.dataset.mode = mode;
-  renderBar(hello, mode, switchTo);
+  renderBar(shell, mode, switchTo);
   const play = document.getElementById("play");
   const manage = document.getElementById("manage");
   play.hidden = mode !== "play";
@@ -248,19 +276,41 @@ async function boot() {
   }
   await loadCatalog(pickLang(hello));
   const page = askedPage();
-  const { local, hint } = await loadState();
+  const { local, plays, hint } = await loadState();
   if (hint) renderHint();
-  const shell = { hello, local };
-  const mode = page ? "manage" : pickMode();
+  if (plays && page) renderPlaysOnly();
+  const shell = { hello, local, plays };
+  const mode = plays ? "play" : page ? "manage" : pickMode();
   show(shell, mode, page === "quit" ? "session" : page);
   // A boot read that failed hid the local actions: a later state answer of a
-  // page brings them.
+  // page brings them. A right the host changed meanwhile applies at once.
   api.onState = (state) => {
+    if (follow(shell, state.right === "play")) return;
     if (shell.local || state.caller !== "local") return;
     shell.local = true;
     show(shell, document.body.dataset.mode);
   };
+  // Refused as a device that only plays: the state says so to the page.
+  api.onManageOnly = () => {
+    if (!shell.plays) api.get("state").catch(() => {});
+  };
   atBoot(shell, mode, page);
+}
+
+// Applies the right of a state answer; true when the page was shown anew.
+// Play keeps its screen: only the bar gains or loses the switch.
+function follow(shell, plays) {
+  if (shell.plays === plays) return false;
+  shell.plays = plays;
+  if (document.body.dataset.mode === "manage") {
+    closeDialogs();
+    show(shell, "play");
+    renderPlaysOnly();
+    return true;
+  }
+  if (!plays) dropPlaysOnly();
+  renderBar(shell, "play", (next) => setMode(shell, next));
+  return false;
 }
 
 boot().catch((err) => {

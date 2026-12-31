@@ -1,5 +1,6 @@
-//! The stream page of the Android app (`clients/android/.../assets/play`),
-//! loaded in headless Chromium with a fake app object and a fake
+//! The stream page of the Android app and of a desktop browser
+//! (`clients/android/.../assets/play`), loaded in headless Chromium with a
+//! fake app object, or a fake web UI behind the tab (`tab`), and a fake
 //! WebTransport: what it opens with the ticket, what it says when the stream
 //! ends, and that the token stays out of the document.
 
@@ -13,6 +14,10 @@ use podstage_core::session::files::ANDROID_ORIGIN;
 use podstage_testkit::browser::{dump_dom, present};
 use podstage_testkit::covers;
 use serde_json::json;
+
+mod desk;
+mod mode;
+mod tab;
 
 const TOKEN: &str = "5ec5ec5ec5ec5ec5ec5ec5ec5ec5ec5ec5ec5ec5ec5ec5ec";
 
@@ -124,6 +129,10 @@ window.WebTransport = class {{
     // A connection that fails rejects both promises.
     this.closed = server === "refuse" ? Promise.reject(new Error("closed " + url)) : new Promise(() => {{}});
     this.datagrams = {{ readable: new ReadableStream(), writable: new WritableStream() }};
+    if (window.newBufferName) this.datagrams.incomingMaxBufferedDatagrams = 1;
+    const datagrams = this.datagrams;
+    this.buffers = () => `${{datagrams.incomingMaxBufferedDatagrams}} ${{datagrams.incomingHighWaterMark}}`;
+    window.transport = this;
   }}
   async createBidirectionalStream() {{
     let answer;
@@ -141,6 +150,7 @@ window.WebTransport = class {{
       if (bytes[4] !== 1) return;
       if (bytes.length === 5) {{ root.dataset.media = "true"; send(2); return; }}
       root.dataset.start = new TextDecoder().decode(bytes.subarray(5));
+      root.dataset.buffers = window.transport.buffers();
       send(0);
     }} }});
     return {{ readable, writable }};
@@ -497,7 +507,7 @@ fn a_hand_over_that_is_no_ticket_opens_nothing() {
     ] {
         let dom = page("en", &bad, r#""refuse""#);
         assert!(
-            dom.contains("The app handed over no stream ticket."),
+            dom.contains("podstage handed over no stream ticket."),
             "{dom}"
         );
         assert!(!dom.contains("data-opened"), "{dom}");

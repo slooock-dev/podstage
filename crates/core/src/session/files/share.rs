@@ -3,8 +3,8 @@
 
 use std::ffi::OsStr;
 use std::io::{self, Write};
+use std::net::Ipv4Addr;
 
-use podstage_proto::host::Mode;
 use podstage_proto::session_files::paths::{APP_SHARE, SESSION};
 use podstage_proto::session_files::{SessionFile, StreamPorts, limits};
 use podstage_proto::{Code, Sid};
@@ -14,14 +14,67 @@ use crate::error::{Error, Result};
 use crate::fsx::Folder;
 use crate::podman::argv::{MAP_GUEST_ADDR, SHARE_TARGET};
 use crate::run::Ctx;
-use crate::sandbox::{dimensions, surface_out};
+use crate::sandbox::surface_out;
+use crate::sys;
 
-use super::app::{self, App, FALLBACK_MODE};
+use super::app::{self, App};
 
-/// The page origin the browser stream admits: the asset origin of the
-/// Android app's WebView (`WebViewAssetLoader`'s default). A page from any
-/// other origin is refused.
+/// The page origin of the Android app: the asset origin of its WebView
+/// (`WebViewAssetLoader`'s default). The browser stream admits it and
+/// [`page_origins`], and refuses a page from any other origin.
 pub const ANDROID_ORIGIN: &str = "https://appassets.androidplatform.net";
+
+/// The names a browser on this host uses for it: a session admits the
+/// stream page by them always, by the host's other names only while `web.lan`
+/// is on.
+pub const LOCAL_NAMES: [&str; 2] = ["localhost", "127.0.0.1"];
+
+/// The origins of the stream page this host serves on `port`: https by
+/// [`LOCAL_NAMES`], the machine's name (the names of the service's Host
+/// guard) and its IPv4 addresses `addresses`.
+pub fn page_origins(hostname: &str, addresses: &[Ipv4Addr], port: u16) -> Vec<String> {
+    let name = hostname.trim().to_ascii_lowercase();
+    let mut names = LOCAL_NAMES.map(str::to_owned).to_vec();
+    if !name.is_empty() {
+        names.push(format!("{name}.local"));
+        names.push(name);
+    }
+    names.extend(addresses.iter().map(Ipv4Addr::to_string));
+    let mut out: Vec<String> = Vec::new();
+    for name in names {
+        let origin = format!("https://{name}:{port}");
+        if !out.contains(&origin) {
+            out.push(origin);
+        }
+    }
+    out
+}
+
+/// [`ANDROID_ORIGIN`] and the [`page_origins`] of this host now; a change
+/// of its addresses, of `web.port` or of `web.lan` counts from the next
+/// session start on. The session's programs read them: the host's name and
+/// networks are among them only while the page is served there.
+fn browser_origins(ctx: &Ctx, cfg: &Config) -> Vec<String> {
+    let mut out = vec![ANDROID_ORIGIN.to_owned()];
+    if cfg.web.lan != Some(true) {
+        out.extend(page_origins("", &[], cfg.web.port));
+        return out;
+    }
+    let addresses: Vec<Ipv4Addr> = sys::interface_ipv4()
+        .unwrap_or_else(|e| {
+            log::warn!("the host's interface addresses do not read: {e}");
+            Vec::new()
+        })
+        .into_iter()
+        .map(|(_, address)| address)
+        .collect();
+    out.extend(page_origins(
+        &ctx.procs.hostname(),
+        &addresses,
+        cfg.web.port,
+    ));
+    out
+}
 
 /// The stream ports of `sandbox`, Moonlight's offsets from its `port_base`:
 /// RTSP +21 (TCP), video +9, control +10, audio +11 (UDP); the browser
@@ -57,7 +110,7 @@ pub(super) fn write(
     started: u64,
     app: App,
 ) -> Result<()> {
-    let file = session_file(cfg, sandbox, started, app)?;
+    let file = session_file(cfg, sandbox, started, app, browser_origins(ctx, cfg))?;
     let mut bytes = serde_json::to_vec_pretty(&file)
         .map_err(|e| Error::new(Code::Internal, format!("cannot encode {SESSION}: {e}")))?;
     bytes.push(b'\n');
@@ -110,24 +163,17 @@ pub(super) fn empty(ctx: &Ctx, sid: &Sid) -> Result<Folder> {
 /// `session.json` of `sandbox`: its settings as the streamer takes them.
 /// The disconnect grace is at least one minute; FEC -1 and an empty layout
 /// leave the streamer's own default; a variant goes only with its layout;
-/// the guide hold is always written, 0 is off. The app runs at the
-/// sandbox's resolution ([`FALLBACK_MODE`] while it asks): a launch's
-/// `prepare` sends the app at the client's mode in its place, and only
-/// that one carries a queued app.
+/// the guide hold is always written, 0 is off. A launch's `prepare` sends
+/// its app in this one's place, and only that one carries a queued app.
 fn session_file(
     cfg: &Config,
     sandbox: &SandboxConfig,
     started: u64,
     app: App,
+    browser_origins: Vec<String>,
 ) -> Result<SessionFile> {
     let layout = sandbox.keyboard_layout.trim();
     let variant = sandbox.keyboard_variant.trim();
-    let hdr = cfg.experimental.contains("hdr");
-    let mode = dimensions(&sandbox.resolution).map_or(FALLBACK_MODE, |(width, height, fps)| Mode {
-        width,
-        height,
-        fps,
-    });
     Ok(SessionFile {
         session: sandbox.name.clone(),
         started,
@@ -138,18 +184,12 @@ fn session_file(
         keyboard_layout: (!layout.is_empty()).then(|| layout.to_owned()),
         keyboard_variant: (!layout.is_empty() && !variant.is_empty()).then(|| variant.to_owned()),
         guide_hold_ms: Some(u64::from(cfg.host.guide_hold_ms)),
-        hdr,
+        hdr: cfg.experimental.contains("hdr"),
         surface: surface_out(sandbox.surface).into(),
-        app: app::command(
-            app,
-            &mode,
-            hdr,
-            cfg.host.perf_metrics,
-            sandbox.preview_interval_s,
-            None,
-        ),
+        app: app::command(app, None),
         share_dir: SHARE_TARGET.to_owned(),
         map_guest_addr: Some(MAP_GUEST_ADDR.into()),
-        browser_origins: vec![ANDROID_ORIGIN.to_owned()],
+        browser_origins,
+        preview_interval_s: Some(u64::from(sandbox.preview_interval_s)).filter(|s| *s > 0),
     })
 }

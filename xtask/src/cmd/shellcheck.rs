@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The folders whose `*.sh` files are linted: the session image's scripts
-/// and the tools the gate, the image and the packages run.
-const SCRIPT_DIRS: &[&str] = &["containers/session", "tools"];
+/// The folders whose `*.sh` files are linted: the session image's scripts,
+/// those of the session LAN, and the tools the gate, the image and the
+/// packages run.
+const SCRIPT_DIRS: &[&str] = &["containers/session", "crates/core/assets/lan", "tools"];
 
 /// Scripts without the `.sh` suffix or outside those folders: the
 /// AppImage's entry and the client's launcher script.
@@ -56,6 +57,7 @@ mod tests {
         let files = scripts(&root).unwrap();
         let has = |rel: &str| files.contains(&root.join(rel));
         assert!(has("containers/session/entrypoint.sh"));
+        assert!(has("crates/core/assets/lan/nic.sh"));
         assert!(has("tools/fetch_vendor.sh"));
         assert!(has("tools/gate.sh"));
         assert!(has("tools/build_play.sh"));

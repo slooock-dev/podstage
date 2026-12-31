@@ -1,12 +1,25 @@
 //! What reaches the screens beside input: the answers of the threads, the
 //! polls of the host and the countdown of the unreachable overlay.
 
-use podstage_proto::Sid;
+use podstage_client::ClientError;
+use podstage_core::i18n::code_sentence;
 use podstage_proto::api::{PreviewQuery, State, limits};
+use podstage_proto::{Code, Sid};
 use podstage_sdlui::widgets::Image;
 
 use super::{App, Msg, Overlay, Page, session, unreachable};
 use crate::flow::{self, Status};
+
+/// A refused change in words. A device lowered since the last state meets
+/// its own sentence; the next state takes the button away.
+fn refused(lang: &str, e: &ClientError) -> String {
+    match e {
+        ClientError::Api(e) if e.code == Code::ManageOnly => {
+            code_sentence(lang, e.code).unwrap_or_else(|| e.detail.clone())
+        }
+        _ => e.to_string(),
+    }
+}
 
 impl App {
     /// Reads the answers, polls the host and runs the timers. True when the
@@ -160,15 +173,20 @@ impl App {
                 self.polling = false;
                 self.drop_ended_pictures(&state);
                 self.drop_ended_flows(&state);
+                let managed = self.manages();
                 if let Page::Tiles(tiles) = &mut self.page {
                     let selected = tiles.selected();
                     self.host_state = Some(state);
-                    let shown = self.shown();
+                    let (shown, manages) = (self.shown(), self.manages());
                     if let Page::Tiles(tiles) = &mut self.page {
-                        tiles.select(selected.as_ref(), &shown);
+                        tiles.select(selected.as_ref(), &shown, manages);
                     }
                 } else {
                     self.host_state = Some(state);
+                }
+                // Buttons came or went: a press on the old ones is dropped.
+                if managed != self.manages() {
+                    self.generation += 1;
                 }
             }
             Msg::State(Err(e)) => {
@@ -215,7 +233,7 @@ impl App {
                 if let Err(e) = result
                     && !self.failed(&e)
                 {
-                    self.set_status(&sid, Status::Refused(e.to_string()));
+                    self.set_status(&sid, Status::Refused(refused(self.lang(), &e)));
                 }
                 self.polled_ms = None;
             }
@@ -230,8 +248,9 @@ impl App {
             }
             Msg::Created(Err(e)) => {
                 if !self.failed(&e) {
-                    self.note(e.to_string());
+                    self.note(refused(self.lang(), &e));
                 }
+                self.polled_ms = None;
             }
             Msg::Setup(event) => self.setup_event(event),
             Msg::Update(event) => self.update_event(event),

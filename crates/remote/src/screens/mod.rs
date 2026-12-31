@@ -67,6 +67,8 @@ pub struct Env {
     pub player: Player,
     /// This device's screen mode, the stream's.
     pub mode: StreamMode,
+    /// The exact rate of `mode.fps` ([`stream::display_rate`](crate::stream::display_rate)).
+    pub fps_millihz: Option<u32>,
     /// The language of the locale; a host that names one wins.
     pub lang: String,
     /// The name offered for this device.
@@ -81,6 +83,9 @@ pub struct Env {
     pub applications: Option<PathBuf>,
     /// Started through Steam: no step closes Steam.
     pub by_steam: bool,
+    /// In Gaming Mode the client sees the Deck's controller only as Steam's
+    /// pad, without trackpads, back buttons and motion.
+    pub steams_pad: bool,
     /// Where the own host search asks when `avahi-browse` cannot; none in
     /// tests that must stay off the network.
     pub mdns: Option<SocketAddrV4>,
@@ -292,7 +297,7 @@ impl App {
             _ => None,
         };
         let mut tiles = Tiles::default();
-        tiles.select(selected.as_ref(), &self.shown());
+        tiles.select(selected.as_ref(), &self.shown(), self.manages());
         self.go(Page::Tiles(tiles));
         self.polled_ms = None;
         if self.hello.is_none() {

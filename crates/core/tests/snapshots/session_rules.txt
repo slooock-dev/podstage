@@ -1,0 +1,26 @@
+# podstage: a streaming session's gamepads belong to its container.
+# Written and replaced as a whole by podstage's setup. Put rules of your own
+# into another file.
+#
+# Group 12899 is one of this user's range in /etc/subgid. Only the session's
+# container is in it, so no program of the desktop opens these devices. The
+# entry is set by setfacl, since udev takes no group that is no system group.
+ACTION=="remove", GOTO="podstage_session_end"
+
+# What a session makes its devices with. Other grants on them stay.
+SUBSYSTEM=="misc", KERNEL=="uinput|uhid|cuse", OWNER="root", RUN+="/usr/bin/setfacl -m g:12899:rw $devnode"
+
+# The session's pads, the devices an app in it makes, and its uinput proxy.
+SUBSYSTEM=="cuse", KERNEL=="moonshine-uinput-*", ENV{PODSTAGE_SESSION}="1"
+SUBSYSTEM=="hidraw", ATTRS{uevent}=="*HID_PHYS=moonshine/*", ENV{PODSTAGE_SESSION}="1"
+SUBSYSTEM=="input", ATTRS{uevent}=="*HID_PHYS=moonshine/*", ENV{PODSTAGE_SESSION}="1"
+SUBSYSTEM=="input", ATTRS{name}=="Moonshine * (sandbox)*", ENV{PODSTAGE_SESSION}="1"
+SUBSYSTEM=="input", ATTRS{phys}=="moonshine/*", ENV{PODSTAGE_SESSION}="1"
+ENV{PODSTAGE_SESSION}!="1", GOTO="podstage_session_end"
+
+# Nothing on the desktop reads them: no access by seat, no libinput, no joystick.
+ENV{ID_SEAT}="seat-podstage", TAG="podstage-session"
+SUBSYSTEM=="input", ENV{LIBINPUT_IGNORE_DEVICE}="1", ENV{ID_INPUT_JOYSTICK}="", ENV{ID_INPUT_ACCELEROMETER}="", ENV{ID_CLASS}="podstage-session"
+ENV{MAJOR}=="?*", OWNER:="root", GROUP="root", MODE:="0660", RUN+="/usr/bin/setfacl -m g:12899:rw $devnode"
+
+LABEL="podstage_session_end"

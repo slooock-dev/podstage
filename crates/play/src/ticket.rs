@@ -9,6 +9,7 @@ use std::io::Read;
 use std::net::IpAddr;
 use std::path::Path;
 
+use podstage_proto::stream::exact_fps;
 use serde::{Deserialize, Deserializer};
 
 /// A ticket file larger than this is not a ticket.
@@ -35,6 +36,10 @@ pub struct NativeTicket {
     pub app_id: u32,
     pub keys: Keys,
     pub mode: Mode,
+    /// The exact rate of `mode.fps` in thousandths of a frame per second;
+    /// absent for a whole one.
+    #[serde(default)]
+    pub fps_millihz: Option<u32>,
     pub audio: Audio,
     /// The host's codecs as the GameStream `ServerCodecModeSupport` bit
     /// mask (1 H.264, 256 HEVC, 512 HEVC Main10, 65536 AV1 8-bit, ...); not
@@ -131,6 +136,9 @@ pub fn parse(bytes: &[u8]) -> Result<NativeTicket, String> {
         || !(1..=MAX_FPS).contains(&m.fps)
     {
         return bad("mode out of range");
+    }
+    if t.fps_millihz.is_some_and(|x| !exact_fps(m.fps, x, MAX_FPS)) {
+        return bad("fps_millihz does not round to mode.fps");
     }
     if ![2, 6, 8].contains(&t.audio.channels) {
         return bad("audio channels are 2, 6 or 8");

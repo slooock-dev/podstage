@@ -1,4 +1,4 @@
-//! `podstage-host caps`. What the GPU can encode: one host-v2
+//! `podstage-host caps`. What the GPU can encode: one host-v3
 //! `Capabilities` line on stdout, the probe's diagnostics on stderr. The
 //! head advertises exactly these codecs; a codec it advertises but no
 //! session encodes fails the stream after Moonlight chose it.
@@ -36,5 +36,6 @@ pub fn probe() -> Capabilities {
         codecs,
         hdr: codecs != 0 && probed.hdr_supported,
         pyrowave: probed.pyrowave_supported,
+        fps_millihz: true,
     }
 }

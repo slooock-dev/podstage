@@ -116,9 +116,17 @@ pub(super) fn container_inspect(t: &mut Table, args: &[String]) -> Answer {
     let pick: fn(&ContainerRow) -> String = match template.as_str() {
         "{{.State.Status}}" => |c: &ContainerRow| c.state.clone(),
         "{{.State.Pid}}" => |c: &ContainerRow| c.pid.to_string(),
+        r#"{{.State.Status}} {{.State.Pid}} {{index .Config.Labels "io.podstage.lan"}}"# => {
+            |c: &ContainerRow| {
+                let label = c.labels.iter().find(|(k, _)| k == LAN_LABEL);
+                let label = label.map_or("", |(_, v)| v.as_str());
+                format!("{} {} {label}", c.state, c.pid)
+            }
+        }
         _ => {
             return Err(
-                "only the formats {{.State.Status}} and {{.State.Pid}} are answered".into(),
+                "only the formats of calls::inspect, calls::init_pid and calls::switch are answered"
+                    .into(),
             );
         }
     };
@@ -149,11 +157,27 @@ pub(super) fn stop(t: &mut Table, args: &[String]) -> Answer {
 }
 
 pub(super) fn rm(t: &mut Table, args: &[String]) -> Answer {
+    if let ["rm", "-f", "-t", "0", "--", name] =
+        args.iter().map(String::as_str).collect::<Vec<_>>()[..]
+    {
+        // podman's `-f` takes a missing container as removed.
+        let named = |c: &ContainerRow| c.name == name || c.id == name;
+        let Some(n) = t.containers.iter().position(named) else {
+            return ok("");
+        };
+        if !t.containers[n].labels.iter().any(|(k, _)| k == LAN_LABEL) {
+            return Err(format!(
+                "{name} is not the LAN switch: never removed by force"
+            ));
+        }
+        t.containers.remove(n);
+        return ok(format!("{name}\n"));
+    }
     let [r, sep, id] = args else {
-        return Err("`rm` takes `-- <container id>`, never a flag".into());
+        return Err("`rm` takes `-- <container id>`, a flag only for the LAN switch".into());
     };
     if r != "rm" || sep != "--" {
-        return Err("`rm` takes `-- <container id>`, never a flag".into());
+        return Err("`rm` takes `-- <container id>`, a flag only for the LAN switch".into());
     }
     let Some(n) = t.containers.iter().position(|c| c.id == *id) else {
         return refuse(

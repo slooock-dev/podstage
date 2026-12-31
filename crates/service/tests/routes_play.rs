@@ -65,6 +65,7 @@ fn running(s: &Scene, name: &str, surface: Surface) {
         kept: Vec::new(),
         app: None,
         mouse_keyboard: true,
+        lan: None,
     };
     state::save(&s.ctx, &sid(name), &record).unwrap();
 }

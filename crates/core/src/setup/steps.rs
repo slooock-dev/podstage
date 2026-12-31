@@ -56,7 +56,7 @@ pub(crate) fn root(ctx: &Ctx, host: &Host, check: &str, fix: Fix) -> Result<Root
                 steps: staged.install_steps(),
                 opened: None,
                 staged: vec![
-                    ("owner".to_owned(), staged.owner_rule.clone()),
+                    ("rules".to_owned(), staged.rule.clone()),
                     ("modules".to_owned(), staged.modules.clone()),
                 ],
             })
@@ -143,15 +143,7 @@ pub(crate) fn user_commands(ctx: &Ctx, fix: Fix) -> Vec<String> {
             .iter()
             .map(|i| format!("podman image rm -- {}", i.id))
             .collect(),
-        id if id == IMAGE_BUILD.id => {
-            let name = ctx.paths.session_image();
-            vec![format!(
-                "podman build -t {name} --build-arg SRC_HASH={} --label {}={name} {}",
-                image::source_hash(),
-                image::IMAGE_LABEL,
-                ctx.paths.data_dir.join("setup/image").display()
-            )]
-        }
+        id if id == IMAGE_BUILD.id => vec![image::planned(ctx)],
         id if id == IMAGE_PRUNE.id => prune::superseded_builds(ctx)
             .unwrap_or_default()
             .iter()

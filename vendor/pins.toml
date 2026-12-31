@@ -5,9 +5,20 @@
 [[pin]]
 name = "moonshine"
 url = "https://github.com/hgaiser/moonshine.git"
-rev = "v0.24.0"
-commit = "b239e6fc1126e94db768190dc3d9201c7da76a3b"
-sha256 = "94b7f02e329ead977c892ca4909e2cf1ecb9912123e68c92e935d3311792379e"
+rev = "9a9073e34081e7da07a93518f9b82dd2404017b3"
+commit = "9a9073e34081e7da07a93518f9b82dd2404017b3"
+sha256 = "8e3a7b6ce128d2fe5d570fb4d892b69c3bd16f41f6022d18d99fe81ec4a961c3"
+image = true
+
+# Its Vulkan layer alone (ferriscope-wsi, not on crates.io): the session image
+# builds it, and a game presents through it to the compositor moonshine links.
+# Both speak one private protocol: rev is the ferriscope version of Cargo.lock.
+[[pin]]
+name = "ferriscope"
+url = "https://github.com/hgaiser/ferriscope.git"
+rev = "v0.8.1"
+commit = "4d0ed08da10c18028fb8078f8d44e953f1c6aa65"
+sha256 = "ec42fe5f7dadae7078c12eab2c1f00aec895e41459488205b5254977d21331b4"
 image = true
 
 # The stream protocol of podstage-play, built by crates/play/build.rs. Its

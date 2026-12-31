@@ -1,6 +1,6 @@
 // The text lines both Play and the Manage Sessions page draw from one session
 // entry of GET state: the preview's placeholder, what runs next to it on the desktop, the games a lock
-// refused or left without save sync, the stream and its quality. Names from
+// refused or left without save sync, a LAN it could not join, the stream and its quality. Names from
 // the host reach the page as text nodes only.
 
 import { t } from "./i18n.mjs";
@@ -35,9 +35,13 @@ export function desktopLines(s) {
   return lines;
 }
 
-// A holder the host cannot name reads as the unnamed sentence.
+// A holder the host cannot name reads as the unnamed sentence. A session
+// whose lan is null was not to join a LAN, which is no fault.
 export function noticeLines(s) {
   const lines = [];
+  if (s && s.lan === false) {
+    lines.push(t("LAN games do not find this session. The host's log names the cause."));
+  }
   for (const g of (s && s.refused) || []) {
     lines.push(g.holder
       ? t("{name} not started: its prefix is in use by {holder}.", { name: g.name, holder: g.holder })
@@ -102,7 +106,6 @@ export function inputValues(state, s) {
 
 export function qualityHint(q) {
   switch (q && q.hint) {
-    case "network": return t("Packets get lost on the way. Lower the bitrate on the device or improve the network.");
     case "host": return t("The host encodes slower than the frames come. Lower the resolution or the frame rate.");
     default: return "";
   }

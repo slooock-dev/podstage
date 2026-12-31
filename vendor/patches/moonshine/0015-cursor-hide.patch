@@ -1,0 +1,64 @@
+Why: the compositor hides the pointer after ferriscope's 10 s at rest and no setting reaches it. podstage hides it after 3 s. [compositor] cursor_hide_ms sets the time in milliseconds; unset, ferriscope's own stays.
+diff --git a/src/session/compositor/mod.rs b/src/session/compositor/mod.rs
+index 4651244..6b10135 100644
+--- a/src/session/compositor/mod.rs
++++ b/src/session/compositor/mod.rs
+@@ -176,6 +176,10 @@ pub struct CompositorConfig {
+ 	/// value. Each extra frame allows up to one extra frame of end-to-end
+ 	/// latency.
+ 	pub pool_size: usize,
++
++	/// The pointer hides after this many milliseconds without motion or a button press; unset,
++	/// after ferriscope's own time.
++	pub cursor_hide_ms: Option<u64>,
+ }
+ 
+ impl Default for CompositorConfig {
+@@ -185,6 +189,7 @@ impl Default for CompositorConfig {
+ 			hdr: true,
+ 			keyboard: KeyboardConfig::default(),
+ 			pool_size: 3,
++			cursor_hide_ms: None,
+ 		}
+ 	}
+ }
+@@ -285,6 +290,7 @@ fn build_ferriscope_config(
+ 	vulkan_instance: Option<ferriscope::VulkanInstance>,
+ ) -> ferriscope::CompositorConfig {
+ 	let steam = context.steam_integration;
++	let seat = ferriscope::SeatConfig::default();
+ 	ferriscope::CompositorConfig {
+ 		width: context.width,
+ 		height: context.height,
+@@ -307,7 +313,10 @@ fn build_ferriscope_config(
+ 		display_luminance: context.display_luminance.filter(|_| config.hdr && context.hdr),
+ 		seat: ferriscope::SeatConfig {
+ 			keyboard: (&config.keyboard).into(),
+-			..ferriscope::SeatConfig::default()
++			cursor_hide_time: config
++				.cursor_hide_ms
++				.map_or(seat.cursor_hide_time, std::time::Duration::from_millis),
++			..seat
+ 		},
+ 		output: ferriscope::FrameOutput::Channel(ferriscope::ChannelOutput {
+ 			pool_size: config.pool_size.max(1),
+@@ -587,6 +596,19 @@ mod tests {
+ 		assert_eq!(pool(&empty), 1);
+ 	}
+ 
++	#[test]
++	fn the_pointer_hides_after_the_configured_time() {
++		let hides = |config: &CompositorConfig| {
++			build_ferriscope_config(config, &context(), "/dev/dri/renderD128".into(), None)
++				.seat
++				.cursor_hide_time
++		};
++		let unset: CompositorConfig = serde_json::from_str("{}").unwrap();
++		assert_eq!(hides(&unset), ferriscope::SeatConfig::default().cursor_hide_time);
++		let set: CompositorConfig = serde_json::from_str(r#"{"cursor_hide_ms": 3000}"#).unwrap();
++		assert_eq!(hides(&set), std::time::Duration::from_secs(3));
++	}
++
+ 	#[test]
+ 	fn the_client_decides_the_scale() {
+ 		let scaled = CompositorContext {

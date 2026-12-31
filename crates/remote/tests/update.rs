@@ -57,6 +57,7 @@ fn hello(version: &str, api: u32, bytes: Option<&[u8]>) -> Hello {
         }),
         lang: None,
         access_requests: false,
+        stream_page: None,
     }
 }
 

@@ -31,11 +31,11 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use podstage_core::auth::rights::{self, Sandboxes};
+use podstage_core::auth::rights::{self, Access};
 use podstage_core::config;
 use podstage_core::error::Result;
 use podstage_core::monitor::Monitor;
-use podstage_core::ops::play;
+use podstage_core::ops::play::{self, reader};
 use podstage_core::podman::image;
 use podstage_core::run::{Caller, Ctx};
 use podstage_proto::api::limits::{POLL_MISSED_MAX, POLL_STATE_MS, STATE_CACHE_MS};
@@ -177,8 +177,9 @@ impl Snapshot {
 
     /// The state as `caller` reads it: the local caller's as the host
     /// reads it, anyone else's as a device does, its `jobs` passed through
-    /// [`Jobs::summaries_for`], `caller` naming the reader and each
-    /// sandbox's `allowed` by the reader's rights (none without a caller).
+    /// [`Jobs::summaries_for`], `caller` naming the kind of reader and the
+    /// rest cut to what it may see (`reader::state`; nothing without a
+    /// caller).
     /// The snapshot is built once for every reader, from the unreduced
     /// `Jobs::running`; the reduction happens here, at the hand-out. The
     /// `state` route answers with this, never with `get`, whichever
@@ -202,26 +203,19 @@ impl Snapshot {
         } else {
             (built.device, CallerKind::Device)
         };
-        let listed = jobs.summaries_for(&state.jobs, caller);
-        let open = match caller {
-            Some(Caller::Local) => Sandboxes::All,
-            Some(device) => rights::of(ctx, device)?,
-            None => Sandboxes::Only(Vec::new()),
+        let access = match caller {
+            Some(caller) => rights::access(ctx, caller)?,
+            None => Access::none(),
         };
-        let marked = state
-            .sandboxes
-            .iter()
-            .all(|s| s.allowed == open.allows(&s.name));
-        if listed == state.jobs && kind == state.caller && marked {
-            return Ok(state);
-        }
-        let mut reduced = (*state).clone();
-        reduced.jobs = listed;
-        reduced.caller = kind;
-        for sandbox in &mut reduced.sandboxes {
-            sandbox.allowed = open.allows(&sandbox.name);
-        }
-        Ok(Arc::new(reduced))
+        let mut read = (*state).clone();
+        read.jobs = jobs.summaries_for(&state.jobs, caller, &access);
+        read.caller = kind;
+        reader::state(&mut read, &access);
+        Ok(if read == *state {
+            state
+        } else {
+            Arc::new(read)
+        })
     }
 }
 

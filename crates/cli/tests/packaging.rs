@@ -10,12 +10,15 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use podstage_core::podman::image::source_hash;
 use podstage_testkit::covers;
 
 #[path = "support/packaging.rs"]
 mod packaging;
 
-use packaging::{VERSION, build, files, licenses, notices, path_as, read, root, script, text};
+use packaging::{
+    VERSION, build, files, licenses, notices, path_as, read, root, script, session, text,
+};
 
 /// The login of this process, as the build script reads it.
 fn login() -> String {
@@ -268,9 +271,11 @@ fn test_the_build_fails_without_its_tools_or_a_zsync_file() {
     );
     script(&tools.join("runtime"), "");
     let notices = notices(dir.path());
+    let session = session(dir.path(), &source_hash());
     let run = |path: Option<&Path>| {
         let mut cmd = build();
         cmd.arg("--notices").arg(&notices);
+        cmd.arg("--session").arg(&session);
         cmd.arg("--binary")
             .arg(env!("CARGO_BIN_EXE_podstage"))
             .arg("--out")

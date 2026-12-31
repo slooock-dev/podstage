@@ -1,10 +1,12 @@
-//! The sandbox tiles (F-CLT-04): one per sandbox this device may open, a
-//! "New sandbox" tile with its name entry, the host's name and Menu.
+//! The sandbox tiles (F-CLT-04): one per sandbox this device may open, the
+//! host's name and Menu; on a device that manages also a "New sandbox" tile
+//! with its name entry (F-DEV-13).
 
 use podstage_proto::Sid;
 use podstage_proto::api::{PlaySandbox, SandboxNew};
-use podstage_sdlui::theme::{S16, SIDE};
-use podstage_sdlui::widgets::color;
+use podstage_sdlui::chrome::wrapped_height;
+use podstage_sdlui::theme::{BODY, S16, SIDE};
+use podstage_sdlui::widgets::{Text, color};
 use podstage_sdlui::{
     Action, Bind, Dir, Frame, Grid, Header, Hints, Id, Link, Pill, Rect, Status, Tile, tr,
 };
@@ -36,18 +38,21 @@ pub struct Tiles {
     /// The pointer was last on a sandbox that is listed no more: the confirm
     /// of that click does nothing.
     missed: bool,
+    /// The last tile is "New sandbox".
+    adds: bool,
 }
 
 impl Default for Tiles {
     fn default() -> Tiles {
         Tiles {
-            grid: Grid::new(1, COLUMNS),
+            grid: Grid::new(0, COLUMNS),
             on_menu: false,
             entry: None,
             note: String::new(),
             names: Vec::new(),
             seen: Vec::new(),
             missed: false,
+            adds: false,
         }
     }
 }
@@ -58,8 +63,15 @@ impl Tiles {
         self.names.get(self.grid.focus()).cloned()
     }
 
-    /// The tiles of `shown`, the focus on `selected` when it is one of them.
-    pub(super) fn select(&mut self, selected: Option<&Sid>, shown: &[PlaySandbox]) {
+    /// The Menu button has the focus, as it does while there is no tile.
+    fn on_menu(&self) -> bool {
+        self.on_menu || self.grid.is_empty()
+    }
+
+    /// The tiles of `shown`, the focus on `selected` when it is one of them;
+    /// `adds`: this device makes sandboxes. One that no longer does loses
+    /// the name entry with the tile.
+    pub(super) fn select(&mut self, selected: Option<&Sid>, shown: &[PlaySandbox], adds: bool) {
         let was_new = !self.names.is_empty() && self.grid.focus() == self.names.len();
         self.names = shown.iter().map(|s| s.name.clone()).collect();
         for name in &self.names {
@@ -67,10 +79,14 @@ impl Tiles {
                 self.seen.push(name.clone());
             }
         }
-        self.grid.set_len(self.names.len() + 1);
+        self.adds = adds;
+        if !adds {
+            self.entry = None;
+        }
+        self.grid.set_len(self.names.len() + usize::from(adds));
         match selected.and_then(|s| self.names.iter().position(|n| n == s)) {
             Some(at) => self.grid.set_focus(at),
-            None if was_new => self.grid.set_focus(self.names.len()),
+            None if was_new && adds => self.grid.set_focus(self.names.len()),
             None => {}
         }
     }
@@ -81,7 +97,7 @@ impl Tiles {
             None if id == MENU => self.on_menu = true,
             None => {
                 let at = if id == NEW {
-                    Some(self.names.len())
+                    self.adds.then_some(self.names.len())
                 } else {
                     let name = self.seen.get(id);
                     name.and_then(|name| self.names.iter().position(|n| n == name))
@@ -121,6 +137,26 @@ impl App {
             .collect()
     }
 
+    /// Whether this device manages the host: it makes sandboxes and changes
+    /// them. Not before the first state says so.
+    pub fn manages(&self) -> bool {
+        self.host_state.as_ref().is_some_and(|s| s.right.manages())
+    }
+
+    /// The line in place of the tiles of a device that only plays and may
+    /// open no sandbox: it cannot help itself.
+    pub fn no_sandbox(&self) -> Option<String> {
+        let state = self.host_state.as_ref()?;
+        let none = !state.right.manages() && !state.sandboxes.iter().any(|s| s.allowed);
+        none.then(|| {
+            tr(
+                self.lang(),
+                "No sandbox for this device yet. Create or open one for it on the host, or let it manage there.",
+                &[],
+            )
+        })
+    }
+
     pub(super) fn on_tiles(&mut self, a: &Action) {
         let lang = self.lang().to_owned();
         let shown = self.shown();
@@ -143,7 +179,7 @@ impl App {
         }
         match a {
             Action::Menu => self.open_menu(),
-            Action::Confirm if page.on_menu => self.open_menu(),
+            Action::Confirm if page.on_menu() => self.open_menu(),
             Action::Confirm => match shown.get(page.grid.focus()) {
                 Some(sandbox) => {
                     let session = Session::new(sandbox.name.clone());
@@ -157,7 +193,7 @@ impl App {
                 }
             },
             Action::Move(Dir::Down) if page.on_menu => page.on_menu = false,
-            Action::Move(dir) if !page.on_menu => {
+            Action::Move(dir) if !page.on_menu() => {
                 let moved = page.grid.go(*dir);
                 page.on_menu = !moved && *dir == Dir::Up;
             }
@@ -221,7 +257,7 @@ impl App {
         if let Some(field) = &page.entry {
             return field.hints(lang, h);
         }
-        let confirm = if page.on_menu {
+        let confirm = if page.on_menu() {
             tr(lang, "Menu", &[])
         } else if page.selected().is_none() {
             tr(lang, "Create", &[])
@@ -246,7 +282,7 @@ impl App {
         let mut y = f.header(&Header {
             title: "podstage",
             host: Some((&host, self.link())),
-            menu: Some((MENU, &menu, page.on_menu)),
+            menu: Some((MENU, &menu, page.on_menu())),
         });
         let width = f.width() - 2.0 * SIDE;
         let note = f.notice(
@@ -259,9 +295,13 @@ impl App {
         if note > 0.0 {
             y += note + S16;
         }
+        if let Some(line) = self.no_sandbox() {
+            let column = width.min(super::layout::COLUMN);
+            let area = Rect::new(SIDE, y, column, wrapped_height(&line, BODY, column));
+            f.text(area, &Text::new(line).color(color::SECONDARY).wrapped());
+        }
         let shown = self.shown();
         let mut ids: Vec<Id> = shown.iter().map(|s| page.id(&s.name)).collect();
-        ids.push(NEW);
         let mut tiles: Vec<Tile> = shown
             .iter()
             .map(|s| {
@@ -277,12 +317,15 @@ impl App {
                 tile
             })
             .collect();
-        tiles.push(Tile::new(tr(lang, "New sandbox", &[])).add());
+        if page.adds {
+            ids.push(NEW);
+            tiles.push(Tile::new(tr(lang, "New sandbox", &[])).add());
+        }
         let area = Rect::new(SIDE, y, width, bottom(f) - y);
         // No tile shows the focus while the Menu button has it. The page's own
         // grid keeps the scroll position, which a copy has to hand back: else
         // the tiles scroll away under a resting pointer.
-        if page.on_menu {
+        if page.on_menu() {
             let unfocused = page.grid.unfocused();
             f.grid(area, &ids, &unfocused, &tiles);
             page.grid.keep_scroll(&unfocused);

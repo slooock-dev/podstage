@@ -9,6 +9,7 @@ use podstage_play::args::{self, Command};
 use podstage_play::conn::{StreamConfig, StreamOptions};
 use podstage_play::events::Codec;
 use podstage_play::ticket;
+use podstage_proto::api::Surface;
 use podstage_testkit::covers;
 
 const FIXTURE: &str = include_str!("fixtures/ticket.json");
@@ -51,6 +52,25 @@ fn test_play_options_default_to_the_ticket_stream() {
     assert_eq!(c.bitrate_kbps, 11_000, "Moonlight's default at 1280x800@60");
     assert_eq!(c.audio_config, audio(2, 0x3));
     assert_eq!(c.video_formats, H264 | H265);
+}
+
+#[test]
+fn test_the_surface_is_one_of_two_or_unknown() {
+    covers!("F-PLY-10", "F-PLY-05");
+    let of = |words: &[&str]| parse(&[&["--ticket", "t.json"], words].concat());
+    for (words, surface) in [
+        (&[][..], None),
+        (&["--surface", "bigpicture"], Some(Surface::Bigpicture)),
+        (&["--surface", "podstage"], Some(Surface::Podstage)),
+    ] {
+        match of(words) {
+            Ok(Command::Stream(a)) => assert_eq!(a.surface, surface),
+            other => panic!("{words:?}: {other:?}"),
+        }
+    }
+    for words in [&["--surface"][..], &["--surface", "desktop"]] {
+        assert!(of(words).is_err(), "{words:?}");
+    }
 }
 
 #[test]

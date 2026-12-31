@@ -10,7 +10,7 @@ use super::mesh::solid;
 use super::{Cache, TextKey};
 use crate::focus::Rect;
 use crate::hints::Glyph;
-use crate::shape;
+use crate::shape::{self, Mesh};
 use crate::theme::color::{self, Paint};
 use crate::ui::{Error, failed};
 use crate::widgets::{Align, Part, Text};
@@ -89,17 +89,17 @@ impl Cache<'_> {
                 Part::Text(t) => self.centred(canvas, TextKey::of(t, w + 1.0, k), x, mid)?,
                 Part::Flex(t) => self.centred(canvas, TextKey::of(t, w, k), x, mid)?,
                 Part::Gap(_) => {}
-                Part::Dot(p, _) => dot(canvas, x + w / 2.0, mid, w / 2.0, *p)?,
+                Part::Dot(p, _) => self.dot(canvas, x + w / 2.0, mid, w / 2.0, *p)?,
                 Part::Glyph { glyph, size, hold } => {
                     self.glyph(canvas, *glyph, (x, mid), (w, size * k), *hold, k)?;
                 }
                 Part::Pill { text, tint, dot: d } => {
                     let h = PILL_H * k;
                     let capsule = Rect::new(x, mid - h / 2.0, w, h);
-                    solid(canvas, &shape::round_rect(capsule, h / 2.0), (*tint).into())?;
+                    self.solid(canvas, &shape::round_rect(capsule, h / 2.0), (*tint).into())?;
                     let mut at = x + PILL_PAD * k;
                     if let Some(p) = d {
-                        dot(canvas, at + PILL_DOT * k / 2.0, mid, PILL_DOT * k / 2.0, *p)?;
+                        self.dot(canvas, at + PILL_DOT * k / 2.0, mid, PILL_DOT * k / 2.0, *p)?;
                         at += (PILL_DOT + 6.0) * k;
                     }
                     let tw = self.width_of(text, k);
@@ -148,7 +148,7 @@ impl Cache<'_> {
         let ink = color::BACKGROUND;
         match glyph {
             Glyph::Pad(letter) => {
-                dot(canvas, cx, mid, d / 2.0, color::TEXT.into())?;
+                self.dot(canvas, cx, mid, d / 2.0, color::TEXT.into())?;
                 let t = Text::new(letter.to_string())
                     .size(d * 0.58 / k)
                     .semibold()
@@ -157,19 +157,19 @@ impl Cache<'_> {
                 self.centred(canvas, TextKey::of(&t, tw + 1.0, k), cx - tw / 2.0, mid)?;
             }
             Glyph::PadMenu => {
-                dot(canvas, cx, mid, d / 2.0, color::TEXT.into())?;
+                self.dot(canvas, cx, mid, d / 2.0, color::TEXT.into())?;
                 let (bw, bh) = (d * 0.44, (d * 0.08).max(1.5));
                 for i in [-1.0, 0.0, 1.0] {
                     let y = mid + i * d * 0.17 - bh / 2.0;
                     let bar = Rect::new(cx - bw / 2.0, y, bw, bh);
-                    solid(canvas, &shape::round_rect(bar, bh / 2.0), ink.into())?;
+                    self.solid(canvas, &shape::round_rect(bar, bh / 2.0), ink.into())?;
                 }
             }
             Glyph::Key(name) => {
                 let cap = Rect::new(x, mid - d / 2.0, w, d);
                 let fill = color::RAISED.mix(color::STROKE, 0.6);
-                solid(canvas, &shape::round_rect(cap, d * 0.25), fill.into())?;
-                solid(
+                self.solid(canvas, &shape::round_rect(cap, d * 0.25), fill.into())?;
+                self.solid(
                     canvas,
                     &shape::ring(cap, d * 0.25, -1.0, 1.0),
                     color::FAINT.into(),
@@ -182,17 +182,29 @@ impl Cache<'_> {
         if let Some(done) = hold {
             let (r, width) = (d / 2.0 + 4.0 * k, 3.0 * k);
             let track = shape::arc(cx, mid, r, width, 0.0, TAU);
-            solid(canvas, &track, color::STROKE.into())?;
+            self.solid(canvas, &track, color::STROKE.into())?;
             if done > 0.0 {
                 let arc = shape::arc(cx, mid, r, width, -FRAC_PI_2, done.min(1.0) * TAU);
-                solid(canvas, &arc, color::DANGER.into())?;
+                self.solid(canvas, &arc, color::DANGER.into())?;
             }
         }
         Ok(())
     }
-}
 
-fn dot(canvas: &mut WindowCanvas, x: f32, y: f32, r: f32, p: Paint) -> Result<(), Error> {
-    let rect = Rect::new(x - r, y - r, 2.0 * r, 2.0 * r);
-    solid(canvas, &shape::round_rect(rect, r), p)
+    /// `mesh`, in pixels, in one paint at the opacity drawn with.
+    fn solid(&self, canvas: &mut WindowCanvas, mesh: &Mesh, p: Paint) -> Result<(), Error> {
+        solid(canvas, mesh, self.dimmed(p))
+    }
+
+    fn dot(
+        &self,
+        canvas: &mut WindowCanvas,
+        x: f32,
+        y: f32,
+        r: f32,
+        p: Paint,
+    ) -> Result<(), Error> {
+        let rect = Rect::new(x - r, y - r, 2.0 * r, 2.0 * r);
+        self.solid(canvas, &shape::round_rect(rect, r), p)
+    }
 }

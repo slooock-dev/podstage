@@ -20,6 +20,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, UNIX_EPOCH};
 
+use podstage_core::auth::rights::Access;
 use podstage_core::error::{Error, Result};
 use podstage_core::fsx;
 use podstage_core::locks;
@@ -27,14 +28,16 @@ use podstage_core::run::{Caller, Ctx, Progress as Steps};
 use podstage_proto::api::limits::{JOB_LOG_LINES, JOBS_KEPT};
 use podstage_proto::api::{Job, JobKind, JobState, JobSummary, Progress};
 use podstage_proto::codes::ErrorExtra;
-use podstage_proto::{ApiError, Code};
+use podstage_proto::{ApiError, Code, DeviceId};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::watch;
 
 mod spec;
+mod view;
 
 pub use spec::{Lane, Spec};
+use view::{access, own, reduced, shown};
 
 /// What a start waits for its job's thread to hold the jobs lock. Taken
 /// at once unless a hold of another process has it exclusive (a restart
@@ -74,6 +77,8 @@ struct Entry {
     job: Job,
     log: VecDeque<String>,
     local_only: bool,
+    plays: bool,
+    owner: Option<DeviceId>,
     /// Its checks passed: the job is in `State.jobs`. Before that it holds
     /// its lane and `jobs.get` knows it, so the id a `busy` names is never
     /// unknown.
@@ -183,6 +188,8 @@ impl Jobs {
                 job,
                 log: VecDeque::new(),
                 local_only: spec.local_only,
+                plays: spec.plays,
+                owner: spec.owner,
                 listed: false,
             };
             board.jobs.insert(id.clone(), entry);
@@ -270,12 +277,18 @@ impl Jobs {
 
     fn finish(&self, id: &str, outcome: Outcome) {
         if let Outcome::Refused(e) = &outcome
-            && e.code == Code::Internal
+            && e.code != Code::Blocked
         {
             // Logged before the board's lock: a logger that writes to a job
-            // takes that lock too.
+            // takes that lock too. A device that only plays reads no cause
+            // and is sent to the log for it (`reader::job`).
             let kind = self.get(id).map_or("", |j| j.kind.as_str());
-            log::error!("job {id} ({kind}) failed inside the service: {}", e.detail);
+            if e.code == Code::Internal {
+                log::error!("job {id} ({kind}) failed inside the service: {}", e.detail);
+            } else {
+                let code = e.code.as_str();
+                log::warn!("job {id} ({kind}) failed, {code}: {}", e.detail);
+            }
         }
         let now = self.inner.ctx.unix_secs();
         let mut board = self.board();
@@ -332,28 +345,19 @@ impl Jobs {
         })
     }
 
-    /// The job `id` as `jobs.get` answers `caller`. A job of a local-only
-    /// route shows any other caller its id, lane, kind, sandbox, state,
+    /// The job `id` as `jobs.get` answers `caller`. A device that only
+    /// plays gets its own ones ([`own`]) as `reader::job` leaves them, and
+    /// None for any other, as for a job that never was. To a managing one a
+    /// job of a local-only route shows its id, lane, kind, sandbox, state,
     /// code and times only ([`reduced`]): no result, error text, extra,
     /// blockers, log or progress.
-    pub fn read(&self, id: &str, caller: Option<&Caller>) -> Option<Job> {
+    pub fn read(&self, id: &str, caller: Option<&Caller>) -> Result<Option<Job>> {
+        let access = access(&self.inner.ctx, caller)?;
         let board = self.board();
-        let entry = board.jobs.get(id)?;
-        if reduced(Some(entry), caller) {
-            return Some(Job {
-                progress: None,
-                log: Vec::new(),
-                result: None,
-                blockers: Vec::new(),
-                error: None,
-                extra: ErrorExtra::default(),
-                ..entry.job.clone()
-            });
-        }
-        Some(Job {
-            log: entry.log.iter().cloned().collect(),
-            ..entry.job.clone()
-        })
+        Ok(board
+            .jobs
+            .get(id)
+            .and_then(|entry| shown(entry, caller, &access)))
     }
 
     /// The oldest job that holds a lane: one that runs, or one whose
@@ -411,19 +415,28 @@ impl Jobs {
     }
 
     /// `State.jobs` (`summaries`, as [`Jobs::running`] listed them) as
-    /// `caller` reads it, by the rule of [`Jobs::read`]: a job that `read`
-    /// reduces for `caller` loses its progress, the one field of a summary
-    /// `read` withholds. A job the board no longer knows is reduced too.
+    /// `caller`, who may do `access`, reads it, by the rule of
+    /// [`Jobs::read`]: a job `read` does not give it is left out, and one it
+    /// reduces loses its progress, the one field of a summary `read`
+    /// withholds. A job the board no longer knows is reduced too.
     pub fn summaries_for(
         &self,
         summaries: &[JobSummary],
         caller: Option<&Caller>,
+        access: &Access,
     ) -> Vec<JobSummary> {
         let board = self.board();
         summaries
             .iter()
+            .filter(|s| {
+                !access.plays_only()
+                    || board
+                        .jobs
+                        .get(&s.id)
+                        .is_some_and(|e| own(e, caller, access))
+            })
             .map(|s| {
-                if reduced(board.jobs.get(&s.id), caller) {
+                if access.plays_only() || reduced(board.jobs.get(&s.id), caller) {
                     JobSummary {
                         progress: None,
                         ..s.clone()
@@ -524,14 +537,6 @@ fn push_line(entry: &mut Entry, line: &str) {
         entry.log.pop_front();
     }
     entry.log.push_back(line.to_owned());
-}
-
-/// Whether `caller` reads the job of `entry` reduced: a job of a
-/// local-only route for any caller but the local one, and a job no longer
-/// known (fails closed).
-fn reduced(entry: Option<&Entry>, caller: Option<&Caller>) -> bool {
-    let local = matches!(caller, Some(Caller::Local));
-    !local && entry.is_none_or(|e| e.local_only)
 }
 
 thread_local! {

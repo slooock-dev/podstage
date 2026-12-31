@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -13,6 +13,7 @@ use podstage_proto::stream::AudioLayout;
 use crate::audio::Player;
 use crate::events::{Codec, End, Event};
 use crate::ffi::{self, Callbacks, OpusConfig, Picture, Unit, consts};
+use crate::phase::{self, Stamp};
 use crate::stats::Counters;
 use crate::ticket::{NativeTicket, REDACTED};
 use crate::video::{Chain, Ffmpeg, Step};
@@ -38,6 +39,8 @@ pub struct StreamConfig {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    /// The display rate the launch carries, hundredths of a frame per second.
+    pub refresh_x100: u32,
     pub bitrate_kbps: u32,
     pub packet_size: u32,
     /// Internet rather than LAN: smaller packets, and the host knows.
@@ -67,6 +70,11 @@ pub struct StreamOptions {
 }
 
 impl StreamConfig {
+    /// The time of one frame at the rate the launch asks for.
+    pub fn frame_ns(&self) -> f64 {
+        1e11 / f64::from(self.refresh_x100.max(1))
+    }
+
     pub fn from_ticket(t: &NativeTicket) -> StreamConfig {
         StreamConfig::from_ticket_with(t, &StreamOptions::default(), &Codec::ALL)
     }
@@ -136,6 +144,7 @@ impl StreamConfig {
             width: t.mode.width,
             height: t.mode.height,
             fps: t.mode.fps,
+            refresh_x100: t.fps_millihz.map_or(t.mode.fps * 100, |m| (m + 5) / 10),
             bitrate_kbps,
             packet_size: if remote { PACKET_REMOTE } else { PACKET_LOCAL },
             remote,
@@ -156,6 +165,7 @@ impl fmt::Debug for StreamConfig {
             .field("width", &self.width)
             .field("height", &self.height)
             .field("fps", &self.fps)
+            .field("refresh_x100", &self.refresh_x100)
             .field("bitrate_kbps", &self.bitrate_kbps)
             .field("packet_size", &self.packet_size)
             .field("remote", &self.remote)
@@ -190,6 +200,9 @@ pub struct News {
     pub end: Option<End>,
     /// Pad index, low and high motor.
     pub rumble: Vec<(u16, u16, u16)>,
+    /// Pad index, a `LI_MOTION_TYPE_*`, how often a second the host wants
+    /// it; 0 for no more.
+    pub motion: Vec<(u16, u8, u16)>,
 }
 
 #[derive(Default)]
@@ -212,7 +225,9 @@ pub struct Session {
     decoders: Ffmpeg,
     notes: Mutex<Notes>,
     video: Mutex<Option<Chain<Ffmpeg>>>,
-    picture: Mutex<Option<Picture>>,
+    picture: Mutex<Option<(Picture, Stamp)>>,
+    /// Pictures decoded so far.
+    pictures: AtomicU64,
     audio: Mutex<Option<Player>>,
     counters: Mutex<Counters>,
 }
@@ -232,6 +247,7 @@ impl Session {
             notes: Mutex::default(),
             video: Mutex::default(),
             picture: Mutex::default(),
+            pictures: AtomicU64::new(0),
             audio: Mutex::default(),
             counters: Mutex::default(),
         }
@@ -259,7 +275,7 @@ impl Session {
     }
 
     /// The newest decoded picture; older ones were dropped.
-    pub fn picture(&self) -> Option<Picture> {
+    pub fn picture(&self) -> Option<(Picture, Stamp)> {
         lock(&self.picture).take()
     }
 
@@ -305,7 +321,12 @@ impl Callbacks for Session {
             Step::Picture(p) => {
                 let took = ffi::now_us().saturating_sub(unit.enqueued_us);
                 lock(&self.counters).decoded(took);
-                *lock(&self.picture) = Some(p);
+                let stamp = Stamp {
+                    number: self.pictures.fetch_add(1, Ordering::Relaxed),
+                    captured_us: unit.captured_us,
+                    decoded_ns: phase::now_ns(),
+                };
+                *lock(&self.picture) = Some((p, stamp));
                 self.wake();
                 true
             }
@@ -366,6 +387,11 @@ impl Callbacks for Session {
 
     fn rumble(&self, pad: u16, low: u16, high: u16) {
         lock(&self.notes).news.rumble.push((pad, low, high));
+        self.wake();
+    }
+
+    fn motion(&self, pad: u16, kind: u8, rate_hz: u16) {
+        lock(&self.notes).news.motion.push((pad, kind, rate_hz));
         self.wake();
     }
 }

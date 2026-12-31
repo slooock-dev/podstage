@@ -347,6 +347,7 @@ fn test_status_names_the_session_that_holds_the_save_lock() {
         "{broken",
     );
     let st = ops::status(&ctx, Caller::Local, &a, &game).unwrap();
+    assert_eq!(st.status, VaultStatus::Problem);
     assert!(
         st.problems.iter().any(|p| p.contains("state.json")),
         "{:?}",

@@ -1,4 +1,4 @@
-//! The host-wide part of the uninstall: the owner rule and the modules
+//! The host-wide part of the uninstall: the udev rule and the modules
 //! file, the firewall ports of this install's fixes, and mDNS when asked.
 //! Planned from what the host holds before anything is removed (the ufw
 //! record and the sandboxes' ports live in the folders the run may
@@ -38,8 +38,11 @@ pub(super) struct RootPart {
     tool: Option<Tool>,
     ports: Look<Vec<String>>,
     mdns: Look<bool>,
-    /// The owner rule or the modules file exists.
+    /// A rule of podstage or the modules file exists.
     udev: bool,
+    /// The files the removal of the rules takes, and its steps.
+    files: String,
+    rules: Vec<Vec<String>>,
 }
 
 impl RootPart {
@@ -66,6 +69,8 @@ impl RootPart {
             ports,
             mdns,
             udev,
+            files: udev::removed_files(host).join(", "),
+            rules: udev::removal_steps(host),
         }
     }
 
@@ -82,7 +87,7 @@ impl RootPart {
         };
         let mut steps = Vec::new();
         if removes(UninstallKey::Udev) {
-            steps.extend(udev::removal_steps());
+            steps.extend(self.rules.clone());
         }
         let ports: &[String] = match &self.ports {
             Look::Is(ports) if removes(UninstallKey::Ports) => ports,
@@ -124,7 +129,7 @@ impl RootPart {
     /// them for the default one; ports and mDNS are not looked at there and
     /// count as present (they may be).
     pub(super) fn items(&self) -> Vec<UninstallItem> {
-        let rules = format!("{}, {}", udev::OWNER_RULE, udev::MODULES_FILE);
+        let rules = self.files.clone();
         if !self.own {
             let theirs = UninstallWhy::DefaultInstance;
             return vec![
@@ -145,7 +150,7 @@ impl RootPart {
     }
 }
 
-/// The root part removes the owner rule or the modules file: this is the
+/// The root part removes a rule of podstage or the modules file: this is the
 /// default instance, and one of them exists. Reads the rule files only, so
 /// a guard that needs it asks no firewall.
 pub(super) fn removes_rules(ctx: &Ctx, host: &Host) -> bool {
@@ -153,7 +158,7 @@ pub(super) fn removes_rules(ctx: &Ctx, host: &Host) -> bool {
 }
 
 fn rules_present(host: &Host) -> bool {
-    [udev::OWNER_RULE, udev::MODULES_FILE]
+    udev::removed_files(host)
         .iter()
         .any(|p| host.path(p).exists())
 }

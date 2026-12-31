@@ -52,11 +52,22 @@ const ALLOW: &[Allow] = &[
     ),
     allow(
         "crates/core/src/setup/udev.rs",
-        "owner rules match the device names the streamer creates",
+        "the session rule matches the devices the streamer creates",
+    ),
+    allow(
+        "crates/play/tests/phase.rs",
+        "compiles the stream library's parser of the client's report",
     ),
     allow("crates/core/tests/doctor/input.rs", "asserts absence"),
     allow("crates/core/tests/migrate_output.rs", "asserts absence"),
-    allow("crates/core/tests/setup/udev.rs", "asserts absence"),
+    allow(
+        "crates/core/tests/setup/udev.rs",
+        "device names the session rule has to match",
+    ),
+    allow(
+        "crates/core/tests/snapshots/session_rules.txt",
+        "the session rule as it is installed",
+    ),
     allow("crates/service/tests/web_pages.rs", "asserts absence"),
     allow(
         "clients/android/app/src/main/assets/play/",

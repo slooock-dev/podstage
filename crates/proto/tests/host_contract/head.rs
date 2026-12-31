@@ -229,8 +229,6 @@ fn test_a_pin_names_its_request_and_a_request_its_address() {
     );
     assert!(read_from_service(r#"{"type":"pair.pin","id":6,"pin":"1234"}"#).is_err());
     assert!(serde_json::from_value::<Pending>(json!({"name": "tablet", "since": 1})).is_err());
-    // A head of the major before speaks neither field.
-    assert_eq!(CONTRACT, 2);
 }
 
 #[test]

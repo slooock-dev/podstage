@@ -172,6 +172,46 @@ fn a_sandbox_without_a_login_signs_in_over_the_stream() {
     );
 }
 
+/// A device that only plays: closing the Steam of the desktop is no answer
+/// of it, on the page of the sandbox and at the start.
+#[test]
+fn a_steam_left_to_the_host_names_who_closes_it() {
+    if !present() {
+        return;
+    }
+    covers!("F-WEB-05", "F-DEV-16");
+    let line = "Desktop Steam is open. Someone at the PC has to close it.";
+    let mut state = state();
+    state["right"] = json!("play");
+    state["sandboxes"][0]["status"] = json!("blocked");
+    state["sandboxes"][0]["blockers"] = json!([blocked("desktop_steam")]);
+    let site = site_with(state.clone());
+    let dom = open(&site, "stream-a", "", 4000);
+    assert!(dom.contains(line), "{dom}");
+    assert!(dom.contains("Steam open on the desktop"), "the tile: {dom}");
+
+    // The same account: the start without the taken-over games is left.
+    state["sandboxes"][0]["blockers"] = json!([blocked("no_login")]);
+    let site = site_with(state);
+    let account = json!({"code": "desktop_steam_account", "detail": "",
+        "answers": ["leave_out_taken_over"]});
+    site.answer(
+        "POST",
+        "/api/v1/session/login",
+        409,
+        json!({"error": {"code": "blocked", "detail": "", "blockers": [account]}}),
+    );
+    let dom = open(
+        &site,
+        "stream-a",
+        "after(1500, '[data-action=\"session.login\"]');",
+        4000,
+    );
+    assert!(dom.contains("session.answer_leave_out"), "{dom}");
+    assert!(!dom.contains("session.answer_close_desktop_steam"), "{dom}");
+    assert!(dom.contains(line), "{dom}");
+}
+
 #[test]
 fn a_login_session_offers_to_finish_the_sign_in() {
     if !present() {
@@ -299,7 +339,8 @@ fn play_here_hands_the_app_the_ticket_of_the_running_session() {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0]["sandbox"], "stream-b");
     assert_eq!(sent[0]["kind"], "browser");
-    // The test browser's screen, 1280x800 at a device ratio of 1.
+    // The test browser's screen, 1280x800 at a device ratio of 1, and no
+    // refresh rate: a bridge without one.
     assert_eq!(sent[0]["mode"]["fps"], 60);
     let width = sent[0]["mode"]["width"].as_u64().unwrap_or(0);
     let height = sent[0]["mode"]["height"].as_u64().unwrap_or(0);
@@ -308,6 +349,51 @@ fn play_here_hands_the_app_the_ticket_of_the_running_session() {
     assert!(site.sent("POST", "/api/v1/session/start").is_empty());
     assert!(dom.contains("data-ticket="), "{dom}");
     assert!(dom.contains("192.168.1.50:48111"), "{dom}");
+}
+
+#[test]
+fn play_here_asks_for_the_rate_of_the_apps_display() {
+    if !present() {
+        return;
+    }
+    covers!("F-BRS-07", "F-AND-02");
+    let site = site_with(state());
+    site.answer("POST", "/api/v1/session/stream", 200, ticket());
+    open(
+        &site,
+        "stream-b",
+        &format!(
+            "{PLAYER_BRIDGE} window.podstageAndroid.refreshRate = () => 119.88;
+             after(1500, '[data-action=\"session.play_here\"]');"
+        ),
+        4000,
+    );
+    let sent = site.sent("POST", "/api/v1/session/stream");
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["mode"]["fps"], 120);
+}
+
+#[test]
+fn the_screen_mode_takes_the_devices_rate_within_the_page_modes() {
+    if !present() {
+        return;
+    }
+    covers!("F-BRS-07");
+    let site = site_with(state());
+    site.script(
+        r#"
+import("/static/js/play_state.mjs").then(({ screenMode }) => {
+  const rates = [24, 60, 90, 119.88, 120, 144, 480, undefined, null, 0, -60, "nonsense", Infinity];
+  document.documentElement.dataset.fps =
+    rates.map((rate) => screenMode({ width: 1280, height: 800 }, 1, rate).fps).join(" ");
+});
+"#,
+    );
+    let dom = site.dom("/", 3000);
+    assert!(
+        dom.contains("data-fps=\"24 60 90 120 120 144 240 60 60 60 60 60 60\""),
+        "{dom}"
+    );
 }
 
 #[test]
@@ -358,7 +444,10 @@ fn play_here_names_the_device_that_streams() {
         &format!("{PLAYER_BRIDGE} after(1500, '[data-action=\"session.play_here\"]');"),
         4000,
     );
-    assert!(dom.contains("stream-b is in use by tablet."), "{dom}");
+    assert!(
+        dom.contains("stream-b is in use by tablet. Disconnect there first."),
+        "{dom}"
+    );
     assert!(!dom.contains("data-ticket="), "{dom}");
 }
 
@@ -402,7 +491,7 @@ fn play_here_says_a_held_stream_whose_device_is_unknown() {
     covers!("F-BRS-07", "F-BRS-05");
     let dom = refused_here(json!({"code": "busy", "detail": "", "in_use_by": ""}));
     assert!(
-        dom.contains("stream-b is in use by another device."),
+        dom.contains("stream-b is in use by another device. Disconnect there first."),
         "{dom}"
     );
 }

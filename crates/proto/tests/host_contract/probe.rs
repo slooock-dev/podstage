@@ -1,11 +1,19 @@
 //! `HelloAnswer.probe`: why a streamer's capability probe found no codec,
 //! the samples of `ProbeProblem` and how a hello reads it.
 
-use podstage_proto::host::{Capabilities, HelloAnswer, Open, ProbeCause, ProbeProblem};
+use podstage_proto::host::{Capabilities, HelloAnswer, Mode, Open, ProbeCause, ProbeProblem};
 use podstage_testkit::covers;
 use serde_json::json;
 
-use super::{Sample, contract, hello_answer, sample};
+use super::{Sample, contract, hello_answer, mode, sample};
+
+/// The full sample of `Mode`: a rate that is no whole one.
+pub(crate) fn exact_mode() -> Mode {
+    Mode {
+        fps_millihz: Some(59_940),
+        ..mode()
+    }
+}
 
 /// The probe's failed check as the streamer names it when the GPU device
 /// could not be created.
@@ -38,6 +46,7 @@ pub(crate) fn hello_no_codec() -> HelloAnswer {
             codecs: 0,
             hdr: false,
             pyrowave: false,
+            fps_millihz: false,
         },
         probe: Some(device_failed()),
         ..hello_answer()

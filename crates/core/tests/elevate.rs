@@ -35,10 +35,12 @@ fn ctx(w: &World) -> Ctx {
     ctx
 }
 
-/// `id -un`, and firewalld running with nothing open.
+/// podman's group map, and firewalld running with nothing open.
 fn machine(w: &World) {
     w.config(CONFIG);
-    w.run().on("id", ["-un"]).ok("player\n");
+    w.run()
+        .on("podman", ["info", "--format", "json"])
+        .ok(&podstage_testkit::fake_podman::info().to_string());
     w.run().on("firewall-cmd", ["--state"]).ok("running\n");
     w.run().on("firewall-cmd", ["--list-ports"]).ok("\n");
     w.run()
@@ -208,7 +210,7 @@ fn test_uninstall_root_part_is_the_hand_off_line() {
     let e = uninstall::staged(&ctx, &host, &keep).unwrap_err();
     assert_eq!(e.code, Code::NothingToFix, "{e}");
 
-    let rule: PathBuf = host.path(udev::OWNER_RULE);
+    let rule: PathBuf = host.path(udev::SESSION_RULE);
     fs::create_dir_all(rule.parent().unwrap()).unwrap();
     fs::write(&rule, "# owner rule\n").unwrap();
     w.run().on("systemd-run", [""; 0]).ok("");
@@ -272,7 +274,7 @@ fn test_root_run_never_starts_when_the_sandbox_guard_refuses() {
         .answer_with(|_| panic!("pkexec ran"));
     let ctx = ctx(&w);
     let host = host(&w);
-    let rule: PathBuf = host.path(udev::OWNER_RULE);
+    let rule: PathBuf = host.path(udev::SESSION_RULE);
     fs::create_dir_all(rule.parent().unwrap()).unwrap();
     fs::write(&rule, "# owner rule\n").unwrap();
     // The login lease of stream-b cannot be read: its Steam may start, and

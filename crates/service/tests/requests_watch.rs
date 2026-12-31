@@ -78,6 +78,7 @@ impl Scene {
             kept: Vec::new(),
             app: None,
             mouse_keyboard: true,
+            lan: None,
         };
         state::save(&ctx, &sid(name), &record).unwrap();
     }

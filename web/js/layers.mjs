@@ -55,8 +55,9 @@ export function layerStack({ dialog, box, actions, fallback }) {
   // A question with one button per choice ([label, value, primary, attrs])
   // and Cancel. Resolves with the chosen value, null on Cancel or Escape.
   // The questions delete, close Steam or uninstall: the layer starts on
-  // Cancel and a choice takes no activation left over from the press that
-  // opened it (focus.deliberate).
+  // Cancel, or on a harmless choice with data-start among its attrs, and a
+  // choice takes no activation left over from the press that opened it
+  // (focus.deliberate).
   function ask(title, lines, choices) {
     return new Promise((resolve) => {
       let layer = null;
@@ -76,9 +77,15 @@ export function layerStack({ dialog, box, actions, fallback }) {
           }, text))),
           cancel),
       ]);
-      focus(cancel);
+      focus(layer.node.querySelector("[data-start]") || cancel);
     });
   }
 
-  return { open, close, ask, isOpen: () => layers.length > 0 };
+  // Closes every layer, for a page that goes away. A question is left
+  // unanswered: nothing it was about to do happens.
+  function closeAll() {
+    while (layers.length) close(layers[layers.length - 1]);
+  }
+
+  return { open, close, closeAll, ask, isOpen: () => layers.length > 0 };
 }

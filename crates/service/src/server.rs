@@ -5,7 +5,8 @@
 //! restart ([`Shared::follow_config`], and a look at the config's revision
 //! every `FOLLOW_S`), while the unix socket stays bound and the local
 //! sessions, held in memory, stay live. The mDNS record is published only
-//! while the LAN bind is up.
+//! while the LAN bind is up. The same listener serves the stream page to a
+//! TLS client (`conn`, `page`): one port, one bind, one set of slots.
 //!
 //! The socket's folder is 0700 and the socket 0600: whoever reaches it
 //! has every route without a token. A socket file left by a dead process
@@ -24,8 +25,10 @@
 //! back.
 
 mod call;
+mod conn;
 mod deadline;
 mod opts;
+mod page;
 mod peers;
 mod pipeline;
 mod side;
@@ -43,9 +46,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use hyper::server::conn::http1;
-use hyper::service::service_fn;
-use hyper_util::rt::{TokioIo, TokioTimer};
 use podstage_core::error::{Error, Result};
 use podstage_core::games::places::KeptLibraries;
 use podstage_core::locks;
@@ -55,7 +55,6 @@ use podstage_core::sandbox::hostlogin;
 use podstage_core::setup::clientpkg::Packages;
 use podstage_core::setup::desktop;
 use podstage_proto::Code;
-use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::{Notify, Semaphore, watch};
 
@@ -77,8 +76,9 @@ use crate::unit;
 
 pub use call::Called;
 pub use opts::{BODY_TOTAL_S, HANDLER_UNBOUNDED, Limits, ServeOpts, handler_limit};
+pub use page::{FILES as PAGE_FILES, StreamPage};
 pub use pipeline::CSP;
-pub use side::{Bus, DiscoveryOpts};
+pub use side::{AwakeOpts, Bus, CALL_WAIT, DiscoveryOpts};
 
 /// What every request handler shares.
 pub struct Shared {
@@ -87,6 +87,8 @@ pub struct Shared {
     pub snapshot: Snapshot,
     pub files: Files,
     pub hosts: Hosts,
+    /// The https side of the TCP listener: the stream page.
+    pub stream_page: StreamPage,
     /// The mDNS record's handle: whoever opens or closes the LAN listener
     /// tells it ([`Discovery::set`]).
     pub discovery: Discovery,
@@ -204,10 +206,6 @@ const SOCKET_LOCK_WAIT: Duration = Duration::from_secs(5);
 /// How long a stop waits for connections in flight.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
-/// Header lines hyper parses at most. Past it hyper answers a bare 431
-/// itself; up to it the service's own guard answers with its error body.
-const PARSED_HEADERS_MAX: usize = 256;
-
 /// `podstage serve`: binds, then serves until SIGTERM, SIGINT or a
 /// request to stop. A second `serve` on the same socket refuses `busy`.
 pub fn run(ctx: Ctx, opts: ServeOpts) -> Result<()> {
@@ -288,6 +286,7 @@ pub fn start(ctx: Ctx, opts: ServeOpts) -> Result<Running> {
         snapshot: Snapshot::new(opts.state, Arc::new(image::Cache::new(image_age))),
         files: Files::embedded(),
         hosts: Hosts::new(),
+        stream_page: StreamPage::open(&ctx),
         discovery: Discovery::new(),
         local: Tickets::new(),
         sizes: SizeStore::default(),
@@ -322,6 +321,7 @@ pub fn start(ctx: Ctx, opts: ServeOpts) -> Result<Running> {
         discovery: opts.discovery,
         tray: opts.tray,
         companion: opts.companion,
+        awake: opts.awake,
     };
     let rt = runtime()?;
     let serving = shared.clone();
@@ -476,12 +476,11 @@ async fn accept_on(
         };
         match accepted {
             Ok(Accepted::Unix(stream)) => {
-                tokio::spawn(connection(
-                    shared.clone(),
-                    stream,
-                    Transport::Socket,
-                    permit,
-                ));
+                let served = conn::unix(shared.clone(), stream);
+                tokio::spawn(async move {
+                    served.await;
+                    drop(permit);
+                });
             }
             Ok(Accepted::Tcp(stream, peer)) => {
                 let addr = local::canonical(peer).ip();
@@ -494,12 +493,10 @@ async fn accept_on(
                     None => None,
                 };
                 let _ = stream.set_nodelay(true);
-                let local = stream.local_addr().ok();
-                let shared = shared.clone();
+                let served = conn::tcp(shared.clone(), stream, peer);
                 tokio::spawn(async move {
-                    let peer = tcp_peer(&shared, peer, local).await;
-                    connection(shared, stream, Transport::Tcp(peer), permit).await;
-                    drop(place);
+                    served.await;
+                    drop((permit, place));
                 });
             }
             Err(e) => {
@@ -512,26 +509,6 @@ async fn accept_on(
     }
 }
 
-/// The facts of a TCP connection, once, at its accept: the owner of the
-/// peer's socket is looked up (on the blocking pool) only when both ends
-/// are loopback; for any other peer it stays unread, which is not the user.
-async fn tcp_peer(shared: &Arc<Shared>, peer: SocketAddr, local: Option<SocketAddr>) -> Peer {
-    let mut facts = Peer {
-        addr: local::canonical(peer),
-        local: local.map(local::canonical),
-        owner: None,
-    };
-    if let (true, Some(at)) = (facts.loopback(), facts.local) {
-        let lookup = shared.owner.clone();
-        let addr = facts.addr;
-        facts.owner = tokio::task::spawn_blocking(move || lookup(addr, at))
-            .await
-            .ok()
-            .flatten();
-    }
-    facts
-}
-
 enum Accepted {
     Unix(tokio::net::UnixStream),
     Tcp(tokio::net::TcpStream, SocketAddr),
@@ -542,46 +519,4 @@ async fn accept(listener: &Listener) -> io::Result<Accepted> {
         Listener::Unix(l) => l.accept().await.map(|(s, _)| Accepted::Unix(s)),
         Listener::Tcp(l) => l.accept().await.map(|(s, peer)| Accepted::Tcp(s, peer)),
     }
-}
-
-async fn connection<S>(
-    shared: Arc<Shared>,
-    stream: S,
-    transport: Transport,
-    permit: tokio::sync::OwnedSemaphorePermit,
-) where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-    let timeout = shared.limits.socket_timeout;
-    let mut stop = shared.stop.subscribe();
-    let io = TokioIo::new(deadline::WriteDeadline::new(stream, timeout));
-    let serving = shared.clone();
-    let service = service_fn(move |req| {
-        let shared = serving.clone();
-        async move { Ok::<_, std::convert::Infallible>(pipeline::answer(shared, transport, req).await) }
-    });
-    let conn = http1::Builder::new()
-        .keep_alive(false)
-        .max_headers(PARSED_HEADERS_MAX)
-        .timer(TokioTimer::new())
-        .header_read_timeout(timeout)
-        .serve_connection(io, service);
-    let mut conn = std::pin::pin!(conn);
-    let ended = tokio::select! {
-        r = conn.as_mut() => Some(r),
-        _ = stop.wait_for(|s| *s) => None,
-    };
-    let ended = match ended {
-        Some(r) => r,
-        None => {
-            conn.as_mut().graceful_shutdown();
-            tokio::time::timeout(STOP_GRACE, conn)
-                .await
-                .unwrap_or(Ok(()))
-        }
-    };
-    if let Err(e) = ended {
-        log::debug!("connection ended: {e}");
-    }
-    drop(permit);
 }

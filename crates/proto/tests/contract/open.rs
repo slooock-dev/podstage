@@ -16,6 +16,7 @@ pub fn f_hello() -> Hello {
         client: Some(f_client_package()),
         lang: Some("de".into()),
         access_requests: true,
+        stream_page: Some("https://192.0.2.7:47800/".into()),
     }
 }
 
@@ -29,6 +30,7 @@ pub fn m_hello() -> Hello {
         client: None,
         lang: None,
         access_requests: true,
+        stream_page: None,
     }
 }
 

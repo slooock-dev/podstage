@@ -14,6 +14,10 @@ mod login;
 mod no_codec;
 #[path = "tickets/queued.rs"]
 mod queued;
+#[path = "tickets/rate.rs"]
+mod rate;
+#[path = "tickets/shared.rs"]
+mod shared;
 
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
@@ -23,14 +27,15 @@ use std::time::Duration;
 
 use podstage_core::auth::devices::{self, Device};
 use podstage_core::auth::invite;
-use podstage_core::auth::rights::Sandboxes;
+use podstage_core::auth::rights::{Grant, Sandboxes};
 use podstage_core::error::Result;
 use podstage_core::ops::play;
 use podstage_core::run::Caller;
-use podstage_core::session::{apps, lifecycle};
+use podstage_core::session::{apps, files, lifecycle};
 use podstage_proto::Code;
 use podstage_proto::api::{
-    ConnectInfo, ConnectRequest, NativeTicket, StreamKind, StreamMode, StreamRequest, StreamTicket,
+    ConnectInfo, ConnectRequest, DeviceRight, NativeTicket, StreamKind, StreamMode, StreamRequest,
+    StreamTicket,
 };
 use podstage_proto::host::{CONTRACT, Peer, PrepareRequest, StreamState};
 use podstage_proto::session_files::SessionFile;
@@ -54,7 +59,7 @@ const CLIENT: Peer = Peer::Address(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 60)));
 
 /// A podstage client signed in by an invite, as `name`.
 pub fn signed_in(s: &Scene, name: &str) -> Device {
-    let inv = invite::create(&s.ctx, None).unwrap();
+    let inv = invite::create(&s.ctx, None, Grant::of(DeviceRight::Play)).unwrap();
     let token = invite::redeem(&s.ctx, inv.code.as_str(), name)
         .unwrap()
         .into_string();
@@ -66,6 +71,7 @@ pub fn ask(name: &str) -> StreamRequest {
     StreamRequest {
         sandbox: sid(name),
         kind: StreamKind::Native,
+        fps_millihz: None,
         mode: StreamMode {
             width: 1280,
             height: 800,
@@ -183,9 +189,8 @@ fn test_ticket_carries_fresh_keys_and_the_rtsp_port() {
     assert!(!p.hdr);
     // The handshake is taken from the requesting client's address alone.
     assert_eq!(p.peer, CLIENT);
-    let app = p.app.as_ref().expect("an app for the client's mode");
-    assert_eq!(app.title, "podstage");
-    assert!(app.command.join(" ").contains("1280"), "{app:?}");
+    let app = p.app.as_ref().expect("a launch sends its app");
+    assert_eq!(app, &files::app_command(files::App::Launcher, None));
 }
 
 /// A ticket asked for on the host itself ("Play here", from loopback or

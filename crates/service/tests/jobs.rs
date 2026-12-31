@@ -123,7 +123,10 @@ fn test_a_panicking_check_frees_the_lane() {
                     .unwrap_err();
                 assert_eq!(busy.code, Code::Busy);
                 let id = busy.extra["job"].as_str().unwrap().to_owned();
-                let job = jobs.read(&id, LOCAL).expect("the named id is known");
+                let job = jobs
+                    .read(&id, LOCAL)
+                    .unwrap()
+                    .expect("the named id is known");
                 assert_eq!(job.state, JobState::Running);
                 assert!(jobs.running().is_empty());
                 named = Some(id);
@@ -134,7 +137,7 @@ fn test_a_panicking_check_frees_the_lane() {
         .unwrap_err();
     assert_eq!(e.code, Code::Internal);
     let named = named.expect("the check ran");
-    assert!(jobs.read(&named, LOCAL).is_none());
+    assert!(jobs.read(&named, LOCAL).unwrap().is_none());
     let (id, release) = held(&jobs, session("stream-a"));
     assert_ne!(id, named);
     drop(release);
@@ -222,10 +225,10 @@ fn test_last_20_jobs_kept() {
         ids.push(id);
     }
     for id in &ids[..5] {
-        assert!(jobs.read(id, LOCAL).is_none(), "{id} is dropped");
+        assert!(jobs.read(id, LOCAL).unwrap().is_none(), "{id} is dropped");
     }
     for id in &ids[5..] {
-        assert!(jobs.read(id, LOCAL).is_some(), "{id} is kept");
+        assert!(jobs.read(id, LOCAL).unwrap().is_some(), "{id} is kept");
     }
     assert!(jobs.running().is_empty());
 }
@@ -245,7 +248,7 @@ fn test_job_ids_never_repeat_across_a_restart() {
         .unwrap();
     wait_done(&second, &b);
     assert_ne!(a, b);
-    assert!(second.read(&a, LOCAL).is_none());
+    assert!(second.read(&a, LOCAL).unwrap().is_none());
     // An id is a valid path capture.
     for id in [&a, &b] {
         assert!(

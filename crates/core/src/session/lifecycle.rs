@@ -20,6 +20,7 @@
 //! it, silently.
 
 mod begin;
+mod lan;
 mod link;
 mod listing;
 mod runtime;
@@ -38,6 +39,7 @@ use std::time::Duration;
 use podstage_proto::api::{Origin, StartRequest, Started, Surface as ApiSurface};
 use podstage_proto::{Code, Sid};
 
+use crate::auth::rights;
 use crate::config::{self, Config, Surface};
 use crate::error::{Error, Result};
 use crate::games::model::{self, Game, Roots};
@@ -214,8 +216,8 @@ pub fn login_on(
 }
 
 /// What a start is for: what it runs, who started it, whether an
-/// explicit surface of its request becomes the sandbox's, and the app its
-/// first launch starts.
+/// explicit surface of its request becomes the sandbox's (never one of a
+/// device that only plays), and the app its first launch starts.
 #[derive(Clone, Copy)]
 struct Purpose {
     kind: Kind,
@@ -277,6 +279,14 @@ fn open(
     let entry = sandbox::find(&cfg, sid)?.clone();
     sandbox::require_no_unfinished_move(ctx, &cfg, sid)?;
     let res = resolution(&cfg, req)?;
+    // A device that only plays changes no setting and closes no Steam of the
+    // desktop: its surface runs this session only, and both answers read as
+    // not given.
+    let manages = rights::access(ctx, &caller)?.right.manages();
+    let mut req = req.clone();
+    req.confirm_desktop_steam &= manages;
+    req.always_close_desktop_steam &= manages;
+    let req = &req;
     let home = cfg.home_dir(&ctx.paths, &entry)?;
     let mut facts = gates::facts(ctx, &cfg, sid, req, caller)?;
     let shown = model::shown(&cfg, &Roots::resolve(&ctx.paths), sid)?;
@@ -301,6 +311,7 @@ fn open(
         kept: Vec::new(),
         app,
         mouse_keyboard: cfg.host.mouse_keyboard,
+        lan: None,
     };
     let taken_over = facts.taken_over;
     let surface = facts.surface;
@@ -325,7 +336,7 @@ fn open(
         req,
         sid,
         kind,
-        remember,
+        remember: remember && manages,
         surface,
         taken_over,
         record,

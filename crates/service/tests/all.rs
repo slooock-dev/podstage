@@ -17,8 +17,10 @@ mod routes_support;
 mod web_support;
 
 mod auth;
+mod awake;
 mod browser;
 mod companion;
+mod device_right;
 mod discovery;
 mod discovery_head;
 mod discovery_owner;
@@ -44,6 +46,8 @@ mod routes_saves;
 mod routes_settings;
 mod routes_setup;
 mod stream_page;
+
+mod stream_tls;
 mod transport;
 mod tray;
 mod tray_bus;
@@ -56,6 +60,8 @@ mod web_games;
 mod web_manage;
 mod web_pages;
 mod web_play;
+mod web_play_tab;
+mod web_rights;
 mod web_sandboxes;
 mod web_session;
 mod web_setup;

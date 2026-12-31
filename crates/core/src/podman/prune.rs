@@ -37,9 +37,9 @@ pub struct KeptImage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeptWhy {
     /// `container` uses it: a container that is no dead session container
-    /// of this instance (the user's, another program's, a session of
-    /// another instance), or a dead session container of this instance
-    /// that `podman rm` did not remove.
+    /// and not the LAN switch of this instance (the user's, another
+    /// program's, a session of another instance), or one of those that
+    /// `podman rm` did not remove.
     InUse { container: String },
     /// The container listing did not answer or did not decode: who uses
     /// the image is unknown.
@@ -65,7 +65,9 @@ pub enum KeptWhy {
 /// candidate that one of them uses which is no dead session container of
 /// this instance stays; when the listing fails, every candidate stays. The
 /// dead session containers on a candidate go first (`podman rm -- <id>`),
-/// then the image (`podman image rm -- <id>`), both without `-f`. The
+/// then the image (`podman image rm -- <id>`), both without `-f`. The LAN
+/// switch goes too, by force: with no session running nothing is on it, and
+/// it would end by itself seconds later. The
 /// listing does not show containers of other tools on the same storage (a
 /// `buildah from` working container, the working container of a running
 /// or killed build); podman's refusal to remove an image in use is the
@@ -158,23 +160,29 @@ pub fn superseded_builds(ctx: &Ctx) -> Result<Vec<(String, u64)>> {
 }
 
 /// Removes `row` unless a container in `users` keeps it: first the dead
-/// session containers of this instance on it, then the image. None when
+/// session containers and the LAN switch of this instance on it, then the
+/// image. None when
 /// it went, else why it stays.
 fn remove(ctx: &Ctx, row: &ImageRow, users: &[Container]) -> Option<KeptWhy> {
     let on_it: Vec<&Container> = users
         .iter()
         .filter(|c| same_image(&c.image_id, &row.id))
         .collect();
-    if let Some(user) = on_it.iter().find(|c| !c.dead_session) {
+    if let Some(user) = on_it.iter().find(|c| !c.dead_session && !c.lan) {
         return Some(KeptWhy::InUse {
             container: user.name.clone(),
         });
     }
     for user in on_it {
-        let rm = Cmd::new("podman")
-            .args(["rm", "--", &user.id])
-            .timeout(REMOVE_TIMEOUT);
-        if let Err(e) = answer(ctx, &rm) {
+        let gone = if user.lan {
+            calls::remove_switch(ctx, &user.id)
+        } else {
+            let rm = Cmd::new("podman")
+                .args(["rm", "--", &user.id])
+                .timeout(REMOVE_TIMEOUT);
+            answer(ctx, &rm).map(drop)
+        };
+        if let Err(e) = gone {
             log::warn!("image {} stays: {e}", row.id);
             return Some(KeptWhy::InUse {
                 container: user.name.clone(),

@@ -1,9 +1,10 @@
 //! Invites: the code, its tries and its life, the device name rules,
-//! and link invites, which add a token to the caller's device.
+//! and link invites, which add a token to a device that only plays.
 
+use podstage_core::auth::rights::Grant;
 use podstage_core::auth::{devices, invite};
 use podstage_core::ops::devices as ops;
-use podstage_core::run::Caller;
+use podstage_proto::api::DeviceRight;
 use podstage_proto::{Code, DeviceId};
 use podstage_testkit::covers;
 
@@ -16,7 +17,7 @@ fn test_invite_tries_are_global() {
     covers!("R-AUT-05", "F-AUT-01", "T-AUT-03");
     let w = World::new();
     for _ in 0..50 {
-        let inv = invite::create(&w.ctx, None).unwrap();
+        let inv = invite::create(&w.ctx, None, Grant::of(DeviceRight::Play)).unwrap();
         let code = inv.code.as_str();
         assert_eq!(code.len(), 6);
         assert!(code.chars().all(|c| ALPHABET.contains(c)), "{code}");
@@ -25,7 +26,7 @@ fn test_invite_tries_are_global() {
     }
 
     // Four wrong tries leave the invite usable; the live code spends none.
-    let inv = invite::create(&w.ctx, None).unwrap();
+    let inv = invite::create(&w.ctx, None, Grant::of(DeviceRight::Play)).unwrap();
     let code = inv.code.as_str();
     for n in 1..=4 {
         let e = invite::redeem(&w.ctx, &other_code(code), "steamdeck").unwrap_err();
@@ -42,7 +43,7 @@ fn test_invite_tries_are_global() {
     );
 
     // The fifth wrong try deletes it; the right code finds nothing then.
-    let inv = invite::create(&w.ctx, None).unwrap();
+    let inv = invite::create(&w.ctx, None, Grant::of(DeviceRight::Play)).unwrap();
     for _ in 0..5 {
         let e = invite::redeem(&w.ctx, "", "tablet").unwrap_err();
         assert_eq!(e.code, Code::BadCode);
@@ -53,10 +54,10 @@ fn test_invite_tries_are_global() {
 
     // A new invite replaces the live one: the old code is a wrong try
     // against the new one, which starts with no tries.
-    let old = invite::create(&w.ctx, None).unwrap();
+    let old = invite::create(&w.ctx, None, Grant::of(DeviceRight::Play)).unwrap();
     let e = invite::redeem(&w.ctx, &other_code(old.code.as_str()), "tablet").unwrap_err();
     assert_eq!(e.code, Code::BadCode);
-    let new = invite::create(&w.ctx, None).unwrap();
+    let new = invite::create(&w.ctx, None, Grant::of(DeviceRight::Play)).unwrap();
     assert_eq!(w.tries(), 0);
     if new.code.as_str() != old.code.as_str() {
         let e = invite::redeem(&w.ctx, old.code.as_str(), "tablet").unwrap_err();
@@ -67,7 +68,7 @@ fn test_invite_tries_are_global() {
 
     // 900 s of life by the clock; a clock set back until the deadline
     // lies more than 900 s ahead ends it.
-    let inv = invite::create(&w.ctx, None).unwrap();
+    let inv = invite::create(&w.ctx, None, Grant::of(DeviceRight::Play)).unwrap();
     w.advance(899);
     let e = invite::redeem(&w.ctx, &other_code(inv.code.as_str()), "tablet").unwrap_err();
     assert_eq!(e.code, Code::BadCode, "still live at 899 s");
@@ -75,13 +76,13 @@ fn test_invite_tries_are_global() {
     let e = invite::redeem(&w.ctx, inv.code.as_str(), "tablet").unwrap_err();
     assert_eq!(e.code, Code::NoInvite);
     assert!(!w.file("invite.json").exists());
-    let inv = invite::create(&w.ctx, None).unwrap();
+    let inv = invite::create(&w.ctx, None, Grant::of(DeviceRight::Play)).unwrap();
     w.clock.set_wall(T0);
     let e = invite::redeem(&w.ctx, inv.code.as_str(), "tablet").unwrap_err();
     assert_eq!(e.code, Code::NoInvite);
 
     // An invite file that does not read is no invite, and is removed.
-    let inv = invite::create(&w.ctx, None).unwrap();
+    let inv = invite::create(&w.ctx, None, Grant::of(DeviceRight::Play)).unwrap();
     w.put("invite.json", "{\"schema\":1,");
     let e = invite::redeem(&w.ctx, inv.code.as_str(), "tablet").unwrap_err();
     assert_eq!(e.code, Code::NoInvite);
@@ -105,7 +106,7 @@ fn test_bad_device_name_spends_no_try() {
     ];
     let mut per_kind = Vec::new();
     for link in [None, Some(&deck.id)] {
-        let inv = invite::create(&w.ctx, link).unwrap();
+        let inv = invite::create(&w.ctx, link, Grant::of(DeviceRight::Play)).unwrap();
         let mut details = Vec::new();
         for name in &bad {
             let e = invite::redeem(&w.ctx, inv.code.as_str(), name).unwrap_err();
@@ -147,7 +148,7 @@ fn test_link_invite_takes_the_device_from_the_caller() {
     covers!("R-AUT-07", "F-AUT-02", "T-AUT-05");
     let w = World::new();
     let (deck, first) = w.sign_in("steamdeck");
-    let inv = ops::invite(&w.ctx, Caller::Device(deck.id.clone()), true).unwrap();
+    let inv = invite::create(&w.ctx, Some(&deck.id), Grant::of(DeviceRight::Play)).unwrap();
     assert_eq!(inv.device.as_deref(), Some("steamdeck"));
     let second = invite::redeem(&w.ctx, inv.code.as_str(), "tablet")
         .unwrap()
@@ -162,14 +163,23 @@ fn test_link_invite_takes_the_device_from_the_caller() {
         Some(&deck)
     );
 
+    // A device that manages takes no second sign-in: whoever redeemed the
+    // code would manage without the host.
+    let inv = invite::create(&w.ctx, Some(&deck.id), Grant::of(DeviceRight::Play)).unwrap();
+    devices::set_right(&w.ctx, deck.id.as_str(), DeviceRight::Manage).unwrap();
+    let e = invite::redeem(&w.ctx, inv.code.as_str(), "tablet").unwrap_err();
+    assert_eq!(e.code, Code::NoInvite);
+    assert!(!w.file("invite.json").exists());
+    devices::set_right(&w.ctx, deck.id.as_str(), DeviceRight::Play).unwrap();
+
     // The link invite of a revoked device is spent at its redeem.
-    let inv = ops::invite(&w.ctx, Caller::Device(deck.id.clone()), true).unwrap();
+    let inv = invite::create(&w.ctx, Some(&deck.id), Grant::of(DeviceRight::Play)).unwrap();
     devices::revoke(&w.ctx, &deck.id).unwrap();
     let e = invite::redeem(&w.ctx, inv.code.as_str(), "tablet").unwrap_err();
     assert_eq!(e.code, Code::NoInvite);
     assert!(!w.file("invite.json").exists());
     assert!(devices::list(&w.ctx).unwrap().is_empty());
-    let e = ops::invite(&w.ctx, Caller::Device(deck.id.clone()), true).unwrap_err();
+    let e = invite::create(&w.ctx, Some(&deck.id), Grant::of(DeviceRight::Play)).unwrap_err();
     assert_eq!(e.code, Code::BadDevice);
 
     // A store of one device with one token loads and takes a link.
@@ -178,13 +188,13 @@ fn test_link_invite_takes_the_device_from_the_caller() {
         "devices.json",
         &format!(
             "{{\"schema\":1,\"devices\":[{{\"id\":\"0a1b2c3d\",\"name\":\"tablet\",\
-             \"created\":{T0},\"hashes\":[\"{}\"]}}]}}",
+             \"created\":{T0},\"hashes\":[\"{}\"],\"right\":\"play\"}}]}}",
             sha256_hex(&token)
         ),
     );
     let id = DeviceId::parse("0a1b2c3d").unwrap();
     assert_eq!(devices::verify(&w.ctx, &token).unwrap().unwrap().id, id);
-    let inv = ops::invite(&w.ctx, Caller::Device(id.clone()), true).unwrap();
+    let inv = invite::create(&w.ctx, Some(&id), Grant::of(DeviceRight::Play)).unwrap();
     let linked = ops::pair(&w.ctx, inv.code.as_str(), "steamdeck").unwrap();
     assert_eq!(
         devices::verify(&w.ctx, linked.as_str())

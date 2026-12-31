@@ -3,6 +3,7 @@
 
 use std::process::ExitCode;
 
+use podstage_core::podman::argv::LAN_ENV;
 use podstage_host::{caps, engine, head, identity, session};
 
 fn main() -> ExitCode {
@@ -26,7 +27,10 @@ fn main() -> ExitCode {
                 home: std::env::var(engine::APP_HOME).ok(),
             };
             let input = engine::input_limit(std::env::var(engine::MOUSE_KEYBOARD).ok().as_deref());
-            session::run(rest, app, input, build())
+            let lan = std::env::var(LAN_ENV).ok();
+            lan.map(|cidr| session::gate::LanRange::parse(&cidr))
+                .transpose()
+                .and_then(|lan| session::run(rest, app, input, lan, build()))
         }
         Some("head") => head::run(rest),
         Some("caps") => caps::run(rest),

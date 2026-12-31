@@ -45,8 +45,8 @@ use crate::sys;
 mod app;
 mod share;
 
-pub use app::{App, FALLBACK_MODE, LAUNCHER, command as app_command};
-pub use share::{ANDROID_ORIGIN, stream_ports};
+pub use app::{App, LAUNCHER, LAUNCHER_APP, LAUNCHER_ARGS, command as app_command};
+pub use share::{ANDROID_ORIGIN, LOCAL_NAMES, page_origins, stream_ports};
 
 /// Beside the games list (`paths::GAMES`): the stub folder, the art
 /// copies.

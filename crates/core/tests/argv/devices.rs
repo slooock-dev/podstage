@@ -8,8 +8,9 @@ use podstage_core::podman::argv::{self, Mode, Parts};
 use podstage_core::podman::gpu::Vendor;
 use podstage_proto::Code;
 use podstage_testkit::covers;
+use podstage_testkit::fake_run::ran;
 
-use super::scene::{ELF32, ELF64, Scene, dests, put, scene, sid, values};
+use super::scene::{ELF32, ELF64, INFO, Scene, dests, put, scene, sid, values};
 
 #[test]
 fn test_64bit_file_in_lib32_is_not_bound() {
@@ -136,5 +137,26 @@ fn test_healthcheck_mode_requests_no_display_node() {
             "{vendor}"
         );
         assert!(check.contains(&"--userns=keep-id".to_owned()));
+    }
+}
+
+#[test]
+fn test_every_mode_joins_the_group_that_opens_input_devices() {
+    covers!("F-SET-12", "F-RUN-01");
+    for mode in [Mode::Stream, Mode::Healthcheck, Mode::Shell] {
+        let s = scene("amd");
+        let spec = s.gather(&sid("stream-a"), mode, Parts::default()).unwrap();
+        assert_eq!(values(&argv::args(&spec), "--group-add"), ["2900"]);
+
+        // A user podman maps no range for: podman would refuse the start.
+        let mut info = podstage_testkit::fake_podman::info();
+        info["host"]["idMappings"] = serde_json::Value::Null;
+        let profile = s.root().join("seccomp.json");
+        info["host"]["security"] = serde_json::json!({"seccompProfilePath": profile});
+        s.w.fake.expect(INFO, ran(0, &info.to_string()));
+        let spec = s
+            .gather_bare(&sid("stream-a"), mode, Parts::default())
+            .unwrap();
+        assert!(values(&argv::args(&spec), "--group-add").is_empty());
     }
 }

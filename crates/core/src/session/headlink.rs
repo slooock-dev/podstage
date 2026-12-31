@@ -78,6 +78,7 @@ impl Head {
                 codecs: 0,
                 hdr: false,
                 pyrowave: false,
+                fps_millihz: false,
             },
         };
         let hello: HelloAnswer = head.call(MessageType::Hello, |id| {

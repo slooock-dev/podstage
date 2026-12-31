@@ -152,6 +152,11 @@ export function closeDialog(layer) {
   dialogs.close(layer);
 }
 
+// The page goes away under them.
+export function closeDialogs() {
+  dialogs.closeAll();
+}
+
 export function ask(title, lines, choices) {
   return dialogs.ask(title, lines, choices);
 }

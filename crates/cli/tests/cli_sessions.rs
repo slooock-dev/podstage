@@ -39,6 +39,9 @@ fn test_runtime_build_prints_the_image() {
     let ran = cli.ok(&["runtime", "build"]);
     assert!(ran.out.contains("Image built."), "{ran:?}");
     assert!(cli.calls().contains("podman build"), "{}", cli.calls());
+    // No prebuilt files beside this binary: said before the build.
+    let first = ran.out.lines().next().unwrap_or_default();
+    assert!(first.contains("compiled here"), "{ran:?}");
     cli.program(
         "podman",
         "case \"$1\" in build) exit 3 ;; *) echo '[]' ;; esac",
@@ -123,16 +126,13 @@ esac"#,
 fn test_the_tray_flag_starts_no_browser() {
     covers!("T-CLI-11");
     let cli = Cli::new();
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = podstage_testkit::net::free_port();
     cli.config(&format!("schema = 1\n\n[web]\nport = {port}\n"));
+    let log = cli.root().join("serve.log");
     let mut serve = cli
         .command(&["serve"])
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(std::fs::File::create(&log).unwrap())
         .spawn()
         .unwrap();
     let socket = cli.root().join("run/podstage-api-dev/api.sock");
@@ -140,9 +140,12 @@ fn test_the_tray_flag_starts_no_browser() {
         std::os::unix::net::UnixStream::connect(&socket).is_ok()
     });
     let ran = cli.run(&["--tray"]);
-    serve.kill().unwrap();
+    // An answer that never came has its reason in the service.
+    let ended = serve.try_wait().unwrap();
+    let _ = serve.kill();
     serve.wait().unwrap();
-    assert_eq!(ran.code, 0, "{ran:?}");
+    let said = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(ran.code, 0, "{ran:?}, the service ended: {ended:?}\n{said}");
     assert!(!cli.calls().contains("xdg-open"), "{}", cli.calls());
 }
 
@@ -180,7 +183,7 @@ fn test_sandbox_add_list_edit_remove() {
     let added = cli.ok(&["sandbox", "add", "stream-a", "--port", "52000"]);
     assert!(
         added.out.starts_with(
-            "Sandbox 'stream-a' created (resolution=client-driven, fallback 1080p60, port=52000).\n"
+            "Sandbox 'stream-a' created (resolution=Automatic (from the device), otherwise 1080p60, port=52000).\n"
         ),
         "{added:?}"
     );
@@ -208,12 +211,25 @@ fn test_sandbox_add_list_edit_remove() {
             .contains("Next: podstage session start stream-b"),
         "{adopted:?}"
     );
+    assert!(
+        adopted.out.contains("(resolution=Choose at the start,"),
+        "{adopted:?}"
+    );
     let list = cli.ok(&["sandbox", "list"]);
     assert!(
         list.out.contains("stream-a") && list.out.contains("port=52000"),
         "{list:?}"
     );
-    assert!(list.out.contains("pick at startup"), "{list:?}");
+    // The words of the web UI and the client.
+    let row = |name: &str| list.out.lines().find(|l| l.contains(name)).unwrap();
+    assert!(
+        row("stream-a").contains(" Automatic (from the device)  whole library"),
+        "{list:?}"
+    );
+    assert!(
+        row("stream-b").contains(" Choose at the start "),
+        "{list:?}"
+    );
 
     let dup = cli.run(&["sandbox", "add", "stream-a", "--port", "53300"]);
     assert_eq!(dup.code, 1, "{dup:?}");
@@ -476,6 +492,7 @@ fn record(cli: &Cli, sid: &str) {
         kept: Vec::new(),
         app: None,
         mouse_keyboard: true,
+        lan: None,
     };
     state::save(&ctx, &Sid::parse(sid).unwrap(), &record).unwrap();
 }
@@ -563,7 +580,7 @@ fn test_session_pair_is_device_pair() {
     let ran = cli.ok(&["session", "pair", "stream-a", "0042", "--request", "r1"]);
     assert_eq!(
         ran.out,
-        "Pairing 192.168.1.50 (name: \"steamdeck\").\nPaired 'steamdeck'.\n"
+        "Pairing 192.168.1.50 (name: \"steamdeck\").\nPaired 'steamdeck'; it opens: stream-a.\n"
     );
     assert_eq!(head.pins(), [("r1".to_owned(), "0042".to_owned())]);
     let list = cli.ok(&["device", "list"]).out;

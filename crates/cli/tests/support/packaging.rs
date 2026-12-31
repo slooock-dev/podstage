@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -53,10 +54,71 @@ pub fn path_as(dir: &Path, login: &str) -> String {
     format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())
 }
 
+/// A checkout of what the build script copies into an AppDir, its license
+/// folder holding a file git does not track.
+pub fn checkout(dir: &Path) -> PathBuf {
+    let tree = dir.join("tree");
+    let tracked = [
+        "Cargo.toml",
+        "LICENSE",
+        "NOTICE",
+        "LICENSES/MIT.txt",
+        "tools/build_appimage.sh",
+        "packaging/AppRun",
+        "packaging/podstage.desktop",
+        "packaging/podstage.svg",
+        "packaging/podstage-symbolic.svg",
+        "packaging/podstage-badged-symbolic.svg",
+        "packaging/metainfo.xml",
+    ];
+    for file in tracked {
+        let to = tree.join(file);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::copy(root().join(file), to).unwrap();
+    }
+    for args in [vec!["init", "-q"], vec!["add", "."]] {
+        let out = Command::new("git").arg("-C").arg(&tree).args(args).output();
+        assert!(out.unwrap().status.success());
+    }
+    fs::write(tree.join("LICENSES/stray.txt"), "a note").unwrap();
+    tree
+}
+
+/// The files of the session image the AppImage carries, below
+/// `usr/lib/podstage`; the stamp lies beside them.
+pub const SESSION_FILES: [&str; 4] = [
+    "podstage-host",
+    "podstage-launcher",
+    "wsi/usr/lib/ferriscope/libferriscope_wsi.so",
+    "wsi/usr/share/vulkan/implicit_layer.d/VkLayer_FERRISCOPE_wsi.x86_64.json",
+];
+
+/// Those files below `dir`, with a stamp of the sources `hash`.
+pub fn session(dir: &Path, hash: &str) -> PathBuf {
+    use podstage_core::fsx;
+    let session = dir.join("session");
+    let mut stamp = format!("{hash}\n");
+    for name in SESSION_FILES {
+        let path = session.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, name).unwrap();
+        let mode = if name.ends_with(".json") {
+            0o644
+        } else {
+            0o755
+        };
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        let sum = fsx::sha256(&mut name.as_bytes()).unwrap();
+        stamp.push_str(&format!("{}  {name}\n", fsx::hex(&sum)));
+    }
+    fs::write(session.join("stamp"), stamp).unwrap();
+    session
+}
+
 /// Generated notices of given binaries, below `dir`.
 pub fn notices(dir: &Path) -> PathBuf {
     let notices = dir.join("notices");
-    for part in ["podstage", "client"] {
+    for part in ["podstage", "client", "session"] {
         fs::create_dir_all(notices.join(part)).unwrap();
         for file in ["rust-crates.txt", "rust-std.html"] {
             fs::write(notices.join(part).join(file), part).unwrap();
@@ -66,6 +128,7 @@ pub fn notices(dir: &Path) -> PathBuf {
     for file in ["debian-packages.txt", "build-manifest.txt"] {
         fs::write(notices.join("client").join(file), "client").unwrap();
     }
+    fs::write(notices.join("session/ferriscope-crates.txt"), "layer").unwrap();
     notices
 }
 

@@ -1,0 +1,124 @@
+Why: a virtual Steam Controller has a hidraw node only, which Steam reads and nothing else in a session: podstage's launcher and a game started from it get no input from a Steam pad. GamepadConfig::steam_controller = false gives such a pad an Xbox pad, whatever made it one (its kind, its id, motion_profile, the client's pick). GamepadConfig::pad_for tells a program that embeds the library which pad an arrival gets.
+diff --git a/src/session/stream/control/input/gamepad.rs b/src/session/stream/control/input/gamepad.rs
+index d0c4a88..c0f4919 100644
+--- a/src/session/stream/control/input/gamepad.rs
++++ b/src/session/stream/control/input/gamepad.rs
+@@ -82,7 +82,7 @@ pub enum DualSenseConnection {
+ }
+ 
+ /// Configuration for gamepad input handling.
+-#[derive(Default, Clone, Debug, Serialize, Deserialize)]
++#[derive(Clone, Debug, Serialize, Deserialize)]
+ #[serde(default)]
+ pub struct GamepadConfig {
+ 	/// Configuration for the hold-to-Home button remap.
+@@ -105,6 +105,11 @@ pub struct GamepadConfig {
+ 	/// only those to a wired pad, and no rumble. Without them, the pad is a Bluetooth one.
+ 	pub dualsense: DualSenseConnection,
+ 
++	/// Whether a pad may become a Steam Controller (the default). It has a `hidraw` node only: a
++	/// session without Steam, whose programs read event nodes, gets no input from it. With `false`,
++	/// a pad that would become one gets an Xbox pad, also when the client picked it.
++	pub steam_controller: bool,
++
+ 	/// The virtual pad the client picked for every one of its pads (`rlGamepad`), in place of
+ 	/// the one each pad's kind gets.
+ 	#[serde(skip)]
+@@ -115,11 +120,44 @@ pub struct GamepadConfig {
+ 	pub(crate) sound: Option<PadSoundConfig>,
+ }
+ 
++impl Default for GamepadConfig {
++	fn default() -> Self {
++		Self {
++			home_button: HomeButtonConfig::default(),
++			motion_profile: MotionProfile::default(),
++			dualsense: DualSenseConnection::default(),
++			steam_controller: true,
++			profile_override: None,
++			sound: None,
++		}
++	}
++}
++
+ impl GamepadConfig {
+-	/// The virtual pad for `info`: the client's pick, or the one for its kind.
+-	pub(super) fn profile_for(&self, info: &GamepadInfo) -> super::virtual_pad::ProfileKind {
+-		self.profile_override
+-			.unwrap_or_else(|| info.profile(self.motion_profile))
++	/// The name of the virtual pad for a client's pad of `kind` (`LI_CTYPE_*`) with `capabilities`
++	/// (`LI_CCAP_*`), and whether it has an event node; `None` for an unknown kind.
++	pub fn pad_for(&self, kind: u8, capabilities: u16) -> Option<(&'static str, bool)> {
++		let info = GamepadInfo {
++			index: 0,
++			kind: GamepadKind::from_repr(kind)?,
++			capabilities,
++			_supported_buttons: 0,
++			identity: None,
++		};
++		let profile = self.profile_for(&info);
++		Some((profile.name(), profile.has_input_nodes()))
++	}
++
++	/// The virtual pad for `info`: the client's pick, or the one for its kind, but no Steam
++	/// Controller where nothing reads it.
++	pub(super) fn profile_for(&self, info: &GamepadInfo) -> ProfileKind {
++		let profile = self
++			.profile_override
++			.unwrap_or_else(|| info.profile(self.motion_profile));
++		match profile {
++			ProfileKind::SteamController if !self.steam_controller => ProfileKind::XboxOne,
++			profile => profile,
++		}
+ 	}
+ 
+ 	/// Whether `info` would get a wired DualSense, but its client does not play the haptics. A game
+@@ -982,6 +1020,35 @@ mod tests {
+ 		GamepadInfo::from_bytes(&bytes).unwrap()
+ 	}
+ 
++	#[test]
++	fn no_pad_becomes_a_steam_controller_where_nothing_reads_it() {
++		let set = |config: &str| serde_json::from_str::<GamepadConfig>(config).unwrap();
++		let off = set(r#"{"steam_controller": false, "motion_profile": "steam_controller"}"#);
++		let on = set(r#"{"motion_profile": "steam_controller"}"#);
++		let motion = GamepadCapability::Gyro as u16;
++		let mut valve = info(0x00, 0);
++		valve.identity = Some(ControllerIdentity {
++			index: 0,
++			vendor: 0x28DE,
++			product: 0x1205,
++		});
++		for pad in [info(0x04, 0), info(0x00, motion), valve] {
++			assert_eq!(on.profile_for(&pad), ProfileKind::SteamController, "{pad:?}");
++			assert_eq!(off.profile_for(&pad), ProfileKind::XboxOne, "{pad:?}");
++		}
++		let picked = GamepadConfig {
++			profile_override: Some(ProfileKind::SteamController),
++			..off.clone()
++		};
++		assert_eq!(picked.profile_for(&info(0x01, 0)), ProfileKind::XboxOne);
++		// Every other pad keeps its own.
++		assert_eq!(off.profile_for(&info(0x02, motion)), ProfileKind::DualSense);
++		assert_eq!(off.profile_for(&info(0x03, motion)), ProfileKind::SwitchPro);
++		assert_eq!(off.pad_for(0x04, 0), Some(("Moonshine XOne controller", true)));
++		assert_eq!(on.pad_for(0x04, 0), Some(("Moonshine Steam controller", false)));
++		assert_eq!(on.pad_for(0x09, 0), None);
++	}
++
+ 	#[test]
+ 	fn profile_follows_kind_and_motion() {
+ 		const GYRO: u16 = GamepadCapability::Gyro as u16;
+diff --git a/src/session/stream/control/input/virtual_pad/mod.rs b/src/session/stream/control/input/virtual_pad/mod.rs
+index c9a0bae..98ab305 100644
+--- a/src/session/stream/control/input/virtual_pad/mod.rs
++++ b/src/session/stream/control/input/virtual_pad/mod.rs
+@@ -90,7 +90,7 @@ impl ProfileKind {
+ 	}
+ 
+ 	/// Whether a kernel driver makes input devices (event and joystick nodes) for the pad.
+-	fn has_input_nodes(self) -> bool {
++	pub fn has_input_nodes(self) -> bool {
+ 		!matches!(self, Self::SteamController)
+ 	}
+ 

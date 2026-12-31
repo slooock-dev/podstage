@@ -41,6 +41,7 @@ close_desktop_steam = false
 close_desktop_steam_remote = true
 mouse_keyboard = false
 perf_metrics = false
+session_lan = false
 guide_hold_ms = 0
 preview_keep_last = false
 

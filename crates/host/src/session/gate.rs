@@ -2,9 +2,10 @@
 //! launch, and only from the sources its peer names.
 
 use std::collections::BTreeSet;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Mutex, PoisonError};
 
+use podstage_core::podman::argv::LAN_ENV;
 use podstage_proto::host::Peer;
 
 use crate::engine::RtspStep;
@@ -16,7 +17,8 @@ use crate::engine::RtspStep;
 /// from which the handshake's other requests must come, each stream set
 /// up once; PLAY completes the handshake and closes the gate until the
 /// next prepare. The control stream and the video PINGs take that bound
-/// address too (patches 0007 and 0011), whichever of the sources it was.
+/// address too (the patches stream-peer and control-bound), whichever of
+/// the sources it was.
 /// Without the gate a host in the LAN could set up a stream past the
 /// head's and the service's checks, race the client to its SETUP and take
 /// its video, or replay a handshake into a running session; the client
@@ -57,6 +59,40 @@ enum Gate {
     },
 }
 
+/// The range of the LAN between the sessions, from this session's address
+/// in it ([`LAN_ENV`]). Nothing in it is a client: another session would
+/// else set up this one's stream as soon as a prepare named its address,
+/// and a game would get the video of another person's sandbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LanRange {
+    net: u32,
+    shift: u32,
+}
+
+impl LanRange {
+    /// `a.b.c.d/n` as the host writes it, `n` from 8 to 32.
+    pub fn parse(cidr: &str) -> Result<LanRange, String> {
+        let read = || {
+            let (address, bits) = cidr.split_once('/')?;
+            let address: Ipv4Addr = address.parse().ok()?;
+            let bits: u32 = bits.parse().ok().filter(|b| (8..=32).contains(b))?;
+            let shift = 32 - bits;
+            Some(LanRange {
+                net: address.to_bits() >> shift,
+                shift,
+            })
+        };
+        read().ok_or_else(|| format!("{LAN_ENV}={cidr:?} is no address with its prefix length"))
+    }
+
+    pub fn contains(&self, address: IpAddr) -> bool {
+        match address.to_canonical() {
+            IpAddr::V4(v4) => v4.to_bits() >> self.shift == self.net,
+            IpAddr::V6(_) => false,
+        }
+    }
+}
+
 /// The addresses the handshake of one prepared launch may come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Sources {
@@ -69,24 +105,38 @@ pub enum Sources {
     /// A client on the host that came through loopback
     /// ([`Peer::Loopback`]): loopback and these addresses, those of the
     /// session's own interfaces (pasta hands a connection to loopback in
-    /// from one of them), the map-guest address never among them.
+    /// from one of them), the map-guest address and the one on the LAN
+    /// between the sessions never among them.
     Loopback(BTreeSet<IpAddr>),
+    /// Nothing: the prepare named an address of that LAN.
+    Nobody,
 }
 
 impl Sources {
     /// The sources of a prepare naming `peer`; `map_guest` the address
-    /// pasta maps the host to (`session.json`), `own` reads the session's
+    /// pasta maps the host to (`session.json`), `lan` the LAN between the
+    /// sessions, of which no address is a source, `own` reads the session's
     /// interface addresses, only for [`Peer::Loopback`].
-    pub fn of(peer: Peer, map_guest: Option<IpAddr>, own: impl FnOnce() -> Vec<IpAddr>) -> Sources {
+    pub fn of(
+        peer: Peer,
+        map_guest: Option<IpAddr>,
+        lan: Option<LanRange>,
+        own: impl FnOnce() -> Vec<IpAddr>,
+    ) -> Sources {
         let map_guest = map_guest.map(|a| a.to_canonical());
+        let on_lan = |a: IpAddr| lan.is_some_and(|lan| lan.contains(a));
         match peer {
+            Peer::Address(client) if on_lan(client) => {
+                tracing::warn!(%client, "no stream for an address of the LAN between the sessions");
+                Sources::Nobody
+            }
             Peer::Address(client) => Sources::Client(client.to_canonical()),
             Peer::Host => Sources::MapGuest(map_guest),
             Peer::Loopback => Sources::Loopback(
                 own()
                     .into_iter()
                     .map(|a| a.to_canonical())
-                    .filter(|a| Some(*a) != map_guest)
+                    .filter(|a| Some(*a) != map_guest && !on_lan(*a))
                     .collect(),
             ),
         }
@@ -99,6 +149,7 @@ impl Sources {
             Sources::Client(client) => *client == peer,
             Sources::MapGuest(map_guest) => *map_guest == Some(peer),
             Sources::Loopback(own) => peer.is_loopback() || own.contains(&peer),
+            Sources::Nobody => false,
         }
     }
 }
@@ -159,6 +210,25 @@ impl RtspGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lan_range_reads_an_address_with_its_length() {
+        podstage_testkit::covers!("F-SES-10");
+        let lan = LanRange::parse("10.77.0.2/24").unwrap();
+        let on = |a: &str| lan.contains(a.parse().unwrap());
+        assert!(on("10.77.0.1") && on("10.77.0.254") && on("::ffff:10.77.0.9"));
+        assert!(!on("10.77.1.2") && !on("192.0.2.2") && !on("::1"));
+        for bad in [
+            "",
+            "10.77.0.2",
+            "10.77.0.2/",
+            "10.77.0.2/33",
+            "10.77.0.2/0",
+            "::1/64",
+        ] {
+            assert!(LanRange::parse(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn the_gate_admits_one_handshake_per_arm() {
@@ -233,11 +303,11 @@ mod tests {
     #[test]
     fn host_and_client_sources_read_no_interface_and_need_the_map_guest_address() {
         podstage_testkit::covers!("F-HST-09", "F-TKT-09");
-        let sources = Sources::of(Peer::Host, Some(MAP_GUEST), || {
+        let sources = Sources::of(Peer::Host, Some(MAP_GUEST), None, || {
             panic!("the session's addresses read for a host-address client")
         });
         assert_eq!(sources, Sources::MapGuest(Some(MAP_GUEST)));
-        let client = Sources::of(Peer::Address(LAN), Some(MAP_GUEST), || {
+        let client = Sources::of(Peer::Address(LAN), Some(MAP_GUEST), None, || {
             panic!("read for a client elsewhere")
         });
         assert_eq!(client, Sources::Client(LAN));
@@ -246,7 +316,7 @@ mod tests {
         let mapped = IpAddr::from(std::net::Ipv4Addr::new(169, 254, 1, 2).to_ipv6_mapped());
         assert!(handshake(&sources, mapped, &[]));
         // Without a map-guest address in session.json: nothing passes.
-        let none = Sources::of(Peer::Host, None, Vec::new);
+        let none = Sources::of(Peer::Host, None, None, Vec::new);
         assert_eq!(none, Sources::MapGuest(None));
         for from in [MAP_GUEST, LOOPBACK, OWN, LAN] {
             assert!(!handshake(&none, from, &[]), "{from}");
@@ -259,7 +329,9 @@ mod tests {
     fn loopback_sources_drop_a_listed_map_guest_address_and_bind_to_the_first_setup() {
         podstage_testkit::covers!("F-HST-09", "F-TKT-09");
         // The map-guest address is refused even if an interface listed it.
-        let sources = Sources::of(Peer::Loopback, Some(MAP_GUEST), || vec![OWN, MAP_GUEST]);
+        let sources = Sources::of(Peer::Loopback, Some(MAP_GUEST), None, || {
+            vec![OWN, MAP_GUEST]
+        });
         assert_eq!(sources, Sources::Loopback(BTreeSet::from([OWN])));
         for from in [OWN, LOOPBACK, std::net::Ipv6Addr::LOCALHOST.into()] {
             assert!(handshake(&sources, from, &[MAP_GUEST, LAN]), "{from}");

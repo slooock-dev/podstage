@@ -6,18 +6,18 @@
 //!
 //! Every entry that takes a sandbox from a caller refuses a device that
 //! may not open it with `forbidden` before anything else
-//! (`auth::rights::require`); the state marks per reader what it may open
-//! ([`mark_allowed`]). The one state build judges the gates as
-//! [`any_device`], an id no device holds, so no rights check runs inside
-//! it: there it would refuse every sandbox and blank every device's
-//! blockers.
+//! (`auth::rights::require`); the state, a job and a refusal are cut to
+//! what their reader may see at the hand-out ([`reader`]). The one state
+//! build judges the gates as [`any_device`], an id no device holds, so no
+//! rights check runs inside it: there it would refuse every sandbox and
+//! blank every device's blockers.
 
 use std::time::Duration;
 
 use podstage_proto::api::{
-    CallerKind, HostInfo, JobSummary, LogLine, LogPage, LogQuery, PlaySandbox, PlayStatus,
-    PreviewQuery, SessionEntry, SessionLimits, StartCheck, StartRequest, Started, State,
-    StopRequest, Stopped, limits,
+    CallerKind, DeviceRight, HostInfo, JobSummary, LogLine, LogPage, LogQuery, PlaySandbox,
+    PlayStatus, PreviewQuery, SessionEntry, SessionLimits, StartCheck, StartRequest, Started,
+    State, StopRequest, Stopped, limits,
 };
 use podstage_proto::host::StreamPhase;
 use podstage_proto::{Blocker, Code, DeviceId, Sid};
@@ -42,6 +42,7 @@ use crate::session::{Facts, Kind, Listing, SessionInfo, admission, gates, headli
 mod device;
 mod login;
 mod queued;
+pub mod reader;
 mod refusal;
 mod stream;
 mod streams;
@@ -90,11 +91,17 @@ pub fn at_host(state: &State) -> State {
 
 /// The blockers a start with `req` meets now (F-SES-06), with what the
 /// game model says filled in: the games a desktop process holds and every
-/// seat's game mounts. `Code::Forbidden` for a sandbox the caller may not
-/// open, `Code::NotFound` for an unknown sandbox.
+/// seat's game mounts; for a device that only plays as
+/// [`reader::blockers`] leaves them. `Code::Forbidden` for a sandbox the
+/// caller may not open, `Code::NotFound` for an unknown sandbox,
+/// `Code::ManageOnly` as [`reader::require`].
 pub fn start_check(ctx: &Ctx, caller: Caller, req: StartRequest) -> Result<StartCheck> {
-    rights::require(ctx, &caller, &req.sandbox)?;
-    let blockers = blockers(ctx, caller, &req)?;
+    let closes = [req.confirm_desktop_steam, req.always_close_desktop_steam];
+    reader::require(ctx, &caller, &req.sandbox, closes)?;
+    let mut blockers = blockers(ctx, caller.clone(), &req)?;
+    if rights::access(ctx, &caller)?.plays_only() {
+        reader::blockers(&mut blockers);
+    }
     Ok(StartCheck { blockers })
 }
 
@@ -114,10 +121,16 @@ fn filled(ctx: &Ctx, cfg: &Config, sid: &Sid, facts: &mut Facts) -> Result<()> {
 
 /// The refusals of a start that answer before any lane is busy: a sandbox
 /// the caller may not open (`Code::Forbidden`, first: a later refusal
-/// would tell a device whether the sandbox exists), an unknown sandbox
+/// would tell a device whether the sandbox exists), an answer only a
+/// managing one gives (`Code::ManageOnly`), an unknown sandbox
 /// (`Code::NotFound`), a resolution that names none (`Code::Invalid`).
 pub fn start_request(ctx: &Ctx, caller: &Caller, req: &StartRequest) -> Result<()> {
-    rights::require(ctx, caller, &req.sandbox)?;
+    reader::require(
+        ctx,
+        caller,
+        &req.sandbox,
+        [req.confirm_desktop_steam, req.always_close_desktop_steam],
+    )?;
     lifecycle::resolution(&config::load(ctx)?, req).map(drop)
 }
 
@@ -170,14 +183,20 @@ fn unlocked(ctx: &Ctx, sid: &Sid) -> Result<()> {
 
 /// Starts the session of `req.sandbox` (`lifecycle::start`).
 /// `Code::Forbidden` for a sandbox the caller may not open, checked again
-/// here: rights narrowed after the gate refuse the job.
+/// here with [`reader::require`]: rights narrowed after the gate refuse
+/// the job.
 pub fn start(
     ctx: &Ctx,
     caller: Caller,
     req: StartRequest,
     progress: &dyn Progress,
 ) -> Result<Started> {
-    rights::require(ctx, &caller, &req.sandbox)?;
+    reader::require(
+        ctx,
+        &caller,
+        &req.sandbox,
+        [req.confirm_desktop_steam, req.always_close_desktop_steam],
+    )?;
     lifecycle::start(ctx, caller, &req, progress)
 }
 
@@ -294,24 +313,12 @@ pub fn logs(ctx: &Ctx, caller: Caller, req: LogQuery) -> Result<LogPage> {
     Ok(LogPage { lines, cursor })
 }
 
-/// [`state_with`] from a monitor that remembers nothing, marked for
-/// `caller` ([`mark_allowed`]).
+/// [`state_with`] from a monitor that remembers nothing, cut to what
+/// `caller` may see ([`reader::state`]); `jobs` are taken as given.
 pub fn state(ctx: &Ctx, caller: Caller, jobs: Vec<JobSummary>) -> Result<State> {
     let mut state = state_with(ctx, caller.clone(), jobs, &mut Monitor::new())?;
-    mark_allowed(ctx, &caller, &mut state)?;
+    reader::state(&mut state, &rights::access(ctx, &caller)?);
     Ok(state)
-}
-
-/// Marks each sandbox of `state` with whether `caller` may open it
-/// (`auth::rights`): every one for the local caller. [`state_with`]
-/// leaves every sandbox allowed, so the one build serves every reader;
-/// this runs at the hand-out to each, one register read per device.
-pub fn mark_allowed(ctx: &Ctx, caller: &Caller, state: &mut State) -> Result<()> {
-    let open = rights::of(ctx, caller)?;
-    for sandbox in &mut state.sandboxes {
-        sandbox.allowed = open.allows(&sandbox.name);
-    }
-    Ok(())
 }
 
 /// The state the surfaces poll, from one listing and one look of
@@ -319,8 +326,9 @@ pub fn mark_allowed(ctx: &Ctx, caller: &Caller, state: &mut State) -> Result<()>
 /// install as `foreign`) with what it does, each sandbox with its status
 /// and, while it is free, the gates that hold now for `caller`, and the
 /// host's load while a session runs. `jobs` are the service's. Every
-/// sandbox reads `allowed`: a reader's rights are applied at its hand-out
-/// ([`mark_allowed`]), never here, where `caller` judges only the gates.
+/// sandbox reads `allowed` and the right is manage: a reader's rights are
+/// applied at its hand-out ([`reader::state`]), never here, where `caller`
+/// judges only the gates.
 pub fn state_with(
     ctx: &Ctx,
     caller: Caller,
@@ -410,6 +418,7 @@ fn state_of(
             running,
         },
         host: HostInfo {
+            fps_millihz: true,
             name: cfg.host.name_in_use(ctx),
             load: seen.load,
             up: headlink::probe(ctx, Duration::ZERO),
@@ -425,6 +434,7 @@ fn state_of(
             Caller::Local => CallerKind::Local,
             Caller::Device(_) => CallerKind::Device,
         },
+        right: DeviceRight::Manage,
     })
 }
 

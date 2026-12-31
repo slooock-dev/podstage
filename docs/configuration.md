@@ -15,7 +15,7 @@ editing it by hand works too.
 | `~/.local/share/podstage/saves/` | save sync snapshots and state |
 | `~/.local/share/podstage/own/` | own copies of game files |
 | `~/.local/share/podstage/art/` | game artwork |
-| `~/.local/share/podstage/host/` | the head's identity (`identity/`) and the device register (`devices.json`) |
+| `~/.local/share/podstage/host/` | the head's identity (`identity/`), the device register (`devices.json`), the certificate of the browser's stream page with its key (`stream-page.json`) |
 | `~/.local/share/podstage/state/` | sessions, web invites and tokens (hashed), Steam leases, pending saves |
 | `~/.local/share/podstage/web/client/` | the client package devices download |
 | `$XDG_RUNTIME_DIR/podstage-sessions/<sandbox>/` | the folder shared with a running session |
@@ -45,8 +45,9 @@ An older `config.toml` is not read; the start page says so and links to the
 | `same_account` | `false` | allow two sessions on the same Steam account |
 | `close_desktop_steam` | `true` | close the desktop Steam when a session starts |
 | `close_desktop_steam_remote` | `false` | close it without asking on starts from the web and the client (*Always close*); only with `close_desktop_steam` on |
-| `mouse_keyboard` | `true` | pass the clients' mouse and keyboard into the sessions. Off drops them for every client; gamepads, touch and pen still pass. Applies at the next session start; a running session keeps its value |
+| `mouse_keyboard` | `true` | pass the clients' mouse and keyboard into the sessions. Off drops them for every client; gamepads, touch and pen still pass, and a touch acts as a pointer in the session: a tap moves it there and clicks. Applies at the next session start; a running session keeps its value |
 | `perf_metrics` | `true` | FPS on the Sessions page |
+| `session_lan` | `true` | sessions share a LAN, so LAN games in them find each other ([sandboxes.md](sandboxes.md#hold-a-lan-party-on-one-pc)). Counts from the second sandbox on and applies at the next session start |
 | `guide_hold_ms` | `2000` | hold Select/Back this long to press Guide; 0 disables, at most 10000 |
 | `preview_keep_last` | `true` | keep the last preview frame during static scenes |
 
@@ -65,7 +66,7 @@ See [install.md](install.md#allow-access-from-the-network) and
 
 | Key | Default | Meaning |
 |---|---|---|
-| `language` | `"auto"` | `auto`, `en`, `de` |
+| `language` | `"auto"` | `auto`, `en`, `de`; `auto` is the environment: `PS_LANG`, else the first of `LC_ALL`, `LC_MESSAGES`, `LANG` that is set, German for a value starting with `de`, else English |
 | `sandbox_root` | `""` | where sandbox HOMEs live; empty is `data/homes`. Move them on the Setup page, which also moves the folders |
 | `game_dirs` | `[]` | folders *Add games* scans |
 | `tray_load` | `"always"` | fps, Mbit/s and CPU, GPU, VRAM in the tray: `always`, `window`, `off` |
@@ -76,7 +77,7 @@ See [install.md](install.md#allow-access-from-the-network) and
 
 | Key | What |
 |---|---|
-| `hdr` | HDR in the compositor; whether the stream carries it is unverified |
+| `hdr` | HDR in the compositor, for 64-bit games; whether the stream carries it is unverified |
 
 `podstage experimental enable hdr` or the Setup page; applied at the next
 session start.
@@ -117,12 +118,12 @@ meaning is in [games.md](games.md) and [saves.md](saves.md).
 
 | Port | Protocol | What |
 |---|---|---|
-| `web.port`, 47800 | TCP | web UI and API |
+| `web.port`, 47800 | TCP | web UI and API over http; over https the page *Play here* opens in a browser |
 | `host.port_base`, 47989 | TCP | Moonlight: pairing, app list, launch (HTTP) |
 | `host.port_base` - 5, 47984 | TCP | the same over HTTPS |
 | sandbox `port_base` + 21 | TCP | the session's RTSP |
 | sandbox `port_base` + 9, + 10, + 11 | UDP | video, control, audio |
-| sandbox `port_base` + 111 | UDP | the browser stream (*Play here* in the Android app) |
+| sandbox `port_base` + 111 | UDP | the browser stream (*Play here* in a browser or the Android app) |
 | 5353 | UDP | mDNS discovery |
 
 Sandbox port bases step by 300 from 47989: `sandbox-steam` publishes 48010/tcp

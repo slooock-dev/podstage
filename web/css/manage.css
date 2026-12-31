@@ -43,11 +43,31 @@
 .m-grow { flex: 1; margin: 0; }
 .m-panel { display: grid; gap: calc(var(--grid) * 3); }
 .m-grid { display: grid; gap: calc(var(--grid) * 2); }
+/* The figures of a session and their course: side by side where both fit. */
+.m-live { display: flex; flex-wrap: wrap; gap: calc(var(--grid) * 4) calc(var(--grid) * 8); }
+.m-live > .m-grid { flex: 1 1 300px; min-width: 0; align-content: start; }
+.m-course { flex: 2 1 420px; min-width: 0; display: grid; gap: var(--grid); align-content: start; }
+.m-course-plot { position: relative; display: grid; gap: calc(var(--grid) * 2); touch-action: pan-y; }
+.m-course-head, .m-course-axis { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+.m-course-reading .m-course-head .mono, .m-course-axis .mono { color: var(--fg); }
+.m-course-band svg { display: block; width: 100%; height: 34px; border-bottom: 1px solid var(--border); }
+.m-course-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.m-course-area { fill: var(--accent); opacity: 0.1; }
+.m-course-cursor { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--faint); pointer-events: none; }
 .m-field { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--grid) * 2); }
 .m-caption { color: var(--muted); min-width: 110px; }
 .m-grid .m-field input[type="text"] { flex: 1; min-width: 200px; }
 .m-check { display: inline-flex; align-items: center; gap: calc(var(--grid) * 2); }
 .m-check.m-indent { margin-left: calc(var(--grid) * 6); }
+/* What a device may do: two choices, each with a line under its name. */
+.m-rights { display: grid; gap: calc(var(--grid) * 2); }
+.m-check.m-right { align-items: flex-start; text-align: left; }
+.m-check.m-right input { flex: none; width: auto; margin: 2px 0 0; }
+.m-right-line { display: block; font-weight: 400; }
+.m-opens { display: grid; gap: calc(var(--grid) * 2); justify-items: start; }
+.m-opens-list { display: flex; flex-wrap: wrap; gap: calc(var(--grid) * 2) calc(var(--grid) * 6); max-height: 30vh; overflow: auto; }
+.m-opens .m-check input { flex: none; width: auto; margin: 0; }
+.m-also { margin-left: calc(var(--grid) * 2); font-weight: 400; }
 /* Takes its room without showing: what turns up later moves nothing. */
 .m-unshown { visibility: hidden; }
 .m-state { margin: 0; font-weight: 600; }
@@ -56,6 +76,7 @@
 .m-lines p { margin: 0; }
 .m-detail, .m-hint { margin: 0; min-height: 1.4em; overflow-wrap: anywhere; }
 .m-hint { flex: 1; min-width: 240px; }
+.m-remote { margin: 0 0 var(--ps-space-12); }
 .m-meter { display: inline-flex; align-items: center; gap: calc(var(--grid) * 2); }
 .m-meter meter { width: 140px; }
 #manage input[type="number"] { width: 96px; }
@@ -215,7 +236,14 @@
 .m-add-row select { width: 100%; min-width: 0; }
 .m-add-head { border-bottom: none; padding: 0; font-size: 12px; }
 .m-add-name { font-weight: 600; overflow-wrap: anywhere; }
+/* The start file and its kind, a second line under the name. */
+.m-add-start { display: block; font-size: 12px; font-weight: 400; }
 .m-add-note { font-size: 12px; }
+/* What the start would miss in a session: across the row, below its cells.
+   The box's scroll margin brings it into view with the focused row. */
+.m-add-warn { grid-column: 2 / -1; font-size: 12px; overflow-wrap: anywhere; }
+.m-add-warn p { margin: 0; }
+.m-add-warned .m-add-check input { scroll-margin-bottom: 9em; }
 .m-add-save { grid-column: 2 / -1; font-size: 12px; flex-wrap: wrap; }
 .m-add-save input { width: auto; margin: 0; }
 .m-add-saves { display: grid; gap: var(--grid); justify-items: start; }
@@ -229,9 +257,7 @@
 .m-setup h3 { margin: 0; font-size: 13px; color: var(--secondary); }
 .m-setup .m-card > button { justify-self: start; }
 .m-setup .m-banner { display: grid; gap: var(--ps-space-8); }
-/* The box's size is fixed: the pad hint is indented to its label. */
 .m-setup .m-check input { flex: none; width: 13px; height: 13px; margin: 0; }
-.m-setup .m-pad-limit { margin-left: calc(13px + var(--grid) * 2); }
 .m-image { padding-top: var(--ps-space-12); border-top: 1px solid var(--border); }
 /* One caption column, where there is room beside it; below that the image
    buttons stand under their caption. */

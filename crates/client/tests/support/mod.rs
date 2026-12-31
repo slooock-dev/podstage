@@ -158,6 +158,7 @@ impl Answering {
             client: None,
             lang: None,
             access_requests: true,
+            stream_page: None,
         };
         let body = serde_json::to_vec(&hello).unwrap();
         let mut answer = format!(

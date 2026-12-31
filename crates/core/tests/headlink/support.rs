@@ -58,6 +58,7 @@ pub fn launch_of(sandbox: &str) -> HeadLaunch {
             width: 1920,
             height: 1080,
             fps: 60,
+            fps_millihz: None,
         },
         keys: Keys {
             key: "00112233445566778899aabbccddeeff".to_owned(),

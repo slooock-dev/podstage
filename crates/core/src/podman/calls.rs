@@ -32,7 +32,10 @@ use crate::error::{Error, Result};
 use crate::run::{Cmd, Ctx, Outcome};
 
 mod head;
+mod lan;
 pub use head::{HeadRow, head};
+pub(super) use lan::remove_switch;
+pub(crate) use lan::{Switch, remove_lan, switch};
 
 /// The session id of a session container of this program.
 pub const SESSION_LABEL: &str = "io.podstage.session";
@@ -45,6 +48,11 @@ pub const INSTANCE_LABEL: &str = "io.podstage.instance";
 /// [`INSTANCE_LABEL`] and the head's name it tells this instance's head
 /// from every other container.
 pub const HEAD_LABEL: &str = "io.podstage.head";
+
+/// The label of the switch of the LAN between the sessions
+/// (`Paths::lan_container`). It carries no [`SESSION_LABEL`]: it is no
+/// session, in no listing of them.
+pub const LAN_LABEL: &str = "io.podstage.lan";
 
 /// The container 0.10 runs its one session in. It carries no session
 /// label, and no container of this program has this name.
@@ -437,7 +445,7 @@ pub(super) fn decode<T: DeserializeOwned>(cmd: &Cmd, out: &str) -> Result<T> {
 /// A podman listing: a JSON array of `T`, the literal `null` read as the
 /// empty list like `[]`. Anything else that is no array of `T`, an empty
 /// output too, is `Code::Internal`.
-pub(super) fn decode_list<T: DeserializeOwned>(cmd: &Cmd, out: &str) -> Result<Vec<T>> {
+pub(crate) fn decode_list<T: DeserializeOwned>(cmd: &Cmd, out: &str) -> Result<Vec<T>> {
     decode::<Option<Vec<T>>>(cmd, out).map(Option::unwrap_or_default)
 }
 
@@ -468,6 +476,8 @@ pub(super) struct Container {
     pub(super) image_id: String,
     /// A session container of this instance that is not live.
     pub(super) dead_session: bool,
+    /// The LAN switch of this instance, live or not.
+    pub(super) lan: bool,
 }
 
 /// Every container podman lists, of any owner and state: one `podman ps
@@ -501,14 +511,15 @@ pub(super) fn containers(ctx: &Ctx) -> Result<Vec<Container>> {
             let image_id = image_id.to_ascii_lowercase();
             let labels = row.labels.unwrap_or_default();
             let instance = labels.get(INSTANCE_LABEL).map_or("", String::as_str);
-            let own = labels.contains_key(SESSION_LABEL) && instance == ctx.paths.instance;
+            let own = |label| labels.contains_key(label) && instance == ctx.paths.instance;
             let state = row.state.trim().to_ascii_lowercase();
             let name = row.names.and_then(|n| n.into_iter().next());
             Ok(Container {
                 name: name.unwrap_or_else(|| row.id.clone()),
                 id: row.id,
                 image_id,
-                dead_session: own && !is_live(&state),
+                dead_session: own(SESSION_LABEL) && !is_live(&state),
+                lan: own(LAN_LABEL),
             })
         })
         .collect()

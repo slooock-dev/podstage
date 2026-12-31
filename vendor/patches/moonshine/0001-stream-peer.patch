@@ -1,4 +1,4 @@
-Why: a PING on the video or audio port moves that stream to its sender, and upstream ties it to the client by the ping payload alone (a legacy client's PING by nothing while no guest streams): a host on the network that sends one takes the stream. RtspGate lets the embedding host admit each RTSP step by its peer. New IDs admit no address until the session manager opens them (no gate) or binds them. A gated server binds every client's keys to no address until its admitted SETUP and then to that address (a second /resume keeps it until its own SETUP), refuses PINGs from any other address, drops a stored address that new keys do not admit, and offers neither roaming nor the client microphone port. The binding is an IP: a program on the bound IP counts as the client (client_ids states the limits).
+Why: a PING on the video or audio port moves that stream to its sender, and upstream ties it to the client by the ping payload alone (a legacy client's PING by nothing while no guest streams): a host on the network that sends one takes the stream. RtspGate lets the embedding host admit each RTSP step by its peer. New IDs admit no address until the session manager opens them (no gate) or binds them. A gated server binds every client's keys to no address until its admitted SETUP and then to that address (a second /resume keeps it until its own SETUP), refuses PINGs from any other address, drops a stored address that new keys do not admit, offers neither roaming nor the client microphone port, and does not open that port, which takes a datagram from any address. The binding is an IP: a program on the bound IP counts as the client (client_ids states the limits).
 diff --git a/src/rtsp/gate.rs b/src/rtsp/gate.rs
 new file mode 100644
 index 0000000..de6cabc
@@ -83,7 +83,7 @@ index 0000000..de6cabc
 +	}
 +}
 diff --git a/src/rtsp/mod.rs b/src/rtsp/mod.rs
-index da08cde..dfb2542 100644
+index da08cde..b57c27f 100644
 --- a/src/rtsp/mod.rs
 +++ b/src/rtsp/mod.rs
 @@ -10,6 +10,9 @@ use tokio::net::TcpListener;
@@ -100,10 +100,10 @@ index da08cde..dfb2542 100644
  	result
  }
  
-+/// Whether clients may send their microphone to its own port. A gated server offers none: the
-+/// embedding host admits the streams it knows, and nothing binds a microphone datagram to the
-+/// SETUP address.
-+fn client_microphone_offered(microphone: bool, gated: bool) -> bool {
++/// Whether clients may send their microphone to its own port. A gated server offers none and its
++/// sessions do not open the port: the embedding host admits the streams it knows, and nothing
++/// binds a microphone datagram to the SETUP address.
++pub(crate) fn client_microphone_offered(microphone: bool, gated: bool) -> bool {
 +	microphone && !gated
 +}
 +
@@ -306,11 +306,11 @@ index da08cde..dfb2542 100644
  	async fn partial_reads_do_not_reset_request_deadline() {
  		let (mut reader, mut writer) = tokio::io::duplex(16);
 diff --git a/src/session/handshake.rs b/src/session/handshake.rs
-index c509b01..fa9eb8f 100644
+index fdf921c..d442248 100644
 --- a/src/session/handshake.rs
 +++ b/src/session/handshake.rs
-@@ -14,7 +14,7 @@ use crate::clients::Permissions;
- use crate::extensions::HdrFormat;
+@@ -15,7 +15,7 @@ use crate::extensions::HdrFormat;
+ use crate::network_link::is_jumbo;
  use crate::session::stream::audio::AudioStreamContext;
  use crate::session::stream::cipher::SessionCiphers;
 -use crate::session::stream::client_ids::ClientIds;
@@ -318,7 +318,7 @@ index c509b01..fa9eb8f 100644
  use crate::session::stream::control::GuestPermission;
  use crate::session::stream::control::guests::GuestMedia;
  use crate::session::stream::video::VideoStreamContext;
-@@ -129,7 +129,12 @@ impl ResumeState {
+@@ -131,7 +131,12 @@ impl ResumeState {
  		}
  	}
  
@@ -332,7 +332,7 @@ index c509b01..fa9eb8f 100644
  		self.pending = PendingResume::Staged(keys);
  	}
  
-@@ -160,6 +165,18 @@ impl ResumeState {
+@@ -162,6 +167,18 @@ impl ResumeState {
  		}
  	}
  
@@ -340,7 +340,7 @@ index c509b01..fa9eb8f 100644
 +	/// a resume that waits.
 +	fn set_peer(&mut self, peer: std::net::IpAddr) -> bool {
 +		match &mut self.pending {
-+			PendingResume::Staged(keys) | PendingResume::Announced(keys) => {
++			PendingResume::Staged(keys) | PendingResume::Announced(keys, _) => {
 +				keys.ids.binding = Binding::Peer(peer);
 +				true
 +			},
@@ -350,8 +350,8 @@ index c509b01..fa9eb8f 100644
 +
  	/// The ciphers that the announced client picked, for its keys.
  	fn set_ciphers(&mut self, ciphers: SessionCiphers) {
- 		if let PendingResume::Announced(keys) = &mut self.pending {
-@@ -236,14 +253,29 @@ impl ResumeState {
+ 		if let PendingResume::Announced(keys, _) = &mut self.pending {
+@@ -244,14 +261,29 @@ impl ResumeState {
  	}
  }
  
@@ -386,7 +386,7 @@ index c509b01..fa9eb8f 100644
  	}
  
  	/// The stream IDs of the client whose handshake runs, if one does.
-@@ -254,6 +286,12 @@ impl ActiveSession {
+@@ -262,6 +294,12 @@ impl ActiveSession {
  		self.resume.pending_keys().map(|keys| keys.ids)
  	}
  
@@ -399,7 +399,7 @@ index c509b01..fa9eb8f 100644
  	/// The ANNOUNCE of a client that gets into the running session.
  	pub(super) fn announce(
  		&mut self,
-@@ -415,6 +453,109 @@ mod tests {
+@@ -429,6 +467,109 @@ mod tests {
  		)
  	}
  
@@ -510,7 +510,7 @@ index c509b01..fa9eb8f 100644
  	fn announce_without_staged_resume_returns_no_staged_resume() -> Result<(), &'static str> {
  		let (video, audio) = stream_contexts(VideoFormat::Av1);
 diff --git a/src/session/manager.rs b/src/session/manager.rs
-index c7adfd4..8edb5f6 100644
+index c7adfd4..24948f2 100644
 --- a/src/session/manager.rs
 +++ b/src/session/manager.rs
 @@ -1,6 +1,6 @@
@@ -595,7 +595,15 @@ index c7adfd4..8edb5f6 100644
  
  		let stop = ShutdownManager::new();
  		// Until a device is known (the browser, or a launch without a certificate), any input.
-@@ -780,11 +797,16 @@ impl SessionManager {
+@@ -518,6 +535,7 @@ impl SessionManager {
+ 		let session = InitializedSession::new(
+ 			guard.settings.clone(),
+ 			guard.address.clone(),
++			self.gated(),
+ 			context,
+ 			guard.session_name.clone(),
+ 			guard.gpu.clone(),
+@@ -780,11 +798,16 @@ impl SessionManager {
  		Ok(())
  	}
  
@@ -615,7 +623,7 @@ index c7adfd4..8edb5f6 100644
  		let joining = session.active_mut().and_then(ActiveSession::handshake_ids);
  		Some(joining.unwrap_or_else(|| session.keys_tx.borrow().ids))
  	}
-@@ -801,6 +823,8 @@ impl SessionManager {
+@@ -801,6 +824,8 @@ impl SessionManager {
  		keys: &SessionKeyData,
  		choices: GuestChoices,
  	) -> Join {
@@ -624,7 +632,7 @@ index c7adfd4..8edb5f6 100644
  		let mut guard = self.inner.lock().await;
  		let inner = &mut *guard;
  		let (Some(session), Some(fingerprint)) = (&mut inner.session, fingerprint) else {
-@@ -1202,6 +1226,7 @@ impl SessionManager {
+@@ -1202,6 +1227,7 @@ impl SessionManager {
  	/// Store keys from `/resume` until RTSP PLAY activates them.
  	/// The running client keeps its keys until then because ANNOUNCE can reject the new client.
  	pub(crate) async fn stage_resume_keys(&self, keys: SessionKeyData) -> Result<(), ()> {
@@ -632,7 +640,7 @@ index c7adfd4..8edb5f6 100644
  		let mut guard = self.inner.lock().await;
  		let Some(session) = &mut guard.session else {
  			tracing::warn!("No active streaming session to resume.");
-@@ -1283,6 +1308,49 @@ fn spawn_session_watchdog(
+@@ -1283,6 +1309,49 @@ fn spawn_session_watchdog(
  	})
  }
  
@@ -682,7 +690,7 @@ index c7adfd4..8edb5f6 100644
  /// Wait for the session to shut down within the given timeout.
  ///
  /// If the session does not shut down in time, triggers a global application
-@@ -1335,4 +1403,91 @@ mod tests {
+@@ -1335,4 +1404,91 @@ mod tests {
  		assert!(!moved.kept_by(Some("c")));
  		assert!(!moved.kept_by(None));
  	}
@@ -774,11 +782,81 @@ index c7adfd4..8edb5f6 100644
 +	}
 +
  }
+diff --git a/src/session/mod.rs b/src/session/mod.rs
+index 0d82f8d..d0deeea 100644
+--- a/src/session/mod.rs
++++ b/src/session/mod.rs
+@@ -175,6 +175,7 @@ impl InitializedSession {
+ 	pub(crate) async fn new(
+ 		settings: SessionSettings,
+ 		address: String,
++		gated: bool,
+ 		context: SessionContext,
+ 		session_name: String,
+ 		gpu: GpuContext,
+@@ -210,6 +211,7 @@ impl InitializedSession {
+ 		let mut audio = AudioStream::new(
+ 			audio_config,
+ 			address.clone(),
++			gated,
+ 			&session_name,
+ 			context.audio_channels,
+ 			context.extensions.headphone_surround,
 diff --git a/src/session/stream/audio/mod.rs b/src/session/stream/audio/mod.rs
-index 5397275..71a3a5d 100644
+index 5397275..92e3ab5 100644
 --- a/src/session/stream/audio/mod.rs
 +++ b/src/session/stream/audio/mod.rs
-@@ -923,6 +923,8 @@ fn spawn_audio_port(socket: Arc<UdpSocket>, routes: PingRoutes, stop: ShutdownMa
+@@ -9,6 +9,7 @@ use strum_macros::Display;
+ use tokio::net::UdpSocket;
+ use tokio::sync::{mpsc, watch};
+ 
++use crate::rtsp::client_microphone_offered;
+ use crate::session::SessionKeysReceiver;
+ use crate::session::manager::SessionShutdownReason;
+ use crate::session::stream::ping_routes::{ClientAddress, PingRoutes, Port, Routed};
+@@ -516,6 +517,18 @@ pub(crate) struct AudioStream {
+ 	stop: ShutdownManager<SessionShutdownReason>,
+ }
+ 
++/// The socket for the clients' microphones, when the port can be bound. None behind a gate: it
++/// takes a datagram from any address. A browser's microphone comes with its own connection.
++async fn microphone_socket(config: &AudioStreamConfig, address: &str, gated: bool) -> Option<UdpSocket> {
++	if !client_microphone_offered(config.microphone, gated) {
++		return None;
++	}
++	UdpSocket::bind((address, config.microphone_port))
++		.await
++		.map_err(|e| tracing::warn!("Failed to bind the microphone port {}: {e}", config.microphone_port))
++		.ok()
++}
++
+ impl AudioStream {
+ 	/// The channels the session captures for a stream in `channels`.
+ 	fn capture_channels(&self, channels: AudioChannels) -> AudioChannels {
+@@ -531,6 +544,7 @@ impl AudioStream {
+ 	pub async fn new(
+ 		config: AudioStreamConfig,
+ 		address: String,
++		gated: bool,
+ 		session_name: &str,
+ 		channels: AudioChannels,
+ 		headphone_surround: bool,
+@@ -542,13 +556,7 @@ impl AudioStream {
+ 			.await
+ 			.map_err(|e| tracing::error!("Failed to bind to UDP socket: {e}"))?;
+ 
+-		let microphone_socket = match config.microphone {
+-			true => UdpSocket::bind((address.as_str(), config.microphone_port))
+-				.await
+-				.map_err(|e| tracing::warn!("Failed to bind the microphone port {}: {e}", config.microphone_port))
+-				.ok(),
+-			false => None,
+-		};
++		let microphone_socket = microphone_socket(&config, &address, gated).await;
+ 
+ 		let session_dir = dirs::runtime_dir()
+ 			.ok_or_else(|| tracing::error!("Failed to get runtime directory for the audio sockets"))?
+@@ -923,6 +931,8 @@ fn spawn_audio_port(socket: Arc<UdpSocket>, routes: PingRoutes, stop: ShutdownMa
  				Routed::Client => tracing::trace!("Received audio stream PING message from {address}."),
  				// A client from an earlier connection, which still pings: its stream ended.
  				Routed::Stale => tracing::trace!("Ignoring an audio PING for another client from {address}."),
@@ -787,7 +865,7 @@ index 5397275..71a3a5d 100644
  				Routed::Unknown => tracing::warn!("Received unknown message on audio stream of length {len}."),
  			}
  		}
-@@ -988,10 +990,10 @@ fn spawn_handle_audio_packets(
+@@ -988,10 +998,10 @@ fn spawn_handle_audio_packets(
  				},
  
  				ping = address.next_ping() => {
@@ -800,6 +878,28 @@ index 5397275..71a3a5d 100644
  				},
  			}
  		}
+@@ -1004,6 +1014,21 @@ fn spawn_handle_audio_packets(
+ mod tests {
+ 	use super::*;
+ 
++	#[tokio::test]
++	async fn a_gated_session_opens_no_microphone_port() {
++		let config = AudioStreamConfig {
++			microphone_port: 0,
++			..Default::default()
++		};
++		assert!(microphone_socket(&config, "127.0.0.1", false).await.is_some());
++		assert!(microphone_socket(&config, "127.0.0.1", true).await.is_none());
++		let off = AudioStreamConfig {
++			microphone: false,
++			..config
++		};
++		assert!(microphone_socket(&off, "127.0.0.1", false).await.is_none());
++	}
++
+ 	#[test]
+ 	fn surround_714_is_described_in_the_comma_form() {
+ 		assert_eq!(OPUS_SURROUND714.comma_params(), "12,8,4,0,1,2,3,4,5,6,7,8,9,10,11");
 diff --git a/src/session/stream/client_ids.rs b/src/session/stream/client_ids.rs
 index 9280496..a707566 100644
 --- a/src/session/stream/client_ids.rs
@@ -1211,10 +1311,10 @@ index b8cb548..0acd853 100644
  	}
  }
 diff --git a/src/session/stream/video/mod.rs b/src/session/stream/video/mod.rs
-index ef5b560..1f729b1 100644
+index e743692..c466594 100644
 --- a/src/session/stream/video/mod.rs
 +++ b/src/session/stream/video/mod.rs
-@@ -1088,6 +1088,8 @@ fn spawn_video_port(socket: Arc<UdpGsoSocket>, routes: PingRoutes, stop: Shutdow
+@@ -1107,6 +1107,8 @@ fn spawn_video_port(socket: Arc<UdpGsoSocket>, routes: PingRoutes, stop: Shutdow
  				Routed::Client => {},
  				// A client from an earlier connection, which still pings: its stream ended.
  				Routed::Stale => tracing::trace!("Ignoring a video PING for another client from {address}."),
@@ -1223,7 +1323,7 @@ index ef5b560..1f729b1 100644
  				Routed::Unknown => tracing::warn!("Received unknown message on video stream of length {len}."),
  			}
  		}
-@@ -1255,11 +1257,15 @@ fn spawn_handle_video_packets(
+@@ -1278,11 +1280,15 @@ fn spawn_handle_video_packets(
  				},
  
  				ping = address.next_ping() => {
@@ -1240,4 +1340,4 @@ index ef5b560..1f729b1 100644
 -					client_address = Some(ping_address);
  
  					// Fire a resume's reset now that frames reach the client's current address.
- 					if resume_pending.swap(false, Ordering::Relaxed) {
+ 					if resume_pending.swap(false, Ordering::Acquire) {

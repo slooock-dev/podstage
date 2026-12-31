@@ -146,9 +146,9 @@ fn test_the_session_image_runs_its_sound_on_pipewire() {
             .replace("\\\n", " ")
     };
     let packages = |stage: &str| -> Vec<String> {
-        let line = stage.lines().find(|l| l.contains("pacman -Su")).unwrap();
-        let step = &line[line.find("pacman -Su").unwrap()..];
-        let step = &step[..step.find("&&").unwrap()];
+        let runs = |l: &&str| l.starts_with("RUN ") && l.contains("arch-install ");
+        let line = stage.lines().find(runs).unwrap();
+        let step = &line[line.find("arch-install ").unwrap()..];
         step.split_whitespace().map(str::to_owned).collect()
     };
     let (build, session) = (steps(&file[..at]), steps(&file[at..]));
@@ -216,6 +216,8 @@ fn test_appimage_recipe_bundles_play_and_remote() {
     let release = read(".github/workflows/release.yml");
     let at = |part: &str| release.find(part).unwrap_or_else(|| panic!("no {part}"));
     assert!(at("tools/fetch_vendor.sh") < at("tools/build_appimage.sh"));
+    // A forgotten version bump shows before the build, not after it.
+    assert!(at("\"${TAG#v}\\\"\" Cargo.toml") < at("tools/fetch_vendor.sh"));
     for part in [".sha256", ".zsync"] {
         assert!(release.contains(part), "{part}");
     }
@@ -254,10 +256,12 @@ fn test_bridge_is_bound_to_one_origin() {
         listener.contains("if (isMainFrame && originOf(source) == origin) onMessage("),
         "{listener}"
     );
-    // The script that adds canPlay and play runs on the stored origin only,
+    // The script that adds canPlay, refreshRate and play runs on the stored origin only,
     // and leaves sub-frames alone.
     assert!(
-        flat.contains("addDocumentStartJavaScript(view, playBridge(canPlay()), setOf(host))"),
+        flat.contains(
+            "addDocumentStartJavaScript(view, playBridge(canPlay(), displayHz()), setOf(host))"
+        ),
         "{flat}"
     );
     assert!(flat.contains("window !== window.top) return;"), "{flat}");

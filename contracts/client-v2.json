@@ -2,7 +2,8 @@
   "version": 2,
   "notes": [
     "Paths stay under /api/v1/; the level is hello.api = 2.",
-    "Callers: open needs no token; device needs a token over TCP (Bearer wins over the cookie podstage_token); local routes answer a local caller only; socket routes answer only on the unix socket. A socket caller is local and passes every route without a token. A TCP request is local only with a live local session (the cookie podstage_local, set by auth.local_open; it lives until the service ends, at most 24 hours after the trade, counted both on a clock that stands while the machine sleeps and on the wall clock), a loopback peer and arrival address, a peer socket of the service's own user, a loopback Host and an Origin equal to it (required on POST, PATCH and DELETE); everything else on TCP is a device caller.",
+    "Callers: open needs no token; device needs a token over TCP (Bearer wins over the cookie podstage_token) and answers every signed-in device; manage needs a token of a device whose right is manage, a device whose right is play is refused manage_only; local routes answer a local caller only; socket routes answer only on the unix socket. A socket caller is local and passes every route without a token. A TCP request is local only with a live local session (the cookie podstage_local, set by auth.local_open; it lives until the service ends, at most 24 hours after the trade, counted both on a clock that stands while the machine sleeps and on the wall clock), a loopback peer and arrival address, a peer socket of the service's own user, a loopback Host and an Origin equal to it (required on POST, PATCH and DELETE); everything else on TCP is a device caller.",
+    "Rights: a web device has the right play or manage (Device.right), a Moonlight device only plays. Only a local caller raises: right manage in AllowRequest, InviteRequest or DevicePatch answers local_only to every device, its own record included; a managing device lowers and revokes. The right is read at every request and once more before the handler runs, so a change counts from the next request on. To a device that only plays, play.state, play.check, play.preview and jobs.get answer only what belongs to the sandboxes it may open: the notes of State, jobs.get and play.start say what is left out. A refusal to it, a job's included, names no sandbox it may not open: container and foreign names in sandboxes are left out, in_use_by names the device that streams a sandbox both open, fields stays only where it judges the request, and detail is the code's catalog sentence where it has one.",
     "Bodies of POST, PATCH and DELETE are JSON objects ({} when empty), except body image.",
     "Decoding: a body that is no JSON object of the route's request shape (bad JSON, an unknown key, a wrong type) answers bad_json. Every /api/ route declares its query parameters: a GET route as the fields of its request object (none without one), a route of another method none. Query values are percent-decoded, a repeated parameter keeps its last value, a boolean is 1, 0, true or false. An undeclared parameter or one that does not decode answers invalid with fields. Page and file routes read no query and ignore one. A value the rules refuse answers invalid with fields. No answer of the service carries bad_request: the transport answers a request it cannot parse bare (see the note on the transport's own answers). The code stays in common_codes for a client, which reads a bare 400 of the transport as bad_request; a body or a query is never bad_request. No answer of the service carries bad_length either: a malformed or conflicting length header gets the transport's bare 400; the code stays in common_codes.",
     "Confirm codes: the confirm array of GameNew, GamePatch, GameMembership, BatchAdd and SourceApply is read item by item as text; an item that is no Confirm value answers invalid with the field confirm, not bad_json (R-GAM-26).",
@@ -78,6 +79,7 @@
     "bad_length": 400,
     "short_body": 400,
     "local_only": 403,
+    "manage_only": 403,
     "method_not_allowed": 405,
     "timeout": 408,
     "length_required": 411,
@@ -123,9 +125,9 @@
   },
   "common_codes": [
     "bad_request", "bad_json", "bad_length", "short_body", "unauthorized", "bad_origin",
-    "local_only", "not_found", "method_not_allowed", "timeout", "length_required", "too_large",
-    "unsupported_type", "wrong_host", "too_many_headers", "config_invalid", "store_invalid",
-    "internal"
+    "local_only", "manage_only", "not_found", "method_not_allowed", "timeout", "length_required",
+    "too_large", "unsupported_type", "wrong_host", "too_many_headers", "config_invalid",
+    "store_invalid", "internal"
   ],
   "blocker_codes": {
     "not_set_up": [],
@@ -186,6 +188,7 @@
     "ProbeCause": ["gpu_device", "no_encoder", "failed"],
     "Hint": ["network", "host"],
     "DeviceKind": ["web", "moonlight"],
+    "DeviceRight": ["play", "manage"],
     "AppImageState": ["none", "outside", "placed"],
     "PlaceLeft": ["unit", "autostart", "menu", "source"],
     "UninstallKey": [
@@ -199,6 +202,7 @@
       "failed", "option_off", "not_confirmed"
     ],
     "GameSource": ["desktop-steam", "scan", "manual", "heroic", "lutris"],
+    "StartKind": ["script", "program", "windows-exe", "appimage", "desktop-entry"],
     "NoteCode": [
       "detach_note", "unpinned_umu", "save_not_added", "prefix_not_copied",
       "prefix_changed_at_source"
@@ -375,7 +379,7 @@
       "nullable": ["index", "total", "fraction"]
     },
     "Hello": {
-      "note": "api is API_LEVEL; client names the client package, null without one; lang is the host's language, none for automatic.",
+      "note": "api is API_LEVEL; client names the client package, null without one; lang is the host's language, none for automatic. stream_page is the https address of the stream page by the name the request used (https://<host>:<web.port>/), absent where the host serves none to it: over the socket, by an IPv6 name, at another port than web.port, without a certificate.",
       "emitter": "service",
       "readers": ["client", "web"],
       "fields": {
@@ -386,10 +390,11 @@
         "host": "string",
         "client": "ClientPackage",
         "lang": "string",
-        "access_requests": "boolean"
+        "access_requests": "boolean",
+        "stream_page": "string"
       },
       "required": ["product", "version", "api", "auth", "host", "client", "lang", "access_requests"],
-      "optional": [],
+      "optional": ["stream_page"],
       "nullable": ["client", "lang"]
     },
     "ClientPackage": {
@@ -489,15 +494,17 @@
       "nullable": []
     },
     "InviteRequest": {
-      "note": "link: the code adds a token to the calling device instead of a new device.",
+      "note": "link: the code adds a token to the calling device instead of a new device; refused to every caller, since that device manages and the new token would too. right: what the new device may do, play without it; manage from a device answers local_only. sandboxes: by the rules of AllowRequest, until the code is used.",
       "emitter": "client",
       "readers": ["service"],
       "fields": {
-        "link": "boolean"
+        "link": "boolean",
+        "right": "DeviceRight",
+        "sandboxes": "array<string>"
       },
       "required": [],
-      "optional": ["link"],
-      "nullable": []
+      "optional": ["link", "right", "sandboxes"],
+      "nullable": ["sandboxes"]
     },
     "Invite": {
       "note": "url and urls (one per host address) open the invite page; device is the name of the device a link invite adds to.",
@@ -561,7 +568,7 @@
       "nullable": ["current"]
     },
     "Device": {
-      "note": "kind web signs in with a token (a browser, the podstage client), moonlight pairs with its certificate; a browser and a Moonlight on one physical device are two entries. last_seen is null before the first call or launch the register noted, and is written at most once a minute. sandboxes are the sandboxes the device may open, null for every sandbox, also one added later; a list follows a renamed sandbox and drops a removed one, and an empty list opens none. Rights are a play filter (design 6.6): the play routes refuse a sandbox outside them; Manage shows and changes everything.",
+      "note": "kind web signs in with a token (a browser, the podstage client), moonlight pairs with its certificate; a browser and a Moonlight on one physical device are two entries. last_seen is null before the first call or launch the register noted, and is written at most once a minute. sandboxes are the sandboxes the device may open, null for every sandbox, also one added later; a list follows a renamed sandbox and drops a removed one, and an empty list opens none. The play routes refuse a sandbox outside the list; for a device that only plays that is a limit, a managing device may change the list, its own included. A Moonlight device paired by a device that only plays opens no sandbox that device does not open. right: a device that only plays (play) gets the device routes, one that manages (manage) also the manage routes; a moonlight device always has play. Absent (an older service) reads as manage.",
       "emitter": "service",
       "readers": ["client", "web"],
       "fields": {
@@ -570,35 +577,50 @@
         "created": "integer",
         "kind": "DeviceKind",
         "last_seen": "integer",
-        "sandboxes": "array<string>"
+        "sandboxes": "array<string>",
+        "right": "DeviceRight"
       },
-      "required": ["id", "name", "created", "kind", "last_seen", "sandboxes"],
+      "required": ["id", "name", "created", "kind", "last_seen", "sandboxes", "right"],
       "optional": [],
       "nullable": ["last_seen", "sandboxes"]
     },
     "DevicePatch": {
-      "note": "Fields to change; an absent one keeps its value. name follows the rules of a new device's name. sandboxes null opens every sandbox, also one added later; a list opens only the sandboxes it names, each a configured sandbox (invalid with the field sandboxes otherwise); repeats are dropped.",
+      "note": "Fields to change; an absent one keeps its value. name follows the rules of a new device's name. sandboxes null opens every sandbox, also one added later; a list opens only the sandboxes it names, each a configured sandbox (invalid with the field sandboxes otherwise); repeats are dropped. right: manage only from a local caller (local_only otherwise, also for a device that has it) and only for a web device (invalid with the field right otherwise).",
       "emitter": "client",
       "readers": ["service"],
       "fields": {
         "name": "string",
+        "sandboxes": "array<string>",
+        "right": "DeviceRight"
+      },
+      "required": [],
+      "optional": ["name", "sandboxes", "right"],
+      "nullable": ["sandboxes"]
+    },
+    "AllowRequest": {
+      "note": "right: what the new device may do, play without it; manage from a device answers local_only. sandboxes: as in DevicePatch, for a device that only plays; absent, it opens those the caller opens (a local or managing caller: every one). A device that manages opens every sandbox: a list beside manage answers invalid with the field sandboxes. A refusal leaves the request waiting. A sandbox renamed or removed before the device picks its token up is renamed or left out in its list; a list left empty opens none.",
+      "emitter": "client",
+      "readers": ["service"],
+      "fields": {
+        "right": "DeviceRight",
         "sandboxes": "array<string>"
       },
       "required": [],
-      "optional": ["name", "sandboxes"],
+      "optional": ["right", "sandboxes"],
       "nullable": ["sandboxes"]
     },
     "PinRequest": {
-      "note": "pin: the four digits the Moonlight that waits to pair shows. request: the PendingPairing.request they were typed for.",
+      "note": "pin: the four digits the Moonlight that waits to pair shows. request: the PendingPairing.request they were typed for. sandboxes: as in AllowRequest; a certificate paired already keeps its own.",
       "emitter": "client",
       "readers": ["service"],
       "fields": {
         "request": "string",
-        "pin": "string"
+        "pin": "string",
+        "sandboxes": "array<string>"
       },
       "required": ["request", "pin"],
-      "optional": [],
-      "nullable": []
+      "optional": ["sandboxes"],
+      "nullable": ["sandboxes"]
     },
     "PendingList": {
       "emitter": "service",
@@ -651,7 +673,7 @@
       "nullable": []
     },
     "State": {
-      "note": "GET /api/v1/state. config_rev changes with every config write; hint asks the surfaces to show the note on an old config. jobs lists the running jobs; a job of a local-only route has progress null for any caller but the local one, by the rule of jobs.get. caller says who reads it: the page shows the local-only actions to local only.",
+      "note": "GET /api/v1/state. config_rev changes with every config write; hint asks the surfaces to show the note on an old config. jobs lists the running jobs; a job of a local-only route has progress null for any caller but the local one, by the rule of jobs.get. caller says who reads it: the page shows the local-only actions to local only. right is what the reader may do, manage for a local caller; absent (an older service) reads as manage. A reader whose right is play gets the sandboxes it may open and their sessions only, of the jobs its own of the play routes, without progress; hint and old_config_present are false, GameNotice.holder is null, SessionStream.device names the device that streams a sandbox it may open, and Blocker.detail is the code's catalog sentence.",
       "emitter": "service",
       "readers": ["client", "web"],
       "fields": {
@@ -663,17 +685,18 @@
         "host": "HostInfo",
         "old_config_present": "boolean",
         "hint": "boolean",
-        "caller": "CallerKind"
+        "caller": "CallerKind",
+        "right": "DeviceRight"
       },
       "required": [
                     "sessions", "sandboxes", "jobs", "config_rev", "limits", "host",
-                    "old_config_present", "hint", "caller"
+                    "old_config_present", "hint", "caller", "right"
                   ],
       "optional": [],
       "nullable": []
     },
     "SessionEntry": {
-      "note": "One running or reserved session, sorted by since. foreign marks a session of an older version: its sandbox is unknown and it is never stopped from here. status no_answer: podman did not answer and the session still counts. first_frame: the session's preview caught a frame since its start, null with the preview off or for a session not looked at (reserved, foreign). launch: the queued game Steam holds at a confirmation it does not show on the stream, null while none is held, any game runs or no stream of this start runs (none, or idle): a hold belongs to the app run that wrote it. login: true for a login session (Steam's sign-in over the stream, the one play.finish_login takes), whose kind is library. mouse_keyboard: host.mouse_keyboard as the session started, which its streamer keeps; null for a session whose state does not read (foreign).",
+      "note": "One running or reserved session, sorted by since. foreign marks a session of an older version: its sandbox is unknown and it is never stopped from here. status no_answer: podman did not answer and the session still counts. first_frame: the session's preview caught a frame since its start, null with the preview off or for a session not looked at (reserved, foreign). launch: the queued game Steam holds at a confirmation it does not show on the stream, null while none is held, any game runs or no stream of this start runs (none, or idle): a hold belongs to the app run that wrote it. login: true for a login session (Steam's sign-in over the stream, the one play.finish_login takes), whose kind is library. mouse_keyboard: host.mouse_keyboard as the session started, which its streamer keeps; null for a session whose state does not read (foreign). lan: the session is on the LAN between the sessions, false for one that could not join it; null for one that was not to join (host.session_lan off, one sandbox) or has not yet.",
       "emitter": "service",
       "readers": ["client", "web"],
       "fields": {
@@ -699,18 +722,20 @@
         "quality": "Quality",
         "first_frame": "boolean",
         "launch": "LaunchHold",
-        "mouse_keyboard": "boolean"
+        "mouse_keyboard": "boolean",
+        "lan": "boolean"
       },
       "required": [
                     "sandbox", "container", "foreign", "status", "kind", "login", "origin", "since",
                     "surface", "steam", "resolution", "game", "perf", "preview", "desktop_steam",
                     "desktop_games", "refused", "saves_elsewhere", "stream", "quality",
-                    "first_frame", "launch", "mouse_keyboard"
+                    "first_frame", "launch", "mouse_keyboard", "lan"
                   ],
       "optional": [],
       "nullable": [
                     "sandbox", "kind", "origin", "since", "surface", "steam", "resolution", "game",
-                    "perf", "stream", "quality", "first_frame", "launch", "mouse_keyboard"
+                    "perf", "stream", "quality", "first_frame", "launch", "mouse_keyboard",
+                    "lan"
                   ]
     },
     "LaunchHold": {
@@ -772,7 +797,7 @@
       "nullable": ["appid", "game"]
     },
     "Perf": {
-      "note": "fps over the last samples frames; none while no game draws.",
+      "note": "fps over the last samples frames; none while no game draws. On the launcher nothing measures the game and this is the stream's rate, which is the game's below the stream's own.",
       "emitter": "service",
       "readers": ["client", "web"],
       "fields": {
@@ -831,17 +856,17 @@
       "nullable": []
     },
     "HostInfo": {
-      "note": "load is sampled only while a session runs. up: the head answers on its socket, so Moonlight devices find the host; port is the head's port base (host.port_base), the port a Moonlight client adds the host by. mouse_keyboard is host.mouse_keyboard, which the next start takes; a running session keeps its own (SessionEntry.mouse_keyboard).",
+      "note": "load is sampled only while a session runs. up: the head answers on its socket, so Moonlight devices find the host; port is the head's port base (host.port_base), the port a Moonlight client adds the host by. mouse_keyboard is host.mouse_keyboard, which the next start takes; a running session keeps its own (SessionEntry.mouse_keyboard). fps_millihz: the service takes StreamRequest.fps_millihz; absent reads as false.",
       "emitter": "service",
       "readers": ["client", "web"],
       "fields": {
-        "name": "string",
+        "fps_millihz": "boolean", "name": "string",
         "load": "HostLoad",
         "up": "boolean",
         "port": "integer",
         "mouse_keyboard": "boolean"
       },
-      "required": ["name", "load", "up", "port", "mouse_keyboard"],
+      "required": ["name", "load", "up", "port", "mouse_keyboard", "fps_millihz"],
       "optional": [],
       "nullable": ["load"]
     },
@@ -990,16 +1015,16 @@
       "nullable": []
     },
     "StreamRequest": {
-      "note": "A ticket for the running session of sandbox at mode (width and height 1 to 8192, fps 1 to 1000). kind native answers a NativeTicket for podstage-play, kind browser a BrowserTicket for the stream page; a browser stream launches at mode too, which the stream page takes from 320 to 7680 wide, 200 to 4320 high and at 10 to 240 fps (invalid, field mode, outside).",
+      "note": "A ticket for the running session of sandbox at mode (width and height 1 to 8192, fps 1 to 1000). kind native answers a NativeTicket for podstage-play, kind browser a BrowserTicket for the stream page; a browser stream launches at mode too, which the stream page takes from 320 to 7680 wide, 200 to 4320 high and at 10 to 240 fps (invalid, field mode, outside). fps_millihz: the exact rate in thousandths of a frame per second where it is not fps * 1000 (59940 for fps 60). It rounds to fps, halves up, and lies within the same limits, else invalid with field mode. A service from before it refuses the key, so a client sends it only where HostInfo.fps_millihz is true. A browser stream runs at fps.",
       "emitter": "client",
       "readers": ["service"],
       "fields": {
-        "sandbox": "string",
+        "fps_millihz": "integer", "sandbox": "string",
         "kind": "StreamKind",
         "mode": "StreamMode"
       },
       "required": ["sandbox", "kind", "mode"],
-      "optional": [],
+      "optional": ["fps_millihz"],
       "nullable": []
     },
     "StreamMode": {
@@ -1016,7 +1041,7 @@
       "nullable": []
     },
     "NativeTicket": {
-      "note": "The answer the client hands to podstage-play as its ticket file, unchanged (crates/play/tests/fixtures/ticket.json pins the shape). Single use: the streamer consumes the prepared launch at the first RTSP SETUP; a second needs a new ticket. address: the host's address the request arrived on (127.0.0.1 on the unix socket), no name and no port. rtsp_port: the session's RTSP port; every other stream port comes from RTSP. app_id: the sandbox's GameStream app id. keys: the session keys, made for this ticket and kept nowhere else. mode: the asked mode for a launch, the running stream's for a resume. audio: stereo. codecs: the session's ServerCodecModeSupport mask, never 0. hdr: false. mouse_keyboard: host.mouse_keyboard as the session started (off: the client captures no pointer). The service always writes it; a reader takes a ticket without it, from an earlier 0.11 host, as on.",
+      "note": "The answer the client hands to podstage-play as its ticket file, unchanged (crates/play/tests/fixtures/ticket.json pins the shape). Single use: the streamer consumes the prepared launch at the first RTSP SETUP; a second needs a new ticket. address: the host's address the request arrived on (127.0.0.1 on the unix socket), no name and no port. rtsp_port: the session's RTSP port; every other stream port comes from RTSP. app_id: the sandbox's GameStream app id. keys: the session keys, made for this ticket and kept nowhere else. mode: the asked mode for a launch, the running stream's for a resume. audio: stereo. codecs: the session's ServerCodecModeSupport mask, never 0. fps_millihz: the exact rate of mode.fps as StreamRequest names it, the running stream's for a resume, absent for a whole one; beside mode, whose readers refuse unknown keys. hdr: false. mouse_keyboard: host.mouse_keyboard as the session started (off: the client captures no pointer). The service always writes it; a reader takes a ticket without it, from an earlier 0.11 host, as on.",
       "emitter": "service",
       "readers": ["client"],
       "fields": {
@@ -1026,13 +1051,13 @@
         "app_id": "integer",
         "keys": "TicketKeys",
         "mode": "StreamMode",
-        "audio": "StreamAudio",
+        "fps_millihz": "integer", "audio": "StreamAudio",
         "codecs": "integer",
         "hdr": "boolean",
         "mouse_keyboard": "boolean"
       },
       "required": ["sandbox", "address", "rtsp_port", "app_id", "keys", "mode", "audio", "codecs", "hdr", "mouse_keyboard"],
-      "optional": [],
+      "optional": ["fps_millihz"],
       "nullable": []
     },
     "BrowserTicket": {
@@ -1774,7 +1799,7 @@
       "nullable": []
     },
     "SourceRow": {
-      "note": "A candidate of a source. prefix is the default among prefix_choices, null exactly when prefix_choices is empty (a native row is added with prefix_mode none, a blocked row is not added). entry holds the fields an add takes; blocked says why it cannot be added (empty when it can). notes and blocked_note word note and blocked for the reader's language. save_candidates are the save folders of the source prefix of a Wine-runner row (empty for every other row), newest first; a prefix copy offers them as save pairs.",
+      "note": "A candidate of a source. prefix is the default among prefix_choices, null exactly when prefix_choices is empty (a native row is added with prefix_mode none, a blocked row is not added). entry holds the fields an add takes; blocked says why it cannot be added (empty when it can). notes and blocked_note word note and blocked for the reader's language. save_candidates are the save folders of the source prefix of a Wine-runner row (empty for every other row), newest first; a prefix copy offers them as save pairs. start_file is the file a row of the scan's list starts, below its game folder, start_kind its kind (desktop-entry: only a .desktop file names it); both are left out in the lists of the record sources. warnings name what the start would miss in a session (a symbolic link out of the mounted folders), left out without one.",
       "emitter": "service",
       "readers": ["client", "web"],
       "fields": {
@@ -1794,14 +1819,17 @@
         "save_hint": "string",
         "save_candidates": "array<SaveCandidate>",
         "entry": "GameNew",
-        "default_pick": "boolean"
+        "default_pick": "boolean",
+        "start_file": "string",
+        "start_kind": "StartKind",
+        "warnings": "array<Note>"
       },
       "required": [
                     "ref", "source", "name", "kind", "runs_with", "prefix_choices", "prefix",
                     "note", "notes", "sandboxes_note", "duplicate", "blocked", "blocked_note",
                     "save_hint", "save_candidates", "entry", "default_pick"
                   ],
-      "optional": [],
+      "optional": ["start_file", "start_kind", "warnings"],
       "nullable": ["prefix", "blocked_note", "save_hint"]
     },
     "BatchAdd": {
@@ -2664,13 +2692,14 @@
         "close_desktop_steam_remote": "boolean",
         "mouse_keyboard": "boolean",
         "perf_metrics": "boolean",
+        "session_lan": "boolean",
         "guide_hold_ms": "integer",
         "preview_keep_last": "boolean"
       },
       "required": [
                     "name", "port_base", "max_sessions", "same_account", "close_desktop_steam",
                     "close_desktop_steam_remote", "mouse_keyboard", "perf_metrics",
-                    "guide_hold_ms", "preview_keep_last"
+                    "session_lan", "guide_hold_ms", "preview_keep_last"
                   ],
       "optional": [],
       "nullable": []
@@ -2737,6 +2766,7 @@
         "close_desktop_steam_remote": "boolean",
         "mouse_keyboard": "boolean",
         "perf_metrics": "boolean",
+        "session_lan": "boolean",
         "guide_hold_ms": "integer",
         "preview_keep_last": "boolean"
       },
@@ -2744,7 +2774,7 @@
       "optional": [
                     "name", "port_base", "max_sessions", "same_account", "close_desktop_steam",
                     "close_desktop_steam_remote", "mouse_keyboard", "perf_metrics",
-                    "guide_hold_ms", "preview_keep_last"
+                    "session_lan", "guide_hold_ms", "preview_keep_last"
                   ],
       "nullable": []
     },
@@ -3098,7 +3128,7 @@
       "id": "auth.invite",
       "method": "POST",
       "path": "/api/v1/auth/invite",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "InviteRequest",
       "response": "Invite",
@@ -3109,7 +3139,7 @@
       "read": null,
       "codes": ["invalid", "busy"],
       "job_codes": [],
-      "note": "link true ties the code to the calling device; a local caller has none (invalid)."
+      "note": "link true is refused: invalid to a local caller, local_only to a device."
     },
     {
       "id": "auth.logout",
@@ -3166,7 +3196,7 @@
       "id": "devices.list",
       "method": "GET",
       "path": "/api/v1/auth/devices",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": null,
       "response": "DeviceList",
@@ -3183,7 +3213,7 @@
       "id": "devices.rename",
       "method": "PATCH",
       "path": "/api/v1/auth/devices/{device}",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "DevicePatch",
       "response": "Device",
@@ -3194,13 +3224,13 @@
       "read": null,
       "codes": ["invalid", "bad_device", "busy"],
       "job_codes": [],
-      "note": "One write for both fields: a refused field writes neither. Any device may change any device's name and sandboxes, its own included: rights are a play filter, not a security boundary (design 6.6)."
+      "note": "One write for all fields: a refused field writes none. A managing device changes the name and the sandboxes of any device, its own included, and lowers any to play, itself included; only a local caller raises one to manage."
     },
     {
       "id": "devices.revoke",
       "method": "DELETE",
       "path": "/api/v1/auth/devices/{device}",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "Empty",
       "response": "Empty",
@@ -3211,13 +3241,13 @@
       "read": null,
       "codes": ["invalid", "busy"],
       "job_codes": [],
-      "note": "Revoking the calling device also clears its cookie."
+      "note": "Revoking the calling device also clears its cookie. Revoking a device that only plays removes the Moonlight devices it paired in the same write. Revoking a device that manages, or its sign-out, lowering it and giving it fewer sandboxes (auth.logout, devices.patch) also end the live invite and turn every allowed request nobody picked up into a denied one, whoever made them."
     },
     {
       "id": "devices.requests",
       "method": "GET",
       "path": "/api/v1/auth/requests",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": null,
       "response": "AccessRequestList",
@@ -3233,9 +3263,9 @@
       "id": "devices.allow",
       "method": "POST",
       "path": "/api/v1/auth/requests/{request}/allow",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
-      "request": "Empty",
+      "request": "AllowRequest",
       "response": "Empty",
       "status": 200,
       "media": "json",
@@ -3243,13 +3273,14 @@
       "result": null,
       "read": null,
       "codes": ["invalid", "requests_off", "busy"],
-      "job_codes": []
+      "job_codes": [],
+      "note": "The new device only plays unless a local caller sends right manage."
     },
     {
       "id": "devices.deny",
       "method": "POST",
       "path": "/api/v1/auth/requests/{request}/deny",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "Empty",
       "response": "Empty",
@@ -3265,7 +3296,7 @@
       "id": "devices.pair",
       "method": "POST",
       "path": "/api/v1/auth/devices/pair",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "PinRequest",
       "response": "Device",
@@ -3282,7 +3313,7 @@
       "id": "devices.pending",
       "method": "GET",
       "path": "/api/v1/auth/devices/pending",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": null,
       "response": "PendingList",
@@ -3310,7 +3341,7 @@
       "read": null,
       "codes": ["invalid"],
       "job_codes": [],
-      "note": "The last 20 finished jobs are kept; all are lost on a restart. A job of a local-only route shows a caller other than the local one its id, lane, kind, sandbox, state, code and times only: result, error and progress null, extra empty, blockers and log empty. An id named by busy answers not_found once its start's checks refuse."
+      "note": "The last 20 finished jobs are kept; all are lost on a restart. A job of a local-only route shows a caller other than the local one its id, lane, kind, sandbox, state, code and times only: result, error and progress null, extra empty, blockers and log empty. An id named by busy answers not_found once its start's checks refuse. A device that only plays reads the jobs it started itself on a play route, of a sandbox it still may open, with log empty and progress null; every other id answers not_found."
     },
     {
       "id": "play.state",
@@ -3360,11 +3391,11 @@
       "read": "jobs.get",
       "codes": ["invalid", "forbidden", "blocked", "busy"],
       "job_codes": [
-        "forbidden", "blocked", "busy", "port_busy", "session_died", "image_missing",
+        "forbidden", "manage_only", "blocked", "busy", "port_busy", "session_died", "image_missing",
         "gpu_unknown", "no_answer", "desktop_steam_close_failed", "sandbox_steam_close_failed",
         "sandbox_steam_open", "invalid", "target_exists", "other_session"
       ],
-      "note": "A sandbox the calling device may not open answers forbidden before any gate, and fails the job with it when its rights narrowed after the gate. A start ends at the streamer's hello; blocked carries blockers with their answers. While a host login lease waits for its Steam, sandbox_steam_open carries no answer and a start that sends close_sandbox_steam answers blocked with that blocker (sandboxes.host_login_prepare)."
+      "note": "A sandbox the calling device may not open answers forbidden before any gate, and fails the job with it when its rights narrowed after the gate. A start ends at the streamer's hello; blocked carries blockers with their answers. While a host login lease waits for its Steam, sandbox_steam_open carries no answer and a start that sends close_sandbox_steam answers blocked with that blocker (sandboxes.host_login_prepare). From a device that only plays a start changes no setting and closes no Steam of the desktop: surface applies to this start only, and confirm_desktop_steam and always_close_desktop_steam answer manage_only (also for play.login and play.finish_login). Its blockers offer neither answer: desktop_steam comes without one, desktop_steam_account with leave_out_taken_over alone. The host's settings close_desktop_steam and close_desktop_steam_remote close it for every device."
     },
     {
       "id": "play.stop",
@@ -3398,7 +3429,7 @@
       "read": "jobs.get",
       "codes": ["invalid", "forbidden", "blocked", "busy"],
       "job_codes": [
-        "forbidden", "blocked", "busy", "port_busy", "session_died", "image_missing",
+        "forbidden", "manage_only", "blocked", "busy", "port_busy", "session_died", "image_missing",
         "gpu_unknown", "no_answer", "desktop_steam_close_failed", "sandbox_steam_close_failed",
         "sandbox_steam_open", "invalid", "other_session"
       ],
@@ -3419,7 +3450,7 @@
       "read": "jobs.get",
       "codes": ["invalid", "forbidden", "blocked", "busy", "not_running"],
       "job_codes": [
-        "forbidden", "blocked", "busy", "not_running", "port_busy", "session_died",
+        "forbidden", "manage_only", "blocked", "busy", "not_running", "port_busy", "session_died",
         "image_missing", "gpu_unknown", "no_answer", "desktop_steam_close_failed",
         "sandbox_steam_close_failed", "sandbox_steam_open", "invalid", "other_session"
       ],
@@ -3446,7 +3477,7 @@
       "id": "play.logs",
       "method": "GET",
       "path": "/api/v1/logs",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": "LogQuery",
       "response": "LogPage",
@@ -3500,7 +3531,7 @@
       "id": "sandboxes.list",
       "method": "GET",
       "path": "/api/v1/sandboxes",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": null,
       "response": "SandboxList",
@@ -3516,7 +3547,7 @@
       "id": "sandboxes.add",
       "method": "POST",
       "path": "/api/v1/sandboxes",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "SandboxNew",
       "response": "Sandbox",
@@ -3533,7 +3564,7 @@
       "id": "sandboxes.adoptable",
       "method": "GET",
       "path": "/api/v1/sandboxes/adoptable",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": null,
       "response": "AdoptableList",
@@ -3550,7 +3581,7 @@
       "id": "sandboxes.adopt_check",
       "method": "POST",
       "path": "/api/v1/sandboxes/adopt-check",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "AdoptCheck",
       "response": "Adoptable",
@@ -3567,7 +3598,7 @@
       "id": "sandboxes.patch",
       "method": "PATCH",
       "path": "/api/v1/sandboxes/{sid}",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "SandboxPatch",
       "response": "Sandbox",
@@ -3583,7 +3614,7 @@
       "id": "sandboxes.rename",
       "method": "POST",
       "path": "/api/v1/sandboxes/{sid}/rename",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "SandboxRename",
       "response": "Sandbox",
@@ -3603,7 +3634,7 @@
       "id": "sandboxes.delete",
       "method": "DELETE",
       "path": "/api/v1/sandboxes/{sid}",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "SandboxDelete",
       "response": "JobStarted",
@@ -3627,7 +3658,7 @@
       "id": "sandboxes.clear_overlay",
       "method": "POST",
       "path": "/api/v1/sandboxes/{sid}/clear-overlay",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "Empty",
       "response": "JobStarted",
@@ -3647,7 +3678,7 @@
       "id": "sandboxes.sizes_run",
       "method": "POST",
       "path": "/api/v1/sandboxes/{sid}/sizes",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "Empty",
       "response": "JobStarted",
@@ -3663,7 +3694,7 @@
       "id": "sandboxes.sizes",
       "method": "GET",
       "path": "/api/v1/sandboxes/{sid}/sizes",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": null,
       "response": "Sizes",
@@ -3765,7 +3796,7 @@
       "id": "sandboxes.steam_library",
       "method": "GET",
       "path": "/api/v1/steam/library",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": null,
       "response": "SteamLibrary",
@@ -3781,7 +3812,7 @@
       "id": "games.list",
       "method": "GET",
       "path": "/api/v1/games",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": null,
       "response": "GameList",
@@ -3798,7 +3829,7 @@
       "id": "games.add",
       "method": "POST",
       "path": "/api/v1/games",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "GameNew",
       "response": "GameSaved",
@@ -3815,7 +3846,7 @@
       "id": "games.leftover",
       "method": "GET",
       "path": "/api/v1/games/leftover",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": null,
       "response": "LeftoverList",
@@ -3831,7 +3862,7 @@
       "id": "games.save",
       "method": "PATCH",
       "path": "/api/v1/games/{game}",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "GamePatch",
       "response": "GameSaved",
@@ -3848,7 +3879,7 @@
       "id": "games.delete",
       "method": "DELETE",
       "path": "/api/v1/games/{game}",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "GameDelete",
       "response": "GameDeleted",
@@ -3867,7 +3898,7 @@
       "id": "games.status",
       "method": "GET",
       "path": "/api/v1/games/{game}/status",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": null,
       "response": "GameStatus",
@@ -3883,7 +3914,7 @@
       "id": "games.proton_change_clear",
       "method": "DELETE",
       "path": "/api/v1/games/{game}/proton-change",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "Empty",
       "response": "Empty",
@@ -3899,7 +3930,7 @@
       "id": "games.membership",
       "method": "PATCH",
       "path": "/api/v1/sandboxes/{sid}/games/{game}",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "GameMembership",
       "response": "MembershipSaved",
@@ -3915,7 +3946,7 @@
       "id": "games.sources",
       "method": "POST",
       "path": "/api/v1/game-sources/{source}",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "SourceScan",
       "response": "JobStarted",
@@ -3932,7 +3963,7 @@
       "id": "games.batch",
       "method": "POST",
       "path": "/api/v1/games/batch",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "BatchAdd",
       "response": "JobStarted",
@@ -3949,7 +3980,7 @@
       "id": "games.prefix",
       "method": "POST",
       "path": "/api/v1/games/{game}/prefix",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "PrefixChange",
       "response": "JobStarted",
@@ -3969,7 +4000,7 @@
       "id": "games.detach",
       "method": "POST",
       "path": "/api/v1/games/{game}/detach",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "Empty",
       "response": "JobStarted",
@@ -3990,7 +4021,7 @@
       "id": "games.source_check",
       "method": "POST",
       "path": "/api/v1/games/{game}/update-from-source",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "Empty",
       "response": "JobStarted",
@@ -4006,7 +4037,7 @@
       "id": "games.source_apply",
       "method": "POST",
       "path": "/api/v1/games/{game}/update-from-source/apply",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "SourceApply",
       "response": "JobStarted",
@@ -4022,7 +4053,7 @@
       "id": "games.backups",
       "method": "GET",
       "path": "/api/v1/games/{game}/backups",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": "BackupQuery",
       "response": "BackupList",
@@ -4038,7 +4069,7 @@
       "id": "games.backup_delete",
       "method": "DELETE",
       "path": "/api/v1/games/{game}/backups/{index}",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "BackupDelete",
       "response": "JobStarted",
@@ -4055,7 +4086,7 @@
       "id": "games.art",
       "method": "GET",
       "path": "/api/v1/games/{game}/art/{slot}",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": "ArtQuery",
       "response": null,
@@ -4072,7 +4103,7 @@
       "id": "games.art_store",
       "method": "POST",
       "path": "/api/v1/games/{game}/art/{slot}",
-      "caller": "device",
+      "caller": "manage",
       "body": "image",
       "request": null,
       "response": "ArtStored",
@@ -4089,7 +4120,7 @@
       "id": "games.art_discard",
       "method": "DELETE",
       "path": "/api/v1/games/{game}/art",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "Empty",
       "response": "Empty",
@@ -4105,7 +4136,7 @@
       "id": "games.mo2",
       "method": "GET",
       "path": "/api/v1/sandboxes/{sid}/mo2",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": "Mo2Query",
       "response": "Mo2Starts",
@@ -4121,7 +4152,7 @@
       "id": "games.own_add",
       "method": "POST",
       "path": "/api/v1/sandboxes/{sid}/games/own-add",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "OwnAdd",
       "response": "OwnLine",
@@ -4137,7 +4168,7 @@
       "id": "games.own_reset",
       "method": "POST",
       "path": "/api/v1/sandboxes/{sid}/games/{game}/own-reset",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "OwnPath",
       "response": "OwnFile",
@@ -4153,7 +4184,7 @@
       "id": "games.own_read",
       "method": "GET",
       "path": "/api/v1/sandboxes/{sid}/games/{game}/own-file",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": "OwnPath",
       "response": "OwnText",
@@ -4169,7 +4200,7 @@
       "id": "games.own_write",
       "method": "POST",
       "path": "/api/v1/sandboxes/{sid}/games/{game}/own-file",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "OwnWrite",
       "response": "OwnFile",
@@ -4185,7 +4216,7 @@
       "id": "games.fs",
       "method": "GET",
       "path": "/api/v1/fs",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": "FsQuery",
       "response": "FsListing",
@@ -4202,7 +4233,7 @@
       "id": "saves.status",
       "method": "GET",
       "path": "/api/v1/sandboxes/{sid}/games/{game}/saves",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": null,
       "response": "SaveStatus",
@@ -4218,7 +4249,7 @@
       "id": "saves.command",
       "method": "POST",
       "path": "/api/v1/sandboxes/{sid}/games/{game}/saves",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "SaveCommand",
       "response": "SaveMessage",
@@ -4237,7 +4268,7 @@
       "id": "saves.candidates",
       "method": "POST",
       "path": "/api/v1/sandboxes/{sid}/games/{game}/save-candidates",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "SaveCandidatesRequest",
       "response": "JobStarted",
@@ -4253,7 +4284,7 @@
       "id": "setup.doctor_run",
       "method": "POST",
       "path": "/api/v1/doctor",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "Empty",
       "response": "JobStarted",
@@ -4269,7 +4300,7 @@
       "id": "setup.doctor",
       "method": "GET",
       "path": "/api/v1/doctor",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": null,
       "response": "DoctorReport",
@@ -4286,7 +4317,7 @@
       "id": "setup.plan_run",
       "method": "POST",
       "path": "/api/v1/setup/plan",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "Empty",
       "response": "JobStarted",
@@ -4302,7 +4333,7 @@
       "id": "setup.plan",
       "method": "GET",
       "path": "/api/v1/setup/plan",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": null,
       "response": "SetupPlan",
@@ -4319,7 +4350,7 @@
       "id": "setup.fix_plan",
       "method": "GET",
       "path": "/api/v1/doctor/fix",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": "FixQuery",
       "response": "FixPlan",
@@ -4336,7 +4367,7 @@
       "id": "setup.fix",
       "method": "POST",
       "path": "/api/v1/doctor/fix",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "FixRequest",
       "response": "JobStarted",
@@ -4353,7 +4384,7 @@
       "id": "setup.fix_all",
       "method": "POST",
       "path": "/api/v1/doctor/fix-all",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "Empty",
       "response": "JobStarted",
@@ -4389,7 +4420,7 @@
       "id": "setup.applied",
       "method": "POST",
       "path": "/api/v1/doctor/applied",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "AppliedRequest",
       "response": "Applied",
@@ -4406,7 +4437,7 @@
       "id": "setup.image_build",
       "method": "POST",
       "path": "/api/v1/image/build",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "Empty",
       "response": "JobStarted",
@@ -4422,7 +4453,7 @@
       "id": "setup.image_prune",
       "method": "POST",
       "path": "/api/v1/image/prune",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "Empty",
       "response": "JobStarted",
@@ -4438,7 +4469,7 @@
       "id": "setup.update",
       "method": "POST",
       "path": "/api/v1/update",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "Empty",
       "response": "UpdateInfo",
@@ -4455,7 +4486,7 @@
       "id": "setup.uninstall_inventory",
       "method": "GET",
       "path": "/api/v1/uninstall",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": "UninstallRequest",
       "response": "UninstallInventory",
@@ -4471,7 +4502,7 @@
       "id": "setup.uninstall",
       "method": "POST",
       "path": "/api/v1/uninstall",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "UninstallRequest",
       "response": "UninstallHandoff",
@@ -4515,7 +4546,7 @@
       "id": "settings.get",
       "method": "GET",
       "path": "/api/v1/settings",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": null,
       "response": "Settings",
@@ -4531,7 +4562,7 @@
       "id": "settings.patch",
       "method": "PATCH",
       "path": "/api/v1/settings",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "SettingsPatch",
       "response": "Settings",
@@ -4548,7 +4579,7 @@
       "id": "settings.hint_dismiss",
       "method": "POST",
       "path": "/api/v1/hint/dismiss",
-      "caller": "device",
+      "caller": "manage",
       "body": "json",
       "request": "Empty",
       "response": "Empty",
@@ -4564,7 +4595,7 @@
       "id": "settings.service",
       "method": "GET",
       "path": "/api/v1/service",
-      "caller": "device",
+      "caller": "manage",
       "body": "none",
       "request": null,
       "response": "ServiceStatus",
@@ -5352,6 +5383,12 @@
       "change": "added",
       "now": ["setup.uninstall_run"],
       "why": "the service runs the uninstall's root part through pkexec for a local caller (design section 0, F-SET-06)"
+    },
+    {
+      "level1": null,
+      "change": "added",
+      "now": ["play.state", "devices.list", "devices.rename", "devices.allow", "auth.invite"],
+      "why": "a signed-in device may play, or play and manage: right, and the code manage_only on every route whose caller is manage"
     }
   ]
 }

@@ -1,59 +1,79 @@
-//! The input checks: the installed owner rule against the generated one,
-//! the modules file, /dev/uinput and /dev/cuse, and what a desktop Steam
-//! sees of session pads.
+//! The input checks: setfacl, the installed udev rule against the
+//! generated one, the modules file, and the session group's entry on
+//! /dev/uinput, /dev/uhid and /dev/cuse.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
-use podstage_core::config::Config;
+use podstage_core::run::Outcome;
 use podstage_core::setup::{fix, udev};
-use podstage_proto::api::CheckStatus::{Fail, Info, Ok, Warn};
+use podstage_proto::api::CheckStatus::{Fail, Ok, Warn};
+use podstage_testkit::fake_podman::{self, DEVICE_GID};
 use podstage_testkit::{covers, golden};
+use rustix::fs::{XattrFlags, setxattr};
 
-use super::world::{USER, World, failed, ran};
+use super::world::{USER, World, ran};
 
-const OWNER: &str = "/etc/udev/rules.d/71-podstage-input-owner.rules";
-const MODULES: &str = "/etc/modules-load.d/podstage.conf";
+const INFO: &str = "podman info --format json";
 
-/// The reference's recorded owner rule for user `player1`, with the stream
-/// names the recorder replaced put back, and its modules file.
-fn recorded() -> (String, String) {
-    let dir = golden::path("udev/player1/expected/tree/data/setup");
-    let owner = fs::read_to_string(dir.join("71-podstage-input-owner.rules"))
+/// A machine whose podman maps the group range.
+fn world() -> World {
+    let w = World::new();
+    w.sim.on(INFO, ran(0, &fake_podman::info().to_string()));
+    w
+}
+
+fn installed(w: &World) {
+    w.system_file(udev::SESSION_RULE, &udev::rule(DEVICE_GID));
+    w.system_file(udev::MODULES_FILE, udev::modules());
+}
+
+/// The owner rule 0.10 installed, as recorded for the user `player1`.
+fn old_rule() -> String {
+    let path = golden::path("udev/player1/expected/tree/data/setup/71-podstage-input-owner.rules");
+    fs::read_to_string(path)
         .unwrap()
         .replace("Impl-A", "Sunshine")
         .replace("impl-a", "sunshine")
-        .replace("impl-b", "moonshine");
-    let modules = fs::read_to_string(dir.join("podstage.conf")).unwrap();
-    (owner, modules)
+        .replace("impl-b", "moonshine")
 }
 
-/// The owner rule this version installs: the recording, then the lines
-/// this version appends.
-fn current() -> (String, String) {
-    let (old, modules) = recorded();
-    let owner = udev::generate(USER).unwrap().owner_rule;
-    assert!(owner.starts_with(&old));
-    (owner, modules)
+/// Gives the node `abs` the access list `entries` of tag, permissions and
+/// id, in the kernel's form.
+fn list(w: &World, abs: &str, entries: &[(u16, u16, u32)]) {
+    let mut bytes = 2u32.to_le_bytes().to_vec();
+    for (tag, perm, id) in entries {
+        bytes.extend(tag.to_le_bytes());
+        bytes.extend(perm.to_le_bytes());
+        bytes.extend(id.to_le_bytes());
+    }
+    let node = w.host.path(abs);
+    setxattr(
+        &node,
+        "system.posix_acl_access",
+        &bytes,
+        XattrFlags::empty(),
+    )
+    .unwrap();
 }
 
-/// The labels of the lines this version appends, as the check names them.
-const APPENDED: [&str; 4] = [
-    "streamer pads",
-    "session DualSense hidraw",
-    "session pads hidden from libinput",
-    "proxy devices hidden from libinput",
-];
+const NOBODY: u32 = u32::MAX;
 
-fn installed(w: &World, owner: &str) {
-    w.system_file(OWNER, owner);
+/// The list udev's rule leaves on a node for the group `gid`.
+fn opened(gid: u32, perm: u16, mask: u16) -> [(u16, u16, u32); 5] {
+    [
+        (0x01, 6, NOBODY),
+        (0x04, 0, NOBODY),
+        (0x08, perm, gid),
+        (0x10, mask, NOBODY),
+        (0x20, 0, NOBODY),
+    ]
 }
 
 #[test]
-fn test_udev_rules_accept_the_recorded_owner_rule() {
-    covers!("F-DOC-03");
-    let w = World::new();
-    let (owner, modules) = current();
+fn test_udev_rules_accept_what_setup_installs() {
+    covers!("F-DOC-03", "F-SET-12");
+    let w = world();
     let row = w.row("udev-rules");
     assert_eq!(row.status, Fail);
     assert!(row.detail.contains("not installed"), "{}", row.detail);
@@ -61,247 +81,200 @@ fn test_udev_rules_accept_the_recorded_owner_rule() {
     assert_eq!(fix.id, "udev.install");
     assert!(fix.root && fix.all);
 
-    installed(&w, &owner);
-    w.system_file(MODULES, &modules);
+    installed(&w);
     let row = w.row("udev-rules");
     assert_eq!(row.status, Ok, "{}", row.detail);
     assert!(row.fix.is_none());
 
-    // Comments are no rules: the header and every other comment may differ.
-    let rewritten: String = owner
-        .lines()
-        .map(|l| {
-            if l.starts_with('#') {
-                "# changed\n".to_owned()
-            } else {
-                format!("{l}\n")
-            }
-        })
+    // Comments and blank lines are no rules.
+    let bare: String = udev::rule_lines(&udev::rule(DEVICE_GID))
+        .iter()
+        .map(|l| format!("# changed\n  {l}\n\n"))
         .collect();
-    installed(&w, &format!("# only a comment first\n\n{rewritten}"));
+    w.system_file(udev::SESSION_RULE, &bare);
     assert_eq!(w.row("udev-rules").status, Ok);
+    // The order counts: a rule jumps over others.
+    let mut lines = udev::rule(DEVICE_GID);
+    let last = lines.trim_end().rfind('\n').unwrap();
+    let label = lines.split_off(last);
+    w.system_file(udev::SESSION_RULE, &format!("{label}\n{lines}\n"));
+    let row = w.row("udev-rules");
+    assert_eq!(row.status, Fail);
+    assert!(row.detail.contains("not this version's"), "{}", row.detail);
+    assert_eq!(row.fix.unwrap().id, "udev.install");
 }
 
 #[test]
-fn test_udev_rules_name_what_is_missing() {
-    covers!("F-DOC-03");
-    let w = World::new();
-    let (owner, modules) = current();
-    w.system_file(MODULES, &modules);
-
-    // The rule grants another user.
-    installed(&w, &owner.replace(USER, "someone-else"));
-    let row = w.row("udev-rules");
-    assert_eq!(row.status, Fail);
-    assert!(row.detail.contains("another user"), "{}", row.detail);
-    assert!(!row.detail.contains("someone-else") && !row.detail.contains(USER));
-
-    // A device match without its line: the container cannot open it.
-    let without = |needle: &str| -> String {
-        owner
-            .lines()
-            .filter(|l| !l.contains(needle))
-            .map(|l| format!("{l}\n"))
-            .collect()
-    };
-    installed(&w, &without("id/vendor"));
-    let row = w.row("udev-rules");
-    assert_eq!(row.status, Fail);
-    assert!(
-        row.detail.contains("Steam pad (vendor 28de)"),
-        "{}",
-        row.detail
-    );
-    installed(&w, &without("static_node=uinput"));
-    let row = w.row("udev-rules");
-    assert_eq!(row.status, Fail);
-    assert!(row.detail.contains("uinput"), "{}", row.detail);
-
-    // Lines the version before added after its first release: outdated,
-    // not broken.
-    installed(&w, &without("static_node=cuse"));
-    let row = w.row("udev-rules");
-    assert_eq!(row.status, Warn);
-    assert!(row.detail.contains("outdated"), "{}", row.detail);
-    // A line no version generates is kept and counted, never a finding
-    // whose fix could not remove it.
-    installed(&w, &format!("{owner}KERNEL==\"extra\", OWNER=\"{USER}\"\n"));
-    let row = w.row("udev-rules");
-    assert_eq!(row.status, Ok, "{}", row.detail);
-    assert!(
-        row.detail.contains("1 further line(s) kept"),
-        "{}",
-        row.detail
-    );
-}
-
-#[test]
-fn test_rule_without_streamer_lines_fails_with_a_root_fix() {
+fn test_a_host_of_0_11_is_told_to_install_the_rule() {
     covers!("F-DOC-03", "F-SET-12");
-    let w = World::new();
-    let (old, modules) = recorded();
-    installed(&w, &old);
-    w.system_file(MODULES, &modules);
-    let row = w.row("udev-rules");
-    assert_eq!(row.status, Fail, "{}", row.detail);
-    for label in APPENDED {
-        assert!(row.detail.contains(label), "{label}: {}", row.detail);
+    let w = world();
+    w.system_file(udev::OLD_RULE, &old_rule());
+    w.system_file(udev::MODULES_FILE, "cuse\n");
+    // It gives the devices to this user, as whom a session runs: pads work,
+    // in the desktop's programs too.
+    let nodes = ["uinput", "uhid", "cuse"];
+    for id in nodes {
+        w.system_file(&format!("/dev/{id}"), "");
     }
-    assert!(
-        row.detail.contains("keeps every installed line"),
-        "{}",
-        row.detail
-    );
-    let found = row.fix.unwrap();
-    assert_eq!(found.id, "udev.install");
-    assert!(found.root && found.all);
-
-    // One root step: the line a device copies (with sudo) and the one a
-    // local caller has run through pkexec install the staged file, which
-    // is the installed one with the lines appended.
+    for id in ["udev-rules"].iter().chain(&nodes) {
+        let row = w.row(id);
+        assert_eq!(row.status, Warn, "{id}: {}", row.detail);
+        assert!(row.detail.contains("0.11 or older"), "{}", row.detail);
+        assert_eq!(row.fix.unwrap().id, "udev.install", "{id}");
+    }
+    // A node the old rule did not reach is shut.
+    let shut = fs::Permissions::from_mode(0o000);
+    fs::set_permissions(w.host.path("/dev/uhid"), shut).unwrap();
+    assert_eq!(w.row("uhid").status, Fail);
     let plan = fix::plan(&w.ctx, &w.host, "udev-rules").unwrap();
     assert!(plan.root);
-    let staged = w
-        .ctx
-        .paths
-        .data_dir
-        .join("setup/71-podstage-input-owner.rules");
-    let install = format!("sudo install -m 644 {} {OWNER}", staged.display());
-    assert!(plan.commands.contains(&install), "{:?}", plan.commands);
-    let line = plan.root_shell.unwrap();
-    assert!(
-        line.contains(&format!("install -m 644 {} {OWNER}", staged.display())),
-        "{line}"
-    );
-    assert!(!line.contains("sudo") && !line.contains("pkexec"), "{line}");
-    let text = fs::read_to_string(&staged).unwrap();
-    assert_eq!(text, current().0);
-    assert_eq!(fs::read_to_string(w.host.path(OWNER)).unwrap(), old);
+    let rm = format!("sudo rm -f -- {}", udev::OLD_RULE);
+    assert!(plan.commands.contains(&rm), "{:?}", plan.commands);
 
-    // A line of them missing fails as well; all of them there passes.
-    let (owner, _) = current();
-    let one = owner
-        .lines()
-        .find(|l| l.starts_with("SUBSYSTEM==\"hidraw\""))
-        .unwrap();
-    installed(&w, &owner.replace(&format!("{one}\n"), ""));
+    // Both there: the devices are the session's, the old file is a rest.
+    installed(&w);
     let row = w.row("udev-rules");
-    assert_eq!(row.status, Fail, "{}", row.detail);
-    assert!(
-        row.detail.contains("session DualSense hidraw"),
-        "{}",
-        row.detail
-    );
-    assert!(!row.detail.contains("streamer pads,"), "{}", row.detail);
-    installed(&w, &owner);
-    assert_eq!(w.row("udev-rules").status, Ok);
-}
-
-#[test]
-fn test_pads_check_names_the_unhidden_kinds_while_close_desktop_steam_is_off() {
-    covers!("F-DOC-14");
-    assert!(Config::default().host.close_desktop_steam, "on by default");
-    let w = World::new();
-    let row = w.row("session-pads");
-    assert_eq!(row.status, Info, "{}", row.detail);
-    assert!(
-        row.detail.contains("close_desktop_steam is on"),
-        "{}",
-        row.detail
-    );
-    assert!(row.fix.is_none());
-
-    w.config(|c| c.host.close_desktop_steam = false);
-    let row = w.row("session-pads");
     assert_eq!(row.status, Warn, "{}", row.detail);
-    for kind in ["Xbox", "Switch", "DualSense", "virtual"] {
-        assert!(row.detail.contains(kind), "{kind}: {}", row.detail);
+    assert_eq!(row.fix.unwrap().id, "udev.install");
+
+    // With a line of a person it stays, is named, and no fix is offered
+    // that would not remove it.
+    let mine = "KERNEL==\"hidraw9\", MODE=\"0660\"\n";
+    w.system_file(udev::OLD_RULE, &format!("{}{mine}", old_rule()));
+    let row = w.row("udev-rules");
+    assert_eq!(row.status, Ok, "{}", row.detail);
+    for part in ["71-podstage-input-owner.rules", "1 line(s)"] {
+        assert!(row.detail.contains(part), "{}", row.detail);
     }
-    assert!(
-        row.detail.contains("close_desktop_steam is off"),
-        "{}",
-        row.detail
-    );
-    assert!(row.fix.is_none(), "a setting, no fix");
-    // The rule's properties hide nothing from the desktop Steam; neither
-    // row may say they do.
-    for status in [true, false] {
-        w.config(|c| c.host.close_desktop_steam = status);
-        let detail = w.row("session-pads").detail;
-        assert!(!detail.contains("hid"), "{detail}");
+    assert!(!row.detail.contains(USER) && !row.detail.contains("hidraw9"));
+}
+
+#[test]
+fn test_a_changed_group_range_fails_with_the_fix() {
+    covers!("F-DOC-03", "F-SET-12");
+    let w = world();
+    installed(&w);
+    w.system_file(udev::SESSION_RULE, &udev::rule(527_187));
+    let row = w.row("udev-rules");
+    assert_eq!(row.status, Fail);
+    for part in ["527187", "12899", "/etc/subgid"] {
+        assert!(row.detail.contains(part), "{part}: {}", row.detail);
+    }
+    assert_eq!(row.fix.unwrap().id, "udev.install");
+}
+
+#[test]
+fn test_without_a_group_range_no_fix_is_offered() {
+    covers!("F-DOC-03", "F-SET-12");
+    let w = world();
+    installed(&w);
+    w.system_file("/dev/uhid", "");
+    let none = r#"{"host":{"idMappings":{"gidmap":[{"container_id":0,"host_id":1000,"size":1}]}}}"#;
+    w.sim.on(INFO, ran(0, none));
+    for id in ["udev-rules", "uhid"] {
+        let row = w.row(id);
+        assert_eq!(row.status, Fail, "{id}");
+        assert!(row.detail.contains("--add-subgids"), "{}", row.detail);
+        assert!(row.fix.is_none(), "{id}: no rule helps");
     }
 }
 
 #[test]
-fn test_udev_modules_file_loads_cuse_at_boot() {
+fn test_a_silent_podman_is_no_verdict_on_the_rule() {
     covers!("F-DOC-03");
-    let w = World::new();
-    let (owner, modules) = current();
-    installed(&w, &owner);
-    let row = w.row("udev-rules");
-    assert_eq!(row.status, Warn);
-    assert!(row.detail.contains("modules-load.d"), "{}", row.detail);
-    w.system_file(MODULES, "# nothing\n");
+    let w = world();
+    installed(&w);
+    w.system_file("/dev/uhid", "");
+    w.sim.on(INFO, Outcome::NoAnswer);
+    for id in ["udev-rules", "uhid"] {
+        let row = w.row(id);
+        assert_eq!(row.status, Warn);
+        assert!(row.detail.starts_with("could not look"), "{}", row.detail);
+    }
+    // A missing rule is missing whatever podman says.
+    fs::remove_file(w.host.path(udev::SESSION_RULE)).unwrap();
+    assert_eq!(w.row("udev-rules").status, Fail);
+    // One run asks podman once for all its input rows.
+    w.sim.on(INFO, ran(0, &fake_podman::info().to_string()));
+    w.sim.clear();
+    w.run_all();
+    let asked = w.sim.calls().iter().filter(|c| c.display() == INFO).count();
+    assert_eq!(asked, 1);
+}
+
+#[test]
+fn test_udev_modules_file_loads_all_three_at_boot() {
+    covers!("F-DOC-03");
+    let w = world();
+    installed(&w);
+    for text in ["# nothing\n", "cuse\n", "uinput\nuhid\n"] {
+        w.system_file(udev::MODULES_FILE, text);
+        let row = w.row("udev-rules");
+        assert_eq!(row.status, Warn, "{text}");
+        assert!(row.detail.contains("modules-load.d"), "{}", row.detail);
+    }
+    fs::remove_file(w.host.path(udev::MODULES_FILE)).unwrap();
     assert_eq!(w.row("udev-rules").status, Warn);
-    w.system_file(MODULES, &modules);
+    w.system_file(udev::MODULES_FILE, udev::modules());
     assert_eq!(w.row("udev-rules").status, Ok);
 }
 
 #[test]
-fn test_udev_rules_with_a_silent_user_lookup_is_unknown() {
-    covers!("F-DOC-03");
-    let w = World::new();
-    let (owner, modules) = recorded();
-    installed(&w, &owner);
-    w.system_file(MODULES, &modules);
-    w.sim.on("id -un", podstage_core::run::Outcome::NoAnswer);
-    let row = w.row("udev-rules");
-    assert_eq!(row.status, Warn);
-    assert!(row.detail.starts_with("could not look"), "{}", row.detail);
-    w.sim.on("id -un", failed(1, "x"));
-    assert!(w.row("udev-rules").detail.starts_with("could not look"));
-    w.sim.on("id -un", ran(0, "\n"));
-    assert!(w.row("udev-rules").detail.starts_with("could not look"));
-}
-
-#[test]
-fn test_uinput_must_be_writable() {
-    covers!("F-DOC-03");
-    let w = World::new();
-    let row = w.row("uinput");
+fn test_setfacl_missing_names_the_package() {
+    covers!("F-DOC-14");
+    let w = world();
+    let row = w.row("setfacl");
     assert_eq!(row.status, Fail);
-    assert!(row.detail.contains("/dev/uinput missing"), "{}", row.detail);
-    w.system_file("/dev/uinput", "");
-    let node = w.host.path("/dev/uinput");
-    fs::set_permissions(&node, fs::Permissions::from_mode(0o666)).unwrap();
-    let row = w.row("uinput");
-    assert_eq!(
-        (row.status, row.detail.as_str()),
-        (Ok, "/dev/uinput writable")
-    );
-    if !rustix::process::getuid().is_root() {
-        fs::set_permissions(&node, fs::Permissions::from_mode(0o400)).unwrap();
-        let row = w.row("uinput");
-        assert_eq!(row.status, Fail);
-        assert_eq!(row.fix.unwrap().id, "udev.install");
+    for part in [
+        "package acl",
+        "dnf",
+        "apt",
+        "pacman",
+        "zypper",
+        "rpm-ostree",
+    ] {
+        assert!(row.detail.contains(part), "{part}: {}", row.detail);
     }
+    assert!(row.fix.is_none());
+    w.system_file(udev::SETFACL, "");
+    let tool = w.host.path(udev::SETFACL);
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(w.row("setfacl").status, Ok);
 }
 
 #[test]
-fn test_cuse_node_for_the_session_uinput_proxy() {
-    covers!("F-DOC-03");
-    let w = World::new();
-    let row = w.row("cuse");
-    assert_eq!(row.status, Warn);
-    assert!(row.detail.contains("/dev/cuse missing"), "{}", row.detail);
-    assert_eq!(row.fix.unwrap().id, "udev.install");
-    w.system_file("/dev/cuse", "");
-    fs::set_permissions(w.host.path("/dev/cuse"), fs::Permissions::from_mode(0o666)).unwrap();
-    assert_eq!(w.row("cuse").status, Ok);
-    if !rustix::process::getuid().is_root() {
-        fs::set_permissions(w.host.path("/dev/cuse"), fs::Permissions::from_mode(0o400)).unwrap();
-        let row = w.row("cuse");
-        assert_eq!(row.status, Warn);
-        assert!(row.detail.contains("not accessible"), "{}", row.detail);
+fn test_a_node_is_judged_by_the_session_groups_entry() {
+    covers!("F-DOC-03", "F-SET-12");
+    let w = world();
+    for (id, shut) in [("uinput", Fail), ("uhid", Fail), ("cuse", Warn)] {
+        let abs = format!("/dev/{id}");
+        let row = w.row(id);
+        assert_eq!(row.status, shut);
+        assert!(row.detail.contains("missing"), "{}", row.detail);
+        assert_eq!(row.fix.unwrap().id, "udev.install");
+
+        // Open to this user or to all is not open to a session: the seat's
+        // access goes at the next user switch.
+        w.system_file(&abs, "");
+        let node = w.host.path(&abs);
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o666)).unwrap();
+        let row = w.row(id);
+        assert_eq!(row.status, shut, "{}", row.detail);
+        assert!(row.detail.contains("not open to sessions"));
+        assert_eq!(row.fix.unwrap().id, "udev.install");
+
+        // Another group, too few rights, a mask that takes them.
+        for wrong in [
+            opened(DEVICE_GID + 1, 6, 6),
+            opened(DEVICE_GID, 4, 6),
+            opened(DEVICE_GID, 6, 4),
+        ] {
+            list(&w, &abs, &wrong);
+            assert_eq!(w.row(id).status, shut, "{wrong:?}");
+        }
+        list(&w, &abs, &opened(DEVICE_GID, 6, 6));
+        let row = w.row(id);
+        assert_eq!(row.status, Ok, "{}", row.detail);
+        assert!(row.fix.is_none());
     }
 }

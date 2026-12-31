@@ -17,8 +17,8 @@ use podstage_core::error::Error;
 use podstage_core::run::Caller;
 use podstage_proto::api::limits::STATE_CACHE_MS;
 use podstage_proto::api::{
-    CallerKind, HostInfo, PlaySandbox, PlayStatus, PreviewState, SessionEntry, SessionLimits,
-    SessionStatus, State, Surface,
+    CallerKind, DeviceRight, HostInfo, PlaySandbox, PlayStatus, PreviewState, SessionEntry,
+    SessionLimits, SessionStatus, State, Surface,
 };
 use podstage_proto::{ApiError, Blocker, Code, Sid};
 use podstage_service::jobs::Spec;
@@ -88,6 +88,7 @@ pub fn session(name: &str, status: SessionStatus) -> SessionEntry {
         first_frame: None,
         launch: None,
         mouse_keyboard: Some(true),
+        lan: None,
     }
 }
 
@@ -126,6 +127,7 @@ pub fn state(sandboxes: Vec<PlaySandbox>, sessions: Vec<SessionEntry>) -> State 
         config_rev: 0,
         host: HostInfo {
             name: "podstage".to_owned(),
+            fps_millihz: false,
             load: None,
             up: false,
             port: 47989,
@@ -134,6 +136,7 @@ pub fn state(sandboxes: Vec<PlaySandbox>, sessions: Vec<SessionEntry>) -> State 
         old_config_present: false,
         hint: false,
         caller: CallerKind::Local,
+        right: DeviceRight::Manage,
     }
 }
 

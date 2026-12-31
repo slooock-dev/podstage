@@ -2,7 +2,8 @@
 //! (`calls`), the GPU vendor (`gpu`), the session image (`image`) and the
 //! prune of its superseded builds (`prune`), the seccomp profile
 //! (`seccomp`), the CDI spec (`cdi`), the port probe (`ports`), the CPU
-//! weight of the stream (`cgroup`) and the `podman run` arguments of a
+//! weight of the stream (`cgroup`), the group of its input devices
+//! (`group`) and the `podman run` arguments of a
 //! session (`argv`). No call reads silence
 //! from podman as "nothing runs".
 //!
@@ -15,6 +16,7 @@ pub mod calls;
 pub mod cdi;
 pub mod cgroup;
 pub mod gpu;
+pub mod group;
 pub mod image;
 pub mod ports;
 pub mod prune;

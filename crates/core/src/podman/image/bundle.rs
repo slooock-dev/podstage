@@ -57,6 +57,7 @@ macro_rules! member {
 }
 
 static CORE_SRC: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/src");
+static CORE_LAN: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/assets/lan");
 static HOST_SRC: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/../host/src");
 static PROTO_SRC: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/../proto/src");
 static SDLUI_SRC: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/../sdlui/src");
@@ -72,6 +73,7 @@ static CATALOG: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/../../i18n");
 /// here marks the image stale.
 const FOLDERS: &[(&str, &Dir<'static>)] = &[
     ("crates/core/src", &CORE_SRC),
+    ("crates/core/assets/lan", &CORE_LAN),
     ("crates/host/src", &HOST_SRC),
     ("crates/proto/src", &PROTO_SRC),
     ("crates/sdlui/src", &SDLUI_SRC),

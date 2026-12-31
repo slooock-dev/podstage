@@ -91,7 +91,7 @@ code against them.
 | File | What |
 |---|---|
 | `client-v2.json` | the HTTP API: routes and objects, read by web UI and client |
-| `host-v2.json` | the messages between the service and the streamer |
+| `host-v3.json` | the messages between the service and the streamer |
 | `session-files-v1.json` | the files shared with a session container |
 | `surface.toml` | every page, action and field each front end offers |
 | `features.toml` | the feature inventory; every test names the ids it covers |
@@ -114,12 +114,20 @@ series. The gate runs the tests of the patched stream library.
 ## Building the artifacts
 
 - **Session image**: `podstage runtime build`; rebuild it after a change under
-  `containers/session/`, `crates/host`, `crates/launcher` or `vendor/`.
+  `containers/session/`, `crates/core`, `crates/host`, `crates/launcher` or
+  `vendor/`. A podstage from the checkout compiles the stream host in the
+  recipe's stage `host-source`. The recipe's `BASE` and `ARCH_DATE` fix the
+  packages; move both together, the build refuses a base newer than the archive.
 - **AppImage**: `tools/build_appimage.sh` builds
-  `dist/podstage-<version>-x86_64.AppImage` with CLI, client and player; its
-  tool pins sit at the top with their sha256. `tools/build_play.sh` builds the
-  player and client alone. Publishing a GitHub release attaches the AppImage,
-  its `.sha256` and `.zsync`, and the migration script with its `.sha256`
+  `dist/podstage-<version>-x86_64.AppImage` with CLI, client, player and the
+  files `host-source` compiles, which `podstage runtime build` then takes. It
+  needs podman and about 15 GB of disk; the stage stays as
+  `localhost/podstage-host-source`, so the next build compiles only after a
+  change. `podman rmi localhost/podstage-host-source` clears it, `podman image
+  prune` the ones of earlier sources, which have no name. Its tool pins sit at
+  the top with their sha256. `tools/build_play.sh` builds the player and
+  client alone. Publishing a GitHub release attaches the AppImage, its `.sha256`
+  and `.zsync`, and the migration script with its `.sha256`
   (`.github/workflows/release.yml`).
 - **Android**: `tools/build_apk.sh`, see [docs/android.md](docs/android.md).
 

@@ -188,6 +188,7 @@ fn empty_state() -> State {
         },
         host: podstage_proto::api::HostInfo {
             name: String::new(),
+            fps_millihz: false,
             load: None,
             up: false,
             port: 0,
@@ -196,5 +197,6 @@ fn empty_state() -> State {
         old_config_present: false,
         hint: false,
         caller: podstage_proto::api::CallerKind::Local,
+        right: podstage_proto::api::DeviceRight::Manage,
     }
 }

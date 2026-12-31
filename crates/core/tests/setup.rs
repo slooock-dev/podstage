@@ -60,9 +60,6 @@ use podstage_testkit::World;
 
 pub use podstage_testkit::{Quiet, device};
 
-/// The login every test's `id -un` answers.
-pub const USER: &str = "player";
-
 /// The system's files of `w`: `host/` below its root.
 pub fn host(w: &World) -> Host {
     Host::under(&w.root().join("host"))
@@ -95,8 +92,11 @@ pub fn ctx(w: &World) -> Ctx {
     ctx
 }
 
-pub fn login(w: &World) {
-    w.run().on("id", ["-un"]).ok(&format!("{USER}\n"));
+/// The group podman maps for this user, which the udev rule names.
+pub fn group(w: &World) {
+    w.run()
+        .on("podman", ["info", "--format", "json"])
+        .ok(&podstage_testkit::fake_podman::info().to_string());
 }
 
 /// `sandbox_ids` of a person who confirmed both sandboxes of the tests.
@@ -180,7 +180,7 @@ fn test_nothing_but_elevate_runs_pkexec_or_sudo() {
         "schema = 1\n\n[web]\nlan = true\n\n[[sandbox]]\nname = \"stream-a\"\nport_base = 47989\n",
     );
     w.sandbox("stream-a");
-    login(&w);
+    group(&w);
     // Every program a function of setup may ask answers something.
     w.run().on("firewall-cmd", ["--state"]).ok("running\n");
     w.run().on("firewall-cmd", [""; 0]).ok("no\n");
@@ -199,6 +199,8 @@ fn test_nothing_but_elevate_runs_pkexec_or_sudo() {
     for program in ["pasta", "nvidia-ctk", "nvidia-smi", "modinfo"] {
         w.run().on(program, [""; 0]).not_found();
     }
+    w.run().on("ip", ["-V"]).not_found();
+    w.run().on("nsenter", ["--version"]).not_found();
     let ctx = ctx(&w);
     let host = host(&w);
     let local = Caller::Local;

@@ -1,0 +1,124 @@
+Why: the library has no way to send a protocol extension's control message, and podstage-play reports its display's refresh with one (0x5530). LiSendExtensionMessage() sends a type the host lists in a=x-rl-control and refuses any other.
+diff --git a/src/Connection.c b/src/Connection.c
+index 94399dc..fd8388c 100644
+--- a/src/Connection.c
++++ b/src/Connection.c
+@@ -24,6 +24,8 @@ OPUS_MULTISTREAM_CONFIGURATION HighQualityOpusConfig;
+ int AudioPacketDuration;
+ bool AudioEncryptionEnabled;
+ bool ReferenceFrameInvalidationSupported;
++uint16_t ExtensionMessages[MAX_EXTENSION_MESSAGES];
++int ExtensionMessageCount;
+ uint16_t RtspPortNumber;
+ uint16_t ControlPortNumber;
+ uint16_t AudioPortNumber;
+diff --git a/src/ControlStream.c b/src/ControlStream.c
+index 2769498..dad42d4 100644
+--- a/src/ControlStream.c
++++ b/src/ControlStream.c
+@@ -1502,6 +1502,24 @@ void flushInputOnControlStream(void) {
+     PltUnlockMutex(&enetMutex);
+ }
+ 
++int LiSendExtensionMessage(uint16_t type, const void* payload, uint16_t length, bool reliable) {
++    bool listed = false;
++    for (int i = 0; i < ExtensionMessageCount; i++) {
++        listed |= ExtensionMessages[i] == type;
++    }
++    if (!listed) {
++        return LI_ERR_UNSUPPORTED;
++    }
++
++    if (peer == NULL || atomic_load_explicit(&stopping, memory_order_relaxed)) {
++        return -1;
++    }
++
++    return sendMessageEnet((short)type, length, payload, CTRL_CHANNEL_GENERIC,
++                           reliable ? ENET_PACKET_FLAG_RELIABLE : ENET_PACKET_FLAG_UNSEQUENCED,
++                           false) ? 0 : -1;
++}
++
+ bool isControlDataInTransit(void) {
+     bool ret = false;
+ 
+diff --git a/src/Limelight-internal.h b/src/Limelight-internal.h
+index 6f8155d..d663ead 100644
+--- a/src/Limelight-internal.h
++++ b/src/Limelight-internal.h
+@@ -43,6 +43,11 @@ extern int AudioPacketDuration;
+ extern bool AudioEncryptionEnabled;
+ extern bool ReferenceFrameInvalidationSupported;
+ 
++// The control message types the host lists in a=x-rl-control
++#define MAX_EXTENSION_MESSAGES 64
++extern uint16_t ExtensionMessages[MAX_EXTENSION_MESSAGES];
++extern int ExtensionMessageCount;
++
+ extern uint16_t RtspPortNumber;
+ extern uint16_t ControlPortNumber;
+ extern uint16_t AudioPortNumber;
+diff --git a/src/Limelight.h b/src/Limelight.h
+index 4c4b9da..197460f 100644
+--- a/src/Limelight.h
++++ b/src/Limelight.h
+@@ -1063,6 +1063,12 @@ void LiRequestIdrFrame(void);
+ #define LI_FF_CONTROLLER_TOUCH_EVENTS 0x02 // LiSendControllerTouchEvent() supported
+ uint32_t LiGetHostFeatureFlags(void);
+ 
++// This function sends a control message of a protocol extension with its payload, sealed like every
++// other one. It returns LI_ERR_UNSUPPORTED without sending when the host did not list the type in
++// a=x-rl-control of its DESCRIBE answer, another negative value when the message could not be sent.
++// It must only be called between a successful LiStartConnection() and LiStopConnection().
++int LiSendExtensionMessage(uint16_t type, const void* payload, uint16_t length, bool reliable);
++
+ // This function returns a pairing PIN string. It must be freed by calling LiFreePairingPin().
+ char* LiGeneratePairingPin(void);
+ void LiFreePairingPin(char* pin);
+diff --git a/src/RtspConnection.c b/src/RtspConnection.c
+index e320ac1..a428e6e 100644
+--- a/src/RtspConnection.c
++++ b/src/RtspConnection.c
+@@ -760,6 +760,33 @@ bool parseSdpAttributeToUInt(const char* payload, const char* name, uint32_t* va
+     return true;
+ }
+ 
++// The attribute is in the form:
++// a=x-rl-control:0x5532,0x5530\n
++static void parseExtensionMessages(const char* payload) {
++    static const char name[] = "a=x-rl-control:";
++    const char* next = strstr(payload, name);
++
++    ExtensionMessageCount = 0;
++    if (next == NULL) {
++        return;
++    }
++
++    next += sizeof(name) - 1;
++    while (ExtensionMessageCount < MAX_EXTENSION_MESSAGES) {
++        char* endPtr;
++        unsigned long type = strtoul(next, &endPtr, 16);
++        if (endPtr == next || type > UINT16_MAX) {
++            return;
++        }
++
++        ExtensionMessages[ExtensionMessageCount++] = (uint16_t)type;
++        if (*endPtr != ',') {
++            return;
++        }
++        next = endPtr + 1;
++    }
++}
++
+ bool parseSdpAttributeToInt(const char* payload, const char* name, int* val) {
+     // Find the entry for the specified attribute name
+     const char* attribute = strstr(payload, name);
+@@ -904,6 +931,9 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
+             SunshineFeatureFlags = 0;
+         }
+ 
++        // Look for the protocol extensions the host takes
++        parseExtensionMessages(response.payload);
++
+         // Look for the Sunshine encryption flags in the SDP attributes
+         if (!parseSdpAttributeToUInt(response.payload, "x-ss-general.encryptionSupported", &EncryptionFeaturesSupported)) {
+             EncryptionFeaturesSupported = 0;

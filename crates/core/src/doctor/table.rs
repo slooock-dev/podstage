@@ -28,6 +28,13 @@ pub const CHECKS: &[Check] = &[
     check("podman", crate::tr_key!("podman"), H, host::podman, None),
     check("pasta", crate::tr_key!("pasta"), H, host::pasta, None),
     check(
+        "session-lan",
+        crate::tr_key!("session LAN"),
+        H,
+        host::session_lan,
+        None,
+    ),
+    check(
         "nvidia-cdi",
         crate::tr_key!("nvidia cdi"),
         H,
@@ -71,6 +78,13 @@ pub const CHECKS: &[Check] = &[
     ),
     check("steam", crate::tr_key!("steam"), H, host::steam, None),
     check(
+        "setfacl",
+        crate::tr_key!("setfacl"),
+        H,
+        input::setfacl,
+        None,
+    ),
+    check(
         "udev-rules",
         crate::tr_key!("udev rules"),
         H,
@@ -85,18 +99,18 @@ pub const CHECKS: &[Check] = &[
         Some(UDEV_INSTALL),
     ),
     check(
+        "uhid",
+        crate::tr_key!("uhid"),
+        H,
+        input::uhid,
+        Some(UDEV_INSTALL),
+    ),
+    check(
         "cuse",
         crate::tr_key!("cuse"),
         H,
         input::cuse,
         Some(UDEV_INSTALL),
-    ),
-    check(
-        "session-pads",
-        crate::tr_key!("session pads and desktop Steam"),
-        H,
-        input::session_pads,
-        None,
     ),
     check(
         "image",

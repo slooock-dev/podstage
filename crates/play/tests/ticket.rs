@@ -29,6 +29,7 @@ fn ticket_parses_and_the_file_is_removed() {
         t,
         NativeTicket {
             sandbox: "stream-a".to_owned(),
+            fps_millihz: None,
             address: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)),
             rtsp_port: 52021,
             app_id: 3,
@@ -147,5 +148,18 @@ fn bad_fields_are_refused() {
         let mut v = fixture();
         v.as_object_mut().expect("object").remove(key);
         assert!(parsed(&v).is_err(), "a ticket without {key} was taken");
+    }
+}
+
+#[test]
+fn the_exact_rate_is_read_and_must_fit_fps() {
+    covers!("F-PLY-01");
+    let mut v = fixture();
+    assert_eq!(parsed(&v).expect("ticket").fps_millihz, None);
+    v["fps_millihz"] = 59_940.into();
+    assert_eq!(parsed(&v).expect("ticket").fps_millihz, Some(59_940));
+    for bad in [0, 59_000, 60_500] {
+        v["fps_millihz"] = bad.into();
+        assert!(parsed(&v).is_err(), "{bad}");
     }
 }

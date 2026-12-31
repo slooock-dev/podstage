@@ -8,6 +8,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use podstage_testkit::covers;
+use podstage_testkit::net::free_port;
 use rustix::process::{Pid, Signal, kill_process};
 
 /// A scratch install: every XDG folder below `root`, instance `dev`, and a
@@ -16,11 +17,7 @@ use rustix::process::{Pid, Signal, kill_process};
 fn serve(root: &Path) -> Command {
     let config = root.join("config/podstage/podstage.toml");
     if !config.exists() {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = free_port();
         std::fs::create_dir_all(config.parent().unwrap()).unwrap();
         std::fs::write(&config, format!("schema = 1\n\n[web]\nport = {port}\n")).unwrap();
     }
@@ -142,14 +139,6 @@ fn served_log(root: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 #[test]
 fn test_bind_and_port_override_the_config() {
     covers!("F-CLI-10");
@@ -187,7 +176,10 @@ fn test_the_web_commands_name_the_port_the_service_serves() {
         .spawn()
         .unwrap();
     answering(&mut child, &socket(root));
-    for args in [["web", "status"], ["web", "invite"]] {
+    for args in [
+        &["web", "status"][..],
+        &["web", "invite", "--all-sandboxes"],
+    ] {
         let out = podstage(root).args(args).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success(), "{out:?}");

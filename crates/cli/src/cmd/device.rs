@@ -1,6 +1,6 @@
-//! `podstage device`: the devices of this host, signed in or paired, and the
-//! sandboxes each opens. `web devices`, `web revoke` and `session pair` are
-//! the same actions under 0.10's names.
+//! `podstage device`: the devices of this host, signed in or paired, what
+//! each may do and the sandboxes it opens. `web devices`, `web revoke` and
+//! `session pair` are the same actions under 0.10's names.
 //!
 //! A change written here reaches the head with the service's next tick. A
 //! pairing is the exception: it goes through the running service, which
@@ -21,10 +21,72 @@ use podstage_core::error::{Error, Result};
 use podstage_core::i18n::code_sentence;
 use podstage_core::ops;
 use podstage_core::run::Caller;
-use podstage_proto::api::{PendingPairing, PinRequest};
+use podstage_proto::api::{DeviceRight, PendingPairing, PinRequest};
 use podstage_proto::{Code, Sid};
 
+use super::web::may;
 use super::{Env, ask, run as body, sid, stamp, usage};
+
+/// The sandboxes a new device gets.
+#[derive(Default, clap::Args)]
+pub struct Gets {
+    /// A sandbox the device may open; repeat for more than one. Not needed
+    /// while there is one.
+    #[arg(long, value_name = "NAME", value_parser = sid)]
+    pub sandbox: Vec<Sid>,
+    /// Every sandbox, also one added later.
+    #[arg(long, conflicts_with = "sandbox")]
+    pub all_sandboxes: bool,
+}
+
+impl Gets {
+    /// The choice, or the text of its refusal: a name that is no sandbox,
+    /// and none named while there is not exactly one. No device gets every
+    /// sandbox because nobody said which.
+    pub fn chosen(self, env: &Env) -> Result<std::result::Result<Sandboxes, String>> {
+        if self.all_sandboxes {
+            return Ok(Ok(Sandboxes::All));
+        }
+        if !self.sandbox.is_empty() {
+            return listed_only(env, self.sandbox);
+        }
+        let mut names: Vec<Sid> = config::load(&env.ctx)?
+            .sandboxes
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        Ok(match names.len() {
+            0 => Err(
+                "there is no sandbox yet; add one with podstage sandbox add NAME, or give all, \
+                 also later ones, with --all-sandboxes"
+                    .to_owned(),
+            ),
+            1 => Ok(Sandboxes::Only(vec![names.remove(0)])),
+            _ => Err(format!(
+                "which sandbox may the device open? Name it with --sandbox, or give all with \
+                 --all-sandboxes:{}",
+                names
+                    .iter()
+                    .map(|n| format!("\n  --sandbox {n}"))
+                    .collect::<String>()
+            )),
+        })
+    }
+}
+
+/// `names` as a list, or the text that names those that are no sandbox.
+fn listed_only(env: &Env, names: Vec<Sid>) -> Result<std::result::Result<Sandboxes, String>> {
+    let cfg = config::load(&env.ctx)?;
+    let unknown: Vec<&str> = names
+        .iter()
+        .filter(|s| !cfg.sandboxes.iter().any(|c| c.name == **s))
+        .map(Sid::as_str)
+        .collect();
+    if !unknown.is_empty() {
+        return Ok(Err(format!("no sandbox {}", unknown.join(", "))));
+    }
+    Ok(Ok(Sandboxes::Only(names)))
+}
 
 /// What the pairing route may take: the core's wait for the head, and the
 /// service's own work around it.
@@ -39,7 +101,7 @@ pub struct Args {
 
 #[derive(Subcommand)]
 enum Command {
-    /// List the devices with their kind, last use and sandboxes.
+    /// List the devices with their kind, right, last use and sandboxes.
     List,
     /// Pair the Moonlight that shows this PIN; without a PIN, list the
     /// waiting requests.
@@ -49,6 +111,8 @@ enum Command {
         /// when one waits.
         #[arg(long, value_name = "ID")]
         request: Option<String>,
+        #[command(flatten)]
+        gets: Gets,
     },
     /// Sign a device out and forget its pairing.
     Remove {
@@ -67,18 +131,41 @@ enum Command {
         #[arg(long, value_name = "SANDBOX", value_parser = sid)]
         sandbox: Vec<Sid>,
     },
+    /// Set whether a signed-in device only plays or manages podstage as
+    /// well.
+    Right {
+        /// Id or name from `podstage device list`.
+        name: String,
+        right: Right,
+    },
+}
+
+/// What a signed-in device may do.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Right {
+    Play,
+    Manage,
 }
 
 pub fn run(env: &Env, args: Args) -> ExitCode {
     body(|| match args.command {
         Command::List => list(env),
-        Command::Pair { pin, request } => pair(env, pin.as_deref(), request.as_deref()),
+        Command::Pair { pin, request, gets } => pair(env, pin.as_deref(), request.as_deref(), gets),
         Command::Remove { name } => {
             ops::devices::revoke(&env.ctx, Caller::Local, &name)?;
             println!("Removed '{name}'.");
             Ok(ExitCode::SUCCESS)
         }
         Command::Allow { name, all, sandbox } => allow(env, &name, all, sandbox),
+        Command::Right { name, right } => {
+            let right = match right {
+                Right::Play => DeviceRight::Play,
+                Right::Manage => DeviceRight::Manage,
+            };
+            let device = ops::devices::set_right(&env.ctx, &name, right)?;
+            println!("'{}' {}.", device.name, may(device.right));
+            Ok(ExitCode::SUCCESS)
+        }
     })
 }
 
@@ -96,22 +183,24 @@ fn list(env: &Env) -> Result<ExitCode> {
         .unwrap_or(0)
         .max("NAME".len());
     println!(
-        "{:width$}  {:9}  {:20}  SANDBOXES",
-        "NAME", "KIND", "LAST-SEEN"
+        "{:width$}  {:9}  {:6}  {:20}  SANDBOXES",
+        "NAME", "KIND", "MAY", "LAST-SEEN"
     );
     for d in found.devices {
         let seen = d.last_seen.map_or_else(|| "-".to_owned(), stamp);
         println!(
-            "{:width$}  {:9}  {seen:20}  {}",
+            "{:width$}  {:9}  {:6}  {seen:20}  {}",
             d.name,
             d.kind.as_str(),
+            d.right.as_str(),
             sandboxes(&d.sandboxes)
         );
     }
     Ok(ExitCode::SUCCESS)
 }
 
-fn sandboxes(s: &Sandboxes) -> String {
+/// What a device opens, for a line of output.
+pub fn sandboxes(s: &Sandboxes) -> String {
     match s.listed() {
         None => "all".to_owned(),
         Some(list) if list.is_empty() => "none".to_owned(),
@@ -123,16 +212,10 @@ fn allow(env: &Env, name: &str, all: bool, sandbox: Vec<Sid>) -> Result<ExitCode
     let wanted = if all {
         Sandboxes::All
     } else {
-        let cfg = config::load(&env.ctx)?;
-        let unknown: Vec<&str> = sandbox
-            .iter()
-            .filter(|s| !cfg.sandboxes.iter().any(|c| c.name == **s))
-            .map(Sid::as_str)
-            .collect();
-        if !unknown.is_empty() {
-            return Ok(usage(&format!("no sandbox {}", unknown.join(", "))));
+        match listed_only(env, sandbox)? {
+            Ok(only) => only,
+            Err(text) => return Ok(usage(&text)),
         }
-        Sandboxes::Only(sandbox)
     };
     let device = ops::devices::set_sandboxes(&env.ctx, name, wanted)?;
     println!("'{}' opens: {}.", device.name, sandboxes(&device.sandboxes));
@@ -142,9 +225,10 @@ fn allow(env: &Env, name: &str, all: bool, sandbox: Vec<Sid>) -> Result<ExitCode
 /// Pairs through the service while its socket answers, else in this
 /// process, where a head without a service is the only one to take the PIN.
 /// The PIN goes with one waiting request, see [`pick`]; without a PIN the
-/// waiting requests are listed. An error after the PIN went out is final: a
+/// waiting requests are listed. The device opens what `gets` chooses, asked
+/// for before the PIN goes out. An error after the PIN went out is final: a
 /// second try would hand the PIN out twice.
-pub fn pair(env: &Env, pin: Option<&str>, request: Option<&str>) -> Result<ExitCode> {
+pub fn pair(env: &Env, pin: Option<&str>, request: Option<&str>, gets: Gets) -> Result<ExitCode> {
     if let Some(pin) = pin {
         ops::devices::check_pin(pin).map_err(worded)?;
     }
@@ -165,6 +249,12 @@ pub fn pair(env: &Env, pin: Option<&str>, request: Option<&str>) -> Result<ExitC
             println!("Waiting for a PIN:{}", listed(&waiting));
         }
         return Ok(ExitCode::SUCCESS);
+    };
+    let opens = match gets.chosen(env)? {
+        Ok(opens) => opens,
+        Err(text) if !waiting.is_empty() => return Ok(usage(&text)),
+        // Nobody to give one to: the refusal below says so.
+        Err(_) => Sandboxes::Only(Vec::new()),
     };
     let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let chosen = match pick(request, &waiting, terminal, ask) {
@@ -187,21 +277,25 @@ pub fn pair(env: &Env, pin: Option<&str>, request: Option<&str>) -> Result<ExitC
             return Ok(ExitCode::FAILURE);
         }
     };
-    let name = match &client {
+    let (name, opens) = match &client {
         Some(client) => {
             let paired = client.devices_pair(&PinRequest {
                 request: chosen.request.clone(),
                 pin: pin.to_owned(),
+                sandboxes: Some(opens.listed()),
             });
-            paired.map_err(|e| worded(refused(e)))?.name
+            let paired = paired.map_err(|e| worded(refused(e)))?;
+            (paired.name, Sandboxes::from_listed(paired.sandboxes))
         }
         None => {
-            ops::devices::pair_moonlight(&env.ctx, Caller::Local, &chosen.request, pin)
-                .map_err(worded)?
-                .name
+            let request = &chosen.request;
+            let paired =
+                ops::devices::pair_moonlight(&env.ctx, Caller::Local, request, pin, Some(opens))
+                    .map_err(worded)?;
+            (paired.name, paired.sandboxes)
         }
     };
-    println!("Paired '{name}'.");
+    println!("Paired '{name}'; it opens: {}.", sandboxes(&opens));
     Ok(ExitCode::SUCCESS)
 }
 

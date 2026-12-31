@@ -85,7 +85,7 @@ fn ram(root: &Path) -> (Option<u64>, Option<u64>) {
 fn nvidia(ctx: &Ctx) -> Option<GpuLoad> {
     let cmd = Cmd::new("nvidia-smi")
         .args([
-            "--query-gpu=name,utilization.gpu,memory.used,memory.total,encoder.stats.sessionCount",
+            "--query-gpu=name,utilization.gpu,memory.used,memory.total",
             "--format=csv,noheader,nounits",
         ])
         .timeout(NVIDIA_TIMEOUT);
@@ -98,18 +98,17 @@ fn nvidia(ctx: &Ctx) -> Option<GpuLoad> {
     let percent = number().map(|p| p as f64);
     let vram_used_mb = number();
     let vram_total_mb = number();
-    let encoder_sessions = number().and_then(|n| u32::try_from(n).ok());
     Some(GpuLoad {
         name,
         percent,
         vram_used_mb,
         vram_total_mb,
-        encoder_sessions,
+        encoder_sessions: None,
     })
 }
 
 /// The amdgpu sysfs of the first AMD card. Each figure stands alone: some
-/// parts report no busy percentage. The driver counts no encoder sessions.
+/// parts report no busy percentage.
 fn amd(sys: &Path) -> Option<GpuLoad> {
     let drm = sys.join("class/drm");
     let mut cards: Vec<(u32, PathBuf)> = fs::read_dir(&drm)

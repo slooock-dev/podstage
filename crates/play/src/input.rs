@@ -1,15 +1,26 @@
-//! SDL input to the GameStream input protocol: pads with rumble, keyboard,
-//! relative mouse, touch.
+//! SDL input to the GameStream input protocol: pads with rumble, touchpads
+//! and motion, keyboard, relative mouse, touch.
+
+use std::collections::HashMap;
 
 use podstage_sdlui::Rect;
 use podstage_sdlui::sdl3::GamepadSubsystem;
 use podstage_sdlui::sdl3::event::{Event, WindowEvent};
 use podstage_sdlui::sdl3::gamepad::{Gamepad, GamepadType};
+use podstage_sdlui::sdl3::joystick::JoystickId;
 use podstage_sdlui::sdl3::keyboard::{Mod, Scancode};
-use podstage_sdlui::sdl3::mouse::MouseButton;
+use podstage_sdlui::sdl3::sensor::SensorType;
+use podstage_sdlui::steam::{Focus, Traits};
 
 use crate::ffi::{self, consts};
-use crate::pads::{BUTTONS, MAX_PADS, PadInfo, Pads, Stream, button_flag};
+use crate::pads::{MAX_PADS, PadInfo, Pads, Phase, Rules, Seen, Stream, Touch};
+
+mod keys;
+mod log;
+
+pub use keys::vk;
+use keys::{modifiers, mouse_button};
+use log::{Clicks, title};
 
 /// The host sends a rumble level until it sends another; SDL wants an end.
 const RUMBLE_MS: u32 = 30_000;
@@ -50,8 +61,11 @@ impl Capture {
 pub struct Input {
     gamepads: GamepadSubsystem,
     pads: Pads<Stream>,
-    /// The SDL pad of each slot, for rumble.
-    handles: [Option<Gamepad>; MAX_PADS],
+    /// The open SDL pads by their id, those without a slot too.
+    handles: HashMap<u32, Gamepad>,
+    /// What the log says of each slot.
+    told: HashMap<usize, (u32, PadInfo, &'static str)>,
+    clicks: Clicks,
     keys: Vec<u16>,
     buttons: Vec<u8>,
     /// Mouse travel short of a whole pixel.
@@ -63,11 +77,13 @@ pub struct Input {
 }
 
 impl Input {
-    pub fn new(gamepads: GamepadSubsystem) -> Input {
+    pub fn new(gamepads: GamepadSubsystem, rules: Rules) -> Input {
         Input {
             gamepads,
-            pads: Pads::new(Stream),
-            handles: Default::default(),
+            pads: Pads::new(Stream, rules),
+            handles: HashMap::new(),
+            told: HashMap::new(),
+            clicks: Clicks::default(),
             keys: Vec::new(),
             buttons: Vec::new(),
             rest: (0.0, 0.0),
@@ -102,7 +118,28 @@ impl Input {
             ffi::send_mouse_button(b, false);
         }
         self.finger = None;
-        self.pads.send_all(true);
+        self.pads.release();
+    }
+
+    /// Who has the input in Gaming Mode; `send`: the overlay is closed.
+    pub fn focus(&mut self, focus: Focus, send: bool) {
+        self.pads.focus(focus, send);
+        self.tell();
+    }
+
+    /// Whether the overlay may read `e`: not a pad without a slot, nor one
+    /// the Steam menu has.
+    pub fn listens(&self, e: &Event) -> bool {
+        match e {
+            Event::GamepadButtonDown { which, .. }
+            | Event::GamepadButtonUp { which, .. }
+            | Event::GamepadAxisMotion { which, .. } => self.pads.listens(u32::from(*which)),
+            _ => true,
+        }
+    }
+
+    pub fn has_pad(&self) -> bool {
+        self.pads.any()
     }
 
     /// True: a pad's combo ran its second; the overlay opens.
@@ -111,10 +148,35 @@ impl Input {
     }
 
     pub fn rumble(&mut self, index: u16, low: u16, high: u16) {
-        if let Some(Some(g)) = self.handles.get_mut(usize::from(index))
+        if let Some(g) = self.handle(index)
             && let Err(e) = g.set_rumble(low, high, RUMBLE_MS)
         {
             eprintln!("podstage-play: rumble: {e}");
+        }
+    }
+
+    fn handle(&mut self, index: u16) -> Option<&mut Gamepad> {
+        self.handles.get_mut(&self.pads.which(usize::from(index))?)
+    }
+
+    /// The host wants a motion sensor of a pad (`LI_MOTION_TYPE_*`), this
+    /// often a second; 0 ends it. SDL sends its values from here on.
+    pub fn motion(&mut self, index: u16, kind: u8, rate_hz: u16) {
+        let has = self.pads.motion_asked(usize::from(index), kind, rate_hz);
+        let sensor = if kind == consts::MOTION_GYRO {
+            SensorType::Gyroscope
+        } else {
+            SensorType::Accelerometer
+        };
+        eprintln!(
+            "podstage-play: the host asks for the {sensor:?} of pad {index} at {rate_hz} Hz{}",
+            if has { "" } else { ", which it does not have" }
+        );
+        if has
+            && let Some(g) = self.handle(index)
+            && let Err(e) = g.sensor_set_enabled(sensor, rate_hz != 0)
+        {
+            eprintln!("podstage-play: {sensor:?}: {e}");
         }
     }
 
@@ -124,19 +186,83 @@ impl Input {
         match e {
             Event::GamepadAdded { which, .. } => self.added(u32::from(*which)),
             Event::GamepadRemoved { which, .. } => {
-                if let Some(at) = self.pads.removed(u32::from(*which)) {
-                    self.handles[at] = None;
-                }
+                let which = u32::from(*which);
+                self.pads.removed(which);
+                self.tell();
+                self.handles.remove(&which);
             }
             Event::GamepadButtonDown { which, button, .. } => {
-                let b = *button;
-                self.pads
-                    .change(u32::from(*which), v.now_ms, v.send, |s| s.button(b, true));
+                let which = u32::from(*which);
+                if self.whole(which) {
+                    self.clicks.firmware(*button);
+                }
+                self.pads.button(which, *button, true, v.now_ms, v.send);
             }
             Event::GamepadButtonUp { which, button, .. } => {
-                let b = *button;
                 self.pads
-                    .change(u32::from(*which), v.now_ms, v.send, |s| s.button(b, false));
+                    .button(u32::from(*which), *button, false, v.now_ms, v.send);
+            }
+            Event::GamepadTouchpadDown {
+                which,
+                touchpad,
+                finger,
+                x,
+                y,
+                pressure,
+                ..
+            } => self.pad_touch(
+                *which,
+                Phase::Down,
+                (*touchpad, *finger),
+                (*x, *y),
+                *pressure,
+                v,
+            ),
+            Event::GamepadTouchpadMotion {
+                which,
+                touchpad,
+                finger,
+                x,
+                y,
+                pressure,
+                ..
+            } => self.pad_touch(
+                *which,
+                Phase::Move,
+                (*touchpad, *finger),
+                (*x, *y),
+                *pressure,
+                v,
+            ),
+            Event::GamepadTouchpadUp {
+                which,
+                touchpad,
+                finger,
+                x,
+                y,
+                pressure,
+                ..
+            } => self.pad_touch(
+                *which,
+                Phase::Up,
+                (*touchpad, *finger),
+                (*x, *y),
+                *pressure,
+                v,
+            ),
+            Event::GamepadSensorUpdated {
+                timestamp,
+                which,
+                sensor,
+                data,
+            } => {
+                let kind = match sensor {
+                    SensorType::Accelerometer => consts::MOTION_ACCEL,
+                    SensorType::Gyroscope => consts::MOTION_GYRO,
+                    _ => return false,
+                };
+                self.pads
+                    .motion(u32::from(*which), kind, *data, *timestamp, v.send);
             }
             Event::GamepadAxisMotion {
                 which, axis, value, ..
@@ -247,7 +373,7 @@ impl Input {
     }
 
     fn added(&mut self, which: u32) {
-        if self.pads.index(which).is_some() {
+        if self.handles.contains_key(&which) {
             return;
         }
         let gamepad = match self.gamepads.open(which.into()) {
@@ -266,19 +392,77 @@ impl Input {
             | GamepadType::NintendoSwitchJoyconPair => consts::PAD_NINTENDO,
             _ => consts::PAD_UNKNOWN,
         };
-        let buttons = BUTTONS
-            .iter()
-            .filter(|b| gamepad.has_button(**b))
-            .filter_map(|b| button_flag(*b))
-            .fold(0, |m, f| m | f);
-        let info = PadInfo {
-            kind,
-            buttons,
-            caps: consts::CAP_TRIGGERS_RUMBLE,
-        };
-        if let Some(at) = self.pads.added(which, info) {
-            self.handles[at] = Some(gamepad);
+        let traits = Traits::of(&gamepad);
+        let seen = Seen::new(kind, traits, |b| gamepad.has_button(b));
+        if self.pads.added(which, seen).is_none() {
+            eprintln!(
+                "podstage-play: {} gets no slot: its controller has one, or all are taken",
+                title(&gamepad)
+            );
         }
+        self.handles.insert(which, gamepad);
+        self.tell();
+    }
+
+    /// Logs each slot whose pad changed, or the way it is sent.
+    fn tell(&mut self) {
+        for at in 0..MAX_PADS {
+            let now = self
+                .pads
+                .which(at)
+                .zip(self.pads.info(at))
+                .map(|(which, info)| (which, info, self.pads.why(at)));
+            if now == self.told.get(&at).copied() {
+                continue;
+            }
+            let Some((which, info, why)) = now else {
+                self.told.remove(&at);
+                eprintln!("podstage-play: pad {at} is gone");
+                continue;
+            };
+            self.told.insert(at, (which, info, why));
+            let pad = self.handles.get(&which).map(title).unwrap_or_default();
+            eprintln!(
+                "podstage-play: pad {at} is {pad}, {why}: kind {}, capabilities {:#x}, buttons {:#x}",
+                info.kind, info.caps, info.buttons
+            );
+        }
+    }
+
+    /// Whether the trackpads of the pad `which` are sent.
+    fn whole(&self, which: u32) -> bool {
+        self.pads
+            .index(which)
+            .and_then(|at| self.pads.info(at))
+            .is_some_and(|i| i.trackpads)
+    }
+
+    /// A finger on a pad's own touchpad: `place` its touchpad and number.
+    fn pad_touch(
+        &mut self,
+        which: JoystickId,
+        phase: Phase,
+        place: (i32, i32),
+        at: (f32, f32),
+        force: f32,
+        v: &View,
+    ) {
+        let which = u32::from(which);
+        let (Ok(touchpad), Ok(finger)) = (usize::try_from(place.0), usize::try_from(place.1))
+        else {
+            return;
+        };
+        let t = Touch {
+            touchpad,
+            finger,
+            phase,
+            at,
+            force,
+        };
+        if self.whole(which) {
+            self.clicks.touch(&t);
+        }
+        self.pads.touch(which, &t, v.now_ms, v.send);
     }
 
     /// `pos` from 0 to 1 over the window, mapped onto the picture. A touch
@@ -317,109 +501,6 @@ impl Input {
             ffi::send_mouse_button(1, false);
         }
     }
-}
-
-fn mouse_button(b: MouseButton) -> Option<u8> {
-    Some(match b {
-        MouseButton::Left => 1,
-        MouseButton::Middle => 2,
-        MouseButton::Right => 3,
-        MouseButton::X1 => 4,
-        MouseButton::X2 => 5,
-        MouseButton::Unknown => return None,
-    })
-}
-
-fn modifiers(m: Mod) -> u8 {
-    let mut out = 0;
-    for (sdl, flag) in [
-        (Mod::LSHIFTMOD | Mod::RSHIFTMOD, consts::MOD_SHIFT),
-        (Mod::LCTRLMOD | Mod::RCTRLMOD, consts::MOD_CTRL),
-        (Mod::LALTMOD | Mod::RALTMOD, consts::MOD_ALT),
-        (Mod::LGUIMOD | Mod::RGUIMOD, consts::MOD_META),
-    ] {
-        if m.intersects(sdl) {
-            out |= flag;
-        }
-    }
-    out
-}
-
-/// The Windows virtual key GameStream sends for a key position. Keys
-/// without one are not sent.
-pub fn vk(sc: Scancode) -> Option<u16> {
-    use Scancode as S;
-    let letter = sc as i32 - S::A as i32;
-    if (0..26).contains(&letter) {
-        return Some(0x41 + letter as u16);
-    }
-    let digit = sc as i32 - S::_1 as i32;
-    if (0..9).contains(&digit) {
-        return Some(0x31 + digit as u16);
-    }
-    let f = sc as i32 - S::F1 as i32;
-    if (0..12).contains(&f) {
-        return Some(0x70 + f as u16);
-    }
-    let f = sc as i32 - S::F13 as i32;
-    if (0..12).contains(&f) {
-        return Some(0x7C + f as u16);
-    }
-    let kp = sc as i32 - S::Kp1 as i32;
-    if (0..9).contains(&kp) {
-        return Some(0x61 + kp as u16);
-    }
-    Some(match sc {
-        S::_0 => 0x30,
-        S::Return | S::KpEnter => 0x0D,
-        S::Escape => 0x1B,
-        S::Backspace => 0x08,
-        S::Tab => 0x09,
-        S::Space => 0x20,
-        S::Minus => 0xBD,
-        S::Equals => 0xBB,
-        S::LeftBracket => 0xDB,
-        S::RightBracket => 0xDD,
-        S::Backslash | S::NonUsHash => 0xDC,
-        S::Semicolon => 0xBA,
-        S::Apostrophe => 0xDE,
-        S::Grave => 0xC0,
-        S::Comma => 0xBC,
-        S::Period => 0xBE,
-        S::Slash => 0xBF,
-        S::CapsLock => 0x14,
-        S::PrintScreen => 0x2C,
-        S::ScrollLock => 0x91,
-        S::Pause => 0x13,
-        S::Insert => 0x2D,
-        S::Home => 0x24,
-        S::PageUp => 0x21,
-        S::Delete => 0x2E,
-        S::End => 0x23,
-        S::PageDown => 0x22,
-        S::Right => 0x27,
-        S::Left => 0x25,
-        S::Down => 0x28,
-        S::Up => 0x26,
-        S::NumLockClear => 0x90,
-        S::KpDivide => 0x6F,
-        S::KpMultiply => 0x6A,
-        S::KpMinus => 0x6D,
-        S::KpPlus => 0x6B,
-        S::Kp0 => 0x60,
-        S::KpPeriod => 0x6E,
-        S::NonUsBackslash => 0xE2,
-        S::Application => 0x5D,
-        S::LCtrl => 0xA2,
-        S::LShift => 0xA0,
-        S::LAlt => 0xA4,
-        S::LGui => 0x5B,
-        S::RCtrl => 0xA3,
-        S::RShift => 0xA1,
-        S::RAlt => 0xA5,
-        S::RGui => 0x5C,
-        _ => return None,
-    })
 }
 
 /// A window position as a position in `picture` and the picture's size,

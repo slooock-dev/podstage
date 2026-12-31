@@ -36,6 +36,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::calls::{answer, decode};
+use super::group;
 use crate::error::{Error, Result};
 use crate::fsx;
 use crate::pyjson::json_compact;
@@ -52,6 +53,18 @@ const REMOTE_TARGET: &str = "/run/podstage-seccomp-default.json";
 /// What the remote read waits: a container start and one `cat`.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// What a session start asks of podman at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    /// The derived profile's path.
+    pub profile: PathBuf,
+    /// podman's cgroup manager.
+    pub manager: Option<String>,
+    /// The host's number of the session's device group; None when podman's
+    /// map does not hold it ([`group::host_gid`]).
+    pub gid: Option<u32>,
+}
+
 /// Writes the derived profile to `data_dir/setup/seccomp-kcmp.json` and
 /// returns that path, for `--security-opt seccomp=<path>`. podman's
 /// default is the file `podman info` names (containers.conf can point
@@ -62,10 +75,10 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// shaped as a profile, and a failed write. A refusal leaves the derived
 /// file as it was.
 ///
-/// With the path comes podman's cgroup manager as the same `podman info`
-/// names it: a session start asks podman once for both.
-pub fn profile_and_manager(ctx: &Ctx, root: &Path) -> Result<(PathBuf, Option<String>)> {
-    let (source, bytes, manager) = default_profile(ctx, root)?;
+/// With the path comes what the same `podman info` says beside it: a
+/// session start asks podman once for all of it.
+pub fn asked(ctx: &Ctx, root: &Path) -> Result<Asked> {
+    let (source, bytes, (manager, gid)) = default_profile(ctx, root)?;
     let invalid = |why: String| {
         Error::new(
             Code::Internal,
@@ -84,19 +97,30 @@ pub fn profile_and_manager(ctx: &Ctx, root: &Path) -> Result<(PathBuf, Option<St
     })?;
     let path = ctx.paths.data_dir.join("setup").join("seccomp-kcmp.json");
     fsx::write_if_changed(&path, &text)?;
-    Ok((path, manager))
+    Ok(Asked {
+        profile: path,
+        manager,
+        gid,
+    })
 }
 
+/// [`Asked::manager`] and [`Asked::gid`].
+type Facts = (Option<String>, Option<u32>);
+
 /// The default profile podman applies, asked for rather than assumed:
-/// its path and its bytes, with podman's cgroup manager. A local podman's
-/// is read here, a remote service's through the service ([`read_remote`]).
-fn default_profile(ctx: &Ctx, root: &Path) -> Result<(PathBuf, Vec<u8>, Option<String>)> {
+/// its path and its bytes, with podman's cgroup manager and the device
+/// group. A local podman's is read here, a remote service's through the
+/// service ([`read_remote`]).
+fn default_profile(ctx: &Ctx, root: &Path) -> Result<(PathBuf, Vec<u8>, Facts)> {
     let cmd = Cmd::new("podman")
-        .args(["info", "--format", "json"])
+        .args(group::INFO_ARGS)
         .timeout(INFO_TIMEOUT);
     let info: Info = decode(&cmd, &answer(ctx, &cmd)?)?;
     let host = info.host.unwrap_or_default();
-    let manager = host.cgroup_manager;
+    let facts = (
+        host.cgroup_manager,
+        host.id_mappings.and_then(|m| m.host_gid()),
+    );
     let named = host
         .security
         .and_then(|s| s.seccomp_profile_path)
@@ -105,7 +129,7 @@ fn default_profile(ctx: &Ctx, root: &Path) -> Result<(PathBuf, Vec<u8>, Option<S
     if host.service_is_remote {
         let source = named.unwrap_or_else(|| PathBuf::from(FALLBACK));
         let bytes = read_remote(ctx, &source)?;
-        return Ok((source, bytes, manager));
+        return Ok((source, bytes, facts));
     }
     let fallback = root.join(FALLBACK.trim_start_matches('/'));
     let source = named
@@ -122,7 +146,7 @@ fn default_profile(ctx: &Ctx, root: &Path) -> Result<(PathBuf, Vec<u8>, Option<S
             )
         })?;
     let bytes = fs::read(&source).map_err(|e| Error::io("read", &source, &e))?;
-    Ok((source, bytes, manager))
+    Ok((source, bytes, facts))
 }
 
 /// The bytes of `source` on the remote service's side: `podman run` of the
@@ -235,6 +259,8 @@ struct Host {
     security: Option<Security>,
     #[serde(rename = "cgroupManager")]
     cgroup_manager: Option<String>,
+    #[serde(rename = "idMappings")]
+    id_mappings: Option<group::Mapping>,
 }
 
 #[derive(Deserialize)]

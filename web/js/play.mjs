@@ -1,9 +1,10 @@
 // Play mode: sandbox tiles and a session screen per sandbox. Sofa density:
 // text from 24 px, targets from 64 px at 1280x800, arrows/Enter/Escape and
 // the gamepad through focus.mjs. What a sandbox shows is decided in
-// play_state.mjs. The stream runs in Moonlight, or in the Android app's own
-// stream page ("Play here", through its bridge): the screen says what to add
-// in Moonlight, opens either, and starts Steam's sign-in over the stream.
+// play_state.mjs. The stream runs in Moonlight, or in the stream page ("Play
+// here"): the Android app's own through its bridge, in a browser a tab of its
+// own (play_tab.mjs). The screen says what to add in Moonlight, opens either,
+// and starts Steam's sign-in over the stream.
 //
 // GET state is polled every POLL_MS while Play is shown and the page is
 // visible. A poll rebuilds the screen only when what it shows changed
@@ -18,15 +19,16 @@ import { registerPlay } from "./app.mjs";
 import { append, clear, el } from "./dom.mjs";
 import { focus, focusables } from "./focus.mjs";
 import { holdButton } from "./hold.mjs";
-import { codeText, t } from "./i18n.mjs";
+import { blockerText, t } from "./i18n.mjs";
 import { playJobRefusal, playRefusal, refusal } from "./manage/util.mjs";
 import { playActions } from "./play_actions.mjs";
 import { closeOverlay, openNewSandbox, openOverlay, overlayOpen, setFallback } from "./play_overlay.mjs";
 import {
   moonlightBridge, needsLogin, playerBlocked, playerBridge, sandboxState, sessionJob, sessionOf, surfaceRow,
 } from "./play_state.mjs";
+import { canPlay, streamPage } from "./play_tab.mjs";
 import {
-  connectView, legend, percent, resolutionLabel, runTime, stateLabel, stats, streamMode,
+  connectView, legend, percent, playsOnly, resolutionLabel, runTime, stateLabel, stats, streamMode,
   surfaceLine, tilesModel, tilesView,
 } from "./play_view.mjs";
 import { drawPreview } from "./preview.mjs";
@@ -55,8 +57,10 @@ const ui = {
   stopping: new Set(),
   // Sandboxes whose sign-in or its finish this page sent and has not seen end.
   signing: new Set(),
-  // Sandboxes whose "Play here" is under way.
+  // Sandboxes whose "Play here" is under way; those whose tab has not
+  // answered yet.
   playing: new Set(),
+  tabs: new Set(),
   // {sandbox, info}: the Moonlight connect info of the screen shown.
   connect: null,
   disposers: [],
@@ -274,6 +278,7 @@ function sessionModel(name) {
   const hostDown = !ui.state.host.up;
   const connect = ui.connect && ui.connect.sandbox === name ? ui.connect.info : null;
   const idle = !session && !job;
+  const tab = !hostDown && Boolean(streamPage(window, ui.ctx && ui.ctx.hello));
   return {
     name,
     state,
@@ -282,20 +287,23 @@ function sessionModel(name) {
     moonlight: Boolean(moonlightBridge(window)) && Boolean(connect) && !hostDown && state !== "blocked",
     login: idle && sb.steam && needsLogin(sb),
     // Over a running session, or one this press can start.
-    here: Boolean(playerBridge(window)) && !hostDown && (session
+    here: ((Boolean(playerBridge(window)) && !hostDown) || (tab && canPlay(window))) && (session
       ? session.status === "running"
       : idle && state === "ready" && !(sb.steam && needsLogin(sb))),
     playing: ui.playing.has(name),
+    opening: ui.tabs.has(name),
+    cannot: tab && !canPlay(window),
     outdated: playerBlocked(window) && !hostDown,
     finish: Boolean(session && session.login),
     busy: Boolean(job),
     signing: ui.signing.has(name),
     resolution: streamMode(session) || resolutionLabel(sb),
     surface: surfaceRow(sb, session),
+    plays: playsOnly(ui.state),
     stopping: ui.stopping.has(name),
     job: job && job.progress ? job.progress.text : "",
     // A running session is not held up by the gates of a new start.
-    blockers: session ? [] : sb.blockers.map((b) => [b.code, b.detail]),
+    blockers: session ? [] : sb.blockers.map(blockerText),
     // A reserved start has no preview to speak of yet.
     preview: session && session.status === "running" ? previewText(session) : "",
     warning: session ? desktopLines(session).join(" ") : "",
@@ -326,11 +334,16 @@ function body(model) {
   if (model.outdated) {
     out.push(el("p", { class: "warn" }, t("This WebView cannot open the stream. Update Android System WebView.")));
   }
+  if (model.cannot) {
+    out.push(el("p", { class: "muted" }, t("This browser cannot play the stream. Chrome, Edge and Firefox from version 155 can.")));
+  }
+  if (model.opening) {
+    out.push(el("p", { role: "status" }, t("Go on past the browser's warning in the new tab. The stream starts there.")));
+  }
   if (model.connect) out.push(connectView(model.connect));
   out.push(model.notices.map((text) => el("p", { class: "warn" }, text)));
   if (model.blockers.length) {
-    out.push(el("ul", { class: "reasons" }, model.blockers.map(([code, detail]) =>
-      el("li", {}, codeText(code, detail)))));
+    out.push(el("ul", { class: "reasons" }, model.blockers.map((text) => el("li", {}, text))));
   }
   if (model.job) out.push(el("p", { class: "mono muted job-line" }, model.job));
   if (model.running) {

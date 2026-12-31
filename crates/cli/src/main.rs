@@ -8,10 +8,9 @@ use podstage_core::paths::Paths;
 use podstage_core::podman::argv::SHARE_TARGET;
 use podstage_core::runner::Inside;
 use podstage_core::runner::launch::Queued;
-use podstage_core::runner::perf::Probe;
-use podstage_core::runner::touch;
 use podstage_proto::Sid;
 use podstage_proto::api::WebPage;
+use podstage_proto::i18n::env_lang;
 use podstage_proto::session_files::paths::APP_SHARE;
 
 mod cmd;
@@ -32,12 +31,11 @@ struct Cli {
 
 /// The roles a session runs; outside a session they are hidden from
 /// `--help`.
-const IN_SESSION: [&str; 6] = [
+const IN_SESSION: [&str; 5] = [
     insession::GAME_RUN,
     "saves",
     "healthcheck",
     "perf-probe",
-    "touch-pin",
     "launch-when-ready",
 ];
 
@@ -62,16 +60,9 @@ macro_rules! commands {
             Saves(insession::Saves),
             /// Check what a session needs of its container, one line per check.
             Healthcheck,
-            /// Write the frame rate gamescope reports to perf.json.
+            /// Write the frame rate the compositor reports to perf.json.
             #[command(name = "perf-probe")]
-            PerfProbe {
-                /// Measure gamescope's focused window: a session without Steam.
-                #[arg(long)]
-                focused: bool,
-            },
-            /// Keep gamescope's touch click mode on the pin.
-            #[command(name = "touch-pin")]
-            TouchPin,
+            PerfProbe,
             /// Launch a Steam app once Steam's UI is up.
             #[command(name = "launch-when-ready")]
             LaunchWhenReady { id: String },
@@ -192,10 +183,7 @@ fn main() -> ExitCode {
         }
         Command::Saves(cmd) => insession::saves(Paths::from_env(), &inside_env(), cmd),
         Command::Healthcheck => insession::healthcheck(Paths::from_env(), &inside_env()),
-        Command::PerfProbe { focused } => {
-            insession::perf_probe(Paths::from_env(), &probe_env(focused))
-        }
-        Command::TouchPin => insession::touch_pin(Paths::from_env(), &touch_pin_env()),
+        Command::PerfProbe => insession::perf_probe(Paths::from_env(), &inside_env().share),
         Command::LaunchWhenReady { id } => {
             insession::launch_when_ready(Paths::from_env(), &queued_env(), &id)
         }
@@ -252,18 +240,6 @@ fn inside_env() -> Inside {
     }
 }
 
-/// What `perf-probe` reads of the process environment; this is the one
-/// place.
-fn probe_env(focused: bool) -> Probe {
-    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
-    Probe {
-        display: var("GAMESCOPE_WAYLAND_DISPLAY").map(PathBuf::from),
-        runtime_dir: var("XDG_RUNTIME_DIR").map(PathBuf::from),
-        share: inside_env().share,
-        focused,
-    }
-}
-
 /// What `launch-when-ready` reads of the process environment: Steam's
 /// logs below `HOME` (the sandbox HOME without it); the watch of a hold
 /// ends with PID 1 of the app's sandbox.
@@ -276,14 +252,6 @@ fn queued_env() -> Queued {
         share: inside_env().share,
         session_pid: 1,
     }
-}
-
-/// The pin of `touch-pin`: `PS_TOUCH_CLICK_MODE`, the default without it.
-fn touch_pin_env() -> String {
-    std::env::var("PS_TOUCH_CLICK_MODE")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| touch::DEFAULT_PIN.to_owned())
 }
 
 /// The program that runs now: the AppImage when run from one, else this
@@ -302,59 +270,6 @@ fn serve_env() -> serve::Env {
         system_bus: std::env::var("DBUS_SYSTEM_BUS_ADDRESS")
             .ok()
             .filter(|v| !v.is_empty()),
-        lang: env_lang(|name| std::env::var(name).ok()),
-    }
-}
-
-/// The languages the catalog has, English being its source.
-const LANGS: [&str; 2] = ["en", "de"];
-
-/// The language of the environment: the first of `PS_LANG`, `LC_ALL`,
-/// `LC_MESSAGES`, `LANG`, `LANGUAGE` whose first two letters name a
-/// language of [`LANGS`] (`de_DE.UTF-8`, `de-DE` and `de:en` give `de`);
-/// English when none does.
-fn env_lang(var: impl Fn(&str) -> Option<String>) -> String {
-    ["PS_LANG", "LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"]
-        .iter()
-        .filter_map(|name| var(name))
-        .filter_map(|value| value.get(..2).map(str::to_ascii_lowercase))
-        .find(|code| LANGS.contains(&code.as_str()))
-        .unwrap_or_else(|| "en".to_owned())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::env_lang;
-
-    #[test]
-    fn test_the_environment_names_the_language() {
-        podstage_testkit::covers!("F-TRY-01", "F-I18-03");
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |name: &str| {
-                pairs
-                    .iter()
-                    .find(|(n, _)| *n == name)
-                    .map(|(_, v)| (*v).to_owned())
-            }
-        };
-        assert_eq!(env_lang(env(&[("LANG", "de_DE.UTF-8")])), "de");
-        assert_eq!(env_lang(env(&[("LANGUAGE", "de:en")])), "de");
-        assert_eq!(
-            env_lang(env(&[("LC_ALL", "fr_FR"), ("LANG", "de-DE")])),
-            "de"
-        );
-        assert_eq!(env_lang(env(&[("PS_LANG", "en"), ("LANG", "de_DE")])), "en");
-        // The order: LC_ALL, LC_MESSAGES, LANG, LANGUAGE.
-        assert_eq!(
-            env_lang(env(&[("LC_ALL", "en_US"), ("LC_MESSAGES", "de_DE")])),
-            "en"
-        );
-        assert_eq!(
-            env_lang(env(&[("LC_MESSAGES", "de"), ("LANG", "en_US")])),
-            "de"
-        );
-        assert_eq!(env_lang(env(&[("LANG", "en"), ("LANGUAGE", "de")])), "en");
-        assert_eq!(env_lang(env(&[("LANG", "C")])), "en");
-        assert_eq!(env_lang(env(&[])), "en");
+        lang: env_lang(|name| std::env::var(name).ok()).to_owned(),
     }
 }

@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use podstage_core::config::{GameKind, PrefixMode, RawGame};
+use podstage_core::fsx;
 use podstage_core::games::model::{Game, Roots};
 use podstage_core::run::Ctx;
 use podstage_core::sources::{self, MAX_RECORDS};

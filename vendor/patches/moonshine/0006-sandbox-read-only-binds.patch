@@ -70,7 +70,7 @@ index 6c67036..1c45f5a 100644
  	fn spec_with_envs(sandbox: &SandboxConfig, envs: Vec<String>) -> LaunchSpec<'_> {
  		LaunchSpec {
 diff --git a/src/sandbox/mod.rs b/src/sandbox/mod.rs
-index ca95c54..9b7a61b 100644
+index 7f16b32..1d0c4f4 100644
 --- a/src/sandbox/mod.rs
 +++ b/src/sandbox/mod.rs
 @@ -75,6 +75,15 @@ pub struct SandboxConfig {

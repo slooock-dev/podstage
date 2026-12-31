@@ -26,7 +26,7 @@ use std::time::Duration;
 use podstage_core::auth::devices;
 use podstage_core::auth::rights::Sandboxes;
 use podstage_core::run::{Cmd, Outcome};
-use podstage_core::session::{apps, headlink::Head, state};
+use podstage_core::session::{CONTRACT_LABEL, apps, headlink::Head, state};
 use podstage_proto::api::Origin;
 use podstage_proto::api::PendingPairing;
 use podstage_proto::host::{
@@ -43,7 +43,7 @@ use podstage_service::tray::{PAIR, drive};
 use podstage_service::{Running, ServeOpts};
 use podstage_testkit::fake_head::waiting;
 use podstage_testkit::fake_head::{FakeHead, Options, Pair};
-use podstage_testkit::fake_podman::PodmanFake;
+use podstage_testkit::fake_podman::{ImageBuilder, PodmanFake};
 use podstage_testkit::wait::until;
 use podstage_testkit::{World, covers, logs, sid};
 use serde_json::json;
@@ -98,6 +98,11 @@ fn fast() -> Timing {
     }
 }
 
+/// An image whose streamer and head this build can talk to.
+fn fits(image: ImageBuilder<'_>) -> ImageBuilder<'_> {
+    image.label(CONTRACT_LABEL, &CONTRACT.to_string())
+}
+
 /// A world whose `podman run` makes the identity, prints the caps, or
 /// starts a fake head with its container in the table.
 struct Rig {
@@ -117,7 +122,7 @@ impl Rig {
         let world = World::new();
         world.config(config);
         let pod = world.run().podman();
-        pod.image(IMAGE).name(&world.paths().session_image()).add();
+        fits(pod.image(IMAGE).name(&world.paths().session_image())).add();
         world.procs().add_complete(std::process::id(), "head");
         let rig = Rig {
             world,
@@ -218,6 +223,7 @@ fn launch(id: u64, device: &str, app_id: i32) -> HeadCall {
             width: 1920,
             height: 1080,
             fps: 60,
+            fps_millihz: None,
         },
         keys: Keys {
             key: "00112233445566778899aabbccddeeff".to_owned(),

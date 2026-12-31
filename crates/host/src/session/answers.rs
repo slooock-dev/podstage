@@ -2,6 +2,7 @@
 //! streamer's session messages.
 
 use podstage_proto::host::{ErrorAnswer, HostCode, PrepareRequest};
+use podstage_proto::stream::exact_fps;
 use serde::Serialize;
 
 use crate::engine::{Failed, Keys};
@@ -18,6 +19,13 @@ pub(super) fn checked(req: &PrepareRequest) -> Result<Keys, String> {
     }
     if req.mode.width == 0 || req.mode.height == 0 || req.mode.fps == 0 {
         return Err("mode needs a width, a height and fps above 0".to_owned());
+    }
+    let mode = &req.mode;
+    if mode
+        .fps_millihz
+        .is_some_and(|m| !exact_fps(mode.fps, m, u32::MAX))
+    {
+        return Err("mode.fps_millihz does not round to mode.fps".to_owned());
     }
     if req.app.as_ref().is_some_and(|a| a.command.is_empty()) {
         return Err("app.command is empty".to_owned());

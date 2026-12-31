@@ -21,11 +21,19 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use podstage_proto::Code;
+use podstage_proto::host::CONTRACT;
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
 use crate::podman::calls::{ASK_TIMEOUT, answer, decode, decode_list, failure};
 use crate::run::{Cmd, Ctx, Outcome};
+
+/// The label of a session image whose streamer speaks the host contract;
+/// its value is the contract's major (`host::CONTRACT`). A sandbox start
+/// refuses an image without it or with another value (`image_missing`)
+/// before any container runs, and so does the head; the runtime session
+/// runs no streamer and skips the check ([`other_contract`]).
+pub const CONTRACT_LABEL: &str = "io.podstage.host-contract";
 
 /// How long facts are kept while nothing changes them.
 pub const FACTS_AGE: Duration = Duration::from_secs(60);
@@ -37,6 +45,32 @@ pub struct Facts {
     pub id: String,
     /// Empty for an image without labels.
     pub labels: HashMap<String, String>,
+}
+
+impl Facts {
+    /// Why this build cannot run a stream or the head from this image;
+    /// None when it can ([`other_contract`]).
+    pub fn unfit(&self) -> Option<String> {
+        other_contract(self.labels.get(CONTRACT_LABEL).map_or("", String::as_str))
+    }
+}
+
+/// Why this build cannot talk to the streamer and the head of a session
+/// image whose [`CONTRACT_LABEL`] is `theirs` (empty without one); None
+/// when it can. Such an image is as good as none: a session on it would run
+/// by the rules of another version, silently.
+pub fn other_contract(theirs: &str) -> Option<String> {
+    if theirs == CONTRACT.to_string() {
+        None
+    } else if theirs.is_empty() {
+        Some(format!(
+            "the session image carries no streamer (no label {CONTRACT_LABEL})"
+        ))
+    } else {
+        Some(format!(
+            "the session image's streamer speaks host contract {theirs}, this build {CONTRACT} (label {CONTRACT_LABEL})"
+        ))
+    }
 }
 
 /// The labels of the local image `image`, None when it is missing: `podman

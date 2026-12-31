@@ -112,6 +112,7 @@ impl Callbacks for Nothing {
     fn started(&self) {}
     fn terminated(&self, _: i32) {}
     fn rumble(&self, _: u16, _: u16, _: u16) {}
+    fn motion(&self, _: u16, _: u8, _: u16) {}
 }
 
 /// The only test here that starts a stream: the slot is process-wide.

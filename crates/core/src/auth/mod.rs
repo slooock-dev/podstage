@@ -79,12 +79,12 @@ const LOCK_WAIT: Duration = Duration::from_secs(5);
 #[cfg(feature = "failpoints")]
 pub mod lock_wait {
     use std::cell::{Cell, RefCell};
-    use std::sync::mpsc::Sender;
+    use std::sync::mpsc::SyncSender;
     use std::time::Duration;
 
     thread_local! {
         static WAIT: Cell<Option<Duration>> = const { Cell::new(None) };
-        static REACHED: RefCell<Option<Sender<()>>> = const { RefCell::new(None) };
+        static REACHED: RefCell<Option<SyncSender<()>>> = const { RefCell::new(None) };
     }
 
     /// Store changes of this thread wait `wait` for the lock; None
@@ -94,8 +94,9 @@ pub mod lock_wait {
     }
 
     /// Store changes of this thread send on `reached` before they wait for
-    /// the lock; None stops it.
-    pub fn note(reached: Option<Sender<()>>) {
+    /// the lock, and stop there until the test takes it when the channel
+    /// holds none; None stops it.
+    pub fn note(reached: Option<SyncSender<()>>) {
         REACHED.with(|r| *r.borrow_mut() = reached);
     }
 

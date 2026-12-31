@@ -11,9 +11,11 @@ use std::sync::Arc;
 use podstage_core::run::SystemRunner;
 use podstage_core::sys::SystemProcs;
 use podstage_launcher::app::{Launcher, Setup};
+use podstage_launcher::compositor;
 use podstage_launcher::pads::{Evdev, Pads};
 use podstage_launcher::procs::Times;
 use podstage_launcher::window::{self, Window};
+use podstage_proto::i18n::env_lang;
 use podstage_sdlui::sdl3;
 
 /// Warnings to stderr, which the session's journal keeps.
@@ -59,10 +61,9 @@ fn main() -> ExitCode {
         )
         .join(podstage_proto::session_files::paths::APP_SHARE);
     // "auto" follows the session's locale.
-    let lang = var("LANG").filter(|l| l.starts_with("de"));
-    // Games are X11 clients of gamescope's Xwayland, and its focus follows
-    // the newest mapped window: the launcher must be an X11 one too.
-    sdl3::hint::set("SDL_VIDEO_DRIVER", "x11,wayland");
+    let lang = env_lang(var);
+    let driver = compositor::video_driver();
+    sdl3::hint::set("SDL_VIDEO_DRIVER", driver);
     let runner = Arc::new(SystemRunner);
     let windows = runner.clone();
     let mut setup = Setup {
@@ -76,7 +77,7 @@ fn main() -> ExitCode {
     };
     let listed = podstage_launcher::games::load(&setup.home).language;
     if !matches!(listed.as_str(), "de" | "en") {
-        setup.lang = lang.map(|_| "de".to_owned());
+        setup.lang = (lang == "de").then(|| lang.to_owned());
     }
     let launcher = Rc::new(RefCell::new(Launcher::new(setup)));
     let run = Window::new(launcher.clone(), 1280, 800, true).and_then(|mut w| {

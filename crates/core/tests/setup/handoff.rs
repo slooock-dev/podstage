@@ -256,7 +256,7 @@ fn test_the_owner_rule_alone_makes_another_versions_session_matter() {
     // The default instance, whose root part removes the owner rule: the
     // session of the version before may rely on it.
     let ctx = ctx(&w);
-    let rule = system_file(&w, udev::OWNER_RULE, "rule");
+    let rule = system_file(&w, udev::SESSION_RULE, "rule");
     let err = uninstall::hand_off(&ctx, &host(&w), &keep()).unwrap_err();
     assert_eq!(err.code, Code::OtherSession, "{err}");
     assert_eq!(err.extra["container"], OLD_CONTAINER);
@@ -278,7 +278,7 @@ fn test_the_owner_rule_alone_makes_another_versions_session_matter() {
     w.run().podman();
     w.run().on("podman", ["container", "inspect"]).no_answer();
     let ctx = super::ctx(&w);
-    system_file(&w, udev::OWNER_RULE, "rule");
+    system_file(&w, udev::SESSION_RULE, "rule");
     let err = uninstall::hand_off(&ctx, &host(&w), &keep()).unwrap_err();
     assert_eq!(err.code, Code::NoAnswer, "{err}");
 }

@@ -1,12 +1,15 @@
-//! The device routes: the device list, name and sandboxes, revoke, the
-//! answers to access requests and the pairing of a Moonlight. A signed-in device does what the host
-//! does, its own rights included (rights are a play filter: design 6.6).
+//! The device routes: the device list, name, sandboxes and right, revoke,
+//! the answers to access requests and the pairing of a Moonlight. A device
+//! that manages does here what the host does, but for one thing: it lets
+//! no device manage (`ops::devices`).
 
+use podstage_core::auth::devices::Change;
 use podstage_core::auth::rights::Sandboxes;
-use podstage_core::ops::devices;
+use podstage_core::ops::devices::{self, Ask};
 use podstage_core::run::Caller;
 use podstage_proto::api::{
-    AccessRequest, AccessRequestList, Device, DeviceList, DevicePatch, Empty, PinRequest,
+    AccessRequest, AccessRequestList, AllowRequest, Device, DeviceList, DevicePatch, Empty,
+    PinRequest,
 };
 
 use super::auth::with_cookie;
@@ -33,6 +36,7 @@ fn device(d: podstage_core::auth::devices::Device) -> Device {
         kind: d.kind,
         last_seen: d.last_seen,
         sandboxes: d.sandboxes.listed(),
+        right: d.right,
     }
 }
 
@@ -45,19 +49,17 @@ pub fn list(shared: &Shared, req: Req) -> Answer {
     })
 }
 
-/// `PATCH /api/v1/auth/devices/{device}`: name and sandboxes in one
-/// write; `sandboxes` null opens every sandbox.
+/// `PATCH /api/v1/auth/devices/{device}`: name, sandboxes and right in
+/// one write; `sandboxes` null opens every sandbox.
 pub fn rename(shared: &Shared, req: Req) -> Answer {
     let ask: DevicePatch = req.json()?;
     let id = req.capture("device").unwrap_or_default();
-    let sandboxes = ask.sandboxes.map(Sandboxes::from_listed);
-    let changed = devices::patch(
-        &shared.ctx,
-        req.caller()?,
-        id,
-        ask.name.as_deref(),
-        sandboxes,
-    )?;
+    let change = Change {
+        name: ask.name.as_deref(),
+        sandboxes: ask.sandboxes.map(Sandboxes::from_listed),
+        right: ask.right,
+    };
+    let changed = devices::patch(&shared.ctx, req.caller()?, id, change)?;
     Reply::ok(&device(changed))
 }
 
@@ -80,7 +82,14 @@ pub fn revoke(shared: &Shared, req: Req) -> Answer {
 /// `POST /api/v1/auth/devices/pair`: waits for the handshake.
 pub fn pair(shared: &Shared, req: Req) -> Answer {
     let ask: PinRequest = req.json()?;
-    let paired = devices::pair_moonlight(&shared.ctx, req.caller()?, &ask.request, &ask.pin)?;
+    let sandboxes = ask.sandboxes.map(Sandboxes::from_listed);
+    let paired = devices::pair_moonlight(
+        &shared.ctx,
+        req.caller()?,
+        &ask.request,
+        &ask.pin,
+        sandboxes,
+    )?;
     shared.companion.forget_pushed();
     Reply::ok(&device(paired))
 }
@@ -111,21 +120,20 @@ pub fn requests(shared: &Shared, req: Req) -> Answer {
 
 /// `POST /api/v1/auth/requests/{request}/allow`.
 pub fn allow(shared: &Shared, req: Req) -> Answer {
-    answer(shared, &req, devices::allow)
+    let ask: AllowRequest = req.json()?;
+    let id = req.capture("request").unwrap_or_default();
+    let wants = Ask {
+        right: ask.right,
+        sandboxes: ask.sandboxes.map(Sandboxes::from_listed),
+    };
+    devices::allow(&shared.ctx, req.caller()?, id, wants)?;
+    Reply::ok(&Empty {})
 }
 
 /// `POST /api/v1/auth/requests/{request}/deny`.
 pub fn deny(shared: &Shared, req: Req) -> Answer {
-    answer(shared, &req, devices::deny)
-}
-
-fn answer(
-    shared: &Shared,
-    req: &Req,
-    op: fn(&podstage_core::run::Ctx, Caller, &str) -> podstage_core::error::Result<()>,
-) -> Answer {
     let _: Empty = req.json()?;
     let id = req.capture("request").unwrap_or_default();
-    op(&shared.ctx, req.caller()?, id)?;
+    devices::deny(&shared.ctx, req.caller()?, id)?;
     Reply::ok(&Empty {})
 }

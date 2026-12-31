@@ -1,7 +1,10 @@
 //! What the tray says on its own, and when.
 
+use podstage_core::auth::devices;
+use podstage_core::auth::requests::{self, AccessState};
 use podstage_core::error::Error;
 use podstage_proto::Code;
+use podstage_proto::api::DeviceRight;
 use podstage_service::tray::run::Checked;
 
 use super::*;
@@ -76,7 +79,7 @@ fn test_start_outcomes() {
     assert_eq!(n.len(), 1, "{n:?}");
     assert_eq!(
         n[0].body,
-        "The start of 'stream-b' failed: The streaming image is not built. Build it first."
+        "The start of 'stream-b' failed: The streaming image is missing or outdated. Build it, then start the session again."
     );
 
     // A blocked start of the tray's own opens the Sessions page.
@@ -191,9 +194,71 @@ fn test_a_device_asking_is_told_without_a_poll() {
         "{n:?}"
     );
     wait("the request's entry", || {
-        scene.model().find(&format!("{ALLOW}:tablet")).is_some()
+        keys(&scene.model()).iter().any(|k| k.starts_with(ALLOW))
     });
     assert_eq!(scene.model().icon, IconState::Attention);
+}
+
+/// With one sandbox to give, the entry lets the device in to play there;
+/// the label carries the number, and the click names the request it was
+/// made on, also when a second device asks under the same name.
+#[test]
+fn test_allow_works_from_the_menu_while_there_is_one_sandbox() {
+    covers!("F-DEV-18", "F-TRY-01");
+    let asked = |id: &str, check| PendingDevice {
+        id: id.to_owned(),
+        name: "tablet".to_owned(),
+        address: "192.168.1.50".to_owned(),
+        check,
+    };
+    let two = Extras {
+        requests: vec![asked("r1", 42), asked("r2", 17)],
+        ..Extras::default()
+    };
+    let one = state(ready(&["stream-a"]), vec![]);
+    let m = model::model(&one, &two, "en");
+    let entry = m.find(&format!("{ALLOW}:r2")).unwrap();
+    assert_eq!(entry.label, "Allow device 'tablet' if it shows 17");
+    assert_eq!(
+        entry.action,
+        Some(Action::Allow {
+            request: "r2".to_owned(),
+            sandbox: sid("stream-a")
+        })
+    );
+    // None and several are a question for the page.
+    for names in [&[][..], &["stream-a", "stream-b"]] {
+        let m = model::model(&state(ready(names), vec![]), &two, "en");
+        let entry = m.find(&format!("{ALLOW}:r1")).unwrap();
+        assert_eq!(entry.label, "Allow device 'tablet' …");
+        assert_eq!(entry.action, Some(Action::Open(Some(WebPage::Devices))));
+    }
+
+    // Through the route: the device plays, in that sandbox.
+    let config = "schema = 1\n\n[web]\nlan = false\naccess_requests = true\n\n\
+                  [[sandbox]]\nname = \"stream-a\"\nport_base = 47989\n";
+    let scene = Scene::with("en", one.clone(), config, Checked::default());
+    let ctx = scene.world.ctx();
+    let ticket = requests::ask(&ctx, "tablet", "192.168.1.50").unwrap();
+    let mut allowed = None;
+    scene.next(one.clone());
+    scene.click(&format!("{ALLOW}:{}", ticket.id));
+    wait("the token", || {
+        allowed = match requests::poll(&ctx, &ticket.id, ticket.poll.as_str()).unwrap() {
+            AccessState::Allowed { token } => Some(token),
+            _ => None,
+        };
+        allowed.is_some()
+    });
+    let device = devices::verify(&ctx, allowed.unwrap().as_str())
+        .unwrap()
+        .unwrap();
+    assert_eq!(device.right, DeviceRight::Play);
+    assert_eq!(device.sandboxes.listed(), Some(vec![sid("stream-a")]));
+    // Only the question itself was announced: the allow met no refusal.
+    let said = scene.notices();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].body.contains("Allow only if the device shows"));
 }
 
 #[test]
@@ -211,7 +276,7 @@ fn test_no_allow_while_access_requests_are_off() {
         .config("schema = 1\n\n[web]\nlan = false\naccess_requests = false\n");
     scene.next(state(ready(&["stream-a"]), vec![]));
     assert!(
-        scene.model().find(&format!("{ALLOW}:tablet")).is_none(),
+        !keys(&scene.model()).iter().any(|k| k.starts_with(ALLOW)),
         "{:?}",
         keys(&scene.model())
     );

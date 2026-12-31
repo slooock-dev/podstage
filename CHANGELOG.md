@@ -4,6 +4,53 @@ All notable changes to podstage are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] - 2026-12-31
+
+### Added
+
+- **Play in a desktop browser.** *Play here* in the Play view opens the stream in a tab of Chrome, Edge or Firefox (from version 155), with fullscreen, mouse, keyboard and gamepad. The web port serves that page over https with a certificate the host signs itself, so the browser warns once; restart running sessions after the update.
+- **LAN between sessions.** With more than one sandbox, sessions share a LAN of their own, so LAN games in them find each other; the desktop and other PCs are not on it. On by default from the next session start, off with Setup → *Sessions find each other for LAN games* or `podstage config session-lan off`.
+- **No automatic sleep while a device streams.** On KDE Plasma and GNOME the service holds off automatic sleep through the desktop, so the screen may still turn off and suspending by hand, the power key and the lid still work. Without either it takes a logind `idle` lock, which logind's own `IdleAction` honours.
+- **Covers from Heroic.** GOG and sideloaded games added from Heroic bring the pictures it has on disk, native and Flatpak; nothing is downloaded. A picture from its image cache has no file extension and is copied into podstage's artwork at the add.
+- **Course of the stream.** The Sessions page draws the last ten minutes of FPS, bitrate, encode time, round trip and loss beside the figures, collected while the page is open. The pointer reads the figures of one moment.
+- **Frames in step with the display.** The podstage client reports when its display refreshes, and the session's compositor times the frames to arrive shortly before that, with room for those the network holds up, instead of at a random point of the refresh. On by itself on Wayland and under Xwayland; with V-Sync, a variable rate or one that does not fit the stream's, the host keeps its own clock.
+- **The way back in the stream.** The podstage client shows for the first seconds of a stream which buttons, or keys without a gamepad, lead back to it, then the line fades.
+- **Start file in the folder scan.** A row of *Add games …* names the file it starts and its kind, and says when it is a desktop Steam shortcut.
+- **Warning for dead links.** A scan row warns when its start file or start script needs a symbolic link to a folder the session does not mount, with the link, its target and what to do. Start scripts are read as text, up to 64 KiB, and never run.
+- **The whole controller of a Steam Deck.** With Steam Input off for the *podstage* shortcut the client sends trackpads, back buttons and gyro, which the session's Steam reads as a Steam Controller; on podstage's launcher, and with *Pointer: Desktop*, the right trackpad is the mouse. Other controllers send their touchpad and gyro too.
+
+### Changed
+
+- **Session gamepads stay in the session.** They belong to root and open only to a group of the session's container, so programs of the desktop do not get them, a running desktop Steam included, also with systemd 258 and newer. *Fix all* in Setup installs the rule with the password once and needs `setfacl` (package `acl`); until then the old rule stays in force.
+- **Sessions without gamescope.** Steam and the launcher run in the stream's own compositor, one step less between a game and the stream, and a game with a Wayland window shows over the launcher. A small game window is scaled with its shape instead of forced to full size, FSR and NIS scaling and variable refresh rate are gone, and HDR reaches 64-bit games only.
+- **FPS and preview from the stream.** The preview is a copy of the streamed picture, and Steam's FPS figure comes from the stream's compositor. On the launcher surface the FPS figure is the stream's rate.
+- **An older session image is refused.** Session starts, the host for Moonlight and the doctor treat an image of 0.11 as missing and ask to rebuild it (`podstage runtime build`). A session that keeps running through the update can be stopped, and takes a stream again after a new start.
+- **New devices only play.** A device you let in starts and streams the sandboxes open to it; *Play and manage* is a choice on the host, on the Devices page, with `podstage web invite|allow --manage` or with `podstage device right`. Devices signed in before this version keep managing until you set them to *Play*.
+- **A sandbox list is a limit.** A device that only plays sees no other sandbox or session, and the Moonlights it paired open nothing more and go with it when it is removed.
+- **The desktop's Steam is closed at the PC.** A device that only plays is not offered to close it for a session and reads that somebody at the PC has to. Setup → *Also for remote starts, without asking* closes it for every device.
+- **The sandboxes of a device are chosen when you let it in.** Allowing, inviting and pairing list them, with *New sandbox for this device* and *All*; on the command line `--sandbox`, `--all-sandboxes` or, with one sandbox, neither.
+- **podman 4.2.** The image build needs podman 4.2 or newer, and the `podman` check fails on an older one.
+- **Image build without a compiler.** The AppImage brings the streaming host, the launcher and the Vulkan layer compiled, and `podstage runtime build` compiles them only if they are missing, damaged or of other sources. All packages of the image come from one day of archive.archlinux.org, so every build of a version has the same content; build the image once.
+- **Android stream at the display's frame rate.** *Play here* asks for the refresh rate of the display, in whole Hz up to 240, instead of 60; above 60 fps the bitrate grows by the square root, as for the other clients. Rebuild the app once.
+- **Android stream page.** It drops frames that stopped arriving while it waits for a key frame and sets the datagram buffer under its current name, as the streaming library's page does.
+- **Streaming library.** The streaming host builds on moonshine at commit 9a9073e with ferriscope 0.8.1. Run `podstage runtime build` once.
+- **No warning on packet loss.** Web UI, client and `podstage session status` no longer comment on lost packets; the loss figure stays.
+- **README, docs and one wording.** The README says first what podstage is for and how it is built up, and the docs follow its words. `podstage sandbox list` and the client name a resolution as the web UI does: *Automatic (from the device)* and *Choose at the start*.
+- **Game updates take their space once.** When the desktop has the version a sandbox updated a game to, a session start drops the sandbox's files that equal the desktop's and keeps mods, settings and saves. It compares for at most 30 s per start and goes on at the next one.
+
+### Fixed
+
+- **Custom Proton without Steam.** A sandbox without Steam, or one that starts on podstage's launcher, links the desktop's custom compatibility tools at every start. A Windows game with such a Proton starts there instead of failing as not installed.
+- **Exact frame rate.** The stream to a 59.94 or 119.88 Hz display runs at that rate instead of the rounded one, also for a Moonlight client that asks for it, so no picture is doubled or dropped every few seconds. Run `podstage runtime build` once.
+- **Resume over another network.** A client that comes back with another video packet size, as after a change from Wi-Fi to a VPN, resumes its stream instead of being refused.
+- **Start after an image build.** The host starts as soon as the session image is built, also when the build ends while podstage looks for the image, instead of up to 30 seconds later.
+- **Launcher fills the screen.** Under X11 the launcher sizes its window to the display and follows a mode change, so a compositor that leaves the size to the program shows no black bars. Run `podstage runtime build` once.
+- **A Steam pad on the launcher surface.** A pad announced as a Steam controller becomes an Xbox pad there, which the launcher and its games read; on Steam Big Picture it stays a Steam Controller. Run `podstage runtime build` once and restart running sessions.
+- **One status for a game's saves.** The games list reads a vault by the rule of the saves page: the conflict of a removed save folder pair no longer counts, and a vault state that does not read shows as a problem.
+- **One rule for the language.** CLI, service, client, player and launcher take `PS_LANG`, else the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set: German if it starts with `de`, else English. `LANGUAGE` is no longer read.
+- **Same words and times in the web UI.** The resolution setting reads *Automatic (from the device)* and *Choose at the start* everywhere. Times take the format of the browser's language.
+- **Service file behind a linked home.** Where `/home` is a link to `/var/home`, the doctor no longer calls a current service file outdated: the unit keeps the path it names while that leads to this install.
+
 ## [0.11.1] - 2026-12-30
 
 ### Changed

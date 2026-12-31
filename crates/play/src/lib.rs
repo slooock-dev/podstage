@@ -13,12 +13,9 @@ pub mod input;
 pub mod jitter;
 pub mod overlay;
 pub mod pads;
+pub mod phase;
 pub mod present;
 pub mod stats;
 pub mod ticket;
+pub mod trackpad;
 pub mod video;
-
-/// The overlay's language for a locale (`de_DE.UTF-8`): German or English.
-pub fn lang(locale: &str) -> &'static str {
-    if locale.starts_with("de") { "de" } else { "en" }
-}

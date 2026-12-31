@@ -197,7 +197,8 @@ pub fn lan_addresses(ctx: &Ctx) -> Vec<Ipv4Addr> {
 /// scheme only picks the default port and is not compared: an `https`
 /// Origin with this host and port passes as equal to the http Host. No
 /// page of another site follows from that, as name and port are this
-/// service's, which serves plain http only.
+/// service's: over https it serves the stream page alone, whose policy lets
+/// it reach its own files and the stream and not this API.
 pub fn origin(headers: &HeaderMap, host: &Authority) -> Result<(), Refusal> {
     let mut all = headers.get_all(ORIGIN).iter();
     let Some(value) = all.next() else {

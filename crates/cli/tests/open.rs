@@ -52,11 +52,7 @@ fn test_open_prints_the_url_without_a_desktop() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     std::fs::create_dir_all(root.join("bin")).unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = podstage_testkit::net::free_port();
     let config = root.join("config/podstage/podstage.toml");
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
     std::fs::write(&config, format!("schema = 1\n\n[web]\nport = {port}\n")).unwrap();

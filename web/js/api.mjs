@@ -55,7 +55,9 @@ async function request(method, path, body, opts) {
     location.assign("/login");
   }
   if (!resp.ok) {
-    throw new ApiError(resp.status, data && data.error);
+    const err = new ApiError(resp.status, data && data.error);
+    if (err.code === "manage_only" && api.onManageOnly) api.onManageOnly();
+    throw err;
   }
   return data;
 }
@@ -76,6 +78,9 @@ export const api = {
   // onState: sees every answer of GET state, for what only the boot read
   // would else learn.
   onState: null,
+  // onManageOnly: runs when the host refuses this device as one that only
+  // plays.
+  onManageOnly: null,
   async get(path, opts) {
     const data = await request("GET", path, undefined, opts);
     if (path === "state" && this.onState) this.onState(data);

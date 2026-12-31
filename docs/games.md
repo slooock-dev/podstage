@@ -12,12 +12,16 @@ in the `podstage game` commands; saves are in [saves.md](saves.md).
 ## Share the Steam library
 
 Nothing to do: installed Steam games come from the host's libraries, mounted as
-read-only overlays per sandbox. A sandbox-side update lands in the sandbox's
-overlay and is purged once the host updates the game past it; Proton prefixes
-stay per sandbox. A sandbox with `library_rw` writes updates to the host
-library instead, see [sandboxes.md](sandboxes.md#choose-what-the-sandbox-shares).
-`podstage provision <app_id> <sandbox>` shares one game without a session
-start.
+read-only overlays per sandbox. Install and update games on the desktop. An
+update made in a session lands in the sandbox's overlay. Once the host has the
+same version, a session start drops the files there that equal the host's and
+keeps the rest, such as mods, settings and saves. It compares for at most 30 s
+and goes on at the next start; a file too large for that stays. Once the host
+updates the game past the sandbox, everything the sandbox wrote into the game's
+folder is purged, a mod too. Proton prefixes stay per sandbox. A sandbox with
+`library_rw` writes updates to the host library instead, see
+[sandboxes.md](sandboxes.md#choose-what-the-sandbox-shares).
+`podstage provision <app_id> <sandbox>` shares one game without a session start.
 
 ## Add from a source
 
@@ -25,7 +29,7 @@ start.
 until you confirm it.
 
 <p align="center">
-  <img src="images/web-manage-add-games.png" width="70%" alt="Add games: rows of the desktop Steam with prefix choice and a found save folder">
+  <img src="images/web-manage-add-games.png" width="70%" alt="Add games: a scanned folder with the start file of each game and a warning about a link">
 </p>
 
 | Source | What it gives |
@@ -42,6 +46,15 @@ podstage game add --from heroic --pick 1
 podstage game dirs add ~/Games                       # a folder for the scan
 podstage game add --from scan --pick 1 3
 ```
+
+A scan row names its start file and the kind of it. It warns when the start
+needs a symbolic link to a place the session does not have: a session sees the
+game folder, the host's Steam libraries and the folders entered for the game or
+the sandbox, not what a link names elsewhere. Enter the folder under *Folders in
+the session* in the game's editor, or replace the link with a copy. podstage
+looks at the way to the start file and reads a start script as text, without
+running it; a link that a variable, another script or the game itself names is
+not found.
 
 A game that a Wine build runs (Heroic, Lutris) is offered as a copy only:
 Proton in the desktop's prefix would hide the desktop's saves. Its found save
@@ -108,8 +121,9 @@ without save sync.
 ## Set artwork
 
 Upload in the editor (PNG or JPEG, up to 16 MiB), or `--art SLOT=PATH` for
-`grid`, `wide`, `hero`, `logo` and `icon`. Games from the desktop Steam bring
-theirs.
+`grid`, `wide`, `hero`, `logo` and `icon`. Games from the desktop Steam and
+Lutris bring theirs. Games from Heroic bring the covers Heroic has shown once;
+podstage downloads none.
 
 ## Rename or remove a game
 

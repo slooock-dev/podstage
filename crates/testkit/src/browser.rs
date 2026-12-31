@@ -18,7 +18,6 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -30,10 +29,16 @@ use tempfile::TempDir;
 
 use crate::{fail, lock, must};
 
+mod page;
+
+pub use page::Page;
+
 static CHROMIUM: Mutex<()> = Mutex::new(());
 
 /// The longest a command or a condition on a page may take.
 const WAIT: Duration = crate::wait::LIVENESS;
+/// The error of a call to a page that closed before it answered.
+const CLOSED: &str = "the page closed";
 
 /// The longest one [`dump_dom`] may take.
 const DUMP_WAIT: Duration = Duration::from_secs(60);
@@ -84,7 +89,17 @@ pub fn present() -> bool {
 
 /// A started browser, or None for a skipped test.
 pub fn open() -> Option<Browser> {
-    present().then(|| must(Browser::launch().map_err(|_| "no chromium"), "launch"))
+    open_with(&[])
+}
+
+/// [`open`] with more flags.
+pub fn open_with(flags: &[&str]) -> Option<Browser> {
+    present().then(|| {
+        must(
+            Browser::launch_with(flags).map_err(|_| "no chromium"),
+            "launch",
+        )
+    })
 }
 
 /// The document of `url` after `budget_ms` of virtual time.
@@ -110,7 +125,7 @@ fn bounded(mut command: Command, bound: Duration) -> Result<String, String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("does not start: {e}"))?;
-    let said = last_lines(child.stderr.take());
+    let (said, read) = last_lines(child.stderr.take());
     let (send, got) = mpsc::channel();
     let output = child.stdout.take();
     thread::spawn(move || {
@@ -127,18 +142,22 @@ fn bounded(mut command: Command, bound: Duration) -> Result<String, String> {
     };
     let status = child.wait().map_err(|e| e.to_string())?;
     if !status.success() {
+        // The program can end before its last lines are read.
+        let _ = read.recv_timeout(Duration::from_secs(5));
         return Err(format!("{status}; stderr: {}", tail(&said)));
     }
     Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
 /// The last lines of `stream`, collected while the program runs: an unread
-/// pipe would stop it.
-fn last_lines(stream: Option<ChildStderr>) -> Arc<Mutex<VecDeque<String>>> {
+/// pipe would stop it. The receiver ends when all of it is read.
+fn last_lines(stream: Option<ChildStderr>) -> (Arc<Mutex<VecDeque<String>>>, mpsc::Receiver<()>) {
+    let (open, read) = mpsc::channel();
     let lines = Arc::new(Mutex::new(VecDeque::new()));
     let kept = lines.clone();
     if let Some(stream) = stream {
         thread::spawn(move || {
+            let _open = open;
             for line in BufReader::new(stream).lines().map_while(Result::ok) {
                 let mut kept = lock(&kept);
                 kept.push_back(line);
@@ -148,7 +167,7 @@ fn last_lines(stream: Option<ChildStderr>) -> Arc<Mutex<VecDeque<String>>> {
             }
         });
     }
-    lines
+    (lines, read)
 }
 
 fn tail(lines: &Mutex<VecDeque<String>>) -> String {
@@ -176,6 +195,10 @@ pub struct Browser {
 
 impl Browser {
     pub fn launch() -> Result<Browser, NoBrowser> {
+        Browser::launch_with(&[])
+    }
+
+    fn launch_with(flags: &[&str]) -> Result<Browser, NoBrowser> {
         if !installed() {
             return Err(NoBrowser);
         }
@@ -190,6 +213,7 @@ impl Browser {
                 .arg("sh")
                 .arg(PROGRAM)
                 .args(FLAGS)
+                .args(flags)
                 .arg("--remote-debugging-pipe")
                 .arg(format!("--user-data-dir={}", profile.path().display()))
                 .stdin(Stdio::piped())
@@ -198,7 +222,7 @@ impl Browser {
                 .spawn(),
             "start chromium",
         );
-        let said = last_lines(child.stderr.take());
+        let (said, _) = last_lines(child.stderr.take());
         let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
             fail("chromium has no pipes");
         };
@@ -242,17 +266,24 @@ impl Browser {
             json!({"url": "about:blank", "newWindow": true,
                 "browserContextId": context["browserContextId"]}),
         );
+        self.attach(&target["targetId"])
+    }
+
+    /// The page of the target `target`, ready to be driven.
+    fn attach(&self, target: &Value) -> Page<'_> {
         let attached = self.call(
             None,
             "Target.attachToTarget",
-            json!({"targetId": target["targetId"], "flatten": true}),
+            json!({"targetId": target, "flatten": true}),
         );
-        let Some(session) = attached["sessionId"].as_str() else {
+        let (Some(session), Some(target)) = (attached["sessionId"].as_str(), target.as_str())
+        else {
             fail(format!("no session: {attached}"));
         };
         let page = Page {
             browser: self,
             session: session.to_owned(),
+            target: target.to_owned(),
         };
         for domain in ["Page.enable", "Runtime.enable", "Log.enable"] {
             page.call(domain, json!({}));
@@ -266,6 +297,15 @@ impl Browser {
             json!({"enabled": true}),
         );
         page
+    }
+
+    /// The target the page `opener` opened, None while there is none.
+    fn opened_by(&self, opener: &str) -> Option<Value> {
+        let targets = self.call(None, "Target.getTargets", json!({}));
+        let all = targets["targetInfos"].as_array()?;
+        all.iter()
+            .find(|t| t["openerId"] == opener && t["type"] == "page")
+            .map(|t| t["targetId"].clone())
     }
 
     /// The result of `method`, or the failure of the test.
@@ -308,6 +348,13 @@ impl Browser {
                     return Err(error.to_string());
                 }
                 return Ok(got["result"].take());
+            }
+            // A page that closes takes the answers it owes with it.
+            if session.is_some()
+                && got["method"] == "Target.detachedFromTarget"
+                && got["params"]["sessionId"].as_str() == session
+            {
+                return Err(CLOSED.to_owned());
             }
             self.event(&got);
         }
@@ -352,216 +399,6 @@ impl Drop for Browser {
     }
 }
 
-/// A live page. Every wait ends after [`WAIT`] with the document in the
-/// failure.
-pub struct Page<'a> {
-    browser: &'a Browser,
-    session: String,
-}
-
-impl Page<'_> {
-    fn call(&self, method: &str, params: Value) -> Value {
-        self.browser.call(Some(&self.session), method, params)
-    }
-
-    /// The value of the JavaScript `expression`, awaited when it is a
-    /// promise. Err while the page cannot be asked or the expression threw.
-    fn try_eval(&self, expression: &str) -> Result<Value, String> {
-        let mut result = self.browser.try_call(
-            Some(&self.session),
-            "Runtime.evaluate",
-            json!({"expression": expression, "returnByValue": true, "awaitPromise": true}),
-        )?;
-        if let Some(thrown) = result.get("exceptionDetails") {
-            return Err(thrown.to_string());
-        }
-        Ok(result["result"]["value"].take())
-    }
-
-    /// The value of the JavaScript `expression`.
-    pub fn eval(&self, expression: &str) -> Value {
-        must(self.try_eval(expression), expression)
-    }
-
-    /// Sets the viewport of this page, 1280x800 at first.
-    pub fn resize(&self, width: u32, height: u32) {
-        self.call(
-            "Emulation.setDeviceMetricsOverride",
-            json!({"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false}),
-        );
-    }
-
-    /// Loads `url` and waits for its load event.
-    pub fn goto(&self, url: &str) {
-        let done = self.call("Page.navigate", json!({"url": url}));
-        if let Some(error) = done["errorText"].as_str() {
-            fail(format!("{url}: {error}"));
-        }
-        self.wait_until("location.href !== 'about:blank' && document.readyState === 'complete'");
-    }
-
-    /// Waits until the JavaScript `condition` is true.
-    pub fn wait_until(&self, condition: &str) {
-        let until = Instant::now() + WAIT;
-        while self.try_eval(&format!("Boolean({condition})")) != Ok(json!(true)) {
-            if Instant::now() > until {
-                let body = self.try_eval("location.href + '\\n' + document.body.outerHTML");
-                fail(format!(
-                    "waited for {condition}; errors: {:?}; page: {}",
-                    self.console_errors(),
-                    body.ok()
-                        .and_then(|v| v.as_str().map(str::to_owned))
-                        .unwrap_or_default()
-                ));
-            }
-            thread::sleep(Duration::from_millis(30));
-        }
-    }
-
-    /// Waits until an element matches `selector`.
-    pub fn wait_for(&self, selector: &str) {
-        self.wait_until(&format!("document.querySelector({})", quoted(selector)));
-    }
-
-    /// The text of the first element that matches `selector`, waited for.
-    pub fn text(&self, selector: &str) -> String {
-        self.wait_for(selector);
-        let text = self.eval(&format!(
-            "document.querySelector({}).textContent",
-            quoted(selector)
-        ));
-        text.as_str().unwrap_or_default().to_owned()
-    }
-
-    /// Clicks the control of the action `action_id` with the mouse.
-    pub fn click(&self, action_id: &str) {
-        self.click_on(&format!("[data-action=\"{action_id}\"]"));
-    }
-
-    /// Clicks the first visible, enabled element that matches `selector`
-    /// with the mouse, at its centre.
-    pub fn click_on(&self, selector: &str) {
-        let at = format!(
-            "(() => {{ const n = [...document.querySelectorAll({})].find((n) => !n.disabled
-               && !n.closest('[hidden], [inert]') && n.getBoundingClientRect().width > 0);
-               if (!n) return null; n.scrollIntoView({{ block: 'center' }});
-               const r = n.getBoundingClientRect();
-               const x = r.left + r.width / 2, y = r.top + r.height / 2;
-               return n.contains(document.elementFromPoint(x, y)) ? [x, y] : null; }})()",
-            quoted(selector)
-        );
-        // Chromium drops mouse input on a page that has painted no frame,
-        // and a page that redraws may move the element: its place is read
-        // two frames after it appeared, and again while it moves.
-        let until = Instant::now() + WAIT;
-        let (x, y) = loop {
-            self.wait_until(&format!("{at} !== null"));
-            let point = self.eval(&format!(
-                "new Promise((done) => requestAnimationFrame(() =>
-                   requestAnimationFrame(() => done({at}))))"
-            ));
-            if let (Some(x), Some(y)) = (point[0].as_f64(), point[1].as_f64()) {
-                break (x, y);
-            }
-            if Instant::now() > until {
-                fail(format!("{selector} keeps moving"));
-            }
-        };
-        for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
-            self.call(
-                "Input.dispatchMouseEvent",
-                json!({"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1}),
-            );
-        }
-    }
-
-    /// Sets the field `selector` to `value`, with its input and change
-    /// events.
-    pub fn fill(&self, selector: &str, value: &str) {
-        self.wait_for(selector);
-        self.eval(&format!(
-            "(() => {{ const n = document.querySelector({}); n.focus(); n.value = {};
-               n.dispatchEvent(new Event('input', {{ bubbles: true }}));
-               n.dispatchEvent(new Event('change', {{ bubbles: true }})); }})()",
-            quoted(selector),
-            quoted(value)
-        ));
-    }
-
-    /// Presses and releases `key`: an arrow, `Enter` or `Escape`.
-    pub fn press(&self, key: &str) {
-        let (code, text) = match key {
-            "ArrowLeft" => (37, ""),
-            "ArrowUp" => (38, ""),
-            "ArrowRight" => (39, ""),
-            "ArrowDown" => (40, ""),
-            "Enter" => (13, "\r"),
-            "Escape" => (27, ""),
-            other => fail(format!("unknown key {other}")),
-        };
-        let down = if text.is_empty() {
-            "rawKeyDown"
-        } else {
-            "keyDown"
-        };
-        for kind in [down, "keyUp"] {
-            self.call(
-                "Input.dispatchKeyEvent",
-                json!({"type": kind, "key": key, "code": key, "text": text,
-                    "windowsVirtualKeyCode": code}),
-            );
-        }
-    }
-
-    /// Script errors, `console.error` calls and failed loads of this page
-    /// so far.
-    pub fn console_errors(&self) -> Vec<String> {
-        // A round trip brings in the events queued before it.
-        let _ = self.try_eval("0");
-        self.browser
-            .errors
-            .borrow()
-            .iter()
-            .filter(|(session, _)| *session == self.session)
-            .map(|(_, line)| line.clone())
-            .collect()
-    }
-
-    /// Writes the visible part of the page to `path` as a PNG.
-    pub fn screenshot(&self, path: &Path) {
-        let shot = self.call("Page.captureScreenshot", json!({"format": "png"}));
-        let data = shot["data"].as_str().unwrap_or_default();
-        must(std::fs::write(path, base64(data)), "write the screenshot");
-    }
-}
-
-/// `text` as a JavaScript string literal.
-fn quoted(text: &str) -> String {
-    Value::from(text).to_string()
-}
-
-fn base64(text: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(text.len() / 4 * 3);
-    let (mut bits, mut held) = (0u32, 0u32);
-    for byte in text.bytes() {
-        let six = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => continue,
-        };
-        bits = (bits << 6) | u32::from(six);
-        held += 6;
-        if held >= 8 {
-            held -= 8;
-            out.push((bits >> held) as u8);
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -577,18 +414,5 @@ mod tests {
         dies.args(["-c", "echo broken >&2; exit 3"]);
         let said = bounded(dies, Duration::from_secs(10)).unwrap_err();
         assert!(said.contains("broken") && said.contains('3'), "{said}");
-    }
-
-    #[test]
-    fn test_base64_decodes_every_padding() {
-        for (text, plain) in [
-            ("", ""),
-            ("YQ==", "a"),
-            ("YWI=", "ab"),
-            ("YWJjZA==", "abcd"),
-        ] {
-            assert_eq!(base64(text), plain.as_bytes(), "{text}");
-        }
-        assert_eq!(base64("+/8="), [0xfb, 0xff]);
     }
 }

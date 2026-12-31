@@ -143,7 +143,14 @@ pub fn gather_at(
     };
     let (libs, folders) = mount.linked(&session, &parts.others_write, &mut left_out)?;
 
-    let (seccomp, manager) = seccomp::profile_and_manager(ctx, host)?;
+    let seccomp::Asked {
+        profile: seccomp,
+        manager,
+        gid,
+    } = seccomp::asked(ctx, host)?;
+    if gid.is_none() {
+        log::warn!("{sid}: no group for the input devices, the session gets no gamepad");
+    }
     let (cdi_dir, nvidia) = match vendor {
         Vendor::Nvidia => (cdi::spec(ctx)?, host::nvidia_files(host)),
         _ => (None, NvidiaFiles::default()),
@@ -173,9 +180,11 @@ pub fn gather_at(
         cdi_dir,
         seccomp,
         cgroup_parent: manager.as_deref() == Some(cgroup::SYSTEMD),
+        device_group: gid.is_some(),
         home,
         share_dir,
         session_bin: ctx.paths.session_binary(),
+        lan: None,
         data_dir: sandbox.map(|_| ctx.paths.data_dir.clone()),
         libraries: libs,
         folders,
@@ -434,13 +443,7 @@ fn env(
     given: &BTreeMap<String, String>,
     wide: bool,
 ) -> Result<BTreeMap<String, String>> {
-    let mut env: BTreeMap<String, String> = [
-        ("SDL_JOYSTICK_DISABLE_UDEV", "1"),
-        ("DISABLE_GAMESCOPE_WSI", "1"),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_owned(), v.to_owned()))
-    .collect();
+    let mut env = BTreeMap::from([("SDL_JOYSTICK_DISABLE_UDEV".to_owned(), "1".to_owned())]);
     env.extend(cfg.experimental_env());
     for (key, value) in given {
         let why = if !is_name(key) || value.contains('\0') {

@@ -11,7 +11,7 @@ use crate::routes_support::*;
 
 // That each answers 401 without a token: auth.rs, over every route.
 #[test]
-fn test_every_game_and_save_route_is_a_device_route() {
+fn test_every_game_and_save_route_is_for_a_device_that_manages() {
     covers!("T-AUT-02");
     let routes: Vec<_> = ROUTES
         .iter()
@@ -19,7 +19,7 @@ fn test_every_game_and_save_route_is_a_device_route() {
         .collect();
     assert_eq!(routes.len(), 28);
     for route in routes {
-        assert!(route.caller == RouteCaller::Device, "{}", route.id);
+        assert!(route.caller == RouteCaller::Manage, "{}", route.id);
     }
 }
 

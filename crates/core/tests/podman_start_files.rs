@@ -23,7 +23,7 @@ use crate::fixtures::{code, ino, scene};
 
 /// The derived profile's path, derived as a session start derives it.
 fn profile(s: &fixtures::Scene) -> Result<PathBuf> {
-    seccomp::profile_and_manager(&s.ctx, s.root()).map(|(path, _)| path)
+    seccomp::asked(&s.ctx, s.root()).map(|a| a.profile)
 }
 
 /// Copies every file below `from` to the same place below `to`.

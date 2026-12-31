@@ -16,6 +16,7 @@ const LISTED: &[(&str, &str)] = &[
     // These return K texts of manage/games_model.mjs.
     ("web/js/manage/addgames.mjs", "sourceLabelKey(name, true)"),
     ("web/js/manage/addgames.mjs", "sourceLabelKey(name)"),
+    ("web/js/manage/addgames.mjs", "startKindKey(row.start_kind)"),
     (
         "web/js/manage/game_editor.mjs",
         "autostartKey(names.length)",

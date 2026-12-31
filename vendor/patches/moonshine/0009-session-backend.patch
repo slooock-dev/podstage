@@ -17,10 +17,10 @@ index 2c56275..59b0e9f 100644
  			.ok_or_else(|| tracing::error!("The server certificate has no certificate to pair with."))?;
  		Ok(Self {
 diff --git a/src/session/manager.rs b/src/session/manager.rs
-index b769cda..d866ea1 100644
+index 82d4679..1033931 100644
 --- a/src/session/manager.rs
 +++ b/src/session/manager.rs
-@@ -382,8 +382,9 @@ impl SessionManager {
+@@ -373,8 +373,9 @@ impl SessionManager {
  		self.gated.store(true, Ordering::Relaxed);
  	}
  
@@ -32,7 +32,7 @@ index b769cda..d866ea1 100644
  		self.gated.load(Ordering::Relaxed)
  	}
  
-@@ -1587,6 +1588,51 @@ mod tests {
+@@ -1575,4 +1576,49 @@ mod tests {
  		});
  	}
  
@@ -48,6 +48,7 @@ index b769cda..d866ea1 100644
 +			width: 1280,
 +			height: 800,
 +			refresh_rate: 60,
++			refresh_rate_millihz: 60_000,
 +			keys: SessionKeyData::new(vec![1; 16], 1),
 +			audio_channels: crate::session::stream::audio::AudioChannels::Stereo,
 +			audio_channel_mask: 3,
@@ -80,15 +81,12 @@ index b769cda..d866ea1 100644
 +			});
 +		}
 +	}
-+
- 	/// The limit reaches the running session's client at once, the next client of the session and
- 	/// the next session's first client: none of them keeps mouse, keyboard or the clipboard. A new
- 	/// session's input handlers get the limit the manager holds, not a copy, so that its guests and
+ }
 diff --git a/src/session/mod.rs b/src/session/mod.rs
-index ec3c0bb..242acfa 100644
+index e1ec835..12fbd00 100644
 --- a/src/session/mod.rs
 +++ b/src/session/mod.rs
-@@ -74,8 +74,9 @@ pub struct SessionKeyData {
+@@ -75,8 +75,9 @@ pub struct SessionKeyData {
  }
  
  impl SessionKeyData {
@@ -102,10 +100,10 @@ index ec3c0bb..242acfa 100644
  			remote_input_key_id,
 diff --git a/src/webserver/backend.rs b/src/webserver/backend.rs
 new file mode 100644
-index 0000000..bce64e2
+index 0000000..11024cc
 --- /dev/null
 +++ b/src/webserver/backend.rs
-@@ -0,0 +1,963 @@
+@@ -0,0 +1,971 @@
 +//! The head mode of the web server: a [`SessionBackend`] takes the session side, and the server
 +//! serves the GameStream core alone (`routes::find_core`).
 +//!
@@ -154,6 +152,8 @@ index 0000000..bce64e2
 +	pub height: u32,
 +	/// In hertz, rounded.
 +	pub refresh_rate: u32,
++	/// The exact rate in thousandths of a hertz; it rounds to `refresh_rate`.
++	pub refresh_rate_millihz: u32,
 +	pub keys: SessionKeyData,
 +	pub audio_channels: AudioChannels,
 +	pub audio_channel_mask: u32,
@@ -220,7 +220,7 @@ index 0000000..bce64e2
 +		application_id: request.application_id,
 +		resolution: (request.width, request.height),
 +		refresh_rate: request.refresh_rate,
-+		refresh_rate_millihz: request.refresh_rate.saturating_mul(1000),
++		refresh_rate_millihz: request.refresh_rate_millihz,
 +		keys: SessionKeys::Keys(request.keys),
 +		audio_channels: request.audio_channels,
 +		audio_channel_mask: request.audio_channel_mask,
@@ -575,6 +575,7 @@ index 0000000..bce64e2
 +			width: request.resolution.0,
 +			height: request.resolution.1,
 +			refresh_rate: (request.refresh_rate_millihz + 500) / 1000,
++			refresh_rate_millihz: request.refresh_rate_millihz,
 +			// The streaming side makes its own stream IDs from the key and key ID.
 +			keys: SessionKeyData::new(request.key, request.key_id),
 +			audio_channels: request.audio_channels,
@@ -656,8 +657,8 @@ index 0000000..bce64e2
 +		Launch {
 +			id: i32,
 +			title: String,
-+			/// Width, height and rate in hertz.
-+			mode: (u32, u32, u32),
++			/// Width, height, and the rate in hertz and in thousandths.
++			mode: (u32, u32, u32, u32),
 +			/// The channels and their mask.
 +			audio: (AudioChannels, u32),
 +			hdr: bool,
@@ -698,7 +699,12 @@ index 0000000..bce64e2
 +			self.calls.lock().unwrap().push(Call::Launch {
 +				id: request.application_id,
 +				title: request.application.title,
-+				mode: (request.width, request.height, request.refresh_rate),
++				mode: (
++					request.width,
++					request.height,
++					request.refresh_rate,
++					request.refresh_rate_millihz,
++				),
 +				audio: (request.audio_channels, request.audio_channel_mask),
 +				hdr: request.hdr,
 +				client: request.client,
@@ -844,8 +850,7 @@ index 0000000..bce64e2
 +	];
 +
 +	/// A backend's session is plain GameStream: no launch extension, no surround parameters, no
-+	/// gamepads to wait for, the exact rate of the rounded one; its client sends input and nothing
-+	/// else.
++	/// gamepads to wait for, the launch's exact rate; its client sends input and nothing else.
 +	#[test]
 +	fn a_backend_session_is_plain_gamestream_with_input_only() {
 +		let request = LaunchRequest {
@@ -857,6 +862,7 @@ index 0000000..bce64e2
 +			width: 1280,
 +			height: 800,
 +			refresh_rate: 60,
++			refresh_rate_millihz: 59_940,
 +			keys: SessionKeyData::new(vec![7; 16], 5),
 +			audio_channels: AudioChannels::Surround51,
 +			audio_channel_mask: 0x3F,
@@ -868,7 +874,7 @@ index 0000000..bce64e2
 +		assert_eq!(context.extensions, LaunchExtensions::default());
 +		assert_eq!(context.gamepads, 0);
 +		assert!(context.surround_params.is_none());
-+		assert_eq!((context.refresh_rate, context.refresh_rate_millihz), (60, 60_000));
++		assert_eq!((context.refresh_rate, context.refresh_rate_millihz), (60, 59_940));
 +		assert_eq!((context.resolution, context.application_id), ((1280, 800), LISTED));
 +		assert_eq!(context.application.title, "stream-a");
 +		assert_eq!(
@@ -958,19 +964,19 @@ index 0000000..bce64e2
 +			key_id: 9,
 +		};
 +		let surround = format!("&surroundAudioInfo={SURROUND_51}&hdrMode=1");
-+		// The rate is whole hertz, rounded: 59.94 is 60, 59.4 is 59.
++		// The rate is exact beside the rounded hertz: 59.94 is 60, 59.4 is 59.
 +		for (query, call) in [
 +			(
 +				format!("mode=1280x800x59.94{surround}"),
-+				launched((1280, 800, 60), (AudioChannels::Surround51, 0x3F), true),
++				launched((1280, 800, 60, 59_940), (AudioChannels::Surround51, 0x3F), true),
 +			),
 +			(
 +				format!("mode=1280x800x59.94{surround}&input_only=1&rlSecondScreen=1"),
-+				launched((1280, 800, 60), (AudioChannels::Surround51, 0x3F), true),
++				launched((1280, 800, 60, 59_940), (AudioChannels::Surround51, 0x3F), true),
 +			),
 +			(
 +				"mode=1920x1080x59.4".to_string(),
-+				launched((1920, 1080, 59), (AudioChannels::Stereo, 0x3), false),
++				launched((1920, 1080, 59, 59_400), (AudioChannels::Stereo, 0x3), false),
 +			),
 +		] {
 +			let query = format!("appid={LISTED}&rikey={KEY}&rikeyid=9&{query}");

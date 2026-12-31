@@ -1,8 +1,9 @@
 // Adapted from the browser page of the stream library: moonshine
-// (github.com/hgaiser/moonshine), ui/assets/stream.js, v0.22.0 (commit
-// de6a56f9) with the patches of vendor/patches/moonshine. Kept in one file and
-// close to upstream on purpose, so that upstream's changes carry over; the
-// 600-line rule does not apply.
+// (github.com/hgaiser/moonshine), ui/assets/stream.js, at commit 9a9073e3
+// (vendor/pins.toml) with the patches of vendor/patches/moonshine, without its
+// cursor shapes and clipboard sync. Kept in one file and close to upstream on
+// purpose, so that upstream's changes carry over; the 600-line rule does not
+// apply.
 // BSD 2-Clause License, Copyright (c) 2024, Hans Gaiser. The full text ships
 // beside this file as LICENSE.txt.
 //
@@ -27,6 +28,8 @@ const DATAGRAM = { video: 1, audio: 2 };
 const LOSS_TIMEOUT_MS = 40;
 // How often to ask again for a key frame while the stream waits for one.
 const KEY_FRAME_RETRY_MS = 250;
+// While the stream waits for a key frame, forget a frame that got no data for this long.
+const STALE_FRAME_MS = 1000;
 // How long to wait for the recovery frame after a loss (plus the round trip), before a key frame.
 const RECOVERY_TIMEOUT_MS = 250;
 // A decoder error this soon after a recovery frame means that the decoder cannot use them.
@@ -97,7 +100,7 @@ function unusableCodecs() {
 }
 
 /// The codecs WebCodecs decodes here, best (hardware) first.
-async function decodableCodecs() {
+export async function decodableCodecs() {
   const found = [];
   if (typeof VideoDecoder === "undefined") return found;
   for (const acceleration of ["prefer-hardware", "no-preference"]) {
@@ -274,7 +277,7 @@ class CanvasRenderer {
 
 export class Player {
   /// Options: ticket (readTicket), title, width, height, fps, bitrateKbps,
-  /// onClose(message, failed).
+  /// onClose(message, failed), desk(player) (what a desktop browser adds).
   constructor(options) {
     this.options = options;
     this.closed = false;
@@ -368,6 +371,7 @@ export class Player {
       if (entry) this.sendPadUpdate(entry.slot, flags, lt, rt, axes);
     });
     edge.before(this.screenPad.root);
+    this.options.desk?.(this);
   }
 
   /// The system back: shows the bar, and leaves the stream when it shows.
@@ -456,7 +460,7 @@ export class Player {
       await this.transport.ready;
     } catch {
       // The exception names the URL, which carries the token.
-      return this.fail(t("The stream connection to {address} failed. The device must reach that address over UDP.", { address }));
+      return this.fail(t("The stream connection to {address} failed. The device must reach that address over UDP. In a browser, also restart the session if the host's address or its network access changed since it started.", { address }));
     }
     this.transport.closed.then(() => this.close(t("The connection closed."))).catch(() => this.close(t("The connection was lost.")));
 
@@ -464,8 +468,12 @@ export class Player {
     this.writer = control.writable.getWriter();
     this.readControl(control.readable.getReader());
 
-    try { this.transport.datagrams.incomingHighWaterMark = 4096; } catch { /* Not in every browser. */ }
-    this.readDatagrams(this.transport.datagrams.readable.getReader());
+    // Room for a large key frame. `incomingHighWaterMark` is the old name of this setting.
+    const datagrams = this.transport.datagrams;
+    try {
+      datagrams["incomingMaxBufferedDatagrams" in datagrams ? "incomingMaxBufferedDatagrams" : "incomingHighWaterMark"] = 4096;
+    } catch { /* Not in every browser. */ }
+    this.readDatagrams(datagrams.readable.getReader());
 
     this.setStatus(t("Starting the application…"));
     this.send(CLIENT.start, new TextEncoder().encode(JSON.stringify({
@@ -642,6 +650,8 @@ export class Player {
   /// Declare lost the frames that block decoding for too long.
   checkLoss() {
     if (this.waitingKey) {
+      // Frames that will not complete any more, so that a long wait does not fill the memory.
+      for (const [n, f] of this.frames) if (performance.now() - f.last > STALE_FRAME_MS) this.frames.delete(n);
       if (performance.now() - this.lastKeyRequest > KEY_FRAME_RETRY_MS) this.requestKeyFrame();
       return;
     }
@@ -832,11 +842,12 @@ export class Player {
     }
     this.audioDecoder.configure(config);
     if (this.audioContext.state === "suspended") {
-      // Some browsers (Safari) start audio only in a gesture: resume on the next one.
+      // A browser starts audio only in a gesture: resume on the next one. The key in the capture
+      // phase, onKey ends its way there.
       const resume = () => this.audioContext.resume();
       this.audioContext.resume().catch(() => {});
       this.on(this.root, "pointerdown", resume);
-      this.on(document, "keydown", resume);
+      this.on(document, "keydown", resume, true);
     }
   }
 
@@ -894,6 +905,7 @@ export class Player {
       if (e.code === "KeyQ") { e.preventDefault(); this.disconnect(); return; }
       if (e.code === "KeyZ") { e.preventDefault(); document.exitPointerLock?.(); return; }
       if (e.code === "KeyS") { e.preventDefault(); this.statsBox.hidden = !this.statsBox.hidden; return; }
+      if (e.code === "KeyX" && this.toggleFullscreen) { e.preventDefault(); this.toggleFullscreen(); return; }
     }
     const vk = VK[e.code];
     if (vk === undefined) return;

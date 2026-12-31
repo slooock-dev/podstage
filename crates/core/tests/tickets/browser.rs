@@ -9,7 +9,7 @@ use podstage_core::auth::devices;
 use podstage_core::auth::rights::Sandboxes;
 use podstage_core::ops::play;
 use podstage_core::run::Caller;
-use podstage_core::session::apps;
+use podstage_core::session::{apps, files};
 use podstage_proto::Code;
 use podstage_proto::api::{StreamKind, StreamMode, StreamTicket};
 use podstage_proto::session_files::SessionFile;
@@ -63,11 +63,7 @@ fn test_browser_ticket_is_the_streamers_ticket_for_the_client() {
     assert_eq!((b.mode.width, b.mode.height, b.mode.fps), (1280, 800, 60));
     assert_eq!(b.host, AT);
     assert_eq!(b.peer, CLIENT);
-    assert!(
-        b.app
-            .as_ref()
-            .is_some_and(|a| a.command.join(" ").contains("1280"))
-    );
+    assert_eq!(b.app, Some(files::app_command(files::App::Launcher, None)));
     // The token is in no file, no log line and no Debug output.
     assert!(!stored(&s.root(), BROWSER_TOKEN), "the token in a file");
     let lines = logs::lines();
