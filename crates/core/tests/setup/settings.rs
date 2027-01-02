@@ -349,10 +349,11 @@ fn test_the_source_goes_last_after_unit_and_entries() {
 #[test]
 fn test_a_copy_that_changed_before_the_source_goes_keeps_the_source() {
     covers!("F-SET-08");
-    // The placed copy is replaced by another file of the same length, or
-    // deleted, while the menu entry is rewritten: the last step before the
-    // source goes.
-    for replace in [true, false] {
+    // The placed copy is written over with the same length, replaced by
+    // another file or deleted while the menu entry is rewritten: the last
+    // step before the source goes. The first is what every file system
+    // shows that gives a new file the number of the one just deleted.
+    for (delete, write) in [(false, true), (true, true), (true, false)] {
         let w = World::new();
         let ctx = ctx(&w);
         let source = ctx.paths.appimage.clone().unwrap();
@@ -363,8 +364,10 @@ fn test_a_copy_that_changed_before_the_source_goes_keeps_the_source() {
             .on("update-desktop-database", [""; 0])
             .answer_with(move |_| {
                 if flag.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                    fs::remove_file(&target).unwrap();
-                    if replace {
+                    if delete {
+                        fs::remove_file(&target).unwrap();
+                    }
+                    if write {
                         fs::write(&target, b"other  bytes!!").unwrap();
                     }
                 }
@@ -380,6 +383,9 @@ fn test_a_copy_that_changed_before_the_source_goes_keeps_the_source() {
         // removed, not renamed.
         fs::create_dir_all(dest.parent().unwrap()).unwrap();
         fs::write(&dest, b"appimage bytes").unwrap();
+        let before = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        let copy = fs::File::options().write(true).open(&dest).unwrap();
+        copy.set_modified(before).unwrap();
         armed.store(true, std::sync::atomic::Ordering::SeqCst);
         let err = settings::appimage_place(&ctx, Caller::Local, &Quiet).unwrap_err();
         assert_eq!(err.code, Code::MoveFailed, "{err}");

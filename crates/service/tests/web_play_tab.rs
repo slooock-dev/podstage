@@ -403,8 +403,8 @@ fn a_browser_plays_over_the_services_own_https() {
     tab.wait_until("document.querySelector('#end p')?.textContent.startsWith('Waiting')");
     assert_eq!(tab.eval("location.href"), json!(format!("{secure}/")));
     assert_eq!(tab.eval("isSecureContext"), json!(true));
-    // The page reaches its own files and the stream, not the API, and the
-    // web UI's cookie is no key here.
+    // The page reaches its own files and the stream. The API answers a
+    // device by its token here: the web UI's cookie is no key.
     let reach = |url: &str| {
         tab.eval(&format!(
             "fetch({url:?}, {{ credentials: 'include' }}).then((r) => String(r.status), () => 'blocked')"
@@ -414,7 +414,7 @@ fn a_browser_plays_over_the_services_own_https() {
         reach(&format!("http://127.0.0.1:{port}/api/v1/state")),
         "blocked"
     );
-    assert_eq!(reach("/api/v1/state"), "404");
+    assert_eq!(reach("/api/v1/state"), "401");
     assert_eq!(reach("https://192.0.2.1/"), "blocked");
     assert_eq!(tab.eval("document.cookie"), json!(""));
     // What the connection is opened with, and whether the policy lets it out.

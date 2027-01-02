@@ -1,11 +1,25 @@
 //! The connect flow against a fake host and a stand-in `podstage-play`.
 
+#[path = "flow/beside.rs"]
+mod beside;
 mod support;
 // The login session: its finish and the continue into the library.
 #[path = "flow/codec.rs"]
 mod codec;
+// The game a connect goes into.
+#[path = "flow/game.rs"]
+mod game;
+#[path = "flow/hdr.rs"]
+mod hdr;
 #[path = "flow/login.rs"]
 mod login;
+// A refused resume and the restart offered for it.
+#[path = "flow/restart.rs"]
+mod restart;
+#[path = "flow/sealed.rs"]
+mod sealed;
+#[path = "flow/steam_button.rs"]
+mod steam_button;
 // The surface as an argument of `podstage-play`.
 #[path = "flow/surface.rs"]
 mod surface;
@@ -17,10 +31,11 @@ use std::time::Duration;
 use podstage_proto::api::StreamMode;
 use podstage_proto::{Code, Sid};
 use podstage_remote::flow::{self, Outcome, Question, Reply, Request, Status};
-use podstage_remote::play::{End, Event};
+use podstage_remote::play::{End, Event, Hands};
 use podstage_remote::screens::status_text;
 use podstage_remote::state::Pointer;
 use podstage_remote::stream::StreamSettings;
+use podstage_sdlui::controller::Controller;
 use podstage_testkit::covers;
 use serde_json::{Value, json};
 use support::*;
@@ -49,17 +64,28 @@ impl flow::Ui for Script {
     }
 }
 
+fn hands() -> Hands {
+    Hands {
+        pointer: Pointer::Games,
+        steam: None,
+        controller: Controller::Automatic,
+    }
+}
+
 fn request(login: bool) -> Request {
     Request {
         sandbox: Sid::parse("stream-a").expect("sid"),
         login,
+        game: None,
+        beside: None,
         mode: StreamMode {
             width: 1280,
             height: 800,
             fps: 60,
         },
         fps_millihz: None,
-        pointer: Pointer::Game,
+        hdr: false,
+        hands: hands(),
         stream: StreamSettings::default(),
         retry_pause: PAUSE,
         notice_pause: PAUSE,
@@ -113,7 +139,7 @@ fn test_ticket_file_is_0600() {
     let args = home.read("args");
     let path = args.split_whitespace().nth(1).expect("ticket path");
     assert!(args.starts_with("--ticket "), "{args}");
-    assert!(args.trim_end().ends_with("--fullscreen"), "{args}");
+    assert!(args.contains(" --fullscreen"), "{args}");
     assert!(
         !std::path::Path::new(path).exists(),
         "the ticket is removed"
@@ -121,16 +147,43 @@ fn test_ticket_file_is_0600() {
 }
 
 #[test]
-fn test_desktop_pointer_reaches_the_player() {
+fn test_the_pointer_mode_reaches_the_player() {
     covers!("F-RMT-07");
     let host = FakeHost::start(plain(true));
     let home = Home::new(&format!("echo \"$@\" > \"$dir/args\"\n{}", ends("user")));
-    let req = Request {
-        pointer: Pointer::Desktop,
-        ..request(false)
-    };
-    connect(&host, &home, &req, &mut Script::default());
-    assert!(home.read("args").trim_end().ends_with("--absolute-mouse"));
+    for (pointer, last) in [
+        (Pointer::Automatic, "--auto-mouse"),
+        (Pointer::Games, "--adaptive-bitrate"),
+        (Pointer::Desktop, "--absolute-mouse"),
+    ] {
+        let req = Request {
+            hands: Hands { pointer, ..hands() },
+            ..request(false)
+        };
+        connect(&host, &home, &req, &mut Script::default());
+        let args = home.read("args");
+        assert_eq!(args.split_whitespace().last(), Some(last), "{args}");
+    }
+}
+
+#[test]
+fn test_the_controller_reaches_the_player_when_one_is_set() {
+    covers!("F-RMT-12");
+    let host = FakeHost::start(plain(true));
+    let home = Home::new(&format!("echo \"$@\" > \"$dir/args\"\n{}", ends("user")));
+    for (controller, name) in [
+        (Controller::Automatic, None),
+        (Controller::Xbox, Some("xbox")),
+        (Controller::PlayStation, Some("playstation")),
+    ] {
+        let mut req = request(false);
+        req.hands.controller = controller;
+        connect(&host, &home, &req, &mut Script::default());
+        let args = home.read("args");
+        let mut words = args.split_whitespace();
+        let set = words.find(|w| *w == "--controller").and(words.next());
+        assert_eq!(set, name, "{args}");
+    }
 }
 
 #[test]
@@ -277,7 +330,7 @@ fn test_stop_ends_the_player_and_its_children() {
     let began = std::time::Instant::now();
     let end = player.play(
         &ticket,
-        Pointer::Game,
+        hands(),
         None,
         &StreamSettings::default(),
         &stop,

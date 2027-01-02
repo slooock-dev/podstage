@@ -92,6 +92,9 @@ impl Screen for All {
             title: "podstage",
             host: Some(("podstage", Link::Up)),
             menu: Some((50, "Menu", false)),
+            to: Some((51, "Games", false)),
+            act: Some((52, "Update all (12)", false)),
+            also: Some((53, "Install a game", false)),
         });
         let hints = Hints::new("en")
             .on(Bind::Confirm, "Open")
@@ -112,6 +115,7 @@ impl Screen for All {
             hints: Some(&hints),
             log: &["podstage: a log row".to_owned()],
             wide: false,
+            whole: false,
         });
     }
 

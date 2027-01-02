@@ -13,7 +13,7 @@ use podstage_proto::api::{
 };
 
 use super::auth::with_cookie;
-use super::{Answer, Handler, Reply, Req};
+use super::{Answer, Handler, Reply, Req, handover, invalid};
 use crate::auth::cleared_cookie;
 use crate::server::Shared;
 
@@ -26,6 +26,12 @@ pub static HANDLERS: &[(&str, Handler)] = &[
     ("devices.deny", deny),
     ("devices.pair", pair),
     ("devices.pending", pending),
+    ("devices.handover_hosts", handover::hosts),
+    ("devices.handover_start", handover::start),
+    ("devices.handover", handover::read),
+    ("devices.handover_cancel", handover::cancel),
+    ("devices.handover_take", handover::take),
+    ("devices.handover_withdraw", handover::withdraw),
 ];
 
 fn device(d: podstage_core::auth::devices::Device) -> Device {
@@ -43,9 +49,14 @@ fn device(d: podstage_core::auth::devices::Device) -> Device {
 /// `GET /api/v1/auth/devices`.
 pub fn list(shared: &Shared, req: Req) -> Answer {
     let found = devices::list(&shared.ctx, req.caller()?)?;
+    let open = match podstage_core::ops::handover::open(&shared.ctx) {
+        0 => None,
+        open => u32::try_from(open).ok(),
+    };
     Reply::ok(&DeviceList {
         devices: found.devices.into_iter().map(device).collect(),
         current: found.current,
+        handover_open: open,
     })
 }
 
@@ -113,15 +124,25 @@ pub fn requests(shared: &Shared, req: Req) -> Answer {
                 address: r.address,
                 created: r.created,
                 check: r.check.into(),
+                handover: r.handover,
             })
             .collect(),
     })
 }
 
-/// `POST /api/v1/auth/requests/{request}/allow`.
+/// `POST /api/v1/auth/requests/{request}/allow`. The request of another
+/// podstage takes `handover` and nothing else: a surface that does not know
+/// one cannot allow it by mistake.
 pub fn allow(shared: &Shared, req: Req) -> Answer {
     let ask: AllowRequest = req.json()?;
     let id = req.capture("request").unwrap_or_default();
+    if ask.handover {
+        if ask.right.is_some() || ask.sandboxes.is_some() {
+            return Err(invalid("handover", "takes no right and no sandboxes"));
+        }
+        podstage_core::ops::handover::hand_over(&shared.ctx, &req.caller()?, id)?;
+        return Reply::ok(&Empty {});
+    }
     let wants = Ask {
         right: ask.right,
         sandboxes: ask.sandboxes.map(Sandboxes::from_listed),

@@ -34,6 +34,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use podstage_proto::api::GameSource;
 use podstage_proto::{Code, GameId, Sid};
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -53,6 +54,11 @@ pub use leave::{Facts, GameFacts, Reason, Status, autostart, left_out, needs_lib
 pub use patch::merged;
 pub(crate) use prefix::{COMPATDATA, UMU_DIR};
 pub use prefix::{parallel_dir, prefix_dir};
+
+/// The source an entry names as `source`; None for one that names none.
+pub fn source_of(name: &str) -> Option<GameSource> {
+    GameSource::ALL.iter().copied().find(|s| s.as_str() == name)
+}
 
 /// The folders a game entry resolves against; one value per process.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -410,6 +416,16 @@ impl Game {
     pub fn host_target(&self) -> Option<&Path> {
         let path = Path::new(&self.target);
         (path.is_absolute() && !is_system_path(path)).then_some(path)
+    }
+
+    /// Nothing is at [`Game::host_target`], links followed. A path that
+    /// cannot be looked at (a folder without access, a mount that does not
+    /// answer) is not gone. The one test for the start's leave-out, the
+    /// entry status and the library: two tests would offer a game to start,
+    /// or its entry to remove, that the other side judges differently.
+    pub fn gone(&self) -> bool {
+        self.host_target()
+            .is_some_and(|p| fs::metadata(p).is_err_and(|e| fsx::absent(&e)))
     }
 }
 

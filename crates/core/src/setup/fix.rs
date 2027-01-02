@@ -24,7 +24,7 @@ use super::{invalid, record, shell, steps};
 use crate::doctor::firewall;
 use crate::doctor::{self, CHECKS, Fix, Host, Report, Row, UDEV_INSTALL};
 use crate::error::{Error, Result};
-use crate::run::{Caller, Ctx, Progress};
+use crate::run::{Caller, Ctx, Progress, Silent};
 
 /// The reason in `FixAll.skipped` of a fix a device may not run.
 pub const SKIP_OWN_UNIT: &str = "own_unit";
@@ -130,7 +130,7 @@ pub fn run(
             root_shell,
         });
     }
-    let output = steps::run_user(ctx, &caller, fix, progress)?;
+    let output = steps::run_user(ctx, host, &caller, fix, progress)?;
     Ok(FixResult {
         check: row.id,
         done: true,
@@ -184,7 +184,8 @@ pub fn all_of(ctx: &Ctx, host: &Host, caller: Caller, report: &Report) -> Result
     let mut failed = BTreeMap::new();
     for row in user {
         let Some(fix) = row.fix else { continue };
-        match steps::run_user(ctx, &caller, fix, &Silent) {
+        // Fix all's user fixes are short: no progress lines.
+        match steps::run_user(ctx, host, &caller, fix, &Silent) {
             Ok(_) => done.push(row.id.clone()),
             Err(e) => {
                 failed.insert(row.id.clone(), e.detail);
@@ -382,8 +383,8 @@ fn nothing_due(what: &str) -> Error {
 /// its markers map each item of the pending line it belongs to to done or
 /// failed, and a ufw item that went through is recorded. With `check` (a
 /// check whose fix may be marked by hand, `doctor::fix_by_hand`: today the
-/// firewall checks): marked done, and what ufw now lacks for it recorded
-/// as opened. Exactly one of both; `Code::Invalid` otherwise, and for a
+/// firewall checks): marked done, and what the firewall lacks for it, or
+/// does not say, recorded as opened. Exactly one of both; `Code::Invalid` otherwise, and for a
 /// check whose fix is not marked by hand.
 pub fn applied(ctx: &Ctx, host: &Host, req: &AppliedRequest) -> Result<Applied> {
     match (&req.check, &req.output) {
@@ -395,7 +396,9 @@ pub fn applied(ctx: &Ctx, host: &Host, req: &AppliedRequest) -> Result<Applied> 
                 ));
             }
             match firewall::gaps_on(ctx, host, check) {
-                Ok(gaps) if firewall::ufw_on(host) => record::add(ctx, check, &gaps)?,
+                Ok(gaps) if gaps.unread || firewall::ufw_on(host) => {
+                    record::add(ctx, check, &gaps)?
+                }
                 Ok(_) => {}
                 Err(e) if e.code == Code::NothingToFix => {}
                 Err(e) => return Err(e),
@@ -421,8 +424,7 @@ pub fn applied(ctx: &Ctx, host: &Host, req: &AppliedRequest) -> Result<Applied> 
                 }
                 applied.done.extend(item.checks.iter().cloned());
                 if let Some(opened) = &item.firewall
-                    && opened.ufw
-                    && firewall::ufw_on(host)
+                    && (opened.unread || opened.ufw && firewall::ufw_on(host))
                 {
                     for check in &item.checks {
                         record::add(ctx, check, &opened.gaps())?;
@@ -433,11 +435,4 @@ pub fn applied(ctx: &Ctx, host: &Host, req: &AppliedRequest) -> Result<Applied> 
         }
         _ => Err(invalid("output", "give exactly one of check and output")),
     }
-}
-
-/// Fix all's user fixes are short: no progress lines.
-struct Silent;
-
-impl Progress for Silent {
-    fn step(&self, _line: &str) {}
 }

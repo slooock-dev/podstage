@@ -1,7 +1,7 @@
 //! Full and minimal samples of the `api::play` objects (neutral test data).
 
 use podstage_proto::api::*;
-use podstage_proto::host::{Codec, StreamPhase};
+use podstage_proto::host::{Codec, Sends, StreamPhase};
 use podstage_proto::session_files::LaunchState;
 
 use super::common::{Sample, full_blocker, gid, sid};
@@ -19,6 +19,9 @@ pub fn f_state() -> State {
         hint: true,
         caller: CallerKind::Local,
         right: DeviceRight::Manage,
+        offers: Some(vec![super::handover::f_handover_offer()]),
+        wake: "02:00:5e:10:00:0f".parse().ok(),
+        steam: Some(super::steam::f_steam_work()),
     }
 }
 
@@ -34,6 +37,9 @@ pub fn m_state() -> State {
         hint: true,
         caller: CallerKind::Device,
         right: DeviceRight::Play,
+        offers: None,
+        wake: None,
+        steam: None,
     }
 }
 
@@ -120,6 +126,9 @@ pub fn f_session_stream() -> SessionStream {
         since: 1797490010,
         mode: Some(m_mode()),
         codec: Some(Codec::Hevc.into()),
+        beside: Some(f_session_guest()),
+        can_join: true,
+        hdr: true,
     }
 }
 
@@ -131,6 +140,20 @@ fn m_mode() -> StreamMode {
     }
 }
 
+fn f_session_guest() -> SessionGuest {
+    SessionGuest {
+        device: Some("phone".into()),
+        sends: Sends::Watch.into(),
+    }
+}
+
+fn m_session_guest() -> SessionGuest {
+    SessionGuest {
+        device: None,
+        sends: Sends::Pads.into(),
+    }
+}
+
 pub fn m_session_stream() -> SessionStream {
     SessionStream {
         state: StreamPhase::Idle.into(),
@@ -138,6 +161,9 @@ pub fn m_session_stream() -> SessionStream {
         since: 1797490010,
         mode: None,
         codec: None,
+        beside: None,
+        can_join: false,
+        hdr: false,
     }
 }
 
@@ -221,6 +247,7 @@ pub fn f_play_sandbox() -> PlaySandbox {
         status: PlayStatus::Running,
         blockers: vec![full_blocker()],
         allowed: true,
+        steam_login: true,
     }
 }
 
@@ -234,6 +261,7 @@ pub fn m_play_sandbox() -> PlaySandbox {
         status: PlayStatus::Running,
         blockers: vec![],
         allowed: false,
+        steam_login: false,
     }
 }
 
@@ -253,23 +281,37 @@ pub fn m_session_limits() -> SessionLimits {
 
 pub fn f_host_info() -> HostInfo {
     HostInfo {
+        library: true,
         name: "podstage".into(),
         fps_millihz: false,
+        own_guide: false,
+        sealed: false,
         load: Some(f_host_load()),
         up: true,
         port: 47989,
         mouse_keyboard: true,
+        beside: false,
+        steam_orders: false,
+        hdr: false,
+        stream_game: false,
     }
 }
 
 pub fn m_host_info() -> HostInfo {
     HostInfo {
+        library: true,
         name: "podstage".into(),
         fps_millihz: false,
+        own_guide: false,
+        sealed: false,
         load: None,
         up: false,
         port: 47989,
         mouse_keyboard: false,
+        beside: false,
+        steam_orders: false,
+        hdr: false,
+        stream_game: false,
     }
 }
 
@@ -321,6 +363,7 @@ pub fn f_start_request() -> StartRequest {
         confirm_desktop_steam: true,
         always_close_desktop_steam: true,
         leave_out_taken_over: true,
+        game: Some("steam:1001".into()),
     }
 }
 
@@ -334,6 +377,7 @@ pub fn m_start_request() -> StartRequest {
         confirm_desktop_steam: false,
         always_close_desktop_steam: false,
         leave_out_taken_over: false,
+        game: None,
     }
 }
 
@@ -449,12 +493,54 @@ pub fn m_log_line() -> LogLine {
     }
 }
 
+pub fn f_library_sandbox() -> LibrarySandbox {
+    LibrarySandbox {
+        name: sid("stream-a"),
+        direct: true,
+    }
+}
+
+pub fn f_library_game() -> LibraryGame {
+    LibraryGame {
+        id: "steam:1001".into(),
+        name: "Example Game".into(),
+        source: LibrarySource::Steam,
+        origin: Some(GameSource::Heroic),
+        size_bytes: Some(1024),
+        update: Some(LibraryUpdate::Waiting),
+        sandboxes: vec![f_library_sandbox()],
+    }
+}
+
+pub fn m_library_game() -> LibraryGame {
+    LibraryGame {
+        id: "example-game".into(),
+        name: "Example Game".into(),
+        source: LibrarySource::Own,
+        origin: None,
+        size_bytes: None,
+        update: None,
+        sandboxes: vec![],
+    }
+}
+
+pub fn f_game_library() -> GameLibrary {
+    GameLibrary {
+        games: vec![f_library_game()],
+    }
+}
+
+pub fn m_game_library() -> GameLibrary {
+    GameLibrary { games: vec![] }
+}
+
 pub fn samples(out: &mut Vec<Sample>) {
     out.push(Sample::new(
         "SessionStream",
         f_session_stream(),
         m_session_stream(),
     ));
+    out.push(sample!(SessionGuest, f_session_guest(), m_session_guest()));
     out.push(Sample::new("Quality", f_quality(), m_quality()));
     out.push(Sample::new("LaunchHold", f_launch_hold(), m_launch_hold()));
     out.push(sample!(State, f_state(), m_state()));
@@ -473,6 +559,13 @@ pub fn samples(out: &mut Vec<Sample>) {
     out.push(sample!(GpuLoad, f_gpu_load(), m_gpu_load()));
     out.push(sample!(StartRequest, f_start_request(), m_start_request()));
     out.push(sample!(StartCheck, f_start_check(), m_start_check()));
+    out.push(sample!(GameLibrary, f_game_library(), m_game_library()));
+    out.push(sample!(LibraryGame, f_library_game(), m_library_game()));
+    out.push(sample!(
+        LibrarySandbox,
+        f_library_sandbox(),
+        f_library_sandbox()
+    ));
     out.push(sample!(Started, f_started(), m_started()));
     out.push(sample!(StopRequest, f_stop_request(), m_stop_request()));
     out.push(sample!(Stopped, f_stopped(), m_stopped()));

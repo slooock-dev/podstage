@@ -14,15 +14,25 @@ use std::time::Duration;
 use podstage_core::fsx;
 use podstage_core::run::{Cmd, Outcome, Runner};
 use podstage_proto::api::{NativeTicket, Surface};
+use podstage_proto::host::Over;
+use podstage_sdlui::controller::Controller;
+use podstage_sdlui::steam_button::Choice;
 use serde_json::Value;
 
 use crate::state::Pointer;
 use crate::stream::{Codec, StreamSettings};
 
 pub const BINARY: &str = "podstage-play";
+/// `podstage-play`'s exit when a cipher the ticket promises did not come
+/// through the handshake: nothing was streamed.
+pub const UNSEALED: i32 = 5;
+/// Its exit when the session is HDR and this device does not show it.
+pub const NO_HDR: i32 = 6;
 /// The longest `podstage-play --decoders` may take: it looks up FFmpeg's
 /// decoders and opens no window.
 const DECODERS_TIMEOUT: Duration = Duration::from_secs(10);
+/// The same for `--hdr`, which opens the GPU and a window that never shows.
+const HDR_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// `podstage-play` beside the client's own binary, else the first one in
 /// `path` (the value of `PATH`).
@@ -49,6 +59,8 @@ pub enum Event {
         fps: f64,
         decode_ms: f64,
     },
+    /// Why the host ends the stream, for one beside another device's.
+    Over(Over),
 }
 
 /// How one stream ended.
@@ -66,6 +78,15 @@ pub enum End {
     Failed { exit: i32, detail: String },
 }
 
+/// How this device's mouse and pads go into the stream.
+#[derive(Debug, Clone, Copy)]
+pub struct Hands {
+    pub pointer: Pointer,
+    /// The buttons that open Steam, if any.
+    pub steam: Option<Choice>,
+    pub controller: Controller,
+}
+
 /// What one run of the stream client needs.
 #[derive(Clone)]
 pub struct Player {
@@ -73,8 +94,13 @@ pub struct Player {
     pub runner: Arc<dyn Runner>,
     /// Where the ticket file goes.
     pub runtime: PathBuf,
+    /// The language of the stream's texts, handed on as `PS_LANG`; none:
+    /// `podstage-play` takes the device's.
+    pub lang: Option<String>,
     /// Ticket files written so far, shared by the clones.
     tickets: Arc<AtomicU64>,
+    /// Another device plays what this one streams.
+    beside: bool,
 }
 
 /// Removes the ticket files a client that no longer runs left in `runtime`
@@ -114,7 +140,17 @@ impl Player {
             binary,
             runner,
             runtime,
+            lang: None,
             tickets: Arc::default(),
+            beside: false,
+        }
+    }
+
+    /// The same for a stream beside the device that plays.
+    pub fn beside(self) -> Player {
+        Player {
+            beside: true,
+            ..self
         }
     }
 
@@ -136,17 +172,30 @@ impl Player {
     /// The codecs `podstage-play` decodes, from its `decoders` line; empty
     /// when it names none (not installed, or a version without the option).
     pub fn decoders(&self) -> Vec<Codec> {
+        self.codecs("decoders", DECODERS_TIMEOUT)
+    }
+
+    /// The codecs this device shows in HDR, from its `hdr` line; empty the
+    /// same way.
+    pub fn hdr(&self) -> Vec<Codec> {
+        self.codecs("hdr", HDR_TIMEOUT)
+    }
+
+    /// The codecs in the one line of `podstage-play --{question}`.
+    fn codecs(&self, question: &str, timeout: Duration) -> Vec<Codec> {
         let Some(binary) = &self.binary else {
             return Vec::new();
         };
-        let cmd = Cmd::new(binary).arg("--decoders").timeout(DECODERS_TIMEOUT);
+        let cmd = Cmd::new(binary)
+            .arg(format!("--{question}"))
+            .timeout(timeout);
         let Outcome::Ran { status: 0, out, .. } = self.runner.run(&cmd) else {
             return Vec::new();
         };
         let line = out
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            .find(|v| v["event"] == "decoders");
+            .find(|v| v["event"] == question);
         let names = line.as_ref().and_then(|v| v["codecs"].as_array());
         names
             .into_iter()
@@ -157,11 +206,11 @@ impl Player {
 
     /// Streams `ticket` with `stream`'s arguments until the stream ends or
     /// `stop` turns true. `surface`: what the session shows, where known;
-    /// with `pointer` it says who gets a Steam Deck's right trackpad.
+    /// with the pointer mode it says who gets a Steam Deck's right trackpad.
     pub fn play(
         &self,
         ticket: &NativeTicket,
-        pointer: Pointer,
+        hands: Hands,
         surface: Option<Surface>,
         stream: &StreamSettings,
         stop: &AtomicBool,
@@ -184,11 +233,25 @@ impl Player {
             args.extend(["--surface".into(), name.as_str().into()]);
         }
         args.push("--fullscreen".into());
-        args.extend(stream.play_args().into_iter().map(OsString::from));
-        if pointer == Pointer::Desktop {
-            args.push("--absolute-mouse".into());
+        if self.beside {
+            args.push("--beside".into());
         }
-        let cmd = Cmd::new(binary).args(args);
+        args.extend(stream.play_args().into_iter().map(OsString::from));
+        match hands.pointer {
+            Pointer::Automatic => args.push("--auto-mouse".into()),
+            Pointer::Games => {}
+            Pointer::Desktop => args.push("--absolute-mouse".into()),
+        }
+        if let Some(steam) = hands.steam {
+            args.extend(["--steam-button".into(), steam.to_string().into()]);
+        }
+        if !hands.controller.is_automatic() {
+            args.extend(["--controller".into(), hands.controller.name().into()]);
+        }
+        let mut cmd = Cmd::new(binary).args(args);
+        if let Some(lang) = &self.lang {
+            cmd = cmd.env("PS_LANG", lang);
+        }
         let mut ended: Option<(String, String)> = None;
         let mut end_session = false;
         let outcome = self.runner.run_foreground(&cmd, stop, &mut |line| {
@@ -202,6 +265,12 @@ impl Player {
                     fps: v["fps"].as_f64().unwrap_or(0.0),
                     decode_ms: v["decode_ms"].as_f64().unwrap_or(0.0),
                 }),
+                Some("over") => {
+                    // A reason of a later version is none this one can name.
+                    if let Ok(why) = serde_json::from_value(v["why"].clone()) {
+                        on_event(Event::Over(why));
+                    }
+                }
                 Some("menu") => end_session = v["choice"] == "end_session",
                 Some("ended") => ended = Some((text("reason"), text("detail"))),
                 _ => {}

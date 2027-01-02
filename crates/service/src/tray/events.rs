@@ -90,6 +90,8 @@ pub struct Events {
     failing: Option<BTreeSet<String>>,
     /// The head waited for the image and was not told ready yet.
     waited: bool,
+    /// A failed build of the image stands; None before the first read.
+    image_failed: Option<bool>,
     /// Notices of doctor runs, handed out with the next read's.
     queued: Vec<Notice>,
 }
@@ -145,6 +147,9 @@ impl Events {
         }
         if let Some(streams) = &extras.streams {
             self.stream_changes(streams, lang, now, &mut out);
+        }
+        if self.image_failed.replace(extras.image_failed) == Some(false) && extras.image_failed {
+            out.push(Notice::text(lang, model::image_failed(lang)).on_click(WebPage::Setup));
         }
         if extras.no_image {
             self.waited = true;
@@ -213,6 +218,21 @@ impl Events {
 /// The notice of a new access request: the device's name and address, and
 /// the number to compare; a click opens the Devices page with the answer.
 fn asks(r: &PendingDevice, lang: &str) -> Notice {
+    if r.handover {
+        let body = [
+            tr(
+                lang,
+                "Hand the devices of this PC over to podstage on '{name}' ({address})?",
+                &[("name", &r.name), ("address", &r.address)],
+            ),
+            tr(
+                lang,
+                "Allow only if '{name}' shows {check}.",
+                &[("name", &r.name), ("check", &r.check.to_string())],
+            ),
+        ];
+        return Notice::text(lang, body.join("\n")).on_click(WebPage::Devices);
+    }
     let body = [
         tr(
             lang,

@@ -28,10 +28,14 @@ mod menu;
 mod options;
 #[path = "setup/pending.rs"]
 mod pending;
+#[path = "setup/release.rs"]
+mod release;
 #[path = "setup/running.rs"]
 mod running;
 #[path = "setup/saves_pending.rs"]
 mod saves_pending;
+#[path = "setup/selfupdate/mod.rs"]
+mod selfupdate;
 #[path = "setup/settings.rs"]
 mod settings;
 #[path = "setup/stops.rs"]
@@ -193,9 +197,6 @@ fn test_nothing_but_elevate_runs_pkexec_or_sudo() {
         .on("podman", ["--version"])
         .ok("podman version 5.0.0\n");
     w.run().podman();
-    w.run()
-        .on("podman", ["build"])
-        .ok("STEP 1/2: FROM scratch\n");
     for program in ["pasta", "nvidia-ctk", "nvidia-smi", "modinfo"] {
         w.run().on(program, [""; 0]).not_found();
     }

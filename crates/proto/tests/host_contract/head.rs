@@ -86,6 +86,7 @@ fn resume() -> HeadResume {
         app_id: 1_234_567,
         keys: p.keys,
         audio: p.audio,
+        hdr: true,
         peer: super::CLIENT,
     }
 }
@@ -162,7 +163,10 @@ pub(crate) fn samples() -> Vec<Sample> {
         sample(
             "HeadResume",
             HeadCall::Resume(resume()),
-            HeadCall::Resume(resume()),
+            HeadCall::Resume(HeadResume {
+                hdr: false,
+                ..resume()
+            }),
         ),
         sample(
             "HeadCancel",

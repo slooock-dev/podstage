@@ -2,7 +2,7 @@
 //!
 //! [`World`] is one test's private root with a fake runner, a fake process
 //! table and a fixed clock; [`SandboxFix`] and [`HostSteamFix`] fill it
-//! with Steam-shaped files; [`Tree`] compares folders; [`covers!`] ties a
+//! with Steam-shaped files, [`steam_cache`] with what its account owns; [`Tree`] compares folders; [`covers!`] ties a
 //! test to the feature inventory; `fake-streamer` speaks the streamer's
 //! side of the host contract, [`fake_head`] the head's; [`browser`]
 //! drives headless Chromium; `enet-probe` connects to a running session's
@@ -38,7 +38,10 @@ pub mod logs;
 pub mod net;
 pub(crate) mod safe;
 pub mod session_scene;
+pub mod steam_cache;
 pub mod steam_fix;
+#[cfg(feature = "tls")]
+pub mod tls;
 pub mod tree;
 pub mod values;
 pub mod wait;

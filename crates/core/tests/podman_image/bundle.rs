@@ -234,9 +234,12 @@ fn staged_bundle() -> BTreeMap<String, Vec<u8>> {
     let hash_arg = format!("SRC_HASH={}", image::source_hash());
     let label = format!("io.podstage.image={IMAGE}");
     let stage_s = stage.to_string_lossy().into_owned();
-    s.fake
-        .expect(&build_argv(IMAGE, &hash_arg, &label, &stage_s), ran(0, ""));
-    image::build(&s.ctx, &Lines(Mutex::new(Vec::new()))).unwrap();
+    around_build(&s.fake);
+    s.fake.expect(
+        &build_argv(IMAGE_NEXT, &hash_arg, &label, &stage_s),
+        ran(0, ""),
+    );
+    renew::image(&s.ctx, &Lines(Mutex::new(Vec::new()))).unwrap();
     s.fake.finish();
     tree(&stage.join(image::BUNDLE_DIR))
 }
@@ -402,18 +405,21 @@ fn test_recipe_builds_the_host_from_the_bundle() {
 
 /// A game presents through ferriscope's Vulkan layer to the compositor the
 /// stream host links. The two speak a private protocol: a layer of another
-/// version leaves the games on Xwayland or black, silently.
+/// version leaves the games on Xwayland or black, silently. The linked one is
+/// the patched tree: with the crate of the registry cargo only warns, and a
+/// GTK dialog has no buttons in a session.
 #[test]
 fn test_recipe_builds_the_vulkan_layer_of_the_linked_compositor() {
     covers!("F-RUN-05");
     let lock = table("Cargo.lock");
-    let linked: Vec<&str> = lock["package"]
+    let (linked, sources): (Vec<&str>, Vec<Option<&Value>>) = lock["package"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|p| p["name"].as_str() == Some("ferriscope"))
-        .map(|p| p["version"].as_str().unwrap())
-        .collect();
+        .map(|p| (p["version"].as_str().unwrap(), p.get("source")))
+        .unzip();
+    assert_eq!(sources, [None], "the vendored tree, not the registry's");
     let pins = table("vendor/pins.toml");
     let pinned: Vec<&Value> = pins["pin"]
         .as_array()

@@ -126,7 +126,8 @@ fn test_device_pair_sends_no_pin_without_its_request() {
     assert!(none.err.contains("no device waits for a PIN"), "{none:?}");
     assert_eq!(
         cli.ok(&["device", "pair"]).out,
-        "No device waits for a PIN.\n"
+        "No device waits for a PIN.\nMoonlight cannot reach podstage: access from the network \
+         is off. Switch it on first: podstage web enable\n"
     );
     assert!(head.pins().is_empty());
 }

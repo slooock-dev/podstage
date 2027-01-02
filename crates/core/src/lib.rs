@@ -13,6 +13,7 @@ pub mod fsx;
 pub mod games;
 pub mod i18n;
 pub mod lease;
+pub mod library;
 pub mod locks;
 pub mod logs;
 pub mod monitor;

@@ -261,10 +261,10 @@ fn test_unknown_keys_at_every_level_follow_the_contract() {
             );
         }
     }
-    // Every object level of the file samples: 3 SessionFile, 2 StreamFile,
+    // Every object level of the file samples: 3 SessionFile, 3 StreamFile,
     // 2 StatsFile, 3 GamesFile, 5 VaultStateFile, 2 SwitchFile, 2
     // JournalFile, 1 for each of the other 17 JSON files.
-    assert_eq!(checked, 36, "levels");
+    assert_eq!(checked, 37, "levels");
 }
 
 #[test]

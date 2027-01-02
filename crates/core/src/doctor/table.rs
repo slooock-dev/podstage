@@ -17,6 +17,7 @@ const fn check(
         group,
         run,
         fix,
+        only: None,
     }
 }
 
@@ -41,6 +42,16 @@ pub const CHECKS: &[Check] = &[
         host::nvidia_cdi,
         None,
     ),
+    Check {
+        only: Some(nvidia::lacks),
+        ..check(
+            "nvidia-graphics",
+            crate::tr_key!("nvidia graphics"),
+            H,
+            nvidia::graphics,
+            Some(NVIDIA_FETCH),
+        )
+    },
     check(
         "gpu-vendor",
         crate::tr_key!("gpu vendor"),
@@ -77,6 +88,16 @@ pub const CHECKS: &[Check] = &[
         Some(NTSYNC_LOAD),
     ),
     check("steam", crate::tr_key!("steam"), H, host::steam, None),
+    Check {
+        only: Some(library::present),
+        ..check(
+            "steam-library",
+            crate::tr_key!("steam library"),
+            H,
+            library::folder,
+            None,
+        )
+    },
     check(
         "setfacl",
         crate::tr_key!("setfacl"),

@@ -2,9 +2,14 @@
 
 pub mod acf;
 pub mod binvdf;
+pub mod installed;
 pub mod libraries;
 pub mod login;
+pub mod orders;
+pub mod owned;
 pub mod procs;
+pub mod shared;
+pub mod shm;
 pub mod vdf;
 
 /// A yes-or-no fact whose source can be unreadable. `Unknown` is not `No`:

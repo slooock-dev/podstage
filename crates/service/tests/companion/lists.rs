@@ -5,7 +5,10 @@ use super::*;
 #[test]
 fn test_push_after_register_and_sandbox_changes() {
     covers!("F-HST-22");
-    let rig = Rig::new(CONFIG);
+    // Access from the network is on: a first pairing would else start the
+    // head again, which gets both lists anew.
+    let config = lan_on();
+    let rig = Rig::new(&config);
     let svc = rig.serve();
     rig.serving(&svc);
     let first = rig.head(FakeHead::apps_sets);
@@ -31,7 +34,7 @@ fn test_push_after_register_and_sandbox_changes() {
     );
     // A sandbox added to the config: only the app list goes out.
     rig.world.config(&format!(
-        "{CONFIG}\n[[sandbox]]\nname = \"stream-b\"\nsteam = false\nport_base = 52300\n"
+        "{config}\n[[sandbox]]\nname = \"stream-b\"\nsteam = false\nport_base = 52300\n"
     ));
     until("the apps", || rig.head(FakeHead::apps_sets).len() == 2);
     let apps = rig.head(FakeHead::apps_sets).pop().unwrap();
@@ -88,7 +91,10 @@ fn test_a_revoke_during_a_pairing_leaves_the_head_without_the_device() {
 #[test]
 fn test_cli_register_write_is_pushed() {
     covers!("F-HST-22");
-    let rig = Rig::new(CONFIG);
+    // Access from the network is on: a first pairing would else start the
+    // head again, which gets both lists anew.
+    let config = lan_on();
+    let rig = Rig::new(&config);
     let svc = rig.serve();
     rig.serving(&svc);
     // The CLI writes the register in its own process: no request reaches

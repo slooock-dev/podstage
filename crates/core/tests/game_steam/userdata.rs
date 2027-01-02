@@ -16,7 +16,7 @@ fn test_a_userdata_folder_that_does_not_list_is_not_no_login() {
     let shortcuts_file = s.at(USER).join("shortcuts.vdf");
     let before = fs::read(&shortcuts_file).ok();
     let closed = Chmod::set(&userdata, 0o000);
-    let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games));
+    let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games), &Default::default());
     drop(closed);
     let got = got.unwrap();
     assert!(got.skipped.starts_with("cannot read "), "{}", got.skipped);

@@ -26,10 +26,11 @@
   },
   "enums": {
     "StreamPhase": ["idle", "starting", "streaming", "grace"],
+    "Sends": ["watch", "pads"],
     "Codec": ["h264", "hevc", "av1", "pyrowave"],
     "DynamicRange": ["sdr", "hdr"],
     "Chroma": ["yuv420", "yuv444"],
-    "LaunchState": ["interstitial"],
+    "LaunchState": ["interstitial", "ended"],
     "Surface": ["bigpicture", "podstage"],
     "GameKind": ["proton", "native", "umu"],
     "PrefixMode": ["none", "desktop", "parallel", "shared"],
@@ -151,11 +152,20 @@
       "readers": ["service"],
       "fields": {
         "state": "StreamPhase", "device": "string", "app_id": "integer", "since": "integer", "mode": "Mode",
-        "codec": "Codec"
+        "codec": "Codec", "lets_in": "boolean", "hdr": "boolean", "beside": "Guest"
       },
       "required": ["state", "device", "app_id", "since", "mode", "codec"],
-      "optional": [],
+      "optional": ["lets_in", "hdr", "beside"],
       "nullable": ["device", "app_id", "mode", "codec"]
+    },
+    "Guest": {
+      "note": "The device that streams beside the one that plays (the host contract's Guest).",
+      "emitter": "streamer",
+      "readers": ["service"],
+      "fields": {"device": "string", "sends": "Sends"},
+      "required": ["device", "sends"],
+      "optional": [],
+      "nullable": []
     },
     "Mode": {
       "note": "Pixels and frames per second. fps_millihz: the exact rate in thousandths of a frame per second, absent for a whole one.",
@@ -210,7 +220,7 @@
       "nullable": []
     },
     "LaunchFile": {
-      "note": "Path: `share_dir/app/launch.json`. Shape: object. Bounded by LaunchFile.bytes. Atomic: yes, a .tmp sibling moved over it. Missing: no launch is held. Empty: as missing. Unparsable: as missing; so is a file whose app is no digits, or whose since is no integer or lies before session.json's started (a file of an earlier run). A state other than interstitial reads as an unknown value: no launch is held. Unknown keys: ignored, because the launch helper in the image and the service can differ by a version; dropped: the helper writes the file whole. Runtime: `_runtime` never occurs, the file has no sandbox field. The launch helper writes it while Steam holds a game launch behind an interstitial; app is the launched id in decimal digits. Root: `share_dir`; the folder app is opened beneath it. Time: since (Unix seconds, wall clock): when the hold was seen. Bytes: one line, `{\"app\": \"<digits>\", \"state\": \"interstitial\", \"since\": <n>}`.",
+      "note": "Path: `share_dir/app/launch.json`. Shape: object. Bounded by LaunchFile.bytes. Atomic: yes, a .tmp sibling moved over it. Missing: no launch is held. Empty: as missing. Unparsable: as missing; so is a file whose app is no digits, or whose since is no integer or lies before session.json's started (a file of an earlier run). Another state reads as an unknown value: no launch is held or over. Unknown keys: ignored, because the launch helper in the image and the service can differ by a version; dropped: the helper writes the file whole. Runtime: `_runtime` never occurs, the file has no sandbox field. The launch helper writes it while Steam holds a game launch behind an interstitial, and with ended, in a session a device started for that one game, a few seconds after the last process of the game; app is the launched id in decimal digits. ended stops that session only, and only for the app its state names: a game can write it, and ends no more than its own stream. Root: `share_dir`; the folder app is opened beneath it. Time: since (Unix seconds, wall clock): when the hold or the end was seen. Bytes: one line, `{\"app\": \"<digits>\", \"state\": \"<state>\", \"since\": <n>}`.",
       "trust": "session",
       "emitter": "image",
       "readers": ["service"],
@@ -453,7 +463,7 @@
       "nullable": ["host_mtime", "host_snapshot", "sandbox_mtime", "sandbox_snapshot"]
     },
     "RunningMarker": {
-      "note": "The game the engine's pre saw start. pid: the runner's pid in the session. ns: the engine's own /proc/self/ns/pid at pre, as pid:[<inode>] (R-SAV-11); runner and engine share the session's pid namespace. A null ns or start makes the pid not count as alive. error and fingerprint record a post that failed; the post is retried once the fingerprint of both sides changed. Bounded by RunningMarker.tree.items: a longer tree reads as null and is never written. tree: the processes below the runner when it deferred its post, absent without a deferral, null when the runner could not read them or they were more than the bound; once the runner is gone the post waits while one of them lives; with no tree it waits while any process that cannot be read lives, with a null tree always. A marker whose ns is known and is not the asker's counts as alive only while a process of the asker's own namespace carries the game's marker or the asker cannot list its processes: neither pid, tree, a null tree nor an unreadable process holds it, the prefix lock the vault names decides. A null ns, or an asker whose own namespace cannot be read, keeps the rules above. Guard: pid is a pid of the session's pid namespace: the engine in that session checks it with ns and start; on the host it is shown only, never used to signal or to decide. The service reads only whether a marker is set: a sandbox vault that keeps one while no session of the sandbox runs refuses the delete of the sandbox's HOME. Time: failed_at (Unix seconds as a float, wall clock): the failed post; since (Unix seconds as a float, wall clock): the pre; start (clock ticks since boot as decimal text, field 22 of /proc/<pid>/stat): null when unreadable.",
+      "note": "The game the engine's pre saw start. pid: the runner's pid in the session. ns: the engine's own /proc/self/ns/pid at pre, as pid:[<inode>] (R-SAV-11); runner and engine share the session's pid namespace. A null ns or start makes the pid not count as alive. error and fingerprint record a post that failed; the post is retried once the fingerprint of both sides changed. An interim sync, which brings the saves of a game that left a process behind to the host ahead of the post, sets failed_at with the fingerprint `interim` and no error before its first copy and clears both once it is through: still set, it broke off, no further one runs for this marker, and the post is due as before. Its copies lie in `<vault>/interim` meanwhile. Bounded by RunningMarker.tree.items: a longer tree reads as null and is never written. tree: the processes below the runner when it deferred its post, absent without a deferral, null when the runner could not read them or they were more than the bound; once the runner is gone the post waits while one of them lives; with no tree it waits while any process that cannot be read lives, with a null tree always. A marker whose ns is known and is not the asker's counts as alive only while a process of the asker's own namespace carries the game's marker or the asker cannot list its processes: neither pid, tree, a null tree nor an unreadable process holds it, the prefix lock the vault names decides. A null ns, or an asker whose own namespace cannot be read, keeps the rules above. Guard: pid is a pid of the session's pid namespace: the engine in that session checks it with ns and start; on the host it is shown only, never used to signal or to decide. The service reads only whether a marker is set: a sandbox vault that keeps one while no session of the sandbox runs refuses the delete of the sandbox's HOME. Time: failed_at (Unix seconds as a float, wall clock): the failed post; since (Unix seconds as a float, wall clock): the pre; start (clock ticks since boot as decimal text, field 22 of /proc/<pid>/stat): null when unreadable.",
       "emitter": "engine",
       "readers": ["engine", "service"],
       "fields": {

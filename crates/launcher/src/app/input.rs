@@ -99,7 +99,11 @@ impl Launcher {
                 }
                 Action::Hold(Button::Y) => self.details(),
                 Action::Menu => self.open_menu(),
-                Action::Back | Action::Text(_) => {}
+                Action::Back
+                | Action::Press(_)
+                | Action::Extra
+                | Action::Jump(_)
+                | Action::Text(_) => {}
             }
             return;
         };
@@ -144,7 +148,7 @@ impl Launcher {
                     self.choose(choice);
                 }
             }
-            Action::Text(_) => {}
+            Action::Press(_) | Action::Extra | Action::Jump(_) | Action::Text(_) => {}
         }
     }
 

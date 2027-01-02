@@ -8,8 +8,8 @@ use podstage_proto::{Code, Sid};
 
 use crate::error::{Error, Result};
 use crate::podman::calls;
-use crate::run::{Caller, Cmd, Ctx, Outcome};
-use crate::session::{Listing, SessionInfo, lifecycle};
+use crate::run::{Caller, Cmd, Ctx, Outcome, Silent};
+use crate::session::{Listing, SessionInfo, lifecycle, way};
 use crate::setup::unit;
 
 /// What a question to the user manager may take.
@@ -53,6 +53,8 @@ pub fn quit(ctx: &Ctx, caller: Caller, req: ServiceQuit) -> Result<()> {
     if matches!(caller, Caller::Device(_)) {
         return Err(Error::new(Code::LocalOnly, "only a local caller quits"));
     }
+    // Steam at work on orders ends with the service that drives it.
+    let _way = way::first(ctx, &Silent)?;
     if req.stop_sessions {
         lifecycle::stop_all(ctx)?;
         return Ok(());

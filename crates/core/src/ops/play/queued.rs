@@ -1,5 +1,7 @@
-//! The queued app of a session (`session start --app`, F-CLI-21a): the
-//! launch whose prepare starts the session's app carries it, no later one.
+//! The queued app of a session (`session start --app`, F-CLI-21a, or the
+//! game it starts with, `lifecycle::first`): the launch whose prepare
+//! starts the session's app carries it, no later one. A ticket that asks
+//! for another game sends that one in its place ([`super::into`]).
 //!
 //! A launch carries it while the start's marker says it has not gone out
 //! (`state::launched`); a prepare the streamer answered as a new launch
@@ -34,14 +36,18 @@ use crate::config::Surface;
 use crate::fsx::beneath;
 use crate::run::Ctx;
 use crate::session::Kind;
+use crate::session::files::Queued;
 use crate::session::state::{self, Record};
 
 /// The app the next launch of the session `record` of `sid` carries: the
 /// queued one of a Big Picture play session until a launch took it.
-pub(super) fn pending(ctx: &Ctx, sid: &Sid, record: &Record) -> Option<u64> {
-    let app = record.app?;
+pub(super) fn pending(ctx: &Ctx, sid: &Sid, record: &Record) -> Option<Queued> {
+    let queued = Queued {
+        app: record.app?,
+        reports_end: record.ends_with_app,
+    };
     let steam = record.kind == Kind::Play && record.surface == Surface::Bigpicture;
-    (steam && !state::launched(ctx, sid, &record.owner)).then_some(app)
+    (steam && !state::launched(ctx, sid, &record.owner)).then_some(queued)
 }
 
 /// After a prepare or browser ticket that carried `carried`, answered as
@@ -49,7 +55,7 @@ pub(super) fn pending(ctx: &Ctx, sid: &Sid, record: &Record) -> Option<u64> {
 /// `BrowserAnswer.launches`): a new launch removes the hold of the run
 /// before and marks the queued app as gone out. A marker that cannot be
 /// written is a warning: the next launch carries the app again.
-pub(super) fn sent(ctx: &Ctx, sid: &Sid, record: &Record, carried: Option<u64>, launched: bool) {
+pub(super) fn sent(ctx: &Ctx, sid: &Sid, record: &Record, carried: Option<Queued>, launched: bool) {
     if !launched {
         return;
     }

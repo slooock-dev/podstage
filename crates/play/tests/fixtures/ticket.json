@@ -18,5 +18,6 @@
   },
   "codecs": 257,
   "hdr": false,
-  "mouse_keyboard": true
+  "mouse_keyboard": true,
+  "sealed": true
 }

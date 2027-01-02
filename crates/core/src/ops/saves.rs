@@ -1,10 +1,15 @@
 //! Save sync of a game for the surfaces (F-SAV-04, F-SAV-07, F-SAV-08):
-//! its status, the save commands and the save folder candidates.
+//! its status, the save commands, the save folder candidates and the list of
+//! all of them ([`list`]).
 //!
 //! A game of prefix mode `shared` has one vault for every sandbox: the
 //! route's sandbox only has to exist, the commands act through the first
 //! running session that shows the game, else the first sandbox that does.
 //! Any other game has a vault per sandbox, which must show it.
+
+mod list;
+
+pub use list::{list, list_with};
 
 use podstage_proto::api::{
     SaveAction, SaveCandidates, SaveCandidatesRequest, SaveCommand, SaveMessage, SaveScope,
@@ -19,10 +24,11 @@ use crate::games::places::{KeptLibraries, Reach, SessionReach};
 use crate::ops::fs;
 use crate::podman::argv;
 use crate::podman::calls::{self, Running};
-use crate::run::{Caller, Ctx};
+use crate::run::{Caller, Ctx, Silent};
 use crate::saves::candidates::{self, Place};
 use crate::saves::engine::parse_keep;
 use crate::saves::{host, plan, status as save_status};
+use crate::session::way;
 
 /// The game and the sandbox its saves act through; None for a shared game
 /// no sandbox shows.
@@ -186,7 +192,7 @@ pub fn resolve(
     keep: &str,
 ) -> Result<SaveMessage> {
     let side = parse_keep(keep).map_err(|_| field("arg", "host or sandbox"))?;
-    run(ctx, sid, game, Action::Resolve(side))
+    way::aside(ctx, &Silent, || run(ctx, sid, game, Action::Resolve(side)))
 }
 
 /// Restores snapshot `snapshot` into the side it was taken from
@@ -229,7 +235,7 @@ fn keeping(game: &Game, side: Side) -> SaveMessage {
 
 fn run(ctx: &Ctx, sid: &Sid, id: &GameId, action: Action<'_>) -> Result<SaveMessage> {
     let cfg = config::load(ctx)?;
-    let now = calls::running(ctx)?;
+    let now = way::played(ctx, calls::running(ctx)?);
     let what = match action {
         Action::Resolve(_) => "resolve",
         Action::Restore(_) => "restore",

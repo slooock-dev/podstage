@@ -55,6 +55,13 @@
 //! - No avahi, or one that refuses, is one log line, never an error of the
 //!   start; a failure of an established record is logged once. While
 //!   neither record is wanted the bus is not connected.
+//! - While nobody holds avahi's bus name (a server image without avahi), the
+//!   service answers mDNS queries for the same records itself ([`Own`]).
+//!   Never both: one name with two responders is a conflict, and avahi
+//!   renames the record. So the own one ends, its goodbye sent, before
+//!   avahi is asked for a record. An avahi that refuses, or is there and
+//!   does not answer, keeps its name, and nothing is answered: that is its
+//!   administrator's choice. With avahi no socket is opened.
 //! - A bus connection that ends (a restart of the bus daemon) takes the
 //!   record with it; [`run`] returns [`Ended::Lost`] and the caller
 //!   connects again (`server::side`). Without that the record stays away
@@ -64,10 +71,16 @@
 //! one end of a peer-to-peer pair, which has no bus daemon.
 //!
 //! The wire calls live in `avahi`, the record's state and the table in
-//! `publisher`, the signal rules and streams in `signals`.
+//! `publisher`, the signal rules and streams in `signals`. The own responder
+//! is `own` (task and sockets), `responder` (what is said when), `records`
+//! and `packet`.
 
 mod avahi;
+mod own;
+mod packet;
 mod publisher;
+mod records;
+mod responder;
 mod signals;
 
 use std::ffi::{OsStr, OsString};
@@ -78,6 +91,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::watch;
 use zbus::Connection;
 
+use self::avahi::absent;
+pub(crate) use self::own::Own;
+pub use self::own::{Links, Responder};
 use self::publisher::Publisher;
 use self::signals::{Signal, classify, next, owner_rule, watch as watch_signal};
 
@@ -198,13 +214,20 @@ impl Discovery {
         self.want.borrow().lan
     }
 
+    /// The Moonlight record asked for now, None while the head is down or
+    /// its ports are closed.
+    pub fn head_wanted(&self) -> Option<(String, u16)> {
+        self.want.borrow().head.clone()
+    }
+
     /// The Moonlight record stands.
     pub fn head_published(&self) -> bool {
         self.head_up.load(Ordering::Acquire)
     }
 
-    /// A record stands: `ServiceStatus.discovery`. False while the listener
-    /// is closed, without avahi, and after a refusal or a failure.
+    /// A record stands, avahi's or the own responder's:
+    /// `ServiceStatus.discovery`. False while the listener is closed, and
+    /// after a refusal or a failure.
     pub fn published(&self) -> bool {
         self.up.load(Ordering::Acquire)
     }
@@ -274,6 +297,16 @@ pub fn host_ipv4() -> Vec<(i32, Ipv4Addr)> {
 /// a label with [`HEAD_HOST_SUFFIX`], in `.local`. A rename of the record
 /// on a collision renames the host with it.
 pub fn head_host(name: &str) -> String {
+    host_of(name, HEAD_HOST_SUFFIX)
+}
+
+/// The host name of the own responder's `_podstage._tcp` record `name`:
+/// what avahi calls a machine of that name, `box-2` for `box #2`.
+fn service_host(name: &str) -> String {
+    host_of(name, "")
+}
+
+fn host_of(name: &str, suffix: &str) -> String {
     let mut label = String::new();
     for c in name.chars() {
         if c.is_ascii_alphanumeric() {
@@ -282,14 +315,14 @@ pub fn head_host(name: &str) -> String {
             label.push('-');
         }
     }
-    label.truncate(NAME_MAX - HEAD_HOST_SUFFIX.len());
+    label.truncate(NAME_MAX - suffix.len());
     let label = label.trim_end_matches('-');
     let label = if label.is_empty() {
         FALLBACK_NAME
     } else {
         label
     };
-    format!("{label}{HEAD_HOST_SUFFIX}.local")
+    format!("{label}{suffix}.local")
 }
 
 /// The first label of the node name, at most [`NAME_MAX`] bytes cut on a
@@ -333,18 +366,38 @@ fn usable(name: &str) -> bool {
 pub enum Ended {
     /// The service stops, or the handle is gone: the record is withdrawn.
     Stopped,
-    /// The bus connection failed or ended: the record left with it. The
+    /// The bus connection failed or ended: avahi's record left with it. The
     /// caller connects again.
     Lost,
 }
 
+/// Brings the records to what is wanted, through avahi, or through `own`
+/// while nobody holds avahi's name.
+async fn settle(p: &mut Publisher, own: &mut Own, want: &Want) {
+    if own.on() && want.any() && absent(&p.conn).await {
+        // It follows what is wanted by itself.
+        return;
+    }
+    own.stop().await;
+    p.reconcile(want).await;
+    stand_in(p, own, want).await;
+}
+
+/// Starts `own` when avahi made nothing and is not there.
+async fn stand_in(p: &Publisher, own: &mut Own, want: &Want) {
+    if want.any() && p.owner.is_none() && own.can() && absent(&p.conn).await {
+        own.start();
+    }
+}
+
 /// Keeps the record as the handle wants it until the service stops (then
 /// withdraws it) or the connection ends. `node` names the machine; None
-/// reads the system's.
-pub async fn run(
+/// reads the system's. `own` stays as it is when the connection ends.
+pub(crate) async fn run(
     conn: Connection,
     node: Option<OsString>,
     feed: &mut Feed,
+    own: &mut Own,
     stop: &mut watch::Receiver<bool>,
 ) -> Ended {
     let Feed {
@@ -364,7 +417,7 @@ pub async fn run(
     }
     let mut p = Publisher::new(conn, node, up.clone(), head_up.clone());
     let first = want.borrow_and_update().clone();
-    p.reconcile(&first).await;
+    settle(&mut p, own, &first).await;
     loop {
         let msg = tokio::select! {
             _ = stopped(stop) => break,
@@ -373,7 +426,7 @@ pub async fn run(
                     break;
                 }
                 let now = want.borrow_and_update().clone();
-                p.reconcile(&now).await;
+                settle(&mut p, own, &now).await;
                 continue;
             }
             msg = next(&mut owners) => msg,
@@ -382,27 +435,34 @@ pub async fn run(
         };
         let msg = match msg {
             Some(Ok(msg)) => msg,
-            Some(Err(e)) => {
-                log::warn!("the mDNS record is withdrawn, the bus connection failed: {e}");
-                p.lost();
-                return Ended::Lost;
-            }
-            None => {
-                log::warn!("the mDNS record is withdrawn, the bus connection ended");
-                p.lost();
+            lost => {
+                let why = lost.and_then(Result::err).map(|e| e.to_string());
+                let why = why.as_deref().unwrap_or("it ended");
+                if own.on() {
+                    log::warn!("the bus is lost, podstage goes on answering mDNS queries: {why}");
+                } else {
+                    log::warn!("the mDNS record is withdrawn, the bus connection is lost: {why}");
+                    p.lost();
+                }
                 return Ended::Lost;
             }
         };
         let now = want.borrow().clone();
         match classify(&msg, p.owner.as_deref()) {
-            Some(Signal::AvahiOwner { old, new }) => p.avahi_owner(&old, &new, &now).await,
+            Some(Signal::AvahiOwner { old, new }) => {
+                if !new.is_empty() {
+                    own.stop().await;
+                }
+                p.avahi_owner(&old, &new, &now).await;
+                stand_in(&p, own, &now).await;
+            }
             Some(Signal::Group(path, state)) => p.group_state(&path, state).await,
             Some(Signal::Server(state)) => p.server_state(state, &now).await,
             None => {}
         }
         handled.fetch_add(1, Ordering::AcqRel);
     }
-    p.reconcile(&Want::default()).await;
+    settle(&mut p, own, &Want::default()).await;
     Ended::Stopped
 }
 

@@ -49,6 +49,7 @@ fn ticket_parses_and_the_file_is_removed() {
             codecs: 257,
             hdr: false,
             mouse_keyboard: true,
+            sealed: true,
         }
     );
 }

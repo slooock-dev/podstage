@@ -25,6 +25,11 @@ export function nameAfter(device, taken) {
   return name;
 }
 
+// What a device may do, in one line.
+export function mayText(right) {
+  return right === "manage" ? t("May play and manage") : t("May play");
+}
+
 // The two rights to pick from, each with its short line; changed(right) runs
 // with each pick. name tells two of them on a page apart.
 export function rightPick(name, right, changed) {

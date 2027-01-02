@@ -1,20 +1,26 @@
 //! Play: state, start gates, start, stop, preview, logs, the stream
-//! ticket, Moonlight's connect facts and the streamed login.
+//! ticket and Moonlight's connect facts.
 
 use std::fmt;
 use std::net::IpAddr;
 
 use super::jobs::JobSummary;
-use super::{DeviceRight, is_false};
+use super::{DeviceRight, HandoverOffer, HostInfo, SteamWork, is_false};
 use crate::codes::Blocker;
-use crate::host::{Codec, Open, StreamPhase};
+use crate::host::{Codec, Open, Sends, StreamPhase};
 use crate::ids::{GameId, Sid};
+use crate::mac::Mac;
 use crate::session_files::LaunchState;
+use crate::stream::PlayCodec;
 use serde::{Deserialize, Serialize};
 
 /// `GET /api/v1/state`. `config_rev` changes with every config write; `hint` asks the surfaces
 /// to show the note on an old config; `right` is what the reader may do, manage where a
-/// service without rights leaves it out.
+/// service without rights leaves it out. `offers`: where the reading device can sign in as
+/// well, only over https to that device and none for none. `wake`: the MAC address that wakes
+/// this host, by the same rule; absent unless the reader reached it on a network card armed for
+/// that. `steam`: the orders for Steam's games and the library run that works on them, for a
+/// reader that manages; absent while there is neither.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct State {
     pub sessions: Vec<SessionEntry>,
@@ -32,6 +38,16 @@ pub struct State {
         deserialize_with = "crate::unknown::read"
     )]
     pub right: DeviceRight,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offers: Option<Vec<HandoverOffer>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::mac::read",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub wake: Option<Mac>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steam: Option<SteamWork>,
 }
 
 /// One running or reserved session, sorted by `since`. `foreign` marks a session of an older
@@ -101,6 +117,24 @@ pub struct SessionStream {
     pub since: u64,
     pub mode: Option<StreamMode>,
     pub codec: Option<Open<Codec>>,
+    /// The device that streams beside it; left out while none does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beside: Option<SessionGuest>,
+    /// It streams in HDR, which takes only a device that asks for it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hdr: bool,
+    /// The reading device may ask the player to stream beside it
+    /// ([`StreamRequest::beside`]); left out where it may not.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub can_join: bool,
+}
+
+/// A device beside the one that plays: its name as the register has it, null
+/// for one it does not know, and what it may send.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionGuest {
+    pub device: Option<String>,
+    pub sends: Open<Sends>,
 }
 
 /// The streamer's figures of the last second (`stats.json`); null round
@@ -144,7 +178,8 @@ pub struct GameNotice {
 }
 
 /// A sandbox as Play shows it; `blockers` are the start gates that hold now;
-/// `allowed`: the asking device may open it (always true for a local caller).
+/// `allowed`: the asking device may open it (always true for a local caller). `steam_login`: its
+/// Steam is signed in to an account, so the host has Steam games to show; absent is false.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlaySandbox {
     pub name: Sid,
@@ -157,6 +192,8 @@ pub struct PlaySandbox {
     pub status: PlayStatus,
     pub blockers: Vec<Blocker>,
     pub allowed: bool,
+    #[serde(default)]
+    pub steam_login: bool,
 }
 
 /// running counts running and reserved sessions, foreign ones included; a foreign session
@@ -167,45 +204,10 @@ pub struct SessionLimits {
     pub running: u32,
 }
 
-/// `load` is sampled only while a session runs. `up`: the head answers on
-/// its socket, so Moonlight devices find the host; `port` is the head's
-/// port base (`host.port_base`), the port a Moonlight client adds the host
-/// by. `mouse_keyboard` is `host.mouse_keyboard`, which the next start
-/// takes; a running session keeps its own (`SessionEntry.mouse_keyboard`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct HostInfo {
-    pub name: String,
-    pub load: Option<HostLoad>,
-    pub up: bool,
-    pub port: u16,
-    pub mouse_keyboard: bool,
-    /// The service takes [`StreamRequest::fps_millihz`]. Absent reads as
-    /// false: a service without it refuses a request that carries the key.
-    #[serde(default)]
-    pub fps_millihz: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct HostLoad {
-    pub cpu_percent: Option<f64>,
-    pub ram_used_mb: Option<u64>,
-    pub ram_total_mb: Option<u64>,
-    pub gpu: Option<GpuLoad>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct GpuLoad {
-    pub name: String,
-    pub percent: Option<f64>,
-    pub vram_used_mb: Option<u64>,
-    pub vram_total_mb: Option<u64>,
-    /// Always null: no driver counts the streamer's Vulkan encoders.
-    pub encoder_sessions: Option<u32>,
-}
-
 /// resolution answers resolution_needed: a preset name (Blocker.choices) or WxH@R such as
 /// 1920x1080@60, never ask. surface left out starts the sandbox's own. Each flag answers the
-/// blocker whose answers name it.
+/// blocker whose answers name it. game is a library id the sandbox contains; where its direct is
+/// true the session starts with that game, else the start is as without it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StartRequest {
@@ -224,6 +226,9 @@ pub struct StartRequest {
     pub always_close_desktop_steam: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub leave_out_taken_over: bool,
+    /// Refused by a service whose [`HostInfo::library`] is not true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<String>,
 }
 
 /// The blockers a start would meet now.
@@ -240,7 +245,7 @@ pub struct Started {
     pub since: u64,
 }
 
-/// `since`: the start the caller saw; a later session of the sandbox keeps running.
+/// `since`: the start the caller saw; a later session keeps running.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StopRequest {
@@ -302,6 +307,34 @@ pub struct StreamRequest {
     /// [`HostInfo::fps_millihz`] says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fps_millihz: Option<u32>,
+    /// The client sends Guide itself: Select held does not become Guide in
+    /// this stream. Sent only to a service whose [`HostInfo::own_guide`]
+    /// says so.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub own_guide: bool,
+    /// The client takes picture and sound encrypted alone: the host refuses
+    /// a handshake that asks for less, which something on the way changed.
+    /// Sent only to a service whose [`HostInfo::sealed`] says so.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sealed: bool,
+    /// The client asks its player whether another device may stream beside it
+    /// ([`crate::host::beside`]). Left out unless [`HostInfo::beside`] says so.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub lets_in: bool,
+    /// Streams beside the device that plays the session, whose player is
+    /// asked first: the answer comes after up to 45 s. Sent only where
+    /// [`SessionStream::can_join`] is true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beside: Option<Sends>,
+    /// The codecs this client shows in HDR, if it asks for that; the ticket
+    /// says whether it gets it. Sent only to a service whose
+    /// [`HostInfo::hdr`] says so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hdr: Vec<PlayCodec>,
+    /// The library id of a game the running session goes into, unless one
+    /// runs. Sent only where [`HostInfo::stream_game`] is true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<String>,
 }
 
 /// A stream's picture: width and height in pixels, frames per second.
@@ -316,25 +349,28 @@ pub struct StreamMode {
 /// The bitrates a native stream asks, kbit/s: Moonlight's range.
 pub const BITRATE_KBPS: std::ops::RangeInclusive<u32> = 1_000..=150_000;
 
-/// The 8-bit 4:2:0 bits of the GameStream `ServerCodecModeSupport` mask (moonlight's `SCM_H264`,
-/// `SCM_HEVC`, `SCM_AV1_MAIN8`): the streams `podstage-play` decodes.
+/// The 4:2:0 bits of the GameStream `ServerCodecModeSupport` mask under moonlight's names: the
+/// streams `podstage-play` decodes, the 10-bit ones for an HDR ticket alone.
 pub const SCM_H264: u32 = 0x1;
 pub const SCM_HEVC: u32 = 0x100;
 pub const SCM_AV1_MAIN8: u32 = 0x1_0000;
+pub const SCM_HEVC_MAIN10: u32 = 0x200;
+pub const SCM_AV1_MAIN10: u32 = 0x2_0000;
 
-/// Moonlight's default bitrate for a mode, kbit/s: a rate per resolution at
-/// 30 fps (360p 1, 480p 2, 720p 5, 1080p 10, 1440p 20, 2160p 40 Mbit/s),
+/// The automatic bitrate of a mode, kbit/s: a rate per resolution at 30 fps
+/// (360p 2, 480p 4, 720p 10, 1080p 20, 1440p 30, 2160p 40 Mbit/s),
 /// interpolated by pixel count between the rows, times fps over 30 (above
-/// 60 fps by the square root), rounded to whole Mbit/s: 1280x800@60 asks 11
-/// Mbit/s. The client shows this value and podstage-play asks it; a second
+/// 60 fps by the square root), rounded to whole Mbit/s: 1280x800@60 asks 22
+/// Mbit/s. Below 2160p that is more than Moonlight's default, twice as much
+/// up to 1080p: a game at full motion still gains a visible amount there. The client shows this value and podstage-play asks it; a second
 /// copy of the formula would let the two drift apart silently.
 pub fn default_bitrate_kbps(width: u32, height: u32, fps: u32) -> u32 {
     const TABLE: [(f64, f64); 6] = [
-        (640.0 * 360.0, 1.0),
-        (854.0 * 480.0, 2.0),
-        (1280.0 * 720.0, 5.0),
-        (1920.0 * 1080.0, 10.0),
-        (2560.0 * 1440.0, 20.0),
+        (640.0 * 360.0, 2.0),
+        (854.0 * 480.0, 4.0),
+        (1280.0 * 720.0, 10.0),
+        (1920.0 * 1080.0, 20.0),
+        (2560.0 * 1440.0, 30.0),
         (3840.0 * 2160.0, 40.0),
     ];
     let pixels = f64::from(width) * f64::from(height);
@@ -380,9 +416,15 @@ pub struct NativeTicket {
     pub fps_millihz: Option<u32>,
     pub audio: StreamAudio,
     pub codecs: u32,
+    /// The session streams HDR: 10 bit, PQ where the game draws HDR.
     pub hdr: bool,
     #[serde(default = "on")]
     pub mouse_keyboard: bool,
+    /// The session's streamer offers the ciphers of picture, sound and
+    /// control stream. The client ends a stream in which one is missing:
+    /// the offer itself travels in the clear. Absent is false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sealed: bool,
 }
 
 fn on() -> bool {
@@ -466,47 +508,9 @@ pub struct ConnectInfo {
     pub app: String,
 }
 
-/// `POST /api/v1/session/login`: Steam's sign-in over the stream. `resolution` answers
-/// resolution_needed as in [`StartRequest`]; each flag answers the login blocker whose answers
-/// name it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LoginRequest {
-    pub sandbox: Sid,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resolution: Option<String>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub close_sandbox_steam: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub confirm_desktop_steam: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub always_close_desktop_steam: bool,
-}
-
-/// `POST /api/v1/session/finish-login`: the streamed login of `sandbox` makes way for its
-/// regular session. `since` names the login session the caller saw (absent: the one that runs);
-/// each flag answers the regular start's blocker whose answers name it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FinishLogin {
-    pub sandbox: Sid,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub since: Option<u64>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub force: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub close_sandbox_steam: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub confirm_desktop_steam: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub always_close_desktop_steam: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub leave_out_taken_over: bool,
-}
-
 str_enum! {
-    /// `network`: the stream loses packets. `host`: the host GPU does not
-    /// encode a frame within the frame time.
+    /// `network`: the stream loses packets. `host`: encoding takes all the
+    /// time there is, and fewer frames come than were asked.
     Hint {
         Network = "network",
         Host = "host",

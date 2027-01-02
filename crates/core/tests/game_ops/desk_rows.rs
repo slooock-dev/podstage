@@ -57,7 +57,7 @@ fn test_the_scan_lists_a_folders_desktop_shortcut() {
     assert_eq!(q.source, GameSource::Scan);
     assert!(
         q.note.contains(
-            "desktop shortcut not used: compat tool Missing-Proton-1 is not installed on the host"
+            "desktop shortcut not used: Proton version Missing-Proton-1 is not installed on the host"
         ),
         "{q:?}"
     );
@@ -67,7 +67,7 @@ fn test_the_scan_lists_a_folders_desktop_shortcut() {
     let reason = &unused.nested["reason"];
     assert_eq!(
         reason.key,
-        "compat tool {tool} is not installed on the host"
+        "Proton version {tool} is not installed on the host"
     );
     assert_eq!(reason.params["tool"], "Missing-Proton-1");
     // A folder no shortcut starts from stays the scan's.

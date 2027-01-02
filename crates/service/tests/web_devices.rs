@@ -249,17 +249,13 @@ fn host_path_settings_are_read_only_for_a_device() {
 
     // The extra mounts of a sandbox.
     let s = as_device();
-    script(&s, "after(900, '[data-key=\"stream-a:edit\"]');");
+    script(&s, "after(900, '[data-key=\"advanced\"]');");
     let dom = page(&s, "sandboxes", 3000);
-    let area = element(&dom, "aria-label=\"Extra mounts\"", ">");
+    let area = element(&dom, "data-key=\"extra_mounts\"", ">");
     assert!(area.contains("readonly"), "{area}");
     assert!(dom.contains(note), "{dom}");
     // And its host library switch (library_rw).
-    let rw = element(
-        &dom,
-        "aria-label=\"Write game updates to the host library\"",
-        ">",
-    );
+    let rw = element(&dom, "data-key=\"library_rw\"", ">");
     assert!(rw.contains("disabled"), "{rw}");
     assert_eq!(dom.matches(note).count(), 2, "{dom}");
 

@@ -23,6 +23,11 @@ pub const KEEP_SNAPSHOTS: usize = 10;
 /// Reason prefix of a snapshot moved in from another vault: the only copy
 /// of another sandbox's saves, never pruned and not counted.
 pub const FROM_SANDBOX: &str = "from-";
+/// Reason of a snapshot of a host side that an interim sync of the same run
+/// of the game wrote: a state between two of its syncs. Only the newest
+/// one is kept: a game that saves for hours would push the snapshots of
+/// every earlier run out, silently.
+pub const INTERIM: &str = "interim";
 
 pub(crate) struct Run<'a> {
     pub ctx: &'a Ctx,
@@ -128,6 +133,16 @@ impl<'a> Run<'a> {
         (Path::new(&p.host), Path::new(&p.sandbox))
     }
 
+    /// Whether pair `idx` was synced since the running game started: an
+    /// interim sync wrote its host side in this run.
+    pub fn synced_since_start(&self, idx: usize) -> bool {
+        let synced = self.state.pairs.get(&idx.to_string());
+        match (synced.and_then(|e| e.synced_at), &self.state.running) {
+            (Some(at), Some(marker)) => at > marker.since,
+            _ => false,
+        }
+    }
+
     /// Copies side folder `from` (at `src`, named in errors) into
     /// `snapshots/<name>/<idx>` and records the pair identity in
     /// `<idx>.json` (R-SAV-05). None when `from` holds no regular file:
@@ -231,17 +246,20 @@ pub(crate) fn new_entry() -> PairState {
     }
 }
 
-/// Whether snapshot `name` was moved in from another vault.
-pub fn moved_in(name: &str) -> bool {
-    name.splitn(3, '-')
-        .nth(2)
-        .is_some_and(|reason| reason.starts_with(FROM_SANDBOX))
+/// The reason in snapshot name `<stamp>-<side>-<reason>`.
+fn reason(name: &str) -> &str {
+    name.splitn(3, '-').nth(2).unwrap_or_default()
 }
 
-/// Keeps the [`KEEP_SNAPSHOTS`] newest snapshots, plus every one a
-/// conflict of any entry names (removed pairs included) and every moved-in
-/// one, which do not count (R-SAV-09). A folder that cannot be removed is
-/// logged and left.
+/// Whether snapshot `name` was moved in from another vault.
+pub fn moved_in(name: &str) -> bool {
+    reason(name).starts_with(FROM_SANDBOX)
+}
+
+/// Keeps the [`KEEP_SNAPSHOTS`] newest snapshots, of the [`INTERIM`] ones
+/// the newest alone, plus every one a conflict of any entry names (removed
+/// pairs included) and every moved-in one, which do not count (R-SAV-09).
+/// A folder that cannot be removed is logged and left.
 fn prune(guard: &VaultGuard<'_>, state: &VaultStateFile) {
     let held: Vec<&str> = state
         .pairs
@@ -252,17 +270,22 @@ fn prune(guard: &VaultGuard<'_>, state: &VaultStateFile) {
         .collect();
     let mut names = guard.vault().snapshot_names();
     names.reverse();
-    let free: Vec<&String> = names
-        .iter()
-        .filter(|n| !held.contains(&n.as_str()) && !moved_in(n))
+    names.retain(|n| !held.contains(&n.as_str()) && !moved_in(n));
+    let newest = names.iter().find(|n| reason(n) == INTERIM).cloned();
+    let (between, counted): (Vec<String>, Vec<String>) = names
+        .into_iter()
+        .partition(|n| reason(n) == INTERIM && Some(n) != newest.as_ref());
+    let gone: Vec<String> = between
+        .into_iter()
+        .chain(counted.into_iter().skip(KEEP_SNAPSHOTS))
         .collect();
-    if free.len() <= KEEP_SNAPSHOTS {
+    if gone.is_empty() {
         return;
     }
     let Ok(Some(snaps)) = guard.vault().snapshots() else {
         return;
     };
-    for name in &free[KEEP_SNAPSHOTS..] {
+    for name in gone {
         let removed =
             failpoint::step("prune").and_then(|()| snaps.remove_all(OsStr::new(name.as_str())));
         if let Err(e) = removed {

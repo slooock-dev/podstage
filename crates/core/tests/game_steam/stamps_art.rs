@@ -34,7 +34,7 @@ fn test_own_prefix_left_from_before_the_takeover() {
         shortcuts::own_prefix_used(&ctx, &s.home(), example),
         Some(false)
     );
-    shortcuts::sync(&ctx, &s.home(), &refs(&games)).unwrap();
+    shortcuts::sync(&ctx, &s.home(), &refs(&games), &Default::default()).unwrap();
     assert_eq!(
         shortcuts::own_prefix_used(&ctx, &s.home(), example),
         Some(false)
@@ -42,7 +42,7 @@ fn test_own_prefix_left_from_before_the_takeover() {
     // A second start keeps the first stamp; a run there since is the
     // failure.
     touch(&reg, 2_000);
-    shortcuts::sync(&ctx, &s.home(), &refs(&games)).unwrap();
+    shortcuts::sync(&ctx, &s.home(), &refs(&games), &Default::default()).unwrap();
     assert_eq!(
         shortcuts::own_prefix_used(&ctx, &s.home(), example),
         Some(true)
@@ -53,7 +53,7 @@ fn test_own_prefix_left_from_before_the_takeover() {
 
     // Stamped with no own prefix, one there now was made since.
     let s2 = fresh();
-    shortcuts::sync(&s2.0.ctx(), &s2.0.home(), &refs(&s2.1)).unwrap();
+    shortcuts::sync(&s2.0.ctx(), &s2.0.home(), &refs(&s2.1), &Default::default()).unwrap();
     let own2 =
         s2.0.home()
             .join(".local/share/Steam/steamapps/compatdata")
@@ -115,7 +115,7 @@ fn test_grid_art_takes_only_pictures() {
     art.logo = path(&in_home);
     art.icon = path(&folder.join("icon.png"));
 
-    let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games)).unwrap();
+    let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games), &Default::default()).unwrap();
     let appid = games[0].appid();
     let mut names: Vec<String> = fs::read_dir(s.at(USER).join("grid"))
         .unwrap()

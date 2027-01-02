@@ -37,6 +37,8 @@ pub fn fix() -> Fix {
     let exe = s.root().join("program/podstage");
     podstage_testkit::script(&exe, b"\x7fELF first build");
     s.w.ctx.paths.exe = Some(exe);
+    // A host without a keyboard layout of its own.
+    s.w.fake.on("localectl", [] as [&str; 0]).not_found();
     Fix { s }
 }
 

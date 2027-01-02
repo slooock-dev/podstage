@@ -32,7 +32,7 @@ import {
   surfaceLine, tilesModel, tilesView,
 } from "./play_view.mjs";
 import { drawPreview } from "./preview.mjs";
-import { desktopLines, noticeLines, previewText } from "./session_lines.mjs";
+import { besideLine, desktopLines, noticeLines, previewText } from "./session_lines.mjs";
 
 const POLL_MS = 2000;
 const PREVIEW_MS = 5000;
@@ -308,6 +308,7 @@ function sessionModel(name) {
     preview: session && session.status === "running" ? previewText(session) : "",
     warning: session ? desktopLines(session).join(" ") : "",
     notices: noticeLines(session),
+    beside: besideLine(session),
     running: Boolean(session),
   };
 }
@@ -342,6 +343,7 @@ function body(model) {
   }
   if (model.connect) out.push(connectView(model.connect));
   out.push(model.notices.map((text) => el("p", { class: "warn" }, text)));
+  if (model.beside) out.push(el("p", { class: "muted" }, model.beside));
   if (model.blockers.length) {
     out.push(el("ul", { class: "reasons" }, model.blockers.map((text) => el("li", {}, text))));
   }

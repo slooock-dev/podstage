@@ -29,7 +29,7 @@ fn test_the_web_name_limits_mirror_the_contract() {
     let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/js/manage");
     for (file, limit) in [
         ("util.mjs", api::limits::GAME_NAME_MAX),
-        ("sandbox_editor.mjs", api::limits::SANDBOX_NAME_MAX),
+        ("sandbox_dialogs.mjs", api::limits::SANDBOX_NAME_MAX),
         ("access.mjs", api::limits::SANDBOX_NAME_MAX),
         ("devices.mjs", api::limits::DEVICE_NAME_MAX),
     ] {

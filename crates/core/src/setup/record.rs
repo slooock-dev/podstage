@@ -1,10 +1,11 @@
-//! The record of the firewall fixes that ran through ufw:
-//! `data_dir/ufw-fix.json`, in the format of the version before this one
-//! (per check name a list of `port/proto`, `true` for mDNS). ufw keeps its
-//! rule list root-only on most distributions, so the doctor cannot see
-//! what is open; the record stands in for it, and the uninstall deletes
-//! only the rules it names. A port is recorded only once its fix ran with
-//! exit 0 while ufw was on.
+//! The record of the firewall fixes that ran through ufw, or a firewalld
+//! that answers only root: `data_dir/ufw-fix.json`, in the format of the
+//! version before this one (per check name a list of `port/proto`, `true`
+//! for mDNS). ufw keeps its rule list root-only on most distributions, so
+//! the doctor cannot see what is open; the record stands in for it, and the
+//! uninstall deletes only the ufw rules it names. A port is recorded only
+//! once its fix ran with exit 0 while the firewall was on, or was marked
+//! done by hand.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -54,14 +55,14 @@ fn read(ctx: &Ctx) -> Read<Map<String, Value>> {
     Read::Unread(why)
 }
 
-/// Adds what the fix of `check` opened through ufw: the ports of `gaps`
-/// to the list already recorded, or `true` for mDNS. Gaps of firewalld are
-/// not recorded: firewalld answers what is open.
+/// Adds what the fix of `check` opened: the ports of `gaps` to the list
+/// already recorded, or `true` for mDNS. Gaps of a firewalld that answers
+/// what is open are not recorded.
 pub(crate) fn add(ctx: &Ctx, check: &str, gaps: &Gaps) -> Result<()> {
     let Some(key) = key(check) else {
         return Ok(());
     };
-    if gaps.tool != Tool::Ufw {
+    if gaps.tool != Tool::Ufw && !gaps.unread {
         return Ok(());
     }
     // A record that cannot be read is replaced: the fix that ran is what

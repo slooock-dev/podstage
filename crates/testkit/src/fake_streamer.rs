@@ -14,7 +14,8 @@
 //! that device's stream); a `prepare` with a zero mode or channels not 2,
 //! 6 or 8 answers `bad_request` before any admission, one from another
 //! device while one is `starting` or `streaming` answers `in_use`, one of
-//! the holder is a resume. `browser.prepare` admits as `prepare` does and
+//! the holder is a resume. One with `beside` joins the device that plays as
+//! if that one agreed. `browser.prepare` admits as `prepare` does and
 //! answers a ticket with [`BROWSER_TOKEN`] and [`BROWSER_CERT_HASH`] for
 //! the browser port of `session.json` (`bad_request` without one), as a
 //! launch unless it was the holder's resume.
@@ -40,9 +41,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use podstage_core::sys::{self, ProcRead, Procs, SystemProcs};
 use podstage_proto::Sid;
 use podstage_proto::host::{
-    BrowserAnswer, BrowserPrepareRequest, Capabilities, DoneAnswer, ErrorAnswer, HelloAnswer,
-    HostCode, MAX_LINE_BYTES, PrepareAnswer, PrepareRequest, ProbeProblem, Request, SOCKET,
-    StatusAnswer, StreamPhase, StreamState, decode_request,
+    BrowserAnswer, BrowserPrepareRequest, Capabilities, DoneAnswer, ErrorAnswer, Guest,
+    HelloAnswer, HostCode, MAX_LINE_BYTES, PrepareAnswer, PrepareRequest, ProbeProblem, Request,
+    SOCKET, Sends, StatusAnswer, StreamPhase, StreamState, decode_request,
 };
 use podstage_proto::session_files::SessionFile;
 
@@ -76,9 +77,11 @@ pub struct Options {
     pub mute: bool,
     /// The codec mask `hello` names (1, H.264, by default). Tests only.
     pub codecs: u32,
-    /// `hello` names no `fps_millihz`, as a streamer from before it. Tests
-    /// only.
-    pub whole_rates_only: bool,
+    /// `hello` names HDR. Tests only.
+    pub hdr: bool,
+    /// `hello` names none of `fps_millihz`, `own_guide` and `sealed`, as a
+    /// streamer from before them. Tests only.
+    pub older: bool,
     /// The probe's cause `hello` names (none by default). Tests only.
     pub probe: Option<ProbeProblem>,
     /// A `prepare` or `browser.prepare` is answered only once this file
@@ -92,6 +95,8 @@ pub struct Options {
     /// Every `browser.prepare` answers that no page can join the stream.
     /// Tests only.
     pub no_page_join: bool,
+    /// Every `prepare` beside the device that plays answers this. Tests only.
+    pub refuse_beside: Option<HostCode>,
     /// The session addresses `hello` names (none by default). Tests only.
     pub addresses: Vec<Ipv4Addr>,
 }
@@ -104,12 +109,14 @@ impl Options {
             die_after: None,
             mute: false,
             codecs: 1,
-            whole_rates_only: false,
+            hdr: false,
+            older: false,
             probe: None,
             hold_prepare: None,
             hold_hello: None,
             fail_prepare: false,
             no_page_join: false,
+            refuse_beside: None,
             addresses: Vec::new(),
         }
     }
@@ -341,9 +348,12 @@ fn connection(conn: UnixStream, shared: &Shared) {
                     session: shared.session.clone(),
                     capabilities: Capabilities {
                         codecs: shared.opts.codecs,
-                        hdr: false,
+                        hdr: shared.opts.hdr,
                         pyrowave: false,
-                        fps_millihz: !shared.opts.whole_rates_only,
+                        fps_millihz: !shared.opts.older,
+                        own_guide: !shared.opts.older,
+                        sealed: !shared.opts.older,
+                        beside: !shared.opts.older,
                     },
                     addresses: shared.opts.addresses.clone(),
                     probe: shared.opts.probe.clone(),
@@ -372,15 +382,17 @@ fn connection(conn: UnixStream, shared: &Shared) {
                     );
                     continue;
                 }
-                let answer = match launch(shared, prepare.app_id, &prepare.device) {
-                    Some(resumed) => {
+                let admitted = match &prepare.beside {
+                    Some(beside) => join(shared, &prepare, beside.sends).map(|()| true),
+                    None => launch(shared, &prepare),
+                };
+                let answer = match admitted {
+                    Ok(resumed) => {
                         serde_json::to_vec(&PrepareAnswer::new(id, shared.rtsp, resumed))
                     }
-                    None => serde_json::to_vec(&ErrorAnswer::new(
-                        id,
-                        HostCode::InUse,
-                        "another device streams this session",
-                    )),
+                    Err(code) => {
+                        serde_json::to_vec(&ErrorAnswer::new(id, code, "refused by the fake"))
+                    }
                 };
                 send(&mut writer, answer);
             }
@@ -390,8 +402,14 @@ fn connection(conn: UnixStream, shared: &Shared) {
                 send(&mut writer, browser_ticket(shared, &browser));
             }
             Request::Cancel(cancel) => {
-                let holder = lock(&shared.stream).device.clone();
-                if cancel.device.is_none() || cancel.device == holder {
+                let (holder, beside) = {
+                    let now = lock(&shared.stream);
+                    (now.device.clone(), now.beside.clone())
+                };
+                if beside.is_some() && cancel.device == beside.map(|b| b.device) {
+                    lock(&shared.stream).beside = None;
+                    written(shared);
+                } else if cancel.device.is_none() || cancel.device == holder {
                     set_phase(shared, StreamPhase::Idle, None, None);
                 }
                 lock(&shared.cancels).push(cancel.device);
@@ -419,28 +437,68 @@ fn held(shared: &Shared, gate: Option<&Path>) {
     }
 }
 
+/// [`admit`] for a `prepare`: `other_range` for a stream of the other
+/// dynamic range.
+fn launch(shared: &Shared, req: &PrepareRequest) -> Result<bool, HostCode> {
+    let hdr = {
+        let now = lock(&shared.stream);
+        (now.state != StreamPhase::Idle).then_some(now.hdr)
+    };
+    let free = admits(shared, &req.device);
+    if free && hdr.is_some_and(|hdr| hdr != req.hdr) {
+        return Err(HostCode::OtherRange);
+    }
+    let resumed = admit(shared, req.app_id, &req.device).ok_or(HostCode::InUse)?;
+    {
+        let mut now = lock(&shared.stream);
+        (now.lets_in, now.hdr) = (req.lets_in, req.hdr);
+    }
+    written(shared);
+    Ok(resumed)
+}
+
+/// Whether nobody but `device` holds a stream that starts or runs.
+fn admits(shared: &Shared, device: &Option<String>) -> bool {
+    let now = lock(&shared.stream);
+    let holds = matches!(
+        now.state.known(),
+        Some(StreamPhase::Starting | StreamPhase::Streaming)
+    );
+    !holds || now.device == *device
+}
+
 /// The admission of a `prepare` or `browser.prepare` of `app_id` from
 /// `device`: None while another holder (a device, or a local start
 /// without one, as the real streamer judges) holds a stream that starts
 /// or runs, else the stream moved to `starting` for `device` and whether
 /// that was a resume.
-fn launch(shared: &Shared, app_id: i32, device: &Option<String>) -> Option<bool> {
-    {
-        let now = lock(&shared.stream);
-        let holds = matches!(
-            now.state.known(),
-            Some(StreamPhase::Starting | StreamPhase::Streaming)
-        );
-        if holds && now.device != *device {
-            return None;
-        }
+fn admit(shared: &Shared, app_id: i32, device: &Option<String>) -> Option<bool> {
+    admits(shared, device)
+        .then(|| set_phase(shared, StreamPhase::Starting, Some(app_id), device.clone()))
+}
+
+/// The admission of a `prepare` of `device` beside the one that plays, as
+/// if that one agreed: `in_use` without one that takes the question, and
+/// with a device there already.
+fn join(shared: &Shared, req: &PrepareRequest, sends: Sends) -> Result<(), HostCode> {
+    if let Some(code) = shared.opts.refuse_beside {
+        return Err(code);
     }
-    Some(set_phase(
-        shared,
-        StreamPhase::Starting,
-        Some(app_id),
-        device.clone(),
-    ))
+    let mut now = lock(&shared.stream);
+    let device = req.device.clone().ok_or(HostCode::BadRequest)?;
+    if !now.lets_in || now.beside.is_some() || now.device.as_deref() == Some(device.as_str()) {
+        return Err(HostCode::InUse);
+    }
+    if now.hdr != req.hdr {
+        return Err(HostCode::OtherRange);
+    }
+    now.beside = Some(Guest {
+        device,
+        sends: sends.into(),
+    });
+    drop(now);
+    written(shared);
+    Ok(())
 }
 
 /// The answer to `browser.prepare`: `bad_request` without a browser port,
@@ -454,7 +512,7 @@ fn browser_ticket(shared: &Shared, req: &BrowserPrepareRequest) -> serde_json::R
         let text = podstage_proto::host::PAGE_JOIN_REFUSED;
         return serde_json::to_vec(&ErrorAnswer::new(req.id, HostCode::InUse, text));
     }
-    let Some(resumed) = launch(shared, req.app_id, &req.device) else {
+    let Some(resumed) = admit(shared, req.app_id, &req.device) else {
         let text = "another device streams this session";
         return serde_json::to_vec(&ErrorAnswer::new(req.id, HostCode::InUse, text));
     };
@@ -484,10 +542,15 @@ fn set_phase(
         now.device = device;
         was && phase == StreamPhase::Starting
     };
+    written(shared);
+    resumed
+}
+
+/// [`write_stream`], a failure told.
+fn written(shared: &Shared) {
     if let Err(e) = write_stream(shared) {
         eprintln!("fake-streamer: {e}");
     }
-    resumed
 }
 
 fn state(phase: StreamPhase) -> StreamState {
@@ -500,6 +563,9 @@ fn state(phase: StreamPhase) -> StreamState {
             .map_or(0, |d| d.as_secs()),
         mode: None,
         codec: None,
+        lets_in: false,
+        hdr: false,
+        beside: None,
     }
 }
 

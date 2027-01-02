@@ -19,9 +19,21 @@ impl App {
                     .on(Bind::Back, tr(lang, "Close", &[]))
                     .hidden(Bind::Menu);
             }
+            Some(
+                Overlay::Pc(_)
+                | Overlay::Places(_)
+                | Overlay::Choice(_)
+                | Overlay::Trust(_)
+                | Overlay::Wake(_),
+            ) => {
+                return h
+                    .on(Bind::Confirm, select)
+                    .on(Bind::Back, tr(lang, "Cancel", &[]));
+            }
             Some(Overlay::Unreachable(_)) => return h.on(Bind::Confirm, select),
             Some(Overlay::Ask(ask)) => return self.ask_hints(ask, h),
             Some(Overlay::Update(prompt)) => return self.update_hints(prompt, h),
+            Some(Overlay::HostUpdate(page)) => return self.host_update_hints(page, h),
             None => {}
         }
         match &self.page {
@@ -35,8 +47,12 @@ impl App {
                 .on(Bind::Confirm, tr(lang, "Cancel", &[]))
                 .hidden(Bind::Back),
             Page::Tiles(page) => self.tiles_hints(page, h),
+            Page::Games(page) => self.games_hints(page, h),
+            Page::OneGame(page) => self.one_hints(page, h),
+            Page::Pcs(page) => self.pcs_hints(page, h),
             Page::Session(page) => self.session_hints(page, h),
             Page::Stream(page) => self.stream_hints(page, h),
+            Page::Steam(page) => self.steam_hints(page, h),
         }
     }
 }

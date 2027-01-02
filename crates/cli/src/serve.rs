@@ -6,15 +6,18 @@
 //! and without one it is a single log line (the control container and a
 //! headless host run this way). The companion always runs: it keeps the
 //! head container that Moonlight reaches. While a device streams, the
-//! desktop, else logind, holds off automatic sleep.
+//! desktop, else logind, holds off automatic sleep. Where podstage fetched
+//! NVIDIA's graphics libraries, it keeps them at the driver's version.
 
 use std::process::ExitCode;
 
+use podstage_core::doctor::Host;
 use podstage_core::error::Error;
 use podstage_core::paths::Paths;
 use podstage_core::run::Ctx;
 use podstage_service::ServeOpts;
 use podstage_service::companion::{CompanionOpts, Timing};
+use podstage_service::discovery::{Links, Responder};
 use podstage_service::server::{AwakeOpts, Bus, DiscoveryOpts};
 use podstage_service::tray::TrayOpts;
 use std::path::PathBuf;
@@ -53,6 +56,11 @@ pub fn run(paths: Result<Paths, Error>, env: Env, args: Args) -> ExitCode {
             bus: Bus::Address(system_bus.clone()),
             node: None,
         }),
+        responder: Some(Responder {
+            group: podstage_client::mdns::GROUP,
+            links: Links::Lan,
+        }),
+        search: Some(podstage_client::mdns::GROUP),
         companion: Some(CompanionOpts {
             lang: env.lang.clone(),
             timing: Timing::default(),
@@ -67,6 +75,9 @@ pub fn run(paths: Result<Paths, Error>, env: Env, args: Args) -> ExitCode {
             lang: env.lang,
             doctor: podstage_service::tray::run::system_doctor(),
         }),
+        nvidia_part: Some(Host::system()),
+        image_build: Some(Host::system()),
+        steam_work: true,
         ..ServeOpts::default()
     };
     let served = paths.and_then(|paths| podstage_service::run(Ctx::system(paths), opts));

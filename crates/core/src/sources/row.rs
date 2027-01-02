@@ -53,6 +53,9 @@ pub(crate) struct Cand {
     pub start: Option<(String, StartKind)>,
     /// The links its start depends on that leave the game folder.
     pub leads: Vec<Lead>,
+    /// The row with each start file it offers, its own among them; empty
+    /// with only one.
+    pub starts: Vec<Cand>,
     /// The source the row is a record of when another source lists it
     /// (the scan's desktop shortcut rows); None: the listing source.
     pub source: Option<GameSource>,
@@ -85,6 +88,7 @@ impl Cand {
             desktop_appid: 0,
             start: None,
             leads: Vec::new(),
+            starts: Vec::new(),
             source: None,
             runs_with: String::new(),
             notes: Vec::new(),
@@ -275,6 +279,7 @@ impl Cand {
             start_file,
             start_kind,
             warnings: Vec::new(),
+            start_choices: Vec::new(),
         }
     }
 }

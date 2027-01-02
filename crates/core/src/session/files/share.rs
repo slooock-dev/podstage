@@ -4,6 +4,7 @@
 use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::net::Ipv4Addr;
+use std::time::Duration;
 
 use podstage_proto::session_files::paths::{APP_SHARE, SESSION};
 use podstage_proto::session_files::{SessionFile, StreamPorts, limits};
@@ -13,11 +14,14 @@ use crate::config::{Config, SandboxConfig};
 use crate::error::{Error, Result};
 use crate::fsx::Folder;
 use crate::podman::argv::{MAP_GUEST_ADDR, SHARE_TARGET};
-use crate::run::Ctx;
-use crate::sandbox::surface_out;
+use crate::run::{Cmd, Ctx, Outcome};
+use crate::sandbox::{surface_out, xkb_name};
 use crate::sys;
 
 use super::app::{self, App};
+
+/// The longest a start waits for the host's keyboard layout.
+const KEYBOARD_ASK: Duration = Duration::from_secs(3);
 
 /// The page origin of the Android app: the asset origin of its WebView
 /// (`WebViewAssetLoader`'s default). The browser stream admits it and
@@ -110,7 +114,15 @@ pub(super) fn write(
     started: u64,
     app: App,
 ) -> Result<()> {
-    let file = session_file(cfg, sandbox, started, app, browser_origins(ctx, cfg))?;
+    let keyboard = keyboard(ctx, sandbox);
+    let file = session_file(
+        cfg,
+        sandbox,
+        started,
+        app,
+        keyboard,
+        browser_origins(ctx, cfg),
+    )?;
     let mut bytes = serde_json::to_vec_pretty(&file)
         .map_err(|e| Error::new(Code::Internal, format!("cannot encode {SESSION}: {e}")))?;
     bytes.push(b'\n');
@@ -160,20 +172,43 @@ pub(super) fn empty(ctx: &Ctx, sid: &Sid) -> Result<Folder> {
     Ok(share)
 }
 
+/// The XKB layout and variant of the session: the sandbox's own, else those
+/// of this host as `localectl` tells them (the streamer cannot ask: the
+/// container has no system bus). Empty where neither names one.
+fn keyboard(ctx: &Ctx, sandbox: &SandboxConfig) -> (String, String) {
+    let own = sandbox.keyboard_layout.trim();
+    if !own.is_empty() {
+        return (own.to_owned(), sandbox.keyboard_variant.trim().to_owned());
+    }
+    let cmd = Cmd::new("localectl").arg("status").timeout(KEYBOARD_ASK);
+    let Outcome::Ran { status: 0, out, .. } = ctx.run.run(&cmd) else {
+        return Default::default();
+    };
+    // `(unset)` and `n/a` are no names.
+    let value = |key: &str| {
+        out.lines()
+            .filter_map(|l| l.trim().strip_prefix(key))
+            .map(str::trim)
+            .find(|v| !v.starts_with('(') && xkb_name(v))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    (value("X11 Layout:"), value("X11 Variant:"))
+}
+
 /// `session.json` of `sandbox`: its settings as the streamer takes them.
-/// The disconnect grace is at least one minute; FEC -1 and an empty layout
-/// leave the streamer's own default; a variant goes only with its layout;
-/// the guide hold is always written, 0 is off. A launch's `prepare` sends
+/// The disconnect grace is at least one minute; FEC -1 and no layout leave
+/// the streamer's own default; a variant goes only with its layout; the guide
+/// hold is always written, 0 is off. A launch's `prepare` sends
 /// its app in this one's place, and only that one carries a queued app.
 fn session_file(
     cfg: &Config,
     sandbox: &SandboxConfig,
     started: u64,
     app: App,
+    (layout, variant): (String, String),
     browser_origins: Vec<String>,
 ) -> Result<SessionFile> {
-    let layout = sandbox.keyboard_layout.trim();
-    let variant = sandbox.keyboard_variant.trim();
     Ok(SessionFile {
         session: sandbox.name.clone(),
         started,
@@ -181,8 +216,8 @@ fn session_file(
         ports: stream_ports(sandbox)?,
         stream_timeout_s: Some(u64::from(sandbox.disconnect_grace_min.max(1)) * 60),
         fec_percentage: u8::try_from(sandbox.fec_percent).ok(),
-        keyboard_layout: (!layout.is_empty()).then(|| layout.to_owned()),
-        keyboard_variant: (!layout.is_empty() && !variant.is_empty()).then(|| variant.to_owned()),
+        keyboard_variant: Some(variant).filter(|v| !layout.is_empty() && !v.is_empty()),
+        keyboard_layout: Some(layout).filter(|l| !l.is_empty()),
         guide_hold_ms: Some(u64::from(cfg.host.guide_hold_ms)),
         hdr: cfg.experimental.contains("hdr"),
         surface: surface_out(sandbox.surface).into(),

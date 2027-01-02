@@ -3,9 +3,14 @@
 
 #[path = "cli/devices.rs"]
 mod devices;
+#[path = "cli/handover.rs"]
+mod handover;
 #[path = "cli/pairing.rs"]
 mod pairing;
 mod support;
+
+use std::fs;
+use std::path::Path;
 
 use podstage_testkit::covers;
 use support::Cli;
@@ -61,6 +66,8 @@ fn test_setup_stages_the_rules_and_never_elevates() {
     assert!(fixed.code < 2, "{fixed:?}");
     let rule = "71-podstage-session.rules /etc/udev/rules.d/71-podstage-session.rules";
     assert!(fixed.out.contains(rule), "{fixed:?}");
+    assert!(fixed.out.contains("  sudo sh -c "), "{fixed:?}");
+    assert!(!fixed.out.contains("@@podstage-fix-"), "{fixed:?}");
     let calls = cli.calls();
     assert!(!calls.contains("sudo "), "{calls}");
     assert!(!calls.contains("pkexec "), "{calls}");
@@ -166,6 +173,41 @@ fn test_config_prints_and_sets() {
     );
     assert_eq!(cli.run(&["config", "max-sessions", "x"]).code, 2);
     assert_eq!(cli.run(&["config"]).code, 2);
+}
+
+#[test]
+fn test_config_steam_library() {
+    covers!("F-CLI-08", "F-PRV-12");
+    let cli = Cli::new();
+    let print = || cli.ok(&["config", "steam-library"]).out;
+    // No desktop Steam: podstage's own folder, made at the first install.
+    let out = print();
+    let default = Path::new(out.trim());
+    assert!(out.ends_with("/steam-library\n"), "{out}");
+    assert!(!default.exists());
+
+    let refused = cli.run(&["config", "steam-library", "/usr/share/steam"]);
+    assert_eq!(refused.code, 1, "{refused:?}");
+    assert!(refused.err.contains("steam_library"), "{refused:?}");
+
+    // Named, it is made at once.
+    let set = cli.ok(&["config", "steam-library", out.trim()]);
+    let want = format!(
+        "steam-library {} (applies at the next session start)\n",
+        default.display()
+    );
+    assert_eq!(set.out, want);
+    assert!(default.join("steamapps").is_dir());
+
+    // With a desktop Steam and no folder, an install is the sandbox's.
+    cli.ok(&["config", "steam-library", ""]);
+    assert_eq!(print(), out);
+    fs::remove_dir_all(default).unwrap();
+    fs::create_dir_all(cli.root().join("home/.local/share/Steam/steamapps")).unwrap();
+    assert_eq!(
+        print(),
+        "none, games go into the sandbox they are installed from\n"
+    );
 }
 
 #[test]

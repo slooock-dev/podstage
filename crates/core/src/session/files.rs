@@ -23,7 +23,7 @@ use podstage_proto::session_files::paths::{BACKUPS_LOCK, GAMES};
 use podstage_proto::session_files::{GamesFile, Ordered, TextMap};
 use podstage_proto::{Code, GameId, Sid};
 
-use crate::config::{Config, Language, SANDBOX_HOME, SandboxConfig};
+use crate::config::{Config, SANDBOX_HOME, SandboxConfig};
 use crate::error::{Error, Result};
 use crate::fsx::{self, Folder, Kind as Entry, Opened};
 use crate::games::art::{self, copy::NoPicture};
@@ -45,7 +45,7 @@ use crate::sys;
 mod app;
 mod share;
 
-pub use app::{App, LAUNCHER, LAUNCHER_APP, LAUNCHER_ARGS, command as app_command};
+pub use app::{App, LAUNCHER, LAUNCHER_APP, LAUNCHER_ARGS, Queued, command as app_command};
 pub use share::{ANDROID_ORIGIN, LOCAL_NAMES, page_origins, stream_ports};
 
 /// Beside the games list (`paths::GAMES`): the stub folder, the art
@@ -140,7 +140,7 @@ pub fn write(
         version: manifest::VERSION,
         sandbox: sid.clone(),
         started,
-        language: language(cfg.app.language).to_owned(),
+        language: cfg.app.language.on(ctx.paths.lang).to_owned(),
         guide_hold_ms: u64::from(cfg.host.guide_hold_ms),
         autostart: games
             .autostart
@@ -291,15 +291,6 @@ fn sandbox_of<'c>(cfg: &'c Config, sid: &Sid) -> Result<&'c SandboxConfig> {
         .ok_or_else(|| {
             Error::new(Code::NotFound, format!("no sandbox {sid}")).with("sandbox", sid.as_str())
         })
-}
-
-/// The config's language as the launcher reads it: `auto`, `en`, `de`.
-fn language(language: Language) -> &'static str {
-    match language {
-        Language::Auto => "auto",
-        Language::En => "en",
-        Language::De => "de",
-    }
 }
 
 /// `sources::proton::resolve`, a refusal as the game's problem: a Steam

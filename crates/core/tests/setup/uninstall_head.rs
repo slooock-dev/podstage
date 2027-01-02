@@ -144,6 +144,46 @@ fn test_one_instance_leaves_the_head_and_socket_of_another() {
     );
 }
 
+/// NVIDIA's fetched graphics part goes with the host files, listed with
+/// its size; another instance keeps it for the default one.
+#[test]
+fn test_the_fetched_nvidia_part_goes_and_is_listed_with_its_size() {
+    covers!("F-SET-14", "F-SET-07");
+    let w = World::new();
+    w.config(CONFIG);
+    no_firewall(&w);
+    let p = w.run().podman();
+    let main = ctx(&w);
+    image(&main, &p);
+    installed(&w, &main);
+    // Without one the row names none.
+    let host = item(&items(&main, &w, &keep()), UninstallKey::Host);
+    assert!(!host.present && !host.detail.contains("nvidia"));
+
+    let part = main.paths.data_dir.join("nvidia");
+    fs::create_dir_all(part.join("620.85.02/lib64")).unwrap();
+    let lib = part.join("620.85.02/lib64/libGLX_nvidia.so.620.85.02");
+    fs::write(&lib, vec![0u8; 3_000_000]).unwrap();
+    symlink("libGLX_nvidia.so.620.85.02", lib.with_extension("link")).unwrap();
+    let mut dev = main.clone();
+    dev.paths.instance = "dev".into();
+    let kept: Vec<UninstallItem> = items(&dev, &w, &keep())
+        .into_iter()
+        .filter(|i| i.detail.contains("nvidia"))
+        .collect();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].state, UninstallState::Kept);
+    assert_eq!(kept[0].why, Some(UninstallWhy::DefaultInstance));
+
+    let host = item(&items(&main, &w, &keep()), UninstallKey::Host);
+    assert_eq!(host.state, UninstallState::Removed);
+    assert!(host.present);
+    let says = format!("{} (3", part.display());
+    assert!(host.detail.contains(&says), "{}", host.detail);
+    run(&main, &w, &keep());
+    assert!(!part.exists());
+}
+
 #[test]
 fn test_uninstall_order_and_inventory() {
     covers!("F-SET-13", "F-SET-07");

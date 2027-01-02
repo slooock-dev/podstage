@@ -1,5 +1,6 @@
 // The game editor dialog of the Games page (orig null adds a game by
-// hand, adopt names leftover data it takes over): the form, Save with its
+// hand, adopt names leftover data it takes over, savesOf opens it at the
+// saves of that sandbox, "" for shared ones): the form, Save with its
 // questions, Hide, Remove and Update from source. Prefix, artwork, own copies
 // and save folders are game_prefix.mjs, game_art.mjs, game_own.mjs and
 // game_saves.mjs. An action that rewrites the game on the host reopens the
@@ -17,7 +18,7 @@ import { createOwn } from "./game_own.mjs";
 import { createPrefix } from "./game_prefix.mjs";
 import { createSaves } from "./game_saves.mjs";
 import {
-  autostartKey, lockKey, removeLabelKey, removeQuestionKey, statusCode,
+  autostartKey, leftOut, lockKey, removeLabelKey, removeQuestionKey, statusCode,
 } from "./games_model.mjs";
 import { ask, closeDialog, openDialog } from "./shell.mjs";
 import { openSourceDiff } from "./takeover.mjs";
@@ -26,7 +27,7 @@ import {
   refusal, textInput,
 } from "./util.mjs";
 
-export function openEditor(orig, host, adopt = null) {
+export function openEditor(orig, host, adopt = null, savesOf = null) {
   const isNew = orig === null;
   const names = host.sandboxNames();
   const g = orig || { id: adopt ? adopt.id : "", name: adopt ? adopt.id : "", kind: "proton", target: "",
@@ -163,7 +164,7 @@ export function openEditor(orig, host, adopt = null) {
   const errors = el("div", { class: "error", role: "alert" });
   const ownCopies = createOwn({ g, isNew, names, appears, home, errors, values,
     form: { kind, prefix, mounts, target } });
-  const saves = createSaves({ g, isNew, appears, home });
+  const saves = createSaves({ g, isNew, appears, home, at: savesOf });
 
   // An action that rewrites the game on the host opens the editor again on
   // the game as it is then: unsaved form edits are lost, so it asks first.
@@ -204,10 +205,10 @@ export function openEditor(orig, host, adopt = null) {
     autoBoxes.set(sb, auto);
     // "autostart" is the box beside it: not said twice.
     const status = a ? [a.status === "autostart" ? "" : gameStatusText(a.status),
-      a.left_out ? t("left out: {reason}", { reason: t(a.left_out) }) : ""]
+      leftOut(a) ? t("left out: {reason}", { reason: t(a.left_out) }) : ""]
       .filter(Boolean).join(" | ") : "";
     // A hidden or left out game needs the whole row, also with one sandbox.
-    const full = names.length > 1 || (!isNew && (!a || Boolean(a.left_out)));
+    const full = names.length > 1 || (!isNew && (!a || Boolean(leftOut(a))));
     appearsRows.append(full
       ? el("div", { class: "m-appears-row" },
         el("label", { class: "m-check" }, shown, sb),
@@ -371,6 +372,12 @@ export function openEditor(orig, host, adopt = null) {
       notes.push(t("{sandboxes} now write game updates to the host library (library_rw).",
         { sandboxes: res.library_rw.join(", ") }));
     }
+    // The host adds the folders behind the links the start needs.
+    const linked = res ? res.game.mounts.filter((m) => !data.mounts.includes(m)) : [];
+    if (linked.length) {
+      notes.push(t("Sessions get {folder} as well, read-only: the start needs it through a link.",
+        { folder: linked.join(", ") }));
+    }
     if (res && res.pinned) notes.push(t("Proton pinned to {tool}.", { tool: res.pinned }));
     if (res && res.unpinned) notes.push(t("No Proton on the host to pin: it runs on umu-run's own."));
     for (const msg of (res && res.own_errors) || []) notes.push(msg);
@@ -463,7 +470,7 @@ export function openEditor(orig, host, adopt = null) {
   field(t("Warn if this runs on the desktop"), lock),
   el("h3", {}, t("Artwork")),
   artBlock.node,
-  el("div", { class: "m-row" }, el("h3", { class: "m-grow" }, t("Saves")), saves.nodes.sandbox),
+  saves.nodes.head,
   saves.nodes.locked,
   saves.nodes.rows,
   el("div", { class: "m-actions" }, saves.nodes.add, saves.nodes.find),
@@ -495,7 +502,8 @@ export function openEditor(orig, host, adopt = null) {
     if (!saved) artBlock.discard();
   });
   if (g.status_error) errors.replaceChildren(el("p", {}, t("Status unknown: {msg}", { msg: g.status_error })));
-  saves.load();
+  const savesShown = saves.load();
+  if (savesOf !== null) savesShown.then(saves.reveal);
   prefixBlock.loadBackups();
   loadMo2();
 }

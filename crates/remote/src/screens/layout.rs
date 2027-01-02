@@ -1,8 +1,10 @@
 //! What every page lays out: a column centred on the page with its title,
 //! sentences and actions, and the dialogs of the overlays.
 
+use std::cell::Cell;
+
 use podstage_sdlui::chrome::{Dialog, wrapped_height};
-use podstage_sdlui::theme::{BODY, HINT_BAR, ROW, S8, S12, S16, SIDE, TOP};
+use podstage_sdlui::theme::{BODY, GAP, HINT_BAR, PANEL_PAD, ROW, S8, S12, S16, SIDE, TOP};
 use podstage_sdlui::widgets::{Button, Kind, Text, color};
 use podstage_sdlui::{Action, Frame, Rect, line_height};
 
@@ -105,10 +107,51 @@ pub(crate) fn dialog(
     });
 }
 
-/// The first of `len` rows to draw into `room`, `height(i)` high and
-/// [`S12`] apart: `top` as long as the row `focus` shows from there, else as
-/// near to it as shows that row. A focus past the rows keeps `top`. No room
-/// stays free below the last row while one above is hidden.
+/// A question whose buttons may be more than the screen holds.
+pub(crate) struct Question<'a> {
+    pub title: &'a str,
+    pub caption: &'a str,
+    pub lines: &'a [(String, color::Color)],
+    pub buttons: &'a [Button],
+    /// So many of them fit.
+    pub shown: usize,
+}
+
+/// Draws `question` with the button `focus` on the screen; `top` is the
+/// first one drawn last.
+pub(crate) fn question(f: &mut Frame, question: &Question, focus: usize, top: &Cell<usize>) {
+    let len = question.buttons.len();
+    let shown = len.min(question.shown);
+    let room = shown as f32 * (ROW + GAP) - GAP;
+    let first = scroll(top.get(), focus, len, room, |_| ROW);
+    top.set(first);
+    let panel = f.dialog(&Dialog {
+        title: question.title,
+        caption: question.caption,
+        lines: question.lines,
+        buttons: &question.buttons[first..first + shown],
+        first,
+        ..Dialog::default()
+    });
+    let (x, end) = (panel.x + panel.w / 2.0, panel.y + panel.h - PANEL_PAD);
+    if first > 0 {
+        more(f, x, end - room - S12, -1.0);
+    }
+    if first + shown < len {
+        more(f, x, end + S12, 1.0);
+    }
+}
+
+/// The mark around `(x, y)` that more follows below, or with `dir` -1 above.
+pub(crate) fn more(f: &mut Frame, x: f32, y: f32, dir: f32) {
+    let (base, tip) = (y - 4.0 * dir, y + 5.0 * dir);
+    f.triangle(
+        [(x - 9.0, base), (x + 9.0, base), (x, tip)],
+        color::SECONDARY,
+    );
+}
+
+/// [`scroll_by`] of rows [`S12`] apart.
 pub(crate) fn scroll(
     top: usize,
     focus: usize,
@@ -116,8 +159,23 @@ pub(crate) fn scroll(
     room: f32,
     height: impl Fn(usize) -> f32,
 ) -> usize {
+    scroll_by(top, focus, len, room, S12, height)
+}
+
+/// The first of `len` rows to draw into `room`, `height(i)` high and
+/// `gap` apart: `top` as long as the row `focus` shows from there, else as
+/// near to it as shows that row. A focus past the rows keeps `top`. No room
+/// stays free below the last row while one above is hidden.
+pub(crate) fn scroll_by(
+    top: usize,
+    focus: usize,
+    len: usize,
+    room: f32,
+    gap: f32,
+    height: impl Fn(usize) -> f32,
+) -> usize {
     let fits =
-        |from: usize, to: usize| (from..=to).map(|i| height(i) + S12).sum::<f32>() - S12 <= room;
+        |from: usize, to: usize| (from..=to).map(|i| height(i) + gap).sum::<f32>() - gap <= room;
     let mut first = top.min(len - 1);
     if focus < len {
         first = first.min(focus);

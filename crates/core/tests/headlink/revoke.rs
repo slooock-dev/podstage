@@ -25,6 +25,9 @@ fn stream(s: &Scene, name: &str, phase: StreamPhase, device: Option<&str>) {
         since: 1,
         mode: None,
         codec: None,
+        lets_in: false,
+        hdr: false,
+        beside: None,
     };
     let path = s.ctx.paths.share_dir(&sid(name)).join("stream.json");
     fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();

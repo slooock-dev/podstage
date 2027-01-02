@@ -91,7 +91,7 @@ pub fn prefill(state: &ClientState, host: &str, code: &str, appimage: &str) -> (
     let Some((host, code)) = prefill_from_name(appimage) else {
         return (String::new(), String::new());
     };
-    if !state.token.is_empty() && normalize_host(&host).ok().as_deref() == Some(&state.host) {
+    if normalize_host(&host).is_ok_and(|address| state.signed_in_at(&address)) {
         return (String::new(), String::new());
     }
     (host, code)

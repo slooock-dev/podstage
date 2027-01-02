@@ -194,7 +194,9 @@ fn compute_roots(
     }
     match libraries::host(ctx) {
         Ok(libs) => {
-            for lib in &libs.folders {
+            // The host's own library is podstage's folder, no place a user
+            // keeps files.
+            for lib in libs.folders.iter().filter(|l| !libs.is_shared(&l.path)) {
                 add(&lib.path, true);
             }
         }

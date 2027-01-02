@@ -53,6 +53,54 @@ fn test_64bit_file_in_lib32_is_not_bound() {
     assert!(v.contains(&format!("{}:/usr/lib/nvidia/wine:ro", wine.display())));
 }
 
+/// A host whose driver came without graphics libraries: the 32-bit ones,
+/// Xwayland's GLX module and the Wine files are bound from the part
+/// podstage fetched. The host's own win where there are any.
+#[test]
+fn test_the_fetched_nvidia_part_is_bound_where_the_host_has_none() {
+    covers!("F-SET-15");
+    let s = scene("nvidia");
+    let part = s.w.ctx.paths.data_dir.join("nvidia/620.85.02");
+    for file in [
+        "LICENSE",
+        "lib64/libGLX_nvidia.so.0",
+        "lib32/libGLX_nvidia.so.0",
+        "lib32/libnvidia-allocator.so.1",
+        "xorg/libglxserver_nvidia.so",
+        "wine/nvngx.dll",
+    ] {
+        put(part.join(file), b"");
+    }
+    let bound = |s: &Scene| -> Vec<String> {
+        values(&argv::args(&s.stream(Parts::default())), "-v")
+            .into_iter()
+            .filter(|v| v.contains("nvidia"))
+            .collect()
+    };
+    // No kernel module is seen, then one beside the host's own libraries.
+    let own = bound(&s);
+    assert_eq!(own.len(), 4, "{own:?}");
+    assert!(own.iter().all(|v| !v.contains("/620.85.02/")), "{own:?}");
+    put(s.host.join("sys/module/nvidia/version"), b"620.85.02\n");
+    put(s.host.join("usr/lib64/libGLX_nvidia.so.0"), ELF64);
+    put(s.host.join("usr/lib64/libEGL_nvidia.so.0"), ELF64);
+    assert_eq!(bound(&s), own);
+
+    // Without its 32-bit side: that one, and nothing else, is the part's.
+    fs::remove_dir_all(s.host.join("usr/lib32")).unwrap();
+    let from = |file: &str, to: &str| format!("{}:{to}:ro", part.join(file).display());
+    let lib32 = [
+        from("lib32/libGLX_nvidia.so.0", "/usr/lib32/libGLX_nvidia.so.0"),
+        from(
+            "lib32/libnvidia-allocator.so.1",
+            "/usr/lib32/libnvidia-allocator.so.1",
+        ),
+    ];
+    let mixed = bound(&s);
+    assert_eq!(mixed[..2], lib32);
+    assert_eq!(mixed[2..], own[2..]);
+}
+
 #[test]
 fn test_ntsync_only_when_the_node_is_writable() {
     covers!("R-RUN-13", "T-RUN-17");

@@ -14,7 +14,9 @@ use podstage_proto::api::{FinishLogin, StartRequest, State, Surface};
 use podstage_proto::host::StreamPhase;
 use podstage_proto::{Blocker, Code, Sid};
 
-use super::{Answers, Outcome, Request, Status, Ui, answer, failed_job, refusal};
+use super::begin::{Answers, answer};
+use super::ticket::{failed_job, refusal};
+use super::{Outcome, Request, Status, Ui};
 use crate::play::End;
 
 /// How long the sandbox reads signed in before a login stream is ended:
@@ -131,6 +133,7 @@ fn signed_in(client: &Client, sandbox: &Sid) -> Option<bool> {
         confirm_desktop_steam: false,
         always_close_desktop_steam: false,
         leave_out_taken_over: false,
+        game: None,
     };
     let found = client.play_check(&start).ok()?.blockers;
     let missing = |b: &Blocker| matches!(b.code, Code::NoLogin | Code::NotSetUp);

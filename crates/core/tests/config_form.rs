@@ -44,6 +44,7 @@ perf_metrics = false
 session_lan = false
 guide_hold_ms = 0
 preview_keep_last = false
+steam_library = "/srv/steam-library"
 
 [web]
 lan = false
@@ -260,6 +261,13 @@ fn test_names_and_ids_are_checked_as_they_are_read() {
     assert_eq!(refused_key(&named), "sandbox[0].hidden_games[0]");
     let named = format!("{}autostart_game = \"Demo\"\n", sandbox("stream-a"));
     assert_eq!(refused_key(&named), "sandbox[0].autostart_game");
+    let none = format!("{}autostart_app = 0\n", sandbox("stream-a"));
+    assert_eq!(refused_key(&none), "sandbox[0].autostart_app");
+    let both = "schema = 1\n[[sandbox]]\nname = \"stream-a\"\nport_base = 47989\n\
+                autostart_game = \"example-game\"\nautostart_app = 1001\n\
+                [[game]]\nid = \"example-game\"\nname = \"Example Game\"\nkind = \"native\"\n\
+                target = \"/srv/games/example/run.sh\"\nprefix_mode = \"none\"\n";
+    assert_eq!(refused_key(both), "sandbox[0].autostart_app");
     // Underscores are fine in a sandbox name past its first character.
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
@@ -371,8 +379,8 @@ fn test_a_game_writes_its_keys_without_a_default() {
     .unwrap();
     assert_eq!(
         text(&ctx),
-        "schema = 1\n\n[app]\nlanguage = \"auto\"\n\n[[game]]\nid = \"sample-quest\"\nname = \"Sample Quest\"\n\
-         kind = \"umu\"\ntarget = \"/srv/games/quest/Quest.exe\"\nprefix_mode = \"shared\"\n"
+        "schema = 1\n\n[host]\nclose_desktop_steam = false\n\n[app]\nlanguage = \"auto\"\n\n\
+         [[game]]\nid = \"sample-quest\"\nname = \"Sample Quest\"\nkind = \"umu\"\ntarget = \"/srv/games/quest/Quest.exe\"\nprefix_mode = \"shared\"\n"
     );
 }
 

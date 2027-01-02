@@ -170,6 +170,11 @@ impl RtspGate {
         *self.lock() = Gate::Closed;
     }
 
+    /// Whether no handshake may run: none was prepared, or its PLAY came.
+    pub fn is_closed(&self) -> bool {
+        matches!(*self.lock(), Gate::Closed)
+    }
+
     /// Whether the RTSP server answers `step` from `peer`.
     pub fn admit(&self, peer: IpAddr, step: &RtspStep) -> bool {
         let mut gate = self.lock();

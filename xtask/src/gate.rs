@@ -64,7 +64,9 @@ pub const STEPS: &[Step] = &[
     },
     Step {
         name: "test",
-        action: Action::Cmd(&["cargo", "test", "--workspace"]),
+        // All test programs run, also after one that failed: a run on the
+        // CI takes most of an hour and has to name everything at once.
+        action: Action::Cmd(&["cargo", "test", "--workspace", "--no-fail-fast"]),
     },
     // The tests the vendor patches add: the workspace leaves the vendored
     // crate out, so the step above never runs them. Among them the
@@ -75,6 +77,10 @@ pub const STEPS: &[Step] = &[
     Step {
         name: "vendor-tests-moonshine",
         action: Action::Cmd(&["sh", "tools/fetch_vendor.sh", "--test", "moonshine"]),
+    },
+    Step {
+        name: "vendor-tests-ferriscope",
+        action: Action::Cmd(&["sh", "tools/fetch_vendor.sh", "--test", "ferriscope"]),
     },
     Step {
         name: "deny",
@@ -181,10 +187,14 @@ fn summary(times: &[(&str, Duration)]) -> String {
     text
 }
 
+/// `CARGO_BUILD_WARNINGS`: a warning fails the step. It holds for every local
+/// crate, `vendor/src` included, which clippy's `-D warnings` leaves out; one
+/// that only prints would pass unseen among the lines of a green gate.
 fn run_cmd(argv: &[&str]) -> Result<(), String> {
     let (program, args) = argv.split_first().ok_or("empty command")?;
     let status = Command::new(program)
         .args(args)
+        .env("CARGO_BUILD_WARNINGS", "deny")
         .status()
         .map_err(|e| format!("cannot start {program}: {e}"))?;
     if status.success() {
@@ -225,10 +235,21 @@ mod tests {
 
     #[test]
     fn test_gate_runs_the_tests_of_the_patch_series() {
-        assert!(STEPS.iter().any(|s| matches!(
-            s.action,
-            Action::Cmd(["sh", "tools/fetch_vendor.sh", "--test", "moonshine"])
-        )));
+        for tree in ["moonshine", "ferriscope"] {
+            assert!(
+                STEPS.iter().any(|s| matches!(
+                    s.action,
+                    Action::Cmd(["sh", "tools/fetch_vendor.sh", "--test", name]) if *name == tree
+                )),
+                "{tree}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_gate_steps_deny_warnings() {
+        let says = &["sh", "-c", "test \"$CARGO_BUILD_WARNINGS\" = deny"];
+        assert_eq!(run_cmd(says), Ok(()));
     }
 
     #[test]

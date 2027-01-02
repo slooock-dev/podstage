@@ -63,7 +63,7 @@ fn test_row_through_a_link_below_another_row_is_left_out() {
         .storage
     {
         Storage::Overlay(d) => d.upper.clone(),
-        Storage::Plain => panic!("the game folder is read-only"),
+        other => panic!("the game folder is an overlay, not {other:?}"),
     };
     dir(&upper);
     symlink("/usr", upper.join("saves")).unwrap();

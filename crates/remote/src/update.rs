@@ -13,9 +13,10 @@
 //! deleted file again. `launch.sh` rolls back to `.prev` when the new client
 //! never got to [`confirm_started`].
 //!
-//! The host is reached over plain HTTP in the LAN: what is installed must
-//! match the size and sha256 the host's hello announced and print the
-//! host's version, else it is never renamed into place.
+//! What is installed must match the size and sha256 the host's hello
+//! announced and print the host's version, else it is never renamed into
+//! place. Both come from the host whose certificate is known, over TLS; one
+//! without a certificate is reached over plain http ([`crate::contact`]).
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -24,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-use podstage_client::{ClientError, start_download};
+use podstage_client::{Client, ClientError};
 use podstage_core::fsx;
 use podstage_core::run::{Cmd, Outcome, Runner};
 use podstage_proto::api::{ErrorBody, Hello};
@@ -89,15 +90,33 @@ pub fn decide(own_version: &str, own_api: u32, hello: &Hello, state: &ClientStat
     Decision::Offer
 }
 
-/// The host's version for the menu's update entry: the versions [`decide`]
-/// offers or requires, a postponed one included.
-pub fn menu_version(
+/// `1.2.3` as numbers; none for anything else.
+fn numbers(version: &str) -> Option<Vec<u32>> {
+    version.split('.').map(|p| p.parse().ok()).collect()
+}
+
+/// The offer among several hosts: of those with a package, the one of the
+/// highest version, when that is above this client's and its update has not
+/// failed. None is required, whatever its API level: the client serves the
+/// others too.
+pub fn highest<'a, T>(
     own_version: &str,
-    own_api: u32,
-    hello: &Hello,
+    hosts: impl Iterator<Item = (T, &'a Hello)>,
     state: &ClientState,
-) -> Option<String> {
-    (decide(own_version, own_api, hello, state) != Decision::None).then(|| hello.version.clone())
+) -> Option<T> {
+    let own = numbers(own_version);
+    let mut best: Option<(T, Option<Vec<u32>>)> = None;
+    for (host, hello) in hosts {
+        let version = numbers(&hello.version);
+        let above = best.as_ref().map_or(&own, |(_, version)| version);
+        if hello.client.is_some()
+            && version > *above
+            && !state.declined_versions.contains(&hello.version)
+        {
+            best = Some((host, version));
+        }
+    }
+    best.map(|(host, _)| host)
 }
 
 /// At start: a pending update that is not the running version did not come
@@ -389,8 +408,8 @@ fn trial(runner: &dyn Runner, cmd: &Cmd) -> Result<(i32, String), Refused> {
     }
 }
 
-/// Fetches [`PACKAGE_PATH`] from the host at `base` (`http://host:port`)
-/// into `dest`, through a temp file beside it renamed on success: a failed
+/// Fetches [`PACKAGE_PATH`] from the host of `client` into `dest`, through a
+/// temp file beside it renamed on success: a failed
 /// or short download leaves no file. An answer of another length than the
 /// announced `size` is refused before the first write: the check comes after
 /// the download, and a huge one would fill the disk.
@@ -399,7 +418,7 @@ fn trial(runner: &dyn Runner, cmd: &Cmd) -> Result<(i32, String), Refused> {
 /// than 200 is a failure, with the host's detail when it sent its error
 /// body.
 pub fn download(
-    base: &str,
+    client: &Client,
     dest: &Path,
     size: u64,
     on_progress: &mut dyn FnMut(u64, u64),
@@ -408,8 +427,8 @@ pub fn download(
         ClientError::Down(detail) | ClientError::Protocol(detail) => detail,
         other => other.to_string(),
     };
-    let mut answer =
-        start_download(base, PACKAGE_PATH, CONNECT_TIMEOUT, STALL_TIMEOUT).map_err(plain)?;
+    let answer = client.download(PACKAGE_PATH, CONNECT_TIMEOUT, STALL_TIMEOUT);
+    let mut answer = answer.map_err(plain)?;
     let (status, length) = (answer.status, answer.length);
     if status != 200 {
         let mut body = Vec::new();

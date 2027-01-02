@@ -285,6 +285,39 @@ fn the_games_list_is_read_leniently() {
     assert!(games::load(&s.home()).games.is_empty());
 }
 
+/// A game whose start file is gone from the host, as the start lists it:
+/// not startable, and the line says why in the session's language.
+#[test]
+fn a_game_gone_from_the_host_says_so_at_once() {
+    podstage_testkit::covers!("F-LCH-02", "F-LCH-03");
+    let s = Scene::new();
+    for (lang, line) in [
+        (
+            "en",
+            "not installed on the host; a drive mounted later counts from the next session start",
+        ),
+        (
+            "de",
+            "fehlt auf dem Host; ein später eingehängtes Laufwerk zählt ab der nächsten Session",
+        ),
+    ] {
+        let list = serde_json::json!({
+            "version": 1, "sandbox": "stream-a", "started": STARTED, "language": lang,
+            "games": [{"id": "demo-racer", "name": "Demo Racer", "startable": false,
+                "startable_nosteam": false, "reason_code": "",
+                "reason": "not installed on the host; a drive mounted later counts from the \
+                           next session start"}],
+        });
+        s.write(".local/share/podstage/games.json", &list.to_string());
+        let id = GameId::parse("demo-racer").expect("id");
+        let lib = games::load(&s.home());
+        let racer = lib.game(&id).expect("racer");
+        assert!(!racer.startable);
+        assert_eq!(games::reason_text(lang, racer), line);
+        assert_eq!(s.launcher().flow.play(&id, 0), Err(line.to_owned()));
+    }
+}
+
 #[test]
 fn recently_played_is_last_ended_first_and_at_most_six() {
     podstage_testkit::covers!("F-LCH-02");

@@ -51,21 +51,23 @@ pub enum KeptWhy {
 }
 
 /// Removes the superseded builds of this instance's image, never by
-/// force. A candidate is untagged, carries [`IMAGE_LABEL`] equal to this
-/// instance's image name and is no development variant; podman lists
-/// candidates with `--filter dangling=true --filter
-/// label=io.podstage.image=<image>` (never `-a`: a layer under a tagged
-/// image carries the label too), and each row is checked again here, so an
-/// image of another instance or of 0.10 stays even when podman ignores a
-/// filter. The label is inherited: an untagged image someone built `FROM`
-/// this one is a candidate too.
+/// force. A candidate has no tag but that of a build which never became
+/// the session image (`Paths::next_image`), carries [`IMAGE_LABEL`] equal
+/// to this instance's image name and is no development variant; the
+/// session image and the previous one are none. podman lists this
+/// instance's images with `--filter label=io.podstage.image=<image>`
+/// (never `-a`: a layer under a tagged image carries the label too), and
+/// each row is checked again here, so an image of another instance or of
+/// 0.10 stays even when podman ignores the filter. The label is inherited:
+/// an untagged image someone built `FROM` this one is a candidate too.
 ///
 /// Per round one `podman ps -a --format json` lists the containers podman
 /// knows, with their image ids (matched on the id, not on names). A
 /// candidate that one of them uses which is no dead session container of
 /// this instance stays; when the listing fails, every candidate stays. The
 /// dead session containers on a candidate go first (`podman rm -- <id>`),
-/// then the image (`podman image rm -- <id>`), both without `-f`. The LAN
+/// then the image (`podman image rm -- <id>`, or its tag), both without
+/// `-f`. The LAN
 /// switch goes too, by force: with no session running nothing is on it, and
 /// it would end by itself seconds later. The
 /// listing does not show containers of other tools on the same storage (a
@@ -92,11 +94,23 @@ pub fn prune(ctx: &Ctx) -> Result<Pruned> {
     };
     let _image = image_lock(ctx)?;
     idle(ctx)?;
-    let image = ctx.paths.session_image();
+    rounds(ctx, true)
+}
+
+/// [`prune`] right after a switch to another image, also while sessions
+/// run: no container is removed, so an image one of them uses stays, a
+/// dead one's too. The caller holds the image lock.
+pub(super) fn sweep(ctx: &Ctx) -> Result<Pruned> {
+    rounds(ctx, false)
+}
+
+/// The rounds of [`prune`]. `dead`: the dead session containers and the
+/// LAN switch on a candidate go with it.
+fn rounds(ctx: &Ctx, dead: bool) -> Result<Pruned> {
     let mut pruned = Pruned::default();
     let mut kept_ids = HashSet::new();
     for _ in 0..PRUNE_ROUNDS {
-        let mut batch = superseded(ctx, &image)?;
+        let mut batch = superseded(ctx)?;
         batch.retain(|row| !kept_ids.contains(&row.id));
         if batch.is_empty() {
             break;
@@ -108,7 +122,7 @@ pub fn prune(ctx: &Ctx) -> Result<Pruned> {
         for row in batch {
             let why = match &users {
                 Err(_) => Some(KeptWhy::UsersUnknown),
-                Ok(users) => remove(ctx, &row, users),
+                Ok(users) => remove(ctx, &row, users, dead),
             };
             match why {
                 Some(why) => {
@@ -145,30 +159,43 @@ pub fn idle(ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-/// The superseded builds of this instance's image, each as its id and its
-/// size in bytes: what [`prune`] would consider, from one listing and
-/// without a lock or a removal. Read only.
-pub fn superseded_builds(ctx: &Ctx) -> Result<Vec<(String, u64)>> {
-    let rows = superseded(ctx, &ctx.paths.session_image())?;
-    Ok(rows
-        .into_iter()
-        .map(|row| {
-            let bytes = row.bytes();
-            (row.id, bytes)
-        })
-        .collect())
+/// The images of this instance beside the active one, from one listing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Beside {
+    /// What [`prune`] would consider, each as its id and its size in
+    /// bytes.
+    pub superseded: Vec<(String, u64)>,
+    /// The size in bytes of the previous image, the way back.
+    pub previous: Option<u64>,
 }
 
-/// Removes `row` unless a container in `users` keeps it: first the dead
-/// session containers and the LAN switch of this instance on it, then the
-/// image. None when
+/// Reads [`Beside`] without a lock or a removal.
+pub fn beside(ctx: &Ctx) -> Result<Beside> {
+    let (image, previous) = (ctx.paths.session_image(), ctx.paths.previous_image());
+    let mut beside = Beside::default();
+    for row in builds(ctx)? {
+        let bytes = row.bytes();
+        let named = |tag: &str| row.tags().any(|t| t == tag);
+        if named(&previous) && !named(&image) {
+            beside.previous = Some(bytes);
+        } else if row.superseded(ctx) {
+            beside.superseded.push((row.id, bytes));
+        }
+    }
+    Ok(beside)
+}
+
+/// Removes `row` unless a container in `users` keeps it: first, with
+/// `dead`, the dead session containers and the LAN switch of this instance
+/// on it, then the image. None when
 /// it went, else why it stays.
-fn remove(ctx: &Ctx, row: &ImageRow, users: &[Container]) -> Option<KeptWhy> {
+fn remove(ctx: &Ctx, row: &ImageRow, users: &[Container], dead: bool) -> Option<KeptWhy> {
     let on_it: Vec<&Container> = users
         .iter()
         .filter(|c| same_image(&c.image_id, &row.id))
         .collect();
-    if let Some(user) = on_it.iter().find(|c| !c.dead_session && !c.lan) {
+    let stays = |c: &&&Container| !dead || (!c.dead_session && !c.lan);
+    if let Some(user) = on_it.iter().find(stays) {
         return Some(KeptWhy::InUse {
             container: user.name.clone(),
         });
@@ -189,7 +216,8 @@ fn remove(ctx: &Ctx, row: &ImageRow, users: &[Container]) -> Option<KeptWhy> {
             });
         }
     }
-    let rm = calls::image_rm_cmd(&row.id);
+    // A tag left here is that of a build broken off; it goes with its image.
+    let rm = calls::image_rm_cmd(row.tags().next().unwrap_or(&row.id));
     match ctx.run.run(&rm) {
         Outcome::Ran { status: 0, .. } => None,
         other => {
@@ -209,24 +237,30 @@ fn same_image(a: &str, b: &str) -> bool {
     a == b || prefix(&a, &b) || prefix(&b, &a)
 }
 
-/// The untagged builds of `image` that may go, from one listing.
-fn superseded(ctx: &Ctx, image: &str) -> Result<Vec<ImageRow>> {
-    let label = format!("label={IMAGE_LABEL}={image}");
-    let rows = images(ctx, &["dangling=true", &label], ASK_TIMEOUT)?;
-    Ok(rows.into_iter().filter(|r| r.superseded(image)).collect())
+/// The images podman lists with this instance's label, no layer of one.
+fn builds(ctx: &Ctx) -> Result<Vec<ImageRow>> {
+    let label = format!("label={IMAGE_LABEL}={}", ctx.paths.session_image());
+    images(ctx, &[&label], ASK_TIMEOUT)
+}
+
+/// The builds that may go, from one listing.
+fn superseded(ctx: &Ctx) -> Result<Vec<ImageRow>> {
+    let mut rows = builds(ctx)?;
+    rows.retain(|r| r.superseded(ctx));
+    Ok(rows)
 }
 
 impl ImageRow {
-    /// Untagged, built by this program as `image`, no development variant.
-    fn superseded(&self, image: &str) -> bool {
-        let tagged = self
-            .names
-            .iter()
-            .flatten()
-            .any(|n| !n.starts_with("<none>"));
+    /// Built by this program for this instance, no development variant,
+    /// and without a tag but that of a build under way: the image lock
+    /// keeps a prune and a build apart, so under it the build was broken
+    /// off.
+    fn superseded(&self, ctx: &Ctx) -> bool {
+        let next = ctx.paths.next_image();
+        let image = ctx.paths.session_image();
         let labels = self.labels.as_ref();
         let built_as = labels.and_then(|l| l.get(IMAGE_LABEL));
         let variant = labels.is_some_and(|l| l.contains_key(DEV_VARIANT_LABEL));
-        !tagged && built_as.is_some_and(|b| b == image) && !variant
+        self.tags().all(|t| t == next) && built_as.is_some_and(|b| *b == image) && !variant
     }
 }

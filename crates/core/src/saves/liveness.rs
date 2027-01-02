@@ -218,6 +218,49 @@ pub fn recorded_alive(procs: &dyn Procs, marker: &RunningMarker, tree: &[TreePro
     })
 }
 
+/// Whether the runner of `marker` ended and the processes of its game that
+/// still run are all known and readable: the runner deferred its post and
+/// recorded its tree, in the asker's own pid namespace, and no process that
+/// cannot be read is one of that tree, hangs below a process that is left
+/// of it, or below one that carries the marker. Anything that cannot be
+/// told is no: an interim sync of a game that may still be starting, or
+/// that may write unseen, copies a half-written save.
+pub fn left_behind(procs: &dyn Procs, marker: &RunningMarker) -> bool {
+    let Some(Some(tree)) = &marker.tree else {
+        return false;
+    };
+    match (own_ns(procs), marker.ns.as_deref()) {
+        (ProcRead::Found(own), Some(ns)) if own == ns => {}
+        _ => return false,
+    }
+    if Root::of(procs, marker) != Root::Gone {
+        return false;
+    }
+    let marked = marked(procs, &marker.game);
+    if marked.unlisted {
+        return false;
+    }
+    let mut left = marked.pids;
+    for t in tree {
+        match procs.stat(t.pid) {
+            ProcRead::Found(stat) if matches!(stat.state, b'Z' | b'X') => {}
+            ProcRead::Found(stat) => {
+                let start = stat.start_time.to_string();
+                if t.start.as_deref().is_none_or(|s| s == start) {
+                    left.push(t.pid);
+                }
+            }
+            ProcRead::Gone => {}
+            ProcRead::Unknown => return false,
+        }
+    }
+    let unread = |p: u32| {
+        left.iter()
+            .any(|l| *l == p || Root::Pid(*l).may_hold(procs, p))
+    };
+    !left.is_empty() && !marked.unreadable.into_iter().any(unread)
+}
+
 /// What a final reconcile may end of a marker's game ([`to_end`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToEnd {

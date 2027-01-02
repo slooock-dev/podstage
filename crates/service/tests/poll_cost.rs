@@ -74,6 +74,7 @@ fn test_a_state_poll_lists_podman_once_beside_sessions_and_the_tick() {
             prefixes: Vec::new(),
             kept: Vec::new(),
             app: None,
+            ends_with_app: false,
             mouse_keyboard: true,
             lan: None,
         };

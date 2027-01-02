@@ -13,7 +13,7 @@ use podstage_core::ops::idle::{self, Due, IdleWatch, UNUSED_S, Why};
 use podstage_core::ops::play;
 use podstage_core::run::Caller;
 use podstage_core::session::{Kind, lifecycle};
-use podstage_proto::api::{FinishLogin, LoginRequest, Origin, Started};
+use podstage_proto::api::{FinishLogin, LoginRequest, Origin, Started, StreamRequest};
 use podstage_proto::host::{HeadCancel, StreamPhase, StreamState};
 use podstage_proto::{Blocker, Code};
 use podstage_testkit::covers;
@@ -75,7 +75,7 @@ fn codes(e: &podstage_core::error::Error) -> Vec<Code> {
 
 #[test]
 fn test_login_skips_provisioning_and_app() {
-    covers!("F-SES-02");
+    covers!("F-SES-02", "F-BSD-01");
     // A sandbox whose Steam has no login: a login is what it needs.
     let s = steam_scene(16000, "", false);
     let deck = signed_in(&s, "steamdeck");
@@ -97,9 +97,14 @@ fn test_login_skips_provisioning_and_app() {
     assert!(record.kept.is_empty());
     assert_eq!(s.games_json("stream-a")["games"], json!([]));
     // Streamed like any session: the ticket's launch is Steam's sign-in.
-    ticket(&s, &deck, ask("stream-a")).unwrap();
-    let app = prepares(&s, 0)[0].app.clone().unwrap();
-    assert_eq!(app.title, "Steam sign-in");
+    let lets_in = StreamRequest {
+        lets_in: true,
+        ..ask("stream-a")
+    };
+    ticket(&s, &deck, lets_in).unwrap();
+    let sent = prepares(&s, 0).remove(0);
+    assert_eq!(sent.app.unwrap().title, "Steam sign-in");
+    assert!(!sent.lets_in, "nobody watches a sign-in");
     // A device that may not open the sandbox: refused at every step, and
     // nothing more is started.
     devices::set_sandboxes(&s.ctx, deck.id.as_str(), Sandboxes::Only(Vec::new())).unwrap();
@@ -115,6 +120,48 @@ fn test_login_skips_provisioning_and_app() {
         assert_eq!(e.code, Code::Forbidden, "{e}");
     }
     assert_eq!(s.runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// Steam sees a custom Proton of the desktop only when it is in its HOME
+/// before it starts. A sandbox whose Steam never ran is not started for play,
+/// so the first Big Picture with games is the one after the login, when
+/// Steam's folder is there and the provisioning runs.
+#[test]
+fn test_the_first_big_picture_after_a_login_has_the_custom_tools() {
+    covers!("R-PRV-06", "F-SES-03", "F-SES-06");
+    const TOOL: &str = "GE-Proton9-20";
+    const TOOLS: &str = ".local/share/Steam/compatibilitytools.d";
+    let s = bare(28400);
+    s.config("steam = true", "");
+    proven(&s);
+    let tool = s.ctx.paths.home.clone().unwrap().join(TOOLS).join(TOOL);
+    put(tool.join("proton"), b"");
+    let link = s.home("stream-a").join(TOOLS).join(TOOL);
+    // The link as each `podman run` found it.
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (at, found) = (link.clone(), seen.clone());
+    s.runs_with(move |_| found.lock().unwrap().push(fs::read_link(&at).ok()));
+
+    let play = |s: &Scene| {
+        lifecycle::start_on(
+            &s.ctx,
+            Caller::Local,
+            &req("stream-a"),
+            &Lines::default(),
+            &s.host,
+        )
+    };
+    let e = play(&s).unwrap_err();
+    assert_eq!(codes(&e), [Code::NotSetUp, Code::NoLogin]);
+    assert!(!s.home("stream-a").exists(), "nothing is made for it");
+
+    log_in(&s, login_req("stream-a"));
+    // Steam set itself up and has an account.
+    s.w.sandbox("stream-a").logged_in("player_one");
+    finish_on(&s, finish("stream-a", None)).unwrap();
+    assert_eq!(s.record("stream-a").unwrap().kind, Kind::Play);
+    let tool = fs::canonicalize(&tool).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [None, Some(tool)]);
 }
 
 #[test]
@@ -269,6 +316,9 @@ fn stream_at(s: &Scene, phase: StreamPhase, since: u64) {
         since,
         mode: None,
         codec: None,
+        lets_in: false,
+        hdr: false,
+        beside: None,
     };
     let path = s.ctx.paths.share_dir(&sid("stream-a")).join("stream.json");
     fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();
@@ -352,6 +402,9 @@ fn held_by(s: &Scene, phase: StreamPhase, holder: &str) {
         since: now(s),
         mode: None,
         codec: None,
+        lets_in: false,
+        hdr: false,
+        beside: None,
     };
     let path = s.ctx.paths.share_dir(&sid("stream-a")).join("stream.json");
     fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();

@@ -29,6 +29,7 @@ use std::time::Duration;
 use podstage_core::config::TrayLoad;
 use podstage_core::ops;
 use podstage_core::ops::settings::Opened;
+use podstage_core::podman::renew;
 use podstage_core::run::{Caller, Ctx};
 use podstage_proto::api::{CheckStatus, DoctorReport, JobKind, State, WebPage};
 use podstage_proto::{ApiError, Code, Sid};
@@ -502,6 +503,7 @@ fn extras(shared: &Shared) -> (Extras, Option<Checked>) {
             name: r.name,
             address: r.address,
             check: u32::from(r.check),
+            handover: r.handover,
         })
         .collect();
     let view = ops::settings::tray_view(ctx);
@@ -519,6 +521,7 @@ fn extras(shared: &Shared) -> (Extras, Option<Checked>) {
         requests,
         pairing: shared.companion.pairing(),
         no_image: shared.companion.image_missing(),
+        image_failed: renew::failed(ctx).is_some(),
         login_tray,
         load,
         quiet: !view.notifications,

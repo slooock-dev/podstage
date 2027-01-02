@@ -144,7 +144,9 @@ pub struct Pruned {
     pub freed: u64,
 }
 
-/// The latest release against this version.
+/// The latest release against this version. `install`: `setup.update_install` can put it in place
+/// of this one; `why`, a catalog sentence, says what is in the way where it cannot. Neither is set
+/// for a release that is not newer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UpdateInfo {
     pub current: String,
@@ -152,6 +154,24 @@ pub struct UpdateInfo {
     pub newer: bool,
     pub url: String,
     pub image_rebuild: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub install: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+/// The release to install, as [`UpdateInfo::latest`] named it: any other one is refused.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateInstall {
+    pub version: String,
+}
+
+/// The service restarts as `version`. Whether that one stayed is in `hello` and in
+/// `ServiceStatus.update` after it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UpdateHandoff {
+    pub version: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

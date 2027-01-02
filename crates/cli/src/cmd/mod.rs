@@ -17,6 +17,8 @@ pub mod sandbox;
 pub mod saves;
 pub mod session;
 pub mod setup;
+pub mod steam;
+pub mod take_over;
 pub mod uninstall;
 pub mod web;
 

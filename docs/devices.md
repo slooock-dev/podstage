@@ -1,9 +1,9 @@
 # Connect a device
 
 How a Steam Deck, another Linux PC, a browser, Moonlight or the Android app gets
-access to the host, what it may do, and how to limit or remove it. Every way but
-Moonlight needs
-[access from the network](install.md#allow-access-from-the-network) on the host.
+access to the host, what it may do, and how to limit or remove it. Every way
+needs [access from the network](install.md#allow-access-from-the-network) on the
+host.
 
 | Device | Way in | Streams with |
 |---|---|---|
@@ -51,7 +51,7 @@ page offers the client first.
 The code is spent once a browser signed in with *Use this browser instead*.
 The host serves the client of its own version; a host built from source gets
 the package with `podstage web fetch-client` (the release AppImage, checked
-against its `.sha256`).
+against its `.sha256`; [what that proves](security-guide.md#where-the-software-comes-from)).
 
 ## Finish the first-run assistant
 
@@ -87,7 +87,7 @@ podstage web deny <id>
 directly while there is one sandbox, else it opens the page. Allow only when the
 numbers match. One
 request waits at a time, for 5 minutes. Setup → *Allow access requests* turns
-them off. Details: [security.md](security.md#access-requests).
+them off. Details: [security-guide.md](security-guide.md#access-requests).
 
 ## Use the client on another Linux PC
 
@@ -102,6 +102,103 @@ differences.
 - **Steam shortcut**: only with Steam in `~/.local/share/Steam` or
   `~/.steam/steam`; skipped with only the Steam flatpak.
 - **Trackpad layout**: written for the Deck's controller, ignored by others.
+
+## Play from more than one PC
+
+The podstage client remembers every PC it is signed in at.
+
+1. In the client's menu choose *Other host* and sign in at the second PC, with a
+   code or an access request.
+2. The start page now lists the sandboxes under the name of their PC, the one
+   used last first. A PC that does not answer keeps its name with a line, and
+   the others stay usable.
+3. The menu has *PCs* from then on: the remembered PCs, those found on the
+   network and *Add a PC*. Select a remembered one to remove it from this
+   device.
+
+*Stream*, *Sign out of …* and, on a device that manages it, *Update …* in the menu
+are for the PC of the selected tile. One stream plays at a time.
+
+*Games* beside *Menu* lists every installed game once, with the PCs that hold
+it, and what the Steam accounts there own besides, see
+[play.md](play.md#choose-a-game). While the games of a PC are still being read,
+the selected game waits for them. The game starts with the session, a Steam game
+only on Big Picture; on a PC with an older podstage it is chosen in Steam once
+the session is up. Saves stay on each PC; only Steam Cloud syncs them between
+PCs.
+
+## Wake a PC that sleeps
+
+Where the podstage client says that a PC does not answer, *Wake up* wakes it:
+on the page *Host unreachable*, with several PCs under the name of the PC. The
+client waits up to a minute for it and goes on by itself; B ends the wait.
+
+*Wake up* is there once the network card of the PC is armed for it and the client
+has been connected to the PC since. To arm it, on the PC:
+
+```bash
+nmcli connection show                       # the name of the connection
+nmcli connection modify "<name>" 802-3-ethernet.wake-on-lan magic     # cable
+nmcli connection modify "<name>" 802-11-wireless.wake-on-wlan magic   # Wi-Fi
+nmcli connection up "<name>"
+cat /sys/class/net/<interface>/device/power/wakeup                    # enabled
+```
+
+- The firmware (BIOS) may have to allow it too: *Wake on LAN*, *Power on by PCI-E*
+  or similar on, *ErP* or *Deep sleep* off. A PC that is switched off, not
+  asleep, wakes only with that, and not every one does.
+- Both have to be in the same network; the packet does not pass a router or a VPN.
+- A USB network adapter, a bridge and a bond are not offered.
+
+## Take the devices of another PC over
+
+A new PC with podstage can take over the devices that are signed in at the first
+one. Nobody has to sign in the podstage clients again; both PCs stay in their
+list. Both PCs need version 0.14 and [access from the
+network](install.md#allow-access-from-the-network), the first one also *Allow
+access requests*.
+
+1. On the new PC open Manage → Devices. It searches the network once for a few
+   seconds; press *Take devices over from …* beside the address of the first PC.
+2. Both PCs show the same two-digit number. On the first PC compare it and
+   choose *Allow …*: at that PC itself, in the web UI opened there or in a
+   terminal. A device that manages it can only deny this.
+3. Back on the new PC the devices are listed, all ticked. Go on only if you have
+   just allowed it on the PC with the address shown; any other list is not
+   yours. Tick the sandboxes each device may open here; with none ticked it opens
+   none. One that manages the first PC only plays here unless you tick *May
+   manage this PC too*. *Take over*.
+4. Each podstage client adds the new PC the next time it runs and reaches both
+   PCs. It says once which PC was added and which one offered it.
+
+```bash
+podstage web take-over                     # on the new PC: searches, waits, lists, asks, takes all
+podstage web take-over 192.168.1.50 --sandbox stream-a
+podstage web take-over 192.168.1.50 --sandbox stream-a --manage   # who manages there manages here too
+podstage web requests                      # on the first PC
+podstage web allow <id>
+```
+
+- Behind a firewall the search may find nothing: use the command with the
+  address. The page lists eight podstages at most.
+- The command shows the address and the devices and asks whether you have just
+  allowed this. A script says so with `--yes` and names the address.
+- *May manage this PC too* is there at the new PC itself only. Pressed on a
+  managing device, every device only plays afterwards. You can [let a device
+  manage](#let-a-device-manage) later too.
+- Browsers and Moonlight sign in at the new PC anew, with a code or a PIN.
+- The invites are valid for 30 days. While some are open the page says how many
+  devices have yet to sign in; *Withdraw* ends them. Browsers in the list never
+  use theirs.
+- *… does not answer* after *Take over*: the invites are taken back. Press it
+  again; if the list is gone by then, start over.
+- A client that knows the new PC already changes nothing. One that knows 16 PCs
+  adds none.
+- The devices get the address the new PC had when it asked. If that changes
+  before they have signed in there, take them over once more.
+
+What the first PC could do with the invites:
+[security-guide.md](security-guide.md#when-one-pc-takes-over-the-devices-of-another).
 
 ## Sign in a browser
 
@@ -118,7 +215,8 @@ and the app to open in Moonlight.
 
 ## Pair Moonlight
 
-Add the host in Moonlight by its LAN address; Moonlight shows a four-digit PIN.
+With access from the network on, add the host in Moonlight by its LAN address;
+Moonlight shows a four-digit PIN.
 Under Manage → Devices → *Pair Moonlight device* choose the waiting device, tick
 its sandboxes and enter its PIN (the tray's entry for the waiting device opens
 the page), or:
@@ -134,7 +232,7 @@ the network can ask to pair under the same name.
 
 The host is one Moonlight entry named after `host.name`; its apps are the
 sandboxes. The service must run: it answers pairing and launches. A launch that
-needs a decision fails, with the desktop Steam open for example:
+needs a decision fails, with the sandbox's Steam open on the host for example:
 [play.md](play.md#answer-the-questions-before-a-start). On the host itself use
 the LAN address too: over `127.0.0.1` packets are lost. Renaming a sandbox gives
 its app a new id in Moonlight.
@@ -159,14 +257,16 @@ and sees nothing else of the host.
 
 For their second device tick the same sandbox: the list shows who has it
 already, for example *also: tablet*. Both share one session and take turns:
-disconnect on one, continue on the other. Either of them can also stop it.
+disconnect on one, continue on the other. Either of them can also stop it. While
+one plays, the other can ask to [watch or play
+along](play.md#watch-or-play-along).
 
 ## Let a device manage
 
 | Right | The device can |
 |---|---|
 | Play | start, stop and stream the sandboxes it may open, and sign in to Steam there |
-| Play and manage | also change settings, games, sandboxes and devices |
+| Play and manage | also change settings, games, sandboxes and devices, and [update podstage](maintain.md#update-the-host) there |
 
 The host offers both when you allow a request or create a code, and later under
 Manage → Devices → *Rights …*, or:
@@ -215,7 +315,7 @@ Removing the client's files from the device:
 | Path | What |
 |---|---|
 | `~/.local/share/podstage-client/` | `podstage.AppImage`, `podstage.AppImage.prev` (the previous version), `launch.sh` (the shortcut's target) |
-| `~/.config/podstage-client/client.json` | host, device token (mode 0600), per-sandbox choices, stream settings per host |
+| `~/.config/podstage-client/client.json` | hosts with their device tokens, certificate hashes and the address that wakes each (mode 0600), per-sandbox choices, stream settings per host |
 | `~/.local/share/applications/podstage-client.desktop` | the menu entry, off SteamOS only |
 | `~/.local/share/Steam/userdata/<id>/config/shortcuts.vdf` | the *podstage* entry, per Steam account; the first write keeps the original as `shortcuts.vdf.podstage-backup` |
 | `…/userdata/<id>/config/grid/` | the shortcut's artwork |
@@ -229,5 +329,5 @@ should be *As mouse*.
 ## See also
 
 - [play.md](play.md)
-- [security.md](security.md#what-a-signed-in-device-can-do)
+- [security-guide.md](security-guide.md#what-a-signed-in-device-can-do)
 - [troubleshooting.md](troubleshooting.md#client)

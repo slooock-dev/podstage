@@ -10,9 +10,10 @@ commit = "9a9073e34081e7da07a93518f9b82dd2404017b3"
 sha256 = "8e3a7b6ce128d2fe5d570fb4d892b69c3bd16f41f6022d18d99fe81ec4a961c3"
 image = true
 
-# Its Vulkan layer alone (ferriscope-wsi, not on crates.io): the session image
-# builds it, and a game presents through it to the compositor moonshine links.
-# Both speak one private protocol: rev is the ferriscope version of Cargo.lock.
+# The compositor moonshine links ([patch.crates-io] of Cargo.toml) and its
+# Vulkan layer (ferriscope-wsi, not on crates.io), which the session image
+# builds and through which a game presents to it. Both speak one private
+# protocol: rev is the ferriscope version moonshine asks for.
 [[pin]]
 name = "ferriscope"
 url = "https://github.com/hgaiser/ferriscope.git"

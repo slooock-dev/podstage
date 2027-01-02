@@ -6,6 +6,7 @@ pub mod devices;
 pub mod fs;
 pub mod game_files;
 pub mod games;
+pub mod handover;
 pub mod host;
 pub mod idle;
 pub mod play;
@@ -13,6 +14,7 @@ pub mod sandboxes;
 pub mod saves;
 pub mod settings;
 pub mod setup;
+pub mod steam;
 
 use podstage_proto::Code;
 

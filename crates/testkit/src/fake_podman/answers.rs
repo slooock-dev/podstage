@@ -201,23 +201,8 @@ pub(super) fn rm(t: &mut Table, args: &[String]) -> Answer {
 
 pub(super) fn images(t: &mut Table, args: &[String]) -> Answer {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (dangling, label) = match args.as_slice() {
-        [
-            "images",
-            "--filter",
-            "dangling=true",
-            "--filter",
-            label,
-            "--format",
-            "json",
-        ] => (true, *label),
-        ["images", "--filter", label, "--format", "json"] => (false, *label),
-        _ => {
-            return Err(
-                "`images` is sent as `[--filter dangling=true] --filter label=<key>[=<v>] --format json`"
-                    .into(),
-            );
-        }
+    let ["images", "--filter", label, "--format", "json"] = args.as_slice() else {
+        return Err("`images` is sent as `--filter label=<key>[=<v>] --format json`".into());
     };
     let Some(filter) = label.strip_prefix("label=") else {
         return Err(format!("filter {label:?} is no label filter"));
@@ -226,16 +211,9 @@ pub(super) fn images(t: &mut Table, args: &[String]) -> Answer {
         Some((key, value)) => (key, Some(value)),
         None => (filter, None),
     };
-    if dangling && (key != IMAGE_LABEL || want.is_none()) {
-        // The label key is the one the core sends.
-        return Err(format!(
-            "filter {label:?} is not label={IMAGE_LABEL}=<image>"
-        ));
-    }
     let rows: Vec<Value> = t
         .images
         .iter()
-        .filter(|i| !dangling || i.names.is_empty())
         .filter(|i| {
             i.labels
                 .iter()
@@ -297,6 +275,10 @@ pub(super) fn image(t: &mut Table, args: &[String]) -> Answer {
                 );
             }
             let id = t.images[n].id.clone();
+            if !by_id && t.images[n].names.len() > 1 {
+                t.images[n].names.retain(|name| name != key);
+                return ok(format!("Untagged: {key}\n"));
+            }
             if let Some(user) = t.containers.iter().find(|c| same_image(&c.image_id, &id)) {
                 return refuse(
                     2,

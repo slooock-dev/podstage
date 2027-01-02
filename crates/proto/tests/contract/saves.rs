@@ -4,6 +4,38 @@ use podstage_proto::api::*;
 
 use super::common::{Sample, gid, sid};
 
+pub fn f_save_list() -> SaveList {
+    SaveList {
+        saves: vec![f_save_entry()],
+    }
+}
+
+pub fn m_save_list() -> SaveList {
+    SaveList { saves: vec![] }
+}
+
+pub fn f_save_entry() -> SaveEntry {
+    SaveEntry {
+        game: gid("example-game"),
+        name: "Example Game".into(),
+        sandbox: Some(sid("stream-a")),
+        state: SaveState::Synced,
+        last_sync: Some(1),
+        snapshots: 2,
+    }
+}
+
+pub fn m_save_entry() -> SaveEntry {
+    SaveEntry {
+        game: gid("example-game"),
+        name: "Example Game".into(),
+        sandbox: None,
+        state: SaveState::Waiting,
+        last_sync: None,
+        snapshots: 0,
+    }
+}
+
 pub fn f_save_status() -> SaveStatus {
     SaveStatus {
         status: VaultStatus::Synced,
@@ -197,6 +229,8 @@ pub fn m_save_candidate() -> SaveCandidate {
 }
 
 pub fn samples(out: &mut Vec<Sample>) {
+    out.push(sample!(SaveList, f_save_list(), m_save_list()));
+    out.push(sample!(SaveEntry, f_save_entry(), m_save_entry()));
     out.push(sample!(SaveStatus, f_save_status(), m_save_status()));
     out.push(sample!(SaveRun, f_save_run(), m_save_run()));
     out.push(sample!(SaveLock, f_save_lock(), m_save_lock()));

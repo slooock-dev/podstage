@@ -1,0 +1,217 @@
+Why: a frame leaves in one burst at the speed of the host's link, and a Wi-Fi access point or switch on the way holds about 90 packets of it: measured to the Steam Deck, the first 1.5 s of a stream above 40 Mbit/s lost packets, until the pace after lost frames came. Without a known link pace the first 48 packets now leave at once and the rest follows at 250 Mbit/s or three times the bitrate, whichever is more, in groups of 250 us; PyroWave keeps its own pace. The pace after lost frames stays behind it and spreads the whole frame. To check when moonshine is updated: the order of the three paces in Pacer::groups, and that the estimator of the bad-network switch still reads a spread frame as one group (GROUP_US).
+diff --git a/src/session/stream/video/mod.rs b/src/session/stream/video/mod.rs
+index 4e05e17..ab14d18 100644
+--- a/src/session/stream/video/mod.rs
++++ b/src/session/stream/video/mod.rs
+@@ -1086,7 +1086,11 @@ impl VideoPort {
+ 			live.clone(),
+ 			keep_awake_rx,
+ 			// PyroWave has a pace of its own.
+-			pacing::Pacer::new(context.pace, context.video_format != VideoFormat::PyroWave),
++			if context.video_format == VideoFormat::PyroWave {
++				pacing::Pacer::new(context.pace, false)
++			} else {
++				pacing::Pacer::new(context.pace, true).softly(u64::from(context.launch_bitrate_kbps) * 1000)
++			},
+ 		);
+ 
+ 		// Spawn pipeline thread — gated behind start.
+@@ -1281,12 +1285,14 @@ fn spawn_handle_video_packets(
+ 								// stops draining cannot block session shutdown.
+ 								let sent = stop_session_manager
+ 									.wrap_cancel(async {
+-										let Some(group) = pacer.group(shard_size, live.loss_pace()) else {
++										let Some((burst, group)) = pacer.groups(shard_size, live.loss_pace()) else {
+ 											record(shards.as_bytes());
+ 											return socket.send_batch(&shards, addr).await;
+ 										};
+ 										let mut failed_chunks = 0;
+-										for group in shards.as_bytes().chunks(group * shard_size) {
++										let bytes = shards.as_bytes();
++										let (burst, rest) = bytes.split_at(bytes.len().min(burst * shard_size));
++										for group in std::iter::once(burst).chain(rest.chunks(group * shard_size)) {
+ 											pacer.wait(group.len() / shard_size, shard_size).await;
+ 											record(group);
+ 											failed_chunks += socket.send_part(group, shard_size, addr).await;
+diff --git a/src/session/stream/video/pacing.rs b/src/session/stream/video/pacing.rs
+index e6fc368..6bc8b01 100644
+--- a/src/session/stream/video/pacing.rs
++++ b/src/session/stream/video/pacing.rs
+@@ -1,12 +1,17 @@
+-//! Pacing of the video packets for a client that tells how fast its link is.
++//! Pacing of the video packets.
+ //!
+-//! A frame normally leaves in one burst, at the speed of the host's link. A client on a slower
+-//! link then depends on a switch that can hold the burst. A client that knows its wired link's
++//! A frame in one burst leaves at the speed of the host's link. A client on a slower link, above
++//! all on Wi-Fi, then depends on a buffer on the way that can hold the burst, and such buffers
++//! hold about 90 packets. So a frame starts with a burst of [`BURST`] packets, and the rest
++//! follows at [`SOFT_PACE`] or more: a small frame loses no time, a large one little.
++//!
++//! A client that knows its wired link's
+ //! speed (`x-ss-video[0].pyrowaveLinkMbps`) or a pace that it measured
+ //! (`x-ss-video[0].pyrowavePaceMbps`, for PyroWave) gets each frame in groups of one millisecond
+ //! at that pace. This costs no time on arrival, as the client's link carries it no faster.
+ //!
+-//! A client that loses frames gets a pace too, in smaller groups (see `loss_pace`).
++//! A client that loses frames all the same gets a slower pace for the whole frame (see
++//! `loss_pace`).
+ 
+ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+ use std::time::{Duration, Instant};
+@@ -15,8 +20,14 @@ use tokio::io::unix::AsyncFd;
+ 
+ /// The packets that leave together.
+ const GROUP: Duration = Duration::from_millis(1);
+-/// The same at the pace after lost frames: a small buffer on the way must hold them.
+-const LOSS_GROUP: Duration = Duration::from_micros(250);
++/// The same after the burst and after lost frames: a small buffer on the way must hold them.
++const SMALL_GROUP: Duration = Duration::from_micros(250);
++/// The packets of a frame that leave at once.
++const BURST: usize = 48;
++/// The lowest pace of those after the burst, in bits per second...
++const SOFT_PACE: u64 = 250_000_000;
++/// ...and as a share of the bitrate that the client asked for.
++const SOFT_ABOVE_BITRATE: u64 = 3;
+ /// The share of a link's speed the pace takes.
+ const LINK_SHARE: f64 = 0.95;
+ /// A pace stays this far above the stream's bitrate, so the frames cannot queue up.
+@@ -40,11 +51,15 @@ pub fn pace(link_mbps: u32, measured_mbps: u32, host_mbps: u32, bitrate: usize)
+ 
+ /// Says when each group of packets may leave.
+ pub(super) struct Pacer {
+-	/// The pace of the client's link; `None`: as fast as the packets go.
++	/// The pace of the client's link; `None`: unknown.
+ 	link: Option<u64>,
++	/// The pace after the burst where the link's is unknown; `None`: as fast as the packets go.
++	soft: Option<u64>,
+ 	/// Whether lost frames slow the packets down.
+ 	after_loss: bool,
+ 	bits_per_second: u64,
++	/// The packets of a group at this pace.
++	group: usize,
+ 	/// When the packets given out so far are through.
+ 	free_at: Instant,
+ 	timer: Option<Timer>,
+@@ -57,30 +72,42 @@ impl Pacer {
+ 			.ok();
+ 		Self {
+ 			link,
++			soft: None,
+ 			after_loss,
+ 			bits_per_second: 0,
++			group: 1,
+ 			free_at: Instant::now(),
+ 			timer,
+ 		}
+ 	}
+ 
+-	/// How many packets of `size` bytes make a group, for the next frame, with the pace after
+-	/// lost frames. `None`: the whole frame goes at once.
+-	pub fn group(&mut self, size: usize, loss_pace: Option<u64>) -> Option<usize> {
+-		let (pace, group) = match (self.link, loss_pace.filter(|_| self.after_loss)) {
+-			(link, Some(pace)) if link.is_none_or(|link| pace < link) => (pace, LOSS_GROUP),
+-			(Some(link), _) => (link, GROUP),
+-			(None, _) => return None,
++	/// Spread what follows a frame's burst, for a client that asked for `bitrate` bits per second
++	/// and whose link's speed is unknown.
++	pub fn softly(mut self, bitrate: u64) -> Self {
++		self.soft = Some((bitrate * SOFT_ABOVE_BITRATE).max(SOFT_PACE));
++		self
++	}
++
++	/// How the packets of the next frame go, of `size` bytes each and with the pace after lost
++	/// frames: how many at once at its start, and how many in each group after them. `None`: the
++	/// whole frame goes at once.
++	pub fn groups(&mut self, size: usize, loss_pace: Option<u64>) -> Option<(usize, usize)> {
++		let (pace, group, burst) = match (self.link, loss_pace.filter(|_| self.after_loss)) {
++			(link, Some(pace)) if link.is_none_or(|link| pace < link) => (pace, SMALL_GROUP, 1),
++			(Some(link), _) => (link, GROUP, 1),
++			(None, _) => (self.soft?, SMALL_GROUP, BURST),
+ 		};
+ 		self.bits_per_second = pace;
+ 		let bytes = pace / 8 * group.as_micros() as u64 / 1_000_000;
+-		Some((bytes as usize / (size + HEADERS)).max(1))
++		self.group = (bytes as usize / (size + HEADERS)).max(1);
++		Some((self.group.max(burst), self.group))
+ 	}
+ 
+-	/// When `count` packets of `size` bytes may leave, asked at `now`.
++	/// When `count` packets of `size` bytes may leave, asked at `now`. A burst takes the time of
++	/// one group.
+ 	fn reserve(&mut self, count: usize, size: usize, now: Instant) -> Instant {
+ 		let at = self.free_at.max(now);
+-		let bits = (count * (size + HEADERS) * 8) as f64;
++		let bits = (count.min(self.group) * (size + HEADERS) * 8) as f64;
+ 		self.free_at = at + Duration::from_secs_f64(bits / self.bits_per_second as f64);
+ 		at
+ 	}
+@@ -166,20 +193,62 @@ mod tests {
+ 	#[tokio::test]
+ 	async fn the_pace_after_lost_frames_has_small_groups() {
+ 		let mut pacer = Pacer::new(None, true);
+-		assert_eq!(pacer.group(1440, None), None);
+-		assert_eq!(pacer.group(1440, Some(225_000_000)), Some(4));
+-		assert_eq!(Pacer::new(None, false).group(1440, Some(225_000_000)), None);
++		assert_eq!(pacer.groups(1440, None), None);
++		assert_eq!(pacer.groups(1440, Some(225_000_000)), Some((4, 4)));
++		assert_eq!(Pacer::new(None, false).groups(1440, Some(225_000_000)), None);
+ 		// The slower pace counts.
+ 		assert_eq!(
+-			Pacer::new(Some(100_000_000), true).group(1440, Some(225_000_000)),
+-			Some(8)
++			Pacer::new(Some(100_000_000), true).groups(1440, Some(225_000_000)),
++			Some((8, 8))
+ 		);
+ 	}
+ 
++	/// A buffer of 93 packets that Wi-Fi empties at 180 Mb/s holds a frame of 80 Mb/s, which a
++	/// burst overflows, and the frame is through as soon as the link allows.
++	#[tokio::test]
++	async fn what_follows_a_burst_fits_a_small_buffer() {
++		const PACKETS: usize = 113;
++		let lost = |mut pacer: Pacer| {
++			let start = Instant::now() + Duration::from_millis(50);
++			// Without a pace the frame is one burst.
++			let Some((burst, group)) = pacer.groups(1440, None) else {
++				return (PACKETS as f64 - 93.0, 0.0);
++			};
++			let (mut sent, mut lost, mut queued, mut last) = (0, 0.0, 0.0_f64, 0.0);
++			while sent < PACKETS {
++				let count = if sent == 0 { burst } else { group }.min(PACKETS - sent);
++				let at = (pacer.reserve(count, 1440, start) - start).as_secs_f64();
++				queued = (queued - (at - last) * 180e6 / 8.0 / 1506.0).max(0.0) + count as f64;
++				lost += (queued - 93.0).max(0.0);
++				(queued, last, sent) = (queued.min(93.0), at, sent + count);
++			}
++			(lost, last)
++		};
++		assert_eq!(lost(Pacer::new(None, true)), (20.0, 0.0));
++		let (lost, last) = lost(Pacer::new(None, true).softly(80_000_000));
++		assert_eq!(lost, 0.0);
++		assert!(last < 0.004, "{last}");
++	}
++
++	#[tokio::test]
++	async fn the_soft_pace_is_the_last_choice() {
++		let soft = |link, bitrate| Pacer::new(link, true).softly(bitrate);
++		assert_eq!(soft(None, 20_000_000).groups(1440, None), Some((48, 5)));
++		assert_eq!(soft(None, 150_000_000).groups(1440, None), Some((48, 9)));
++		assert_eq!(soft(None, 20_000_000).groups(1440, Some(30_000_000)), Some((1, 1)));
++		assert_eq!(soft(Some(1_000_000_000), 20_000_000).groups(1440, None), Some((83, 83)));
++		// The next frame waits for the rest of the one before, and a burst alone holds nothing up.
++		let mut pacer = soft(None, 20_000_000);
++		let now = Instant::now() + Duration::from_millis(50);
++		pacer.groups(1440, None);
++		assert_eq!(pacer.reserve(48, 1440, now), now);
++		assert!(pacer.reserve(5, 1440, now) - now < Duration::from_micros(260));
++	}
++
+ 	#[tokio::test]
+ 	async fn groups_leave_a_millisecond_apart() {
+ 		let mut pacer = Pacer::new(Some(1_000_000_000), true);
+-		let group = pacer.group(1440, None).unwrap();
++		let (_, group) = pacer.groups(1440, None).unwrap();
+ 		assert_eq!(group, 83);
+ 		let start = Instant::now();
+ 		for _ in 0..11 {

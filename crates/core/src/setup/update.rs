@@ -5,7 +5,8 @@
 //! that tells who asks: `-q` keeps curl's config files out (they could add
 //! headers or cookies), there is no header, cookie, query or referer. HTTPS
 //! only, redirects included; at most 15 seconds and 1 MiB. Only the release
-//! tag and the release page's address are read from the answer.
+//! tag, the release page's address, the names of its files and a word in its
+//! notes are read from the answer.
 //!
 //! Any answer that cannot be used (no curl, no answer, an HTTP error, a
 //! cut or unreadable body, a tag that is no version, a release page
@@ -14,17 +15,14 @@
 
 use std::time::Duration;
 
+use podstage_proto::Code;
 use podstage_proto::api::UpdateInfo;
 
+use crate::error::{Error, Result};
 use crate::run::{Cmd, Ctx, Outcome};
+use crate::setup::release::{PROTO, RELEASE_PAGES, RELEASES_API};
+use crate::setup::selfupdate;
 
-/// The project's latest release, as the GitHub API answers it.
-pub const RELEASES_API: &str = "https://api.github.com/repos/slooock-dev/podstage/releases/latest";
-/// What every release page's address starts with. The answer's
-/// `html_url` is passed on only below it: both surfaces make it a link,
-/// so another host, `http:` or a `javascript:` address from the server
-/// must never reach them.
-pub const RELEASE_PAGES: &str = "https://github.com/slooock-dev/podstage/releases/";
 const MAX_BYTES: usize = 1 << 20;
 /// How much of the release notes is looked at. A mention further down is
 /// not seen: the rebuild hint is a note near the top, and the doctor tells
@@ -40,7 +38,19 @@ pub enum Checked {
     NotChecked(String),
 }
 
-/// Asks for the latest release and compares it with this version.
+/// [`check`], with no usable answer as `Code::UpdateFailed`.
+pub fn latest(ctx: &Ctx) -> Result<UpdateInfo> {
+    match check(ctx) {
+        Checked::Info(info) => Ok(info),
+        Checked::NotChecked(why) => Err(Error::new(
+            Code::UpdateFailed,
+            format!("the update check found no answer: {why}"),
+        )),
+    }
+}
+
+/// Asks for the latest release, compares it with this version and says
+/// whether a button can install it (`selfupdate::offer`).
 pub fn check(ctx: &Ctx) -> Checked {
     let cmd = Cmd::new("curl")
         .args([
@@ -49,9 +59,9 @@ pub fn check(ctx: &Ctx) -> Checked {
             "--show-error",
             "--fail",
             "--proto",
-            "=https",
+            PROTO,
             "--proto-redir",
-            "=https",
+            PROTO,
             "--location",
             "--max-redirs",
             "3",
@@ -91,21 +101,39 @@ pub fn check(ctx: &Ctx) -> Checked {
     let Some(url) = text("html_url").filter(|u| release_page(u)) else {
         return not_checked("the answer's release page is not this project's");
     };
-    let Some(latest) = version(&tag) else {
+    if version(&tag).is_none() {
         return not_checked("the release tag is no version");
-    };
-    let current = env!("CARGO_PKG_VERSION");
-    let newer = version(current).is_some_and(|own| latest > own);
-    Checked::Info(UpdateInfo {
-        current: current.to_owned(),
-        latest: tag.trim_start_matches('v').to_owned(),
-        newer,
+    }
+    let latest = tag.trim_start_matches('v').to_owned();
+    let files: Vec<String> = answer
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a.get("name")?.as_str().map(str::to_owned))
+        .collect();
+    let mut info = UpdateInfo {
+        current: env!("CARGO_PKG_VERSION").to_owned(),
+        newer: newer(&latest),
+        latest,
         url,
+        install: false,
+        why: None,
         image_rebuild: answer
             .get("body")
             .and_then(|v| v.as_str())
             .is_some_and(mentions_rebuild),
-    })
+    };
+    selfupdate::offer(ctx, &files, &mut info);
+    Checked::Info(info)
+}
+
+/// Whether `other` is a version above this one.
+pub(super) fn newer(other: &str) -> bool {
+    match (version(other), version(env!("CARGO_PKG_VERSION"))) {
+        (Some(other), Some(own)) => other > own,
+        _ => false,
+    }
 }
 
 /// The notes name an image rebuild: both words, in any case, within the
@@ -120,7 +148,9 @@ fn mentions_rebuild(notes: &str) -> bool {
     text.contains("rebuild") && text.contains("image")
 }
 
-/// `url` lies below [`RELEASE_PAGES`] and holds nothing a link or a shell
+/// `url` lies below [`RELEASE_PAGES`] (both surfaces make it a link, so
+/// another host, `http:` or a `javascript:` address from the server must
+/// never reach them) and holds nothing a link or a shell
 /// could read as more than one address: no space, quote, angle bracket,
 /// backslash or control character, and no `.` or `..` path segment (also
 /// as `%2e`), which a browser resolves to a page above the release pages.

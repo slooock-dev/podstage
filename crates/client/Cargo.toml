@@ -6,15 +6,20 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+log.workspace = true
 podstage-core.workspace = true
 podstage-proto.workspace = true
+# aws-lc-rs as in the service and the stream host; `ring` beside it would
+# leave a workspace build with two default providers.
+rustls = { version = "0.23.42", default-features = false, features = ["aws_lc_rs", "std"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 # The tests run the service in process; `stand-ins` answers the routes
 # whose real answer needs a session.
 podstage-service = { path = "../service", features = ["stand-ins"] }
-podstage-testkit.workspace = true
+podstage-testkit = { workspace = true, features = ["tls"] }
 tempfile.workspace = true

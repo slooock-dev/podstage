@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use podstage_core::auth::devices;
 use podstage_core::auth::rights::Sandboxes;
+use podstage_core::ops;
 use podstage_core::run::{Cmd, Outcome};
 use podstage_core::session::{CONTRACT_LABEL, apps, headlink::Head, state};
 use podstage_proto::api::Origin;
@@ -66,6 +67,11 @@ const SHA_B: &str = "a7cc6292167fd5c4bf88131f7011266f2fa7fbb8294de8796fc35d1c216
 const CONFIG: &str = "schema = 1\n\n\
     [[sandbox]]\nname = \"stream-a\"\nsteam = false\nport_base = 52000\n";
 const WAIT: Duration = podstage_testkit::wait::LIVENESS;
+
+/// [`CONFIG`] with access from the network on.
+fn lan_on() -> String {
+    CONFIG.replacen("schema = 1\n", "schema = 1\n\n[web]\nlan = true\n", 1)
+}
 
 fn args_of(cmd: &Cmd) -> Vec<String> {
     cmd.args

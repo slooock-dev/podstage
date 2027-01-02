@@ -426,7 +426,9 @@ fn test_acf_fields() {
         name: "Example Game".into(),
         installdir: "Example Game".into(),
         buildid: 4_294_967_296,
+        public_branch: true,
         state_flags: 1026,
+        size_on_disk: None,
     };
     assert_eq!(m, want);
 

@@ -67,7 +67,7 @@ pub struct Vk {
 ///
 /// # Safety
 /// `T` must be the function pointer type of `name`.
-unsafe fn load<T: Copy>(
+pub(super) unsafe fn load<T: Copy>(
     get: unsafe extern "C" fn(*mut c_void, *const c_char) -> sys::PFN_vkVoidFunction,
     handle: *mut c_void,
     name: &CStr,
@@ -88,8 +88,8 @@ unsafe fn load<T: Copy>(
 /// instance until then; a surface left past its instance breaks Vulkan's
 /// rules.
 pub struct Surface {
-    raw: sdl::vulkan::VkSurfaceKHR,
-    instance: *mut c_void,
+    pub(super) raw: sdl::vulkan::VkSurfaceKHR,
+    pub(super) instance: *mut c_void,
     _device: Device,
 }
 
@@ -103,11 +103,13 @@ impl Drop for Surface {
 
 /// SDL's Vulkan renderer on `window`, drawing with `device` (made by
 /// `Device::vulkan`) on its first graphics queue, which must present to
-/// the window, with the window's surface. A renderer that does not open
-/// hands the window back with the error.
+/// the window, with the window's surface. `hdr`: with an extended-range
+/// output, which fails on a surface without one. A renderer that does not
+/// open hands the window back with the error.
 pub fn vulkan_renderer(
     window: Window,
     device: &Device,
+    hdr: bool,
 ) -> Result<(WindowCanvas, Vk, Surface), (Window, String)> {
     let Some(ctx) = device.vulkan_context() else {
         return Err((window, "not a Vulkan device".to_owned()));
@@ -178,6 +180,13 @@ pub fn vulkan_renderer(
             "the Vulkan graphics queue does not present to the window".to_owned(),
         ));
     }
+    if hdr {
+        match super::hdr::takes(get, ctx, &surface) {
+            Ok(true) => {}
+            Ok(false) => return Err((window, "the window takes no HDR picture".to_owned())),
+            Err(e) => return Err((window, e)),
+        }
+    }
     use sdl::render::*;
     // SAFETY: a property set made, filled and destroyed here; the handles
     // outlive the renderer (`device` is kept by the Vk returned with it,
@@ -230,6 +239,13 @@ pub fn vulkan_renderer(
             SDL_PROP_RENDERER_CREATE_VULKAN_PRESENT_QUEUE_FAMILY_INDEX_NUMBER,
             i64::from(family),
         );
+        if hdr {
+            n(
+                set,
+                SDL_PROP_RENDERER_CREATE_OUTPUT_COLORSPACE_NUMBER,
+                i64::from(sdl::pixels::SDL_COLORSPACE_SRGB_LINEAR.0),
+            );
+        }
         let raw = SDL_CreateRendererWithProperties(set);
         sdl::properties::SDL_DestroyProperties(set);
         raw
@@ -349,9 +365,13 @@ impl Vk {
     pub fn begin(&mut self, picture: &Picture) -> Result<u64, String> {
         self.finish();
         let (frames, fc, image) = picture.vulkan_parts()?;
-        if fc.format[0] != sys::VK_FORMAT_G8_B8R8_2PLANE_420_UNORM {
+        if !matches!(
+            fc.format[0],
+            sys::VK_FORMAT_G8_B8R8_2PLANE_420_UNORM
+                | sys::VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16
+        ) {
             return Err(format!(
-                "Vulkan picture format {} is not NV12",
+                "Vulkan picture format {} is neither NV12 nor P010",
                 fc.format[0]
             ));
         }

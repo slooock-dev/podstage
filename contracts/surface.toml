@@ -306,12 +306,35 @@ page = "sandboxes"
 route = "sandboxes.adopt_check"
 surfaces = ["web"]
 
+# Each setting of the page saves by itself and sends only what changed.
 [[action]]
 id = "sandboxes.edit"
 page = "sandboxes"
 route = "sandboxes.patch"
 surfaces = ["web", "cli"]
 cli = "sandbox edit"
+
+# What starts with the session: a Steam game or nothing goes over this route,
+# an own game over games.membership (action games.autostart).
+[[action]]
+id = "sandboxes.autostart"
+page = "sandboxes"
+route = "sandboxes.patch"
+surfaces = ["web"]
+
+[[action]]
+id = "sandboxes.pick"
+page = "sandboxes"
+route = ""
+no_route = "the list: shows another sandbox and its settings"
+surfaces = ["web"]
+
+[[action]]
+id = "sandboxes.show_session"
+page = "sandboxes"
+route = ""
+no_route = "opens the page Sessions on this sandbox"
+surfaces = ["web"]
 
 [[action]]
 id = "sandboxes.rename"
@@ -491,6 +514,14 @@ page = "games"
 route = "games.delete"
 surfaces = ["web", "cli"]
 cli = "game remove"
+
+# One games.delete per game whose start file is not on the host, after one
+# question; a game whose file is back by then stays.
+[[action]]
+id = "games.remove_missing"
+page = "games"
+route = "games.delete"
+surfaces = ["web"]
 
 [[action]]
 id = "games.hide"
@@ -676,6 +707,29 @@ route = "games.own_reset"
 surfaces = ["web", "cli"]
 cli = "game own"
 
+# Steam's games (F-STM-01, F-CLI-26). The CLI reads and writes the orders
+# itself and works on them while no service runs.
+[[action]]
+id = "games.steam_list"
+page = "games"
+route = "steam.games"
+surfaces = ["cli"]
+cli = "steam list"
+
+[[action]]
+id = "games.steam_order"
+page = "games"
+route = "steam.order"
+surfaces = ["cli"]
+cli = ["steam install", "steam update", "steam remove"]
+
+[[action]]
+id = "games.steam_orders"
+page = "games"
+route = "play.state"
+surfaces = ["cli"]
+cli = "steam status"
+
 [[action]]
 id = "games.saves_sandbox"
 page = "games"
@@ -687,6 +741,29 @@ surfaces = ["web"]
 id = "games.saves_browse"
 page = "games"
 route = "games.fs"
+surfaces = ["web"]
+
+# The view of the Games page with every game that syncs saves; `game saves`
+# without a game.
+[[action]]
+id = "games.saves_list"
+page = "games"
+route = "saves.list"
+surfaces = ["web", "cli"]
+cli = "game saves"
+
+[[action]]
+id = "games.saves_back"
+page = "games"
+route = ""
+no_route = "back from the saves view to the covers"
+surfaces = ["web"]
+
+[[action]]
+id = "games.saves_open"
+page = "games"
+route = ""
+no_route = "opens the game's editor at its saves"
 surfaces = ["web"]
 
 # `game saves [S] GAME status|scan|resolve --keep|sync|restore`:
@@ -740,6 +817,106 @@ route = "saves.command"
 surfaces = ["web", "cli"]
 cli = "game saves"
 
+# The tab of Steam's games (F-STM-01): what an account owns and the orders on
+# it; install, update, remove and a new try are one route. Shown and start
+# change the sandbox: its selection of games and what its session starts with.
+[[action]]
+id = "games.steam_tab"
+page = "games"
+route = ""
+no_route = "the tab of Steam's games or the one of the other games"
+surfaces = ["web"]
+
+[[action]]
+id = "games.steam_account"
+page = "games"
+route = "steam.games"
+surfaces = ["web"]
+
+[[action]]
+id = "games.steam_filter"
+page = "games"
+route = ""
+no_route = "filters the installed games of the tab"
+surfaces = ["web"]
+
+[[action]]
+id = "games.steam_open"
+page = "games"
+route = ""
+no_route = "opens a game; its data is that of the list"
+surfaces = ["web"]
+
+[[action]]
+id = "games.steam_sign_in"
+page = "games"
+route = ""
+no_route = "leads to Sandboxes, where a sandbox signs in to Steam"
+surfaces = ["web"]
+
+[[action]]
+id = "games.steam_install_open"
+page = "games"
+route = ""
+no_route = "opens the list of what is not installed; its data is that of the tab"
+surfaces = ["web"]
+
+[[action]]
+id = "games.steam_install_filter"
+page = "games"
+route = ""
+no_route = "filters that list"
+surfaces = ["web"]
+
+[[action]]
+id = "games.steam_install"
+page = "games"
+route = "steam.order"
+surfaces = ["web"]
+
+[[action]]
+id = "games.steam_update"
+page = "games"
+route = "steam.order"
+surfaces = ["web"]
+
+[[action]]
+id = "games.steam_update_all"
+page = "games"
+route = "steam.order"
+surfaces = ["web"]
+
+[[action]]
+id = "games.steam_remove"
+page = "games"
+route = "steam.order"
+surfaces = ["web"]
+
+[[action]]
+id = "games.steam_again"
+page = "games"
+route = "steam.order"
+surfaces = ["web"]
+
+[[action]]
+id = "games.steam_cancel"
+page = "games"
+route = "steam.cancel"
+surfaces = ["web", "cli"]
+cli = "steam cancel"
+
+[[action]]
+id = "games.steam_shown"
+page = "games"
+route = "sandboxes.patch"
+surfaces = ["web"]
+
+[[action]]
+id = "games.steam_start"
+page = "games"
+route = "sandboxes.patch"
+surfaces = ["web"]
+
 # ---- Setup -----------------------------------------------------------------
 
 [[action]]
@@ -753,10 +930,13 @@ cli = "doctor"
 id = "setup.fix"
 page = "setup"
 route = "setup.fix"
-surfaces = ["web"]
+surfaces = ["web", "cli"]
+cli = "setup"
 
-# `setup` is one command with flags: setup.fix_all (--fix-all),
-# setup.mark_applied (--applied) and setup.plan share it.
+# `setup` is one command with flags: setup.fix for NVIDIA's graphics part (a
+# question, or --nvidia-graphics), setup.fix_all (--fix-all),
+# setup.mark_applied (--applied) and setup.plan share it. The other fixes of a
+# user are in --fix-all.
 [[action]]
 id = "setup.fix_all"
 page = "setup"
@@ -931,6 +1111,12 @@ route = "settings.patch"
 surfaces = ["web"]
 
 [[action]]
+id = "setup.build_image"
+page = "setup"
+route = "settings.patch"
+surfaces = ["web"]
+
+[[action]]
 id = "setup.host_name"
 page = "setup"
 route = "settings.patch"
@@ -956,6 +1142,15 @@ page = "setup"
 route = "settings.patch"
 surfaces = ["web", "cli"]
 cli = "config same-account"
+
+[[action]]
+id = "setup.steam_library"
+page = "setup"
+local = true
+route = ""
+no_route = "a device never names a host folder; the CLI calls the core only"
+surfaces = ["cli"]
+cli = "config steam-library"
 
 [[action]]
 id = "setup.close_desktop_steam"
@@ -1033,6 +1228,18 @@ id = "setup.open_release"
 page = "setup"
 route = ""
 no_route = "opens UpdateInfo.url in the browser"
+surfaces = ["web"]
+
+[[action]]
+id = "setup.update_install"
+page = "setup"
+route = "setup.update_install"
+surfaces = ["web"]
+
+[[action]]
+id = "setup.update_back"
+page = "setup"
+route = "setup.update_back"
 surfaces = ["web"]
 
 [[action]]
@@ -1178,6 +1385,33 @@ page = "devices"
 route = "devices.requests"
 surfaces = ["cli"]
 cli = "web requests"
+
+# One command starts it, waits for the other podstage, asks and takes the devices.
+[[action]]
+id = "devices.handover_start"
+page = "devices"
+route = "devices.handover_start"
+surfaces = ["web", "cli"]
+cli = "web take-over"
+
+[[action]]
+id = "devices.handover_take"
+page = "devices"
+route = "devices.handover_take"
+surfaces = ["web", "cli"]
+cli = "web take-over"
+
+[[action]]
+id = "devices.handover_cancel"
+page = "devices"
+route = "devices.handover_cancel"
+surfaces = ["web"]
+
+[[action]]
+id = "devices.handover_withdraw"
+page = "devices"
+route = "devices.handover_withdraw"
+surfaces = ["web"]
 
 # LAN access is switched in a local session only; a device reaches the page
 # only while it is on.
@@ -1426,6 +1660,21 @@ source = "sandboxes.sizes:home"
 id = "sandboxes.size_overlay"
 page = "sandboxes"
 source = "sandboxes.sizes:overlay"
+
+[[field]]
+id = "sandboxes.size_measured"
+page = "sandboxes"
+source = "sandboxes.sizes:measured"
+
+[[field]]
+id = "sandboxes.autostart_app"
+page = "sandboxes"
+source = "sandboxes.list:sandboxes[].autostart_app"
+
+[[field]]
+id = "sandboxes.autostart_game"
+page = "sandboxes"
+source = "sandboxes.list:sandboxes[].autostart_game"
 
 [[field]]
 id = "sandboxes.steam_library"
@@ -1723,6 +1972,31 @@ page = "games"
 source = "games.own_reset:desktop_missing"
 
 [[field]]
+id = "games.saves_list_game"
+page = "games"
+source = "saves.list:saves[].name"
+
+[[field]]
+id = "games.saves_list_sandbox"
+page = "games"
+source = "saves.list:saves[].sandbox"
+
+[[field]]
+id = "games.saves_list_state"
+page = "games"
+source = "saves.list:saves[].state"
+
+[[field]]
+id = "games.saves_list_last_sync"
+page = "games"
+source = "saves.list:saves[].last_sync"
+
+[[field]]
+id = "games.saves_list_snapshots"
+page = "games"
+source = "saves.list:saves[].snapshots"
+
+[[field]]
 id = "games.saves_state"
 page = "games"
 source = "saves.status:status"
@@ -1761,6 +2035,91 @@ source = "saves.status:pairs[].host"
 id = "games.save_candidates"
 page = "games"
 source = "saves.candidates:candidates[].shown"
+
+[[field]]
+id = "games.steam_name"
+page = "games"
+source = "steam.games:games[].name"
+
+[[field]]
+id = "games.steam_art"
+page = "games"
+source = "steam.games:games[].art"
+
+[[field]]
+id = "games.steam_size"
+page = "games"
+source = "steam.games:games[].size_bytes"
+
+[[field]]
+id = "games.steam_installed"
+page = "games"
+source = "steam.games:games[].installed"
+
+[[field]]
+id = "games.steam_waits_update"
+page = "games"
+source = "steam.games:games[].update"
+
+[[field]]
+id = "games.steam_removable"
+page = "games"
+source = "steam.games:games[].removable"
+
+[[field]]
+id = "games.steam_updatable"
+page = "games"
+source = "steam.games:games[].updatable"
+
+[[field]]
+id = "games.steam_place"
+page = "games"
+source = "steam.games:games[].place"
+
+[[field]]
+id = "games.steam_sandboxes"
+page = "games"
+source = "steam.games:games[].sandboxes"
+
+[[field]]
+id = "games.steam_free"
+page = "games"
+source = "steam.games:free_bytes"
+
+[[field]]
+id = "games.steam_unnamed"
+page = "games"
+source = "steam.games:unnamed"
+
+[[field]]
+id = "games.steam_signed_in"
+page = "games"
+source = "play.state:sandboxes[].steam_login"
+
+[[field]]
+id = "games.steam_order_state"
+page = "games"
+source = "play.state:steam.orders[].state"
+
+[[field]]
+id = "games.steam_progress"
+page = "games"
+source = "play.state:steam.orders[].done_bytes"
+
+[[field]]
+id = "games.steam_failed"
+page = "games"
+source = "play.state:steam.orders[].why"
+
+[[field]]
+id = "games.steam_waits"
+page = "games"
+source = "play.state:steam.waits"
+
+[[field]]
+id = "games.steam_starts_with"
+page = "games"
+source = "sandboxes.list:sandboxes[].autostart_app"
 
 [[field]]
 id = "setup.checks"
@@ -1888,6 +2247,21 @@ page = "setup"
 source = "setup.update:image_rebuild"
 
 [[field]]
+id = "setup.update_why"
+page = "setup"
+source = "setup.update:why"
+
+[[field]]
+id = "setup.update_previous"
+page = "setup"
+source = "settings.service:update.previous"
+
+[[field]]
+id = "setup.update_failed"
+page = "setup"
+source = "settings.service:update.failed.why"
+
+[[field]]
 id = "setup.uninstall_items"
 page = "setup"
 source = "setup.uninstall_inventory:items[].label"
@@ -1985,6 +2359,51 @@ source = "devices.requests:requests[].address"
 id = "devices.request_check"
 page = "devices"
 source = "devices.requests:requests[].check"
+
+[[field]]
+id = "devices.request_handover"
+page = "devices"
+source = "devices.requests:requests[].handover"
+
+[[field]]
+id = "devices.handover_open"
+page = "devices"
+source = "devices.list:handover_open"
+
+[[field]]
+id = "devices.handover_hosts"
+page = "devices"
+source = "devices.handover_hosts:hosts[].name"
+
+[[field]]
+id = "devices.handover_addresses"
+page = "devices"
+source = "devices.handover_hosts:hosts[].address"
+
+[[field]]
+id = "devices.handover_host"
+page = "devices"
+source = "devices.handover:host"
+
+[[field]]
+id = "devices.handover_address"
+page = "devices"
+source = "devices.handover:address"
+
+[[field]]
+id = "devices.handover_check"
+page = "devices"
+source = "devices.handover:check"
+
+[[field]]
+id = "devices.handover_devices"
+page = "devices"
+source = "devices.handover:devices[].name"
+
+[[field]]
+id = "devices.handover_rights"
+page = "devices"
+source = "devices.handover:devices[].right"
 
 [[field]]
 id = "devices.invite_code"

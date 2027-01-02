@@ -40,6 +40,8 @@ mod games;
 mod games_files;
 #[path = "contract/games_sources.rs"]
 mod games_sources;
+#[path = "contract/handover.rs"]
+mod handover;
 #[path = "contract/jobs.rs"]
 mod jobs;
 #[path = "contract/limits.rs"]
@@ -62,6 +64,8 @@ mod saves;
 mod settings;
 #[path = "contract/setup.rs"]
 mod setup;
+#[path = "contract/steam.rs"]
+mod steam;
 
 const CONTRACT: &str = include_str!("../../../contracts/client-v2.json");
 
@@ -77,6 +81,7 @@ fn all_samples() -> Vec<common::Sample> {
     games::samples(&mut out);
     games_files::samples(&mut out);
     games_sources::samples(&mut out);
+    handover::samples(&mut out);
     jobs::samples(&mut out);
     open::samples(&mut out);
     play::samples(&mut out);
@@ -85,6 +90,7 @@ fn all_samples() -> Vec<common::Sample> {
     saves::samples(&mut out);
     settings::samples(&mut out);
     setup::samples(&mut out);
+    steam::samples(&mut out);
     out
 }
 
@@ -225,6 +231,14 @@ fn test_every_enum_matches_the_contract() {
         FsKind,
         GameKind,
         GameSource,
+        LibrarySource,
+        SteamPlace,
+        SteamAction,
+        SteamOrderState,
+        SteamRun,
+        SteamWait,
+        LibraryUpdate,
+        HandoverState,
         Hint,
         JobKind,
         JobState,
@@ -240,6 +254,7 @@ fn test_every_enum_matches_the_contract() {
         PreviewState,
         SaveAction,
         SaveScope,
+        SaveState,
         SessionKind,
         SessionStatus,
         Side,
@@ -260,6 +275,11 @@ fn test_every_enum_matches_the_contract() {
         ("Codec", to_value(host::Codec::ALL).unwrap()),
         ("ProbeCause", to_value(host::ProbeCause::ALL).unwrap()),
         ("StreamPhase", to_value(host::StreamPhase::ALL).unwrap()),
+        ("Sends", to_value(host::Sends::ALL).unwrap()),
+        (
+            "PlayCodec",
+            to_value(podstage_proto::stream::PlayCodec::ALL).unwrap(),
+        ),
         // The launch helper's, shared with the session files contract.
         (
             "LaunchState",
@@ -360,6 +380,8 @@ fn test_routes_table_equals_the_contract() {
         ("POST", "/api/v1/auth/request"),
         ("POST", "/api/v1/auth/request/poll"),
         ("POST", "/api/v1/auth/request/cancel"),
+        // Another podstage, by the poll secret of its allowed request.
+        ("POST", "/api/v1/auth/handover/codes"),
     ]
     .into_iter()
     .collect();
@@ -376,6 +398,7 @@ fn test_routes_table_equals_the_contract() {
         play,
         BTreeSet::from([
             "open.index",
+            "auth.handover_done",
             "auth.logout",
             "jobs.get",
             "play.state",
@@ -387,6 +410,9 @@ fn test_routes_table_equals_the_contract() {
             "play.preview",
             "play.stream",
             "play.connect",
+            // The client's "Games" view across hosts, for a device that
+            // plays: cut to its own sandboxes and their games.
+            "play.library",
         ])
     );
 

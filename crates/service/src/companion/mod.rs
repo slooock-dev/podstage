@@ -117,6 +117,8 @@ pub struct Companion {
     streams: Mutex<Option<Streams>>,
     /// The sessions of `streams` a device receives frames from.
     streaming: watch::Sender<BTreeSet<Sid>>,
+    /// Steam loads games that were ordered ([`crate::steam_work`]).
+    loading: watch::Sender<bool>,
 }
 
 impl Companion {
@@ -193,6 +195,17 @@ impl Companion {
     /// Follows the sessions a device receives frames from now.
     pub fn streaming(&self) -> watch::Receiver<BTreeSet<Sid>> {
         self.streaming.subscribe()
+    }
+
+    /// Records whether Steam loads ordered games now.
+    pub fn set_loading(&self, loading: bool) {
+        self.loading
+            .send_if_modified(|was| std::mem::replace(was, loading) != loading);
+    }
+
+    /// Follows whether Steam loads ordered games.
+    pub fn loading(&self) -> watch::Receiver<bool> {
+        self.loading.subscribe()
     }
 
     /// Holds `sid` for `device` while the guard lives; the holder's

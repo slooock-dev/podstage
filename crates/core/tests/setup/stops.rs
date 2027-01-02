@@ -68,6 +68,7 @@ pub(crate) fn kept_state_with(ctx: &Ctx, kept: &[&str]) {
         prefixes: Vec::new(),
         kept: kept.iter().map(|k| (*k).to_owned()).collect(),
         app: None,
+        ends_with_app: false,
         mouse_keyboard: true,
         lan: None,
     };

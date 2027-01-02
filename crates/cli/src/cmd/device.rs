@@ -20,6 +20,7 @@ use podstage_core::config;
 use podstage_core::error::{Error, Result};
 use podstage_core::i18n::code_sentence;
 use podstage_core::ops;
+use podstage_core::podman::argv::Listen;
 use podstage_core::run::Caller;
 use podstage_proto::api::{DeviceRight, PendingPairing, PinRequest};
 use podstage_proto::{Code, Sid};
@@ -28,7 +29,7 @@ use super::web::may;
 use super::{Env, ask, run as body, sid, stamp, usage};
 
 /// The sandboxes a new device gets.
-#[derive(Default, clap::Args)]
+#[derive(Default, PartialEq, clap::Args)]
 pub struct Gets {
     /// A sandbox the device may open; repeat for more than one. Not needed
     /// while there is one.
@@ -245,6 +246,9 @@ pub fn pair(env: &Env, pin: Option<&str>, request: Option<&str>, gets: Gets) -> 
     let Some(pin) = pin else {
         if waiting.is_empty() {
             println!("No device waits for a PIN.");
+            if moonlight_closed(env) {
+                println!("{MOONLIGHT_CLOSED}");
+            }
         } else {
             println!("Waiting for a PIN:{}", listed(&waiting));
         }
@@ -297,6 +301,17 @@ pub fn pair(env: &Env, pin: Option<&str>, request: Option<&str>, gets: Gets) -> 
     };
     println!("Paired '{name}'; it opens: {}.", sandboxes(&opens));
     Ok(ExitCode::SUCCESS)
+}
+
+/// What a Moonlight needs before it finds the host ([`moonlight_closed`]).
+pub(super) const MOONLIGHT_CLOSED: &str = "Moonlight cannot reach podstage: access from the \
+     network is off. Switch it on first: podstage web enable";
+
+/// Whether the head's ports are closed, by the config: `serve --bind` can
+/// say otherwise for one run.
+pub(super) fn moonlight_closed(env: &Env) -> bool {
+    let lan = config::load(&env.ctx).is_ok_and(|cfg| cfg.web.lan == Some(true));
+    ops::host::listen(&env.ctx, lan).is_ok_and(|on| on == Listen::Closed)
 }
 
 /// What a PIN goes to.
@@ -364,6 +379,10 @@ fn refused(e: ClientError) -> Error {
         ClientError::Api(e) => Error::new(e.code, e.detail),
         ClientError::Down(why) => Error::new(Code::NoAnswer, why),
         ClientError::Protocol(why) => Error::new(Code::Internal, why),
+        // Of a pinned host; this one is reached over the socket.
+        e @ (ClientError::OtherCert(_) | ClientError::NoTls(_)) => {
+            Error::new(Code::NoAnswer, e.to_string())
+        }
     }
 }
 

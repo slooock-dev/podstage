@@ -254,6 +254,17 @@ pub async fn avahi(script: Script) -> (Script, Connection, Connection) {
     (script, peer, svc)
 }
 
+/// A fake avahi that holds its name on the bus at `address`. It leaves with
+/// the connection.
+pub async fn on_bus(script: &Script, address: &str) -> Connection {
+    zbus::connection::Builder::address(address)
+        .serve_at("/", Server(script.clone()))
+        .name("org.freedesktop.Avahi")
+        .build()
+        .await
+        .expect("avahi's name on the bus")
+}
+
 pub fn lines(script: &Script) -> Vec<String> {
     script.log.lock().unwrap().clone()
 }

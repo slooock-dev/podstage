@@ -24,11 +24,17 @@ use super::BROWSER_JOIN_REFUSED;
 /// host's setup (`sandbox[0].home`), whose text names a path.
 const ASKED: &[&str] = &[
     "app",
+    "beside",
     "fps_millihz",
+    "game",
+    "hdr",
     "kind",
+    "lets_in",
     "mode",
+    "own_guide",
     "resolution",
     "sandbox",
+    "sealed",
     "since",
     "surface",
 ];
@@ -37,6 +43,7 @@ const ASKED: &[&str] = &[
 /// `busy` have their own rule ([`names_only_the_asked`]).
 const OWN_DETAIL: &[Code] = &[
     Code::BadRequest,
+    Code::Declined,
     Code::DesktopSteamCloseFailed,
     Code::ManageOnly,
     Code::NoPreview,
@@ -44,6 +51,7 @@ const OWN_DETAIL: &[Code] = &[
     Code::NotRunning,
     Code::PortBusy,
     Code::SandboxSteamCloseFailed,
+    Code::Unanswered,
     Code::Unauthorized,
 ];
 
@@ -70,16 +78,23 @@ pub(super) fn require(ctx: &Ctx, caller: &Caller, sandbox: &Sid, closes: [bool; 
 }
 
 /// `state` as the reader `access` gets it. Every reader: each sandbox
-/// marked with whether it may open it, and its own right. A device that
+/// marked with whether it may open it, and its own right; a stream it may
+/// ask to join is another device's in a sandbox it opens. A device that
 /// only plays: the sandboxes it may open and their sessions alone (none of
 /// an older install and no runtime session), no name of a sandbox left
-/// out, and nothing about the host's setup. Of the other devices it reads
-/// the one that streams a sandbox it opens too, no other. Its jobs are the
+/// out, no order for Steam's games, and nothing about the host's setup. Of the other devices it reads
+/// those that stream a sandbox it opens too, no other. Its jobs are the
 /// service's to choose, which knows who started them.
 pub fn state(state: &mut State, access: &Access) {
     state.right = access.right;
     for sandbox in &mut state.sandboxes {
         sandbox.allowed = access.opens(&sandbox.name);
+    }
+    for session in &mut state.sessions {
+        let opens = session.sandbox.as_ref().is_some_and(|s| access.opens(s));
+        if let Some(stream) = &mut session.stream {
+            stream.can_join &= opens && access.name.is_some() && access.name != stream.device;
+        }
     }
     if !access.plays_only() {
         return;
@@ -101,6 +116,7 @@ pub fn state(state: &mut State, access: &Access) {
             notice.holder = None;
         }
     }
+    state.steam = None;
     state.hint = false;
     state.old_config_present = false;
 }

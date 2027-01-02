@@ -48,11 +48,13 @@ fn test_world_paths_stay_under_its_root() {
         exe,
         appimage,
         under_unit,
+        lang,
     } = &ctx.paths;
     // No program file of the machine: setup would name it in units and
     // entries. No unit: a start would ask for a scope of the user manager.
     assert_eq!((exe, appimage), (&None, &None));
     assert!(!under_unit);
+    assert_eq!(*lang, "en");
     let p = &ctx.paths;
     let sid = Sid::parse("stream-a").unwrap();
     let named = [

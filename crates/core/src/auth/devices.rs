@@ -54,7 +54,7 @@ pub(crate) use change::{configured, still_configured};
 pub(super) use lists::{ListChange, in_list};
 pub use lists::{drop_sandbox, forget_unknown, rename_sandbox};
 
-const FILE: &str = "devices.json";
+pub(super) const FILE: &str = "devices.json";
 
 /// Longest device name, in characters.
 pub(crate) const NAME_MAX: usize = podstage_proto::api::limits::DEVICE_NAME_MAX as usize;
@@ -273,6 +273,16 @@ impl Store {
             }
             _ => false,
         }
+    }
+
+    /// Whether `id` is a `web` device of this store.
+    pub(super) fn holds(&self, id: &DeviceId) -> bool {
+        self.find(id).is_some_and(|d| d.kind == DeviceKind::Web)
+    }
+
+    /// Whether `id` is a `web` device that may do at least what `right` allows.
+    pub(super) fn may(&self, id: &DeviceId, right: DeviceRight) -> bool {
+        self.holds(id) && (!right.manages() || self.find(id).is_some_and(|d| d.right().manages()))
     }
 
     pub(super) fn name_of(&self, id: &DeviceId) -> Option<String> {

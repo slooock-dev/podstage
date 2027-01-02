@@ -10,26 +10,28 @@ use podstage_proto::DeviceId;
 use podstage_proto::api::{DeviceKind, DeviceRight};
 
 use super::super::rights::Sandboxes;
-use super::super::{Hash, invite, lock, requests};
+use super::super::{Hash, handover, invite, lock, requests};
 use super::{Device, Record, load, not_found, save, valid_name};
 use crate::config;
 use crate::error::Result;
 use crate::run::Ctx;
 
 /// Ends what lets somebody in without another word of the host: the live
-/// invite and every allowed request nobody picked up. Neither names its
-/// giver, so one the host made ends as well. Called under the store lock
+/// invite, the invites of a handover and every allowed request nobody picked
+/// up. None names its giver, so one the host made ends as well. Called under the store lock
 /// and before the register is written: a failure in between keeps the
 /// device and no way in.
 fn end_grants(ctx: &Ctx) -> Result<()> {
     invite::end(ctx)?;
+    handover::invites::end(ctx)?;
     requests::end_allowed(ctx)
 }
 
 /// Removes device `id` and with it every token and its certificate, and
 /// with a device that only plays the Moonlight devices it paired, in one
 /// write; the next `verify` of any token and `by_cert` of a
-/// certificate are None. With one that manages the open ways in go too
+/// certificate are None. What another podstage left for it goes too
+/// (`handover::offers`). With one that manages the open ways in go too
 /// ([`end_grants`]). `Code::NotFound` when no device has this id.
 pub fn revoke(ctx: &Ctx, id: &DeviceId) -> Result<()> {
     remove(ctx, |all| all.iter().position(|d| &d.id == id))
@@ -56,6 +58,7 @@ fn remove(ctx: &Ctx, pick: impl FnOnce(&[Record]) -> Option<usize>) -> Result<()
     if store.drop_device(i) {
         end_grants(ctx)?;
     }
+    handover::offers::keep_known(ctx, &store)?;
     save(ctx, &store)
 }
 
@@ -110,7 +113,8 @@ pub struct Change<'a> {
 /// [`set_sandboxes`] and [`set_right`]; a refused field writes none.
 /// `Code::Invalid` (field `right`) for a Moonlight device that shall
 /// manage. A device that managed and does less afterwards, in its right or
-/// its sandboxes, leaves no way in open ([`end_grants`]).
+/// its sandboxes, leaves no way in open ([`end_grants`]) and loses what
+/// another podstage offers it (`handover::offers`).
 pub fn patch(ctx: &Ctx, id: &DeviceId, change: Change) -> Result<Device> {
     edit(ctx, |all| all.iter().position(|d| &d.id == id), change)
 }
@@ -150,6 +154,7 @@ fn edit(
         record.sandboxes = sandboxes;
     }
     if managed && !(record.right().manages() && record.sandboxes.covers(&opened)) {
+        handover::offers::end_of(ctx, &record.id)?;
         end_grants(ctx)?;
     }
     let device = store.public(&store.devices[i]);
@@ -209,8 +214,11 @@ pub fn sign_out(ctx: &Ctx, token: &str) -> Result<()> {
         return Ok(());
     };
     store.devices[i].hashes.retain(|h| !want.matches(h));
-    if store.devices[i].hashes.is_empty() && store.drop_device(i) {
-        end_grants(ctx)?;
+    if store.devices[i].hashes.is_empty() {
+        if store.drop_device(i) {
+            end_grants(ctx)?;
+        }
+        handover::offers::keep_known(ctx, &store)?;
     }
     save(ctx, &store)
 }

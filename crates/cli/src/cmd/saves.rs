@@ -1,4 +1,5 @@
-//! `podstage game saves [S] <game> [status|resolve|restore|sync|scan]`.
+//! `podstage game saves [[S] <game> [status|resolve|restore|sync|scan]]`;
+//! without a game the list of every game that syncs saves.
 //! The in-session `podstage saves` is another command (`insession`).
 
 use clap::Args;
@@ -10,14 +11,15 @@ use podstage_core::run::{Caller, Ctx};
 use podstage_proto::Sid;
 use podstage_proto::api::{
     Confirm, Game, GamePatch, SaveAction, SaveCandidatesRequest, SaveCommand, SavePair, SaveScope,
-    SaveStatus, VaultStatus,
+    SaveState, SaveStatus, VaultStatus,
 };
 
 use super::game::{self, Done, Stop, size, when};
 
 #[derive(Args)]
 pub struct SavesArgs {
-    #[arg(required = true, value_name = "[S] GAME [ACTION [SNAPSHOT]]")]
+    /// Without a game: every game that syncs saves.
+    #[arg(value_name = "[S] GAME [ACTION [SNAPSHOT]]")]
     words: Vec<String>,
     /// resolve: the side that wins (sandbox: podstage's prefix for a shared
     /// game).
@@ -34,8 +36,8 @@ pub struct SavesArgs {
     host: Option<String>,
 }
 
-const USAGE: &str = "usage: podstage game saves [S] <game> \
-                     [status|resolve --keep host|sandbox|restore SNAPSHOT|sync|scan]";
+const USAGE: &str = "usage: podstage game saves [[S] <game> \
+                     [status|resolve --keep host|sandbox|restore SNAPSHOT|sync|scan]]";
 
 const ACTIONS: [&str; 4] = ["status", "resolve", "sync", "scan"];
 
@@ -91,7 +93,11 @@ fn words(words: &[String]) -> Result<(Option<&str>, &str, Action<'_>), Stop> {
 }
 
 pub fn run(ctx: &Ctx, args: &SavesArgs) -> Done {
-    let (sandbox, game, action) = words(&args.words)?;
+    let asked = match args.words.is_empty() {
+        true => None,
+        false => Some(words(&args.words)?),
+    };
+    let word = asked.map_or("the list of all games", |(_, _, action)| action.word());
     let stray: Vec<&str> = [
         ("--keep", args.keep.is_some(), "resolve"),
         ("--prefix", args.prefix.is_some(), "scan"),
@@ -99,16 +105,19 @@ pub fn run(ctx: &Ctx, args: &SavesArgs) -> Done {
         ("--host", args.host.is_some(), "scan"),
     ]
     .into_iter()
-    .filter(|(_, given, owner)| *given && action.word() != *owner)
+    .filter(|(_, given, owner)| *given && word != *owner)
     .map(|(flag, _, _)| flag)
     .collect();
     if !stray.is_empty() {
         return Err(Stop::Usage(format!(
             "{} does not apply to {}",
             stray.join(", "),
-            action.word()
+            word
         )));
     }
+    let Some((sandbox, game, action)) = asked else {
+        return list(ctx);
+    };
     if action == Action::Resolve && args.keep.is_none() {
         return Err(Stop::Usage("resolve needs --keep host|sandbox".to_owned()));
     }
@@ -131,6 +140,31 @@ pub fn run(ctx: &Ctx, args: &SavesArgs) -> Done {
         ),
         Action::Sync => command(ctx, &sid, &found, SaveAction::Sync, None),
     }
+}
+
+fn list(ctx: &Ctx) -> Done {
+    let saves = saves::list(ctx, Caller::Local)?.saves;
+    if saves.is_empty() {
+        println!("No game syncs saves.");
+    }
+    for s in saves {
+        let place = match &s.sandbox {
+            Some(sid) => format!("in '{sid}'"),
+            None => "shared by every sandbox".to_owned(),
+        };
+        println!(
+            "{} ({}) {place}: {}, last sync {}, snapshots: {}",
+            s.name,
+            s.game,
+            match s.state {
+                SaveState::Locked => "locked by the desktop's game",
+                state => state.as_str(),
+            },
+            when(s.last_sync),
+            s.snapshots
+        );
+    }
+    Ok(())
 }
 
 /// The sandbox the call goes through: the named one, else

@@ -1,27 +1,23 @@
 // The settings cards of Setup: access from the network, the desktop
 // integration of a local session, the host and streaming settings, the
-// sandbox folder and the update check. Each control saves on change through
-// PATCH settings; a refusal shows and the controls go back to the saved
-// values. What needs the host's desktop shows in a local session only: a
-// device sees the state, never a control it cannot use.
+// sandbox folder and the updates (setup_update.mjs). Each control saves on
+// change through PATCH settings; a refusal shows and the controls go back to
+// the saved values. What needs the host's desktop shows in a local session
+// only: a device sees the state, never a control it cannot use.
 
 import { api } from "../api.mjs";
 import { el } from "../dom.mjs";
 import { codeText, t } from "../i18n.mjs";
 import { pickPath } from "./filepicker.mjs";
 import { closeDialog, openDialog } from "./shell.mjs";
-import { button, card, field, jobRefusal, refusal, textInput } from "./util.mjs";
+import { updateCard } from "./setup_update.mjs";
+import { button, card, check, field, jobRefusal, refusal, textInput } from "./util.mjs";
 
 const GUIDE_MIN = 200;
 const GUIDE_MAX = 10000;
 const GUIDE_DEFAULT = 2000;
 const PORT_MIN = 1024;
 const PORT_MAX = 65535;
-
-function check(label, action, onchange) {
-  const box = el("input", { type: "checkbox", "data-focus": true, onchange, ...action });
-  return { box, node: el("label", { class: "m-check" }, box, label) };
-}
 
 function select(action, options, onchange) {
   return el("select", { "data-focus": true, onchange, ...action },
@@ -74,7 +70,7 @@ function streamingCard(f, save) {
     f[key] = item.box;
     return item.node;
   };
-  const guide = check(t("Hold Select to press Guide"), { "data-action": "setup.guide_hold" }, () => {
+  const guide = check(t("Hold Select to press Guide (Moonlight and browser)"), { "data-action": "setup.guide_hold" }, () => {
     f.guideMs.disabled = !guide.box.checked;
     save({ host: { guide_hold_ms: guide.box.checked ? Number(f.guideMs.value) : 0 } });
   });
@@ -190,26 +186,6 @@ function moveRoot(page) {
     el("div", { class: "m-actions" }, go, cancel)]);
 }
 
-function updateCard(page) {
-  const out = el("div", { class: "m-panel", role: "status" });
-  const go = button(t("Check for updates"), "", async () => {
-    go.disabled = true;
-    try {
-      const u = await api.post("update");
-      out.replaceChildren(
-        el("p", {}, u.newer ? t("Version {latest} is available (installed: {current}).", u)
-          : t("podstage {current} is up to date.", u)),
-        u.newer ? el("a", { href: u.url, target: "_blank", rel: "noreferrer", "data-focus": true,
-          "data-action": "setup.open_release" }, t("Open release page")) : null,
-        u.newer && u.image_rebuild ? el("p", { class: "muted" }, t("The update needs a new image build.")) : null);
-    } catch (err) {
-      out.replaceChildren(el("p", { class: "error" }, refusal(err)));
-    }
-    go.disabled = false;
-  }, { "data-action": "setup.update" });
-  return card(t("Updates"), el("p", { class: "muted mono" }, page.ctx.hello.version), go, out);
-}
-
 // page: {ctx, say, reload, running}. apply(settings, service, state) fills
 // the controls; lock() holds what a running job blocks.
 export function settingsCards(page) {
@@ -257,8 +233,9 @@ export function settingsCards(page) {
   const locationCard = card(t("Sandbox location"), root,
     ctx.local ? button(t("Change …"), "", () => moveRoot(page), { "data-action": "setup.move_root" })
       : el("p", { class: "muted" }, codeText("local_only")));
+  const updates = updateCard(page, save);
   const nodes = [networkCard(ctx, f, save), desktopCard(ctx, f, save, place), hostCard(f, save, rename),
-    streamingCard(f, save), locationCard, languageCard(f, save), updateCard(page)];
+    streamingCard(f, save), locationCard, languageCard(f, save), updates.node];
 
   function apply(settings, service, state) {
     const { host, web, app } = settings;
@@ -277,6 +254,8 @@ export function settingsCards(page) {
     set(f.language, app.language);
     set(f.tray, app.tray_load);
     set(f.notifications, app.notifications);
+    set(updates.build, app.build_image);
+    updates.apply(service.update);
     set(f.webPort, web.port);
     set(f.accessRequests, web.access_requests);
     const on = web.lan === true;
@@ -297,6 +276,7 @@ export function settingsCards(page) {
 
   function lock() {
     if (f.place) f.place.disabled = page.running();
+    updates.lock();
   }
 
   return { nodes, apply, lock };

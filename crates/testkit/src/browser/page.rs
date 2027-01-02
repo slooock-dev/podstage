@@ -128,6 +128,30 @@ impl<'a> Page<'a> {
     /// Clicks the first visible, enabled element that matches `selector`
     /// with the mouse, at its centre.
     pub fn click_on(&self, selector: &str) {
+        let at = self.press_on(selector);
+        // The click may close the page.
+        match self.mouse("mouseReleased", at) {
+            Err(e) if e != CLOSED => fail(format!("click on {selector}, mouseReleased: {e}")),
+            _ => {}
+        }
+    }
+
+    /// Lets go of the mouse button [`Page::press_on`] pressed, at `at`.
+    pub fn release(&self, at: (f64, f64)) {
+        must(self.mouse("mouseReleased", at), "mouseReleased");
+    }
+
+    fn mouse(&self, kind: &str, (x, y): (f64, f64)) -> Result<Value, String> {
+        self.browser.try_call(
+            Some(&self.session),
+            "Input.dispatchMouseEvent",
+            json!({"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1}),
+        )
+    }
+
+    /// Presses the mouse button on the first visible, enabled element that
+    /// matches `selector`, at its centre, and holds it. Returns where.
+    pub fn press_on(&self, selector: &str) -> (f64, f64) {
         let at = format!(
             "(() => {{ const n = [...document.querySelectorAll({})].find((n) => !n.disabled
                && !n.closest('[hidden], [inert]') && n.getBoundingClientRect().width > 0);
@@ -154,22 +178,12 @@ impl<'a> Page<'a> {
                 fail(format!("{selector} keeps moving"));
             }
         };
-        let send = |kind: &str| {
-            self.browser.try_call(
-                Some(&self.session),
-                "Input.dispatchMouseEvent",
-                json!({"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1}),
-            )
-        };
-        for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
-            match send(kind) {
-                Err(e) if kind != "mouseReleased" || e != CLOSED => {
-                    fail(format!("click on {selector}, {kind}: {e}"))
-                }
-                // The click may close the page.
-                _ => {}
+        for kind in ["mouseMoved", "mousePressed"] {
+            if let Err(e) = self.mouse(kind, (x, y)) {
+                fail(format!("click on {selector}, {kind}: {e}"));
             }
         }
+        (x, y)
     }
 
     /// Sets the field `selector` to `value`, with its input and change
@@ -185,8 +199,14 @@ impl<'a> Page<'a> {
         ));
     }
 
-    /// Presses and releases `key`: an arrow, `Enter` or `Escape`.
+    /// Presses and releases `key`: an arrow, `Enter`, `Escape` or a space.
     pub fn press(&self, key: &str) {
+        self.key(key, true);
+        self.key(key, false);
+    }
+
+    /// Presses `key` down, or lets go of it.
+    pub fn key(&self, key: &str, down: bool) {
         let (code, text) = match key {
             "ArrowLeft" => (37, ""),
             "ArrowUp" => (38, ""),
@@ -194,20 +214,19 @@ impl<'a> Page<'a> {
             "ArrowDown" => (40, ""),
             "Enter" => (13, "\r"),
             "Escape" => (27, ""),
+            " " => (32, " "),
             other => fail(format!("unknown key {other}")),
         };
-        let down = if text.is_empty() {
-            "rawKeyDown"
-        } else {
-            "keyDown"
+        let kind = match (down, text) {
+            (false, _) => "keyUp",
+            (true, "") => "rawKeyDown",
+            (true, _) => "keyDown",
         };
-        for kind in [down, "keyUp"] {
-            self.call(
-                "Input.dispatchKeyEvent",
-                json!({"type": kind, "key": key, "code": key, "text": text,
-                    "windowsVirtualKeyCode": code}),
-            );
-        }
+        self.call(
+            "Input.dispatchKeyEvent",
+            json!({"type": kind, "key": key, "code": key, "text": text,
+                "windowsVirtualKeyCode": code}),
+        );
     }
 
     /// Script errors, `console.error` calls and failed loads of this page

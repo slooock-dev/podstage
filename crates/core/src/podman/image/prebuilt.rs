@@ -48,7 +48,7 @@ pub enum HostBuild {
 
 impl HostBuild {
     /// What this program has for an image of the sources `hash`.
-    pub(super) fn of(paths: &Paths, hash: &str) -> HostBuild {
+    pub(crate) fn of(paths: &Paths, hash: &str) -> HostBuild {
         let lib = paths
             .exe
             .as_deref()
@@ -70,7 +70,7 @@ impl HostBuild {
     }
 
     /// The line a build starts with.
-    pub(super) fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         match self {
             HostBuild::Prebuilt(_) => {
                 "the stream host came prebuilt with podstage, nothing is compiled".to_owned()

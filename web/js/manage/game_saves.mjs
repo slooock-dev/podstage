@@ -5,6 +5,7 @@
 
 import { api } from "../api.mjs";
 import { el } from "../dom.mjs";
+import { focus, focusables } from "../focus.mjs";
 import { t, tk } from "../i18n.mjs";
 import { pickPath } from "./filepicker.mjs";
 import { savesLabelKeys, snapshotText } from "./games_model.mjs";
@@ -12,14 +13,16 @@ import { ask, closeDialog, openDialog } from "./shell.mjs";
 import { button, enc, JOB_DONE, jobRefusal, refusal, runJob, sandboxPick, sizeText, textInput, when } from "./util.mjs";
 
 // g: the game as listed, isNew, appears: its sandboxes, home: the sandbox
-// the calls go through. Returns the nodes the form places and the hooks the
-// editor calls.
-export function createSaves({ g, isNew, appears, home }) {
+// the calls go through, at: the sandbox whose saves show first, if any.
+// Returns the nodes the form places and the hooks the editor calls.
+export function createSaves({ g, isNew, appears, home, at }) {
 
   const scope = g.prefix_mode === "shared" ? "shared" : "sandbox";
   const savesSandbox = sandboxPick(scope === "shared" ? [] : appears, t("Sandbox"));
   if (scope === "shared") savesSandbox.hidden = true;
   savesSandbox.setAttribute("data-action", "games.saves_sandbox");
+  if (at && appears.includes(at)) savesSandbox.value = at;
+  const head = el("div", { class: "m-row" }, el("h3", { class: "m-grow" }, t("Saves")), savesSandbox);
   const pairRows = el("div", { class: "m-panel" });
   let pairs = g.saves.map((p) => ({ host: p.host, sandbox: p.sandbox }));
   let selectedPair = -1;
@@ -239,10 +242,16 @@ export function createSaves({ g, isNew, appears, home }) {
   }
 
   return {
-    nodes: { sandbox: savesSandbox, locked: savesLocked, rows: pairRows, add: addPair, find: findSaves,
+    nodes: { head, locked: savesLocked, rows: pairRows, add: addPair, find: findSaves,
       state: savesState },
     load: loadSaves,
     render: renderPairs,
+    // Brings the state into view, the focus on its first action.
+    reveal() {
+      const [first] = focusables(savesState);
+      if (first) focus(first);
+      head.scrollIntoView({ block: "start" });
+    },
     // The pairs the form sends; the game's own list while locked.
     value: () => (!savesLocked.hidden ? g.saves : pairs.filter((p) => p.host.trim() || p.sandbox.trim())
       .map((p) => ({ host: p.host.trim(), sandbox: p.sandbox.trim() }))),

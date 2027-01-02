@@ -293,6 +293,7 @@ fn the_login_page_pairs_with_a_code_and_names_a_wrong_one() {
            f.elements.code.value = 'ABCD2345'; f.elements.device.value = 'tablet';
            f.querySelector('button[type=submit]').click(); }, 800);",
     );
+    site.signed_out();
     let dom = site.dom("/login", 3000);
     assert_eq!(
         site.sent("POST", "/api/v1/auth/pair"),
@@ -327,6 +328,7 @@ fn an_access_request_shows_the_check_number_and_polls() {
         "setTimeout(() => { document.querySelector('[name=device]').value = 'tablet';
            document.querySelector('[data-role=request]').click(); }, 800);",
     );
+    site.signed_out();
     let dom = site.dom("/login", 6000);
     assert!(dom.contains("Compare on the host: 42"), "{dom}");
     assert_eq!(
@@ -344,6 +346,7 @@ fn a_local_ticket_that_did_not_trade_leaves_one_line() {
     // The service serves the sign-in page at `/local`; the query with the
     // ticket leaves the history.
     let site = Site::new(THREE);
+    site.signed_out();
     let dom = site.dom("/local?t=used", 3000);
     assert!(dom.contains("Run podstage open again."), "{dom}");
 }

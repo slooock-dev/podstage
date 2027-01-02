@@ -178,9 +178,14 @@ fn replace(
         let _ = fs::remove_file(&tmp_path);
         return Err(Error::io("write", path, &e));
     }
-    failpoint::step("sync folder")
-        .and_then(|()| File::open(dir)?.sync_all())
-        .map_err(|e| Error::io("sync the folder of", path, &e))
+    sync_folder(dir).map_err(|e| Error::io("sync the folder of", path, &e))
+}
+
+/// Brings the names in `dir` to the disk: after a rename in it, a power cut
+/// leaves the new one.
+pub fn sync_folder(dir: &Path) -> io::Result<()> {
+    failpoint::step("sync folder")?;
+    File::open(dir)?.sync_all()
 }
 
 /// A new file `.<name>.<random>.tmp` beside `path`, created exclusively:
@@ -437,7 +442,7 @@ mod folder;
 mod mount;
 mod walk;
 pub use folder::{Entries, Folder, Kind, Meta, Opened};
-pub use mount::{mount_point, mounts_below};
+pub use mount::{free, mount_point, mounts_below};
 pub use walk::{LINKS_MAX, Place, Reached, Stop, Walked, walk, walk_within};
 
 #[cfg(test)]

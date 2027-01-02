@@ -30,17 +30,36 @@ pub(crate) enum Read<T> {
     Unread(String),
 }
 
+/// What `firewall-cmd --state` says of firewalld.
+pub(super) enum Firewalld {
+    Runs,
+    /// It runs and refused the question (exit 253, not authorized), as it
+    /// will every other one of this session.
+    RootOnly,
+    Off,
+    NoAnswer,
+}
+
+impl Firewalld {
+    pub(super) fn of(state: &Outcome) -> Firewalld {
+        match state {
+            Outcome::NoAnswer => Firewalld::NoAnswer,
+            Outcome::Ran { status: 0, out, .. } if out.contains("running") => Firewalld::Runs,
+            Outcome::Ran { status: 253, .. } => Firewalld::RootOnly,
+            _ => Firewalld::Off,
+        }
+    }
+}
+
 /// The firewall that runs, asked as the checks ask: firewalld when
 /// `firewall-cmd --state` says so, else ufw when it is on, else None.
 /// `Unread` when `firewall-cmd` gives no answer or ufw's config cannot be
 /// read.
 pub(crate) fn running(ctx: &Ctx, host: &Host) -> Read<Option<Tool>> {
-    match firewall_cmd(ctx, "--state") {
-        Outcome::NoAnswer => return Read::Unread("firewall-cmd --state gave no answer".into()),
-        Outcome::Ran { status: 0, out, .. } if out.contains("running") => {
-            return Read::Is(Some(Tool::Firewalld));
-        }
-        _ => {}
+    match Firewalld::of(&firewall_cmd(ctx, "--state")) {
+        Firewalld::NoAnswer => return Read::Unread("firewall-cmd --state gave no answer".into()),
+        Firewalld::Runs | Firewalld::RootOnly => return Read::Is(Some(Tool::Firewalld)),
+        Firewalld::Off => {}
     }
     match ufw_enabled(host) {
         Ok(true) => Read::Is(Some(Tool::Ufw)),

@@ -12,16 +12,16 @@ use std::path::{Path, PathBuf};
 
 /// The library functions the crate calls; bindgen pulls their types.
 const FUNCTIONS: &str = "Li(StartConnection|StopConnection|InterruptConnection|SetLoggingCallback\
-    |GetStageName|GetEstimatedRttInfo|GetMicroseconds|SendExtensionMessage\
+    |GetStageName|GetEstimatedRttInfo|GetMicroseconds|GetHdrMetadata|SendExtensionMessage\
     |Initialize(ServerInformation|StreamConfiguration|VideoCallbacks|AudioCallbacks|ConnectionCallbacks)\
-    |Send(KeyboardEvent|MouseMoveEvent|MousePositionEvent|MouseButtonEvent|HighResScrollEvent\
+    |Send(KeyboardEvent|Utf8TextEvent|MouseMoveEvent|MousePositionEvent|MouseButtonEvent|HighResScrollEvent\
     |HighResHScrollEvent|ControllerArrivalEvent|MultiControllerEvent|TouchEvent|ControllerTouchEvent2|ControllerMotionEvent))\
     |opus_multistream_decoder_(create|destroy)|opus_multistream_decode\
     |avcodec_(find_decoder|find_decoder_by_name|alloc_context3|open2|free_context|send_packet|receive_frame|get_hw_config)\
     |av_(hwdevice_ctx_create|buffer_ref|buffer_unref|packet_alloc|packet_free|frame_alloc|frame_free\
     |frame_unref|frame_move_ref|hwframe_transfer_data|hwframe_map|log_set_level|dict_set|dict_free)";
 
-const TYPES: &str = "SERVER_INFORMATION|STREAM_CONFIGURATION|DECODER_RENDERER_CALLBACKS|AUDIO_RENDERER_CALLBACKS\
+const TYPES: &str = "SERVER_INFORMATION|SS_HDR_METADATA|STREAM_CONFIGURATION|DECODER_RENDERER_CALLBACKS|AUDIO_RENDERER_CALLBACKS\
     |CONNECTION_LISTENER_CALLBACKS|AVCodecHWConfig|AVHWFramesContext|AVDRMFrameDescriptor\
     |AVHWDeviceContext|AVVulkanDeviceContext|AVVulkanFramesContext|AVVkFrame\
     |Vk(SubmitInfo|TimelineSemaphoreSubmitInfo|ImageMemoryBarrier|CommandPoolCreateInfo\
@@ -30,12 +30,12 @@ const TYPES: &str = "SERVER_INFORMATION|STREAM_CONFIGURATION|DECODER_RENDERER_CA
     |CommandPoolCreateFlagBits|CommandBufferLevel|CommandBufferUsageFlagBits|Result)\
     |PFN_vk(GetDeviceProcAddr|GetDeviceQueue|CreateCommandPool|DestroyCommandPool\
     |AllocateCommandBuffers|BeginCommandBuffer|EndCommandBuffer|CmdPipelineBarrier|QueueSubmit\
-    |CreateFence|DestroyFence|WaitForFences|ResetFences|GetPhysicalDeviceSurfaceSupportKHR)";
+    |CreateFence|DestroyFence|WaitForFences|ResetFences|GetPhysicalDeviceSurface(Support|Formats)KHR)";
 
 /// Constants of `#define`s and anonymous enums.
 const CONSTANTS: &str = "VIDEO_FORMAT_.*|SCM_.*|DR_OK|DR_NEED_IDR|FRAME_TYPE_IDR|CAPABILITY_DIRECT_SUBMIT\
     |CAPABILITY_REFERENCE_FRAME_INVALIDATION_(AVC|HEVC|AV1)\
-    |ML_ERROR_GRACEFUL_TERMINATION|ENCFLG_AUDIO|COLORSPACE_REC_709|COLOR_RANGE_LIMITED\
+    |ML_ERROR_GRACEFUL_TERMINATION|ENCFLG_(AUDIO|VIDEO)|STAGE_RTSP_HANDSHAKE|COLORSPACE_REC_709|COLOR_RANGE_LIMITED\
     |STREAM_CFG_(LOCAL|REMOTE)|KEY_ACTION_(DOWN|UP)|BUTTON_ACTION_(PRESS|RELEASE)|MODIFIER_.*\
     |LI_ERR_UNSUPPORTED|LI_TOUCH_EVENT_.*|LI_ROT_UNKNOWN|LI_MOTION_TYPE_.*|LI_CTYPE_.*|LI_CCAP_.*|CONN_STATUS_POOR\
     |AV_CODEC_FLAG_LOW_DELAY|AV_CODEC_FLAG2_SHOW_ALL|AV_EF_EXPLODE|AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX\

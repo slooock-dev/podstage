@@ -1,0 +1,92 @@
+Why: a client can choose what a session sees its pads as, and another device can take a session over. Upstream keeps the virtual pad of a slot whatever is announced in its place, so the choice had no effect until the session's next start, and a pad's gyroscope or trackpads went to a virtual pad without them. A pad announced again as the same kind keeps its virtual pad. To check when moonshine is updated: whether run_gamepad_handler replaces a pad of another profile itself.
+diff --git a/src/session/stream/control/input/gamepad.rs b/src/session/stream/control/input/gamepad.rs
+index 2890f1c..3e4a7c4 100644
+--- a/src/session/stream/control/input/gamepad.rs
++++ b/src/session/stream/control/input/gamepad.rs
+@@ -173,6 +173,11 @@ impl GamepadConfig {
+ 		}
+ 	}
+ 
++	/// Whether a virtual pad that is `held` is the one for `info`.
++	fn keeps(&self, held: ProfileKind, info: &GamepadInfo) -> bool {
++		self.profile_for(info) == held
++	}
++
+ 	/// Whether `info` would get a wired DualSense, but its client does not play the haptics. A game
+ 	/// may play only the haptics on a wired one, and no rumble: the user would feel nothing.
+ 	fn lacks_haptics(&self, info: &GamepadInfo) -> bool {
+@@ -592,6 +597,8 @@ impl GamepadBattery {
+ pub(crate) struct Gamepad {
+ 	/// The virtual pad that buttons, sticks, triggers, touchpad and motion go to.
+ 	pad: Pad,
++	/// What the virtual pad is.
++	profile: ProfileKind,
+ 	/// The pad stands in for a wired DualSense, as its client did not play the haptics.
+ 	lacks_haptics: bool,
+ 	/// The next touch contact number (7 bits).
+@@ -791,6 +798,7 @@ impl Gamepad {
+ 		let touch_layout = TouchLayout::new(kind, info.has_capability(GamepadCapability::DualTouchpad));
+ 		let mut gamepad = Self {
+ 			pad,
++			profile: kind,
+ 			lacks_haptics,
+ 			number,
+ 			next_touch_id: 0,
+@@ -808,6 +816,12 @@ impl Gamepad {
+ 		self.lacks_haptics && info.has_haptics()
+ 	}
+ 
++	/// Whether the client's pad is to be another one than this: it was announced again as another
++	/// kind, by the same client with another setting or by another one.
++	pub fn changes(&self, info: &GamepadInfo, config: &GamepadConfig) -> bool {
++		!config.keeps(self.profile, info)
++	}
++
+ 	/// The client announced the pad, or announced it again because its sound came or went. A card
+ 	/// stays as long as the pad, as games do not expect it to go.
+ 	pub fn set_capabilities(&mut self, info: &GamepadInfo) {
+@@ -1033,6 +1047,30 @@ mod tests {
+ 		GamepadInfo::from_bytes(&bytes).unwrap()
+ 	}
+ 
++	/// A pad that is announced again keeps its virtual pad only as the same one: a game does not
++	/// expect it to go, and a Steam Controller that is an Xbox pad here stays that.
++	#[test]
++	fn a_pad_of_another_kind_is_another_virtual_pad() {
++		let config = GamepadConfig::default();
++		let motion = GamepadCapability::Gyro as u16;
++		for (held, pad, keeps) in [
++			(ProfileKind::XboxOne, info(0x01, 0), true),
++			(ProfileKind::XboxOne, info(0x00, 0), true),
++			(ProfileKind::XboxOne, info(0x02, motion), false),
++			(ProfileKind::SteamController, info(0x04, motion), true),
++			(ProfileKind::SteamController, info(0x01, 0), false),
++			(ProfileKind::DualSense, info(0x02, 0), true),
++			(ProfileKind::DualSense, info(0x04, motion), false),
++		] {
++			assert_eq!(config.keeps(held, &pad), keeps, "{held:?}: {pad:?}");
++		}
++		let off = GamepadConfig {
++			steam_controller: false,
++			..config
++		};
++		assert!(off.keeps(ProfileKind::XboxOne, &info(0x04, motion)));
++	}
++
+ 	#[test]
+ 	fn no_pad_becomes_a_steam_controller_where_nothing_reads_it() {
+ 		let set = |config: &str| serde_json::from_str::<GamepadConfig>(config).unwrap();
+diff --git a/src/session/stream/control/input/mod.rs b/src/session/stream/control/input/mod.rs
+index edd8089..b50f072 100644
+--- a/src/session/stream/control/input/mod.rs
++++ b/src/session/stream/control/input/mod.rs
+@@ -982,6 +982,9 @@ async fn run_gamepad_handler(
+ 						if slot.gamepad.gains_haptics(&gamepad) {
+ 							tracing::info!(index = idx, "The client now plays the haptics; replacing its pad.");
+ 							gamepads[idx] = None;
++						} else if slot.gamepad.changes(&gamepad, &gamepad_config) {
++							tracing::info!(index = idx, "The controller is of another kind now; replacing its pad.");
++							gamepads[idx] = None;
+ 						} else {
+ 							slot.gamepad.set_capabilities(&gamepad);
+ 						}

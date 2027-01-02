@@ -13,7 +13,7 @@ const REPEAT_MS: u64 = 250;
 /// resting near the threshold does not press again and again.
 const THRESHOLD: i16 = 16000;
 
-/// The buttons a [`Action::Hold`] can name.
+/// The buttons a [`Action::Hold`] or [`Action::Press`] can name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
     Y,
@@ -30,6 +30,12 @@ pub enum Action {
     Menu,
     /// Pad Y, the y key or a press on a hold button, for [`HOLD_MS`].
     Hold(Button),
+    /// Pad Y, the y key, as soon as it is down: for a screen without a hold.
+    Press(Button),
+    /// Pad X, the x key: what else the screen does with the focus.
+    Extra,
+    /// The shoulder buttons, Page Up and Page Down: far up or down a list.
+    Jump(Dir),
     /// D-pad, left stick, arrow keys.
     Move(Dir),
     /// Only for a screen that takes text: typed or pasted characters,
@@ -44,7 +50,10 @@ pub enum PadButton {
     South,
     East,
     North,
+    West,
     Start,
+    LeftShoulder,
+    RightShoulder,
     Up,
     Down,
     Left,
@@ -67,6 +76,9 @@ pub enum Key {
     Down,
     Left,
     Right,
+    PageUp,
+    PageDown,
+    X,
     Y,
 }
 
@@ -178,11 +190,14 @@ impl Mapper {
                 } else {
                     self.end_hold(HoldSource::Pad(pad));
                 }
-                return None;
+                return down.then_some(Action::Press(Button::Y));
             }
             PadButton::South => return down.then_some(Action::Confirm),
             PadButton::East => return down.then_some(Action::Back),
+            PadButton::West => return down.then_some(Action::Extra),
             PadButton::Start => return down.then_some(Action::Menu),
+            PadButton::LeftShoulder => return down.then_some(Action::Jump(Dir::Up)),
+            PadButton::RightShoulder => return down.then_some(Action::Jump(Dir::Down)),
         };
         self.held
             .retain(|h| !(h.pad == pad && h.axis.is_none() && h.dir == dir));
@@ -239,6 +254,7 @@ impl Mapper {
                 self.end_hold(HoldSource::Key);
             } else if !repeat && !text {
                 self.begin_hold(HoldSource::Key, now);
+                return Some(Action::Press(Button::Y));
             }
             return None;
         }
@@ -252,13 +268,16 @@ impl Mapper {
             Key::Down => Some(Action::Move(Dir::Down)),
             Key::Left => Some(Action::Move(Dir::Left)),
             Key::Right => Some(Action::Move(Dir::Right)),
+            Key::PageUp => Some(Action::Jump(Dir::Up)),
+            Key::PageDown => Some(Action::Jump(Dir::Down)),
             Key::Backspace if text => Some(Action::Text("\u{8}".to_owned())),
             _ if repeat => None,
             Key::Enter if text => Some(Action::Text("\n".to_owned())),
             Key::Enter => Some(Action::Confirm),
             Key::Escape | Key::Backspace => Some(Action::Back),
             Key::Menu => Some(Action::Menu),
-            Key::Y => None,
+            Key::X if !text => Some(Action::Extra),
+            Key::X | Key::Y => None,
         }
     }
 

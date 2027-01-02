@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use podstage_core::config::{self, Config};
 use podstage_core::ops::fs as host_fs;
 use podstage_core::run::Caller;
+use podstage_core::steam;
 use podstage_proto::Code;
 use podstage_proto::api::limits::FS_ENTRIES_MAX;
 use podstage_proto::api::{FsKind, FsQuery};
@@ -349,6 +350,31 @@ fn test_a_listing_spends_at_most_its_budget_of_opens_on_links() {
     assert_eq!(files.entries.len(), 41);
     assert!(dirs.truncated);
     assert_eq!(dirs.entries.len(), walked + 1);
+}
+
+/// The host's own Steam library is podstage's: no root to browse, where
+/// the desktop's libraries are. Below cargo's target folder: a library in
+/// a folder the system empties is refused.
+#[test]
+fn test_the_shared_steam_library_is_no_root() {
+    covers!("F-PRV-12", "F-GAC-08");
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let ctx = podstage_testkit::ctx(&root);
+    let desktop = ctx.paths.home.clone().unwrap().join(".local/share/Steam");
+    fs::create_dir_all(desktop.join("steamapps")).unwrap();
+    fs::write(desktop.join("libraryfolder.vdf"), "").unwrap();
+    let shared = root.join("steam");
+    steam::shared::make(&shared).unwrap();
+    config::update(&ctx, |c| {
+        c.host.steam_library = Some(shared.to_str().unwrap().to_owned());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(steam::libraries::host(&ctx).unwrap().folders.len(), 2);
+    let roots = host_fs::roots(&ctx, &Caller::Local).unwrap();
+    assert!(roots.contains(&desktop), "{roots:?}");
+    assert!(!roots.contains(&shared), "{roots:?}");
 }
 
 #[test]

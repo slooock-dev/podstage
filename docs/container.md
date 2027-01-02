@@ -11,7 +11,8 @@ container has no `nvidia-ctk`, so no hook-free CDI spec is generated (the one in
 the data folder is removed) and the host's spec with its hook applies, which
 breaks nested sandboxes such as Proton's runtime. The 32-bit GL, the GLX module
 and the DLSS files are looked up in the container's own `/usr`, which has none,
-so they are not mounted. Use the user unit on NVIDIA.
+so they are not mounted, and graphics libraries podstage fetched for the host
+are not used. Use the user unit on NVIDIA.
 
 ## Build
 
@@ -42,14 +43,15 @@ podman compose -f containers/control-rs/compose.yaml up -d --build
   host, so the config and data it writes stay yours.
 - Mounts keep the host path: the session containers are started by the host's
   podman, which resolves every mount source on the host.
-- A sandbox root elsewhere (`app.sandbox_root`) and each additional Steam
-  library need their own path-identical mount.
+- A sandbox root elsewhere (`app.sandbox_root`), the host's own Steam library
+  elsewhere (`host.steam_library`) and each additional Steam library need their
+  own path-identical mount.
 - `network_mode: host` is required: without it a caller on this machine cannot
   be told from any other.
 - On SELinux hosts `label=disable` is required for the socket and the bind
   mounts.
-- Set `close_desktop_steam = false` in `podstage.toml`: the container cannot
-  close the desktop Steam.
+- Keep `close_desktop_steam = false` in `podstage.toml` (a new install writes
+  it): the container cannot close the desktop Steam.
 - *Play here* in a browser on another device also needs `lan = true` under
   `[web]`; the container's `--bind lan` alone does not offer it.
 - `restart: unless-stopped` covers crashes only: after a reboot, start it again
@@ -92,5 +94,5 @@ section starts it at login. After a rebuild of the image,
 ## See also
 
 - [install.md](install.md#keep-the-service-running)
-- [security.md](security.md)
+- [security-guide.md](security-guide.md)
 - [configuration.md](configuration.md)

@@ -1,7 +1,7 @@
 //! Save sync on the host and the reconcile of a session (inventory
 //! F-SAV-01 to F-SAV-08, R-SAV-15 to R-SAV-23, R-SAV-26): the plan of a
-//! start, the watcher and the final reconcile, the status, the save
-//! commands and the save folder candidates.
+//! start, the watcher and the final reconcile, the status, the list of all
+//! games, the save commands and the save folder candidates.
 
 #[path = "save_host/command_rules.rs"]
 mod command_rules;
@@ -9,6 +9,8 @@ mod command_rules;
 mod golden_rules;
 #[path = "save_host/guard_rules.rs"]
 mod guard_rules;
+#[path = "save_host/list_rules.rs"]
+mod list_rules;
 #[path = "save_host/lock_rules.rs"]
 mod lock_rules;
 #[path = "save_host/merge_rules.rs"]

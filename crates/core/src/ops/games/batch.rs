@@ -34,11 +34,12 @@ use serde_json::Value;
 use crate::config::{self, Problems, SavePair, has_category_c, trim_space};
 use crate::error::{Error, Result};
 use crate::games::model::Roots;
+use crate::games::places::KeptLibraries;
 use crate::ops::fs as host_fs;
 use crate::run::{Caller, Ctx, Progress};
 use crate::sources::{self, Found};
 
-use super::sources::{Ident, Seen, entry_for, library_rw_of, save_candidates, source};
+use super::sources::{Ident, Seen, entry_for, library_rw_of, linked, save_candidates, source};
 use super::{confirm_codes, write};
 
 mod row;
@@ -204,6 +205,7 @@ pub fn batch_add(
     choose(&cfg, &roots, &caller, &confirm, &mut picks)?;
     let texts: Vec<String> = confirm.iter().map(|c| c.as_str().to_owned()).collect();
     let mut seen = Seen::of(&cfg, &roots);
+    let libs = KeptLibraries::for_call();
     let mut out = BatchResult {
         added_items: Vec::new(),
         skipped: Vec::new(),
@@ -223,7 +225,7 @@ pub fn batch_add(
             detail,
             note: why.clone().filter(|_| code == Code::Blocked),
         };
-        let found = match (p.found, p.skip) {
+        let mut found = match (p.found, p.skip) {
             (_, Some((code, detail))) => {
                 out.skipped.push(skip(code, detail));
                 continue;
@@ -232,6 +234,7 @@ pub fn batch_add(
             // Every pick has its row or its skip.
             (None, None) => continue,
         };
+        linked::share(ctx, &caller, &cfg, &roots, &libs, &mut found);
         let mode = p.prefix.unwrap_or(PrefixMode::None);
         let copy = mode == PrefixMode::Shared && found.desktop_prefix.is_some();
         let mut entry = entry_for(

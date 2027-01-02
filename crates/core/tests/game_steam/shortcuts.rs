@@ -197,7 +197,7 @@ fn test_shortcut_files_match_the_recordings() {
         let name = case.file_name().unwrap().to_string_lossy().into_owned();
         let s = Scene::planted(&case);
         let games = recorded_games(&s, &case);
-        let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games))
+        let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games), &Default::default())
             .unwrap_or_else(|e| panic!("{name}: {e:?}"));
         s.fake.finish();
         let want = golden::json(case.join("expected/result.json"));
@@ -218,7 +218,7 @@ fn test_sync_refused_while_the_sandbox_steam_runs() {
     let blind = FakeProcs::of(|p| p.fail_listing(true));
     for procs in [open, blind] {
         let ctx = s.ctx_with(procs);
-        let e = shortcuts::sync(&ctx, &s.home(), &refs(&games)).unwrap_err();
+        let e = shortcuts::sync(&ctx, &s.home(), &refs(&games), &Default::default()).unwrap_err();
         assert_eq!(e.code, Code::SandboxSteamOpen, "{e:?}");
         assert_eq!(s.listing(&["sessions"]), before);
     }
@@ -227,7 +227,7 @@ fn test_sync_refused_while_the_sandbox_steam_runs() {
         p.add_argv(41, &[b"/usr/lib/steam/steam"])
             .home("/srv/elsewhere");
     }));
-    shortcuts::sync(&ctx, &s.home(), &refs(&games)).unwrap();
+    shortcuts::sync(&ctx, &s.home(), &refs(&games), &Default::default()).unwrap();
 }
 
 #[test]
@@ -239,14 +239,14 @@ fn test_no_login_writes_nothing() {
     fs::create_dir_all(s.at("sessions/stream-a/.local/share/Steam/userdata/87654321")).unwrap();
     fs::create_dir_all(s.at("sessions/stream-a/.local/share/Steam/userdata/0")).unwrap();
     let before = s.listing(&["sessions"]);
-    let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games)).unwrap();
+    let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games), &Default::default()).unwrap();
     assert_eq!(got.skipped, "no Steam login in the sandbox yet");
     assert_eq!(s.listing(&["sessions"]), before);
 
     // A login file that does not parse picks no account either.
     fs::write(s.at(LOGIN), "\"users\"\n{\n").unwrap();
     let before = s.listing(&["sessions"]);
-    let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games)).unwrap();
+    let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games), &Default::default()).unwrap();
     assert!(
         got.skipped.ends_with("; nothing written"),
         "{}",
@@ -258,7 +258,7 @@ fn test_no_login_writes_nothing() {
     // account's.
     fs::remove_file(s.at(LOGIN)).unwrap();
     fs::remove_dir(s.at("sessions/stream-a/.local/share/Steam/userdata/87654321")).unwrap();
-    let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games)).unwrap();
+    let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games), &Default::default()).unwrap();
     assert_eq!(got.skipped, "");
     assert!(s.at(USER).join("shortcuts.vdf").is_file());
 }
@@ -271,7 +271,7 @@ fn test_a_login_without_its_user_folder_names_the_folder() {
     let (s, games) = fresh();
     fs::remove_dir_all(s.at("sessions/stream-a/.local/share/Steam/userdata/12345678")).unwrap();
     let before = s.listing(&["sessions"]);
-    let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games)).unwrap();
+    let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games), &Default::default()).unwrap();
     assert_eq!(
         got.skipped,
         "the sandbox Steam has no user folder yet (userdata); it makes one at its next start"
@@ -279,7 +279,7 @@ fn test_a_login_without_its_user_folder_names_the_folder() {
     assert_eq!(s.listing(&["sessions"]), before);
     // No userdata folder at all: the same.
     fs::remove_dir_all(s.at("sessions/stream-a/.local/share/Steam/userdata")).unwrap();
-    let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games)).unwrap();
+    let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games), &Default::default()).unwrap();
     assert!(
         got.skipped
             .starts_with("the sandbox Steam has no user folder")
@@ -293,7 +293,7 @@ fn test_unparsable_file_untouched() {
     let garbage = b"\x00shortcuts\x00\x00\x01broken".to_vec();
     fs::write(s.at(USER).join("shortcuts.vdf"), &garbage).unwrap();
     let before = s.listing(&["sessions"]);
-    let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games)).unwrap();
+    let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games), &Default::default()).unwrap();
     assert!(got.skipped.contains("is unreadable"), "{}", got.skipped);
     assert!(got.skipped.ends_with("left as it is"), "{}", got.skipped);
     assert_eq!(fs::read(s.at(USER).join("shortcuts.vdf")).unwrap(), garbage);
@@ -342,7 +342,7 @@ fn test_foreign_entries_keep_content_and_order() {
     wanted.insert(gone, "GE-Proton9-20".to_owned());
     compat::set_mappings(&s.home(), &wanted, &Default::default()).unwrap();
 
-    let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games)).unwrap();
+    let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games), &Default::default()).unwrap();
     assert_eq!(got.removed, ["Removed Game"]);
     assert_eq!(got.updated, ["Example Game"]);
     let out = entries(&fs::read(s.at(USER).join("shortcuts.vdf")).unwrap());
@@ -373,7 +373,7 @@ fn test_foreign_entries_keep_content_and_order() {
     // Unchanged input: the file keeps its inode.
     let ino = |p: PathBuf| std::os::unix::fs::MetadataExt::ino(&fs::metadata(p).unwrap());
     let before = ino(s.at(USER).join("shortcuts.vdf"));
-    let again = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games)).unwrap();
+    let again = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games), &Default::default()).unwrap();
     assert!(again.updated.is_empty() && again.added.is_empty());
     assert_eq!(ino(s.at(USER).join("shortcuts.vdf")), before);
 }
@@ -384,7 +384,13 @@ fn test_interrupted_shortcut_write_keeps_the_old_file() {
     let old = shortcuts_file(vec![ours(5, "Old Game", vec![])]);
     let (reference, games) = fresh();
     fs::write(reference.at(USER).join("shortcuts.vdf"), &old).unwrap();
-    shortcuts::sync(&reference.ctx(), &reference.home(), &refs(&games)).unwrap();
+    shortcuts::sync(
+        &reference.ctx(),
+        &reference.home(),
+        &refs(&games),
+        &Default::default(),
+    )
+    .unwrap();
     let new = fs::read(reference.at(USER).join("shortcuts.vdf")).unwrap();
     drop(reference);
     let mut cut_at_the_file = false;
@@ -392,7 +398,7 @@ fn test_interrupted_shortcut_write_keeps_the_old_file() {
         let (s, games) = fresh();
         fs::write(s.at(USER).join("shortcuts.vdf"), &old).unwrap();
         failpoint::arm(n);
-        let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games));
+        let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games), &Default::default());
         let fired = !failpoint::pending();
         failpoint::disarm();
         let now = fs::read(s.at(USER).join("shortcuts.vdf")).unwrap();
@@ -413,7 +419,7 @@ fn test_interrupted_shortcut_write_keeps_the_old_file() {
         assert!(got.is_err(), "step {n}");
         cut_at_the_file |= now == old && s.at(STAMPS).exists();
         // The next start writes it whole.
-        shortcuts::sync(&s.ctx(), &s.home(), &refs(&games)).unwrap();
+        shortcuts::sync(&s.ctx(), &s.home(), &refs(&games), &Default::default()).unwrap();
         assert_eq!(fs::read(s.at(USER).join("shortcuts.vdf")).unwrap(), new);
     }
     assert!(cut_at_the_file);
@@ -434,7 +440,7 @@ fn test_a_name_with_a_nul_byte_is_refused() {
     r.args = "-a\0b".to_owned();
     let g = Game::parse(&r, &Roots::resolve(&s.paths)).unwrap();
     let before = s.listing(&["sessions"]);
-    let e = shortcuts::sync(&s.ctx(), &s.home(), &[&g]).unwrap_err();
+    let e = shortcuts::sync(&s.ctx(), &s.home(), &[&g], &Default::default()).unwrap_err();
     assert_eq!(e.code, Code::Invalid);
     assert_eq!(s.listing(&["sessions"]), before);
 }

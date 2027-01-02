@@ -18,8 +18,10 @@
 //! What a folder counts by: a session mounts it writable. The configured
 //! sandboxes' HOMEs, the save vaults, every sandbox's writable extra
 //! mounts, the host libraries' `steamapps` and the tools folder when a
-//! sandbox has `library_rw`, every game's writable rows (prefix, lock,
-//! `:rw` mounts), and at a start that session's own HOME and plain rows.
+//! sandbox has `library_rw`, the `steamapps` of this host's own Steam
+//! library always (the run that installs games writes it), every game's
+//! writable rows (prefix, lock, `:rw` mounts), and at a start that
+//! session's own HOME and plain rows.
 //! A row counts only where a sandbox's own row checks let it be mounted
 //! ([`plain_cause`]): a folder no session mounts holds no planted link,
 //! and counting one (a `/:rw` row) would refuse every link of the user
@@ -45,7 +47,7 @@ use crate::config::{Config, SANDBOX_HOME, is_system_path};
 use crate::error::{Error, Result};
 use crate::paths::{self, Paths};
 use crate::run::Ctx;
-use crate::steam::libraries;
+use crate::steam::{libraries, shared};
 
 use super::model::{self, Roots};
 use super::mounts::{self, Cause, HomeLink};
@@ -205,6 +207,9 @@ pub(crate) fn writable(
             views.any(|(own, _)| plain_cause(path, &p, own, link).is_none())
         }
     };
+    if let Some(folder) = shared::folder(ctx, cfg) {
+        found.push(spelled(&folder.join("steamapps")));
+    }
     for lib in &libraries.paths {
         let lib = spelled(lib);
         if mounted(&lib, true) {
@@ -265,6 +270,9 @@ pub(crate) fn libraries_of(ctx: &Ctx, cfg: &Config) -> Result<HostFolders> {
 #[derive(Debug, Default)]
 pub(crate) struct HostFolders {
     pub paths: Vec<PathBuf>,
+    /// The one of `paths` that is this host's own library: no session
+    /// mounts it writable by `library_rw`.
+    pub shared: Option<PathBuf>,
     pub unreadable: Vec<Unreadable>,
 }
 
@@ -295,7 +303,10 @@ pub(crate) fn host_folders(ctx: &Ctx) -> Result<HostFolders> {
             PathBuf::from("/")
         } else if path.file_name() == Some(OsStr::new("steamapps")) {
             path.to_path_buf()
-        } else if path.file_name() == Some(OsStr::new(libraries::MARKER)) {
+        } else if [libraries::MARKER, shared::MARKER]
+            .iter()
+            .any(|m| path.file_name() == Some(OsStr::new(m)))
+        {
             path.with_file_name("steamapps")
         } else {
             path.join("steamapps")
@@ -303,6 +314,7 @@ pub(crate) fn host_folders(ctx: &Ctx) -> Result<HostFolders> {
     };
     let mut out = HostFolders {
         paths: libs.folders.iter().map(|l| l.steamapps()).collect(),
+        shared: libs.shared.as_ref().map(|s| s.join("steamapps")),
         unreadable: libs
             .unreadable
             .iter()

@@ -141,6 +141,9 @@ impl Grant {
 pub struct Access {
     pub right: DeviceRight,
     pub sandboxes: Sandboxes,
+    /// The device's name in the register, which no two share; none for the
+    /// local caller.
+    pub name: Option<String>,
 }
 
 impl Access {
@@ -149,6 +152,7 @@ impl Access {
         Access {
             right: DeviceRight::Manage,
             sandboxes: Sandboxes::All,
+            name: None,
         }
     }
 
@@ -158,6 +162,7 @@ impl Access {
         Access {
             right: DeviceRight::Play,
             sandboxes: Sandboxes::Only(Vec::new()),
+            name: None,
         }
     }
 
@@ -178,6 +183,7 @@ impl From<Device> for Access {
         Access {
             right: device.right,
             sandboxes: device.sandboxes,
+            name: Some(device.name),
         }
     }
 }

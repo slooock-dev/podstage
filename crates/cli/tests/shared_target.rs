@@ -226,6 +226,24 @@ fn test_a_closed_folder_does_not_stop_the_toolchain_wipe() {
     assert!(!closed.exists());
 }
 
+/// In the gate `tmp` is a mount (`tools/gate.sh`), which cannot be removed: a
+/// wipe that tries fails, and no run starts after a change of toolchain.
+#[test]
+fn test_a_mounted_tmp_outlasts_the_toolchain_wipe() {
+    covers!("F-PKG-08");
+    let scene = Scene::new();
+    script(
+        &scene.path("bin/mountpoint"),
+        "#!/bin/sh\n[ \"$2\" = \"$CARGO_TARGET_DIR/tmp\" ]\n",
+    );
+    scene.run("/w/a", "rustc 1");
+    write(&scene.path("target/tmp/mounted"), "x");
+    write(&scene.path("target/debug/old"), "x");
+    scene.run("/w/a", "rustc 2");
+    assert!(scene.path("target/tmp/mounted").exists());
+    assert!(!scene.path("target/debug").exists());
+}
+
 /// Starts a run that holds the lock for half a minute, its command a shell
 /// with a program after the sleep.
 fn holder(scene: &Scene) -> std::process::Child {
@@ -395,6 +413,7 @@ fn test_the_gate_shares_one_target_between_the_worktrees() {
     assert_gate_container(&args);
     let worktree = format!("PODSTAGE_WORKTREE={}", tree.display());
     for pair in [
+        ["--tmpfs", "/cargo-target/tmp:mode=1777,exec"],
         ["--volume", "podstage-dev-target:/cargo-target"],
         ["--env", "CARGO_TARGET_DIR=/cargo-target"],
         ["--env", worktree.as_str()],
@@ -413,8 +432,12 @@ fn test_on_the_build_server_each_worktree_has_its_own_target() {
     covers!("F-PKG-08");
     let (_, args) = gate_run(Some("1"));
     assert_gate_container(&args);
-    let target = ["--env", "CARGO_TARGET_DIR=/work/target/gate"];
-    assert!(has(&args, target), "{args:?}");
+    for pair in [
+        ["--env", "CARGO_TARGET_DIR=/work/target/gate"],
+        ["--tmpfs", "/work/target/gate/tmp:mode=1777,exec"],
+    ] {
+        assert!(has(&args, pair), "{pair:?}: {args:?}");
+    }
     for shared in ["podstage-dev-target", "PODSTAGE_WORKTREE"] {
         assert!(!args.iter().any(|a| a.contains(shared)), "{args:?}");
     }
@@ -436,13 +459,16 @@ fn test_on_the_build_server_each_worktree_has_its_own_target() {
 }
 
 /// What `tools/sccache.sh` runs for `args`: `sccache` and the compiler are
-/// stand-ins that say who they are and which job count they see.
+/// stand-ins that say who they are and which of cargo's settings they see.
 fn wrapped(args: &[&str]) -> String {
     let dir = tempfile::tempdir().unwrap();
     for name in ["sccache", "rustc", "clippy-driver"] {
         script(
             &dir.path().join(name),
-            &format!("#!/bin/sh\necho \"{name} jobs=${{CARGO_BUILD_JOBS:-unset}} $#\"\n"),
+            &format!(
+                "#!/bin/sh\necho \"{name} jobs=${{CARGO_BUILD_JOBS:-unset}}\" \
+                 \"warnings=${{CARGO_BUILD_WARNINGS:-unset}} $#\"\n"
+            ),
         );
     }
     let path = std::env::var("PATH").unwrap();
@@ -451,6 +477,7 @@ fn wrapped(args: &[&str]) -> String {
         .current_dir(dir.path())
         .env("PATH", format!("{}:{path}", dir.path().display()))
         .env("CARGO_BUILD_JOBS", "3")
+        .env("CARGO_BUILD_WARNINGS", "deny")
         .output()
         .unwrap();
     assert!(
@@ -462,12 +489,13 @@ fn wrapped(args: &[&str]) -> String {
 }
 
 /// cargo hands `CARGO_BUILD_JOBS` to the compiler and sccache hashes every
-/// `CARGO_` variable: a run with 6 jobs would miss all that 3 jobs stored.
+/// `CARGO_` variable: a run with 6 jobs would miss all that 3 jobs stored. The
+/// same holds for `CARGO_BUILD_WARNINGS`, which only the gate sets.
 #[test]
-fn test_the_cache_key_does_not_depend_on_the_job_count() {
+fn test_the_cache_key_does_not_depend_on_cargos_settings() {
     covers!("F-PKG-08");
     let got = wrapped(&["rustc", "--crate-name", "serde"]);
-    assert_eq!(got, "sccache jobs=unset 3");
+    assert_eq!(got, "sccache jobs=unset warnings=unset 3");
 }
 
 /// Clippy's lint arguments and `clippy.toml` are no part of the cache key,
@@ -477,9 +505,9 @@ fn test_the_cache_key_does_not_depend_on_the_job_count() {
 fn test_clippy_and_embedding_crates_are_not_cached() {
     covers!("F-PKG-08");
     let got = wrapped(&["./clippy-driver", "rustc", "-vV"]);
-    assert_eq!(got, "clippy-driver jobs=unset 2");
+    assert_eq!(got, "clippy-driver jobs=unset warnings=unset 2");
     let got = wrapped(&["./rustc", "--extern", "include_dir=/x/libinclude_dir.rlib"]);
-    assert_eq!(got, "rustc jobs=unset 2");
+    assert_eq!(got, "rustc jobs=unset warnings=unset 2");
 }
 
 /// cargo names a test's binaries in variables with a hyphen

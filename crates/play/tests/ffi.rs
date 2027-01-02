@@ -96,6 +96,7 @@ fn opus_refuses_a_short_buffer() {
 struct Nothing;
 
 impl Callbacks for Nothing {
+    fn peak(&self, _: u32) {}
     fn video_setup(&self, _: i32, _: i32, _: i32, _: i32) -> bool {
         false
     }
@@ -108,11 +109,14 @@ impl Callbacks for Nothing {
     }
     fn audio_sample(&self, _: Option<&[u8]>) {}
     fn audio_cleanup(&self) {}
+    fn unsealed(&self) {}
     fn stage_failed(&self, _: &str, _: i32) {}
     fn started(&self) {}
     fn terminated(&self, _: i32) {}
     fn rumble(&self, _: u16, _: u16, _: u16) {}
     fn motion(&self, _: u16, _: u8, _: u16) {}
+    fn extension(&self, _: u16, _: &[u8]) {}
+    fn arrived(&self, _: u16, _: u64) {}
 }
 
 /// The only test here that starts a stream: the slot is process-wide.

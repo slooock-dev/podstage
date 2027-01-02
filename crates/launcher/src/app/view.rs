@@ -37,10 +37,12 @@ impl Launcher {
             };
             let h = h.on(Bind::Menu, tr(lang, "Menu", &[]));
             return if self.note.is_empty() {
+                // Whether the device has one of its own, only the client
+                // knows.
                 let hint = if self.flow.lib.guide_hold_ms == 0 {
-                    tr(lang, "Guide: back to podstage", &[])
+                    tr(lang, "Steam button: end game", &[])
                 } else {
-                    tr(lang, "Hold Select: end game", &[])
+                    tr(lang, "Steam button or hold Select: end game", &[])
                 };
                 h.note(hint)
             } else {

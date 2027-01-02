@@ -133,6 +133,38 @@ pub fn mapped_tools(home: &Path) -> Result<BTreeMap<u32, String>> {
         .collect())
 }
 
+/// The Steam of the sandbox at `home` loads the files of `appid` the
+/// desktop's at `root` loads. Of a game with a build for Linux (`linux`)
+/// both run it with a tool for Windows programs, or both without one. Of
+/// one without, the sandbox has a tool: without it Steam takes the files for
+/// another system's and removes them. A tool whose files are not in the
+/// sandbox is none; the desktop keeps the files of one it lost. False when
+/// a mapping or the tools cannot be read.
+pub(crate) fn same_files(home: &Path, root: &Path, appid: u32, linux: bool) -> bool {
+    let tool = |doc: &Option<(Vec<u8>, Doc)>, id: &str| {
+        let path = [&MAPPING[..], &[id, "name"][..]].concat();
+        let tool = doc.as_ref().and_then(|(_, doc)| doc.get(&path));
+        tool.unwrap_or_default().to_owned()
+    };
+    let windows =
+        |tool: &str| !tool.is_empty() && !tool.to_lowercase().starts_with("steamlinuxruntime");
+    let (Ok(own), Ok(theirs)) = (read_config(home), read_host_config(root)) else {
+        return false;
+    };
+    let Ok(present) = tools::present_tools(home) else {
+        return false;
+    };
+    let id = appid.to_string();
+    let mut runs = tool(&own, &id);
+    if !linux && runs.is_empty() {
+        runs = tool(&own, "0");
+    }
+    if windows(&runs) && !tool_usable(&runs, &present) {
+        return false;
+    }
+    windows(&runs) == (!linux || windows(&tool(&theirs, &id)))
+}
+
 /// Mirrors the desktop Steam's mapping into the sandbox at `home` (the
 /// desktop Steam below `ctx.paths.home`). Nothing, no baseline either,
 /// without a desktop Steam, its `config.vdf` or mapping, or a sandbox
@@ -170,8 +202,16 @@ pub(crate) fn mirror_from(home: &Path, root: Option<&Path>) -> Result<Changed> {
     let base = baseline(home);
     let existing = entries(&doc, &MAPPING);
     let (merged, kept) = merge(&host, existing.as_deref().unwrap_or_default(), &base);
-    let (merged, later) = usable_only(merged, &usable);
+    let (mut merged, later) = usable_only(merged, &usable);
     dropped.extend(later);
+    // A desktop may run its games for Windows without naming a tool for
+    // all; one it names and the sandbox took away stays away.
+    if ![&merged, &base]
+        .iter()
+        .any(|all| all.iter().any(|e| e.id == "0"))
+    {
+        merged.push(default_entry());
+    }
     let out = apply(&bytes, &doc, existing.as_deref(), &merged)?;
     let written = out != bytes;
     if written {
@@ -379,15 +419,18 @@ fn with_default(bytes: &[u8], doc: &Doc) -> Result<Option<Vec<u8>>> {
     if doc.keys(&MAPPING).is_some() || doc.keys(&STEAM).is_none() {
         return Ok(None);
     }
-    let entry = Entry {
+    set_entry(bytes, &default_entry()).map(Some)
+}
+
+fn default_entry() -> Entry {
+    Entry {
         id: "0".into(),
         fields: vec![
             ("name".into(), DEFAULT_TOOL.into()),
             ("config".into(), String::new()),
             ("priority".into(), DEFAULT_PRIORITY.into()),
         ],
-    };
-    set_entry(bytes, &entry).map(Some)
+    }
 }
 
 fn path_of(id: &str) -> Vec<&str> {

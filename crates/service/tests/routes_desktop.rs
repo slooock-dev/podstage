@@ -300,6 +300,8 @@ fn test_no_device_route_reaches_a_desktop_program() {
     for program in ["pkexec", "steam", "xdg-open", "journalctl"] {
         world.run().on(program, [""; 0]).ok("");
     }
+    // The search for other podstages, no desktop program.
+    world.run().on("avahi-browse", [""; 0]).ok("");
     programs(&world);
     let svc = serve_with(&world, CONFIG, Some("Downloads/podstage.AppImage"), opts());
     let device = Device::new(&world, &svc);

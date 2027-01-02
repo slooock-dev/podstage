@@ -34,7 +34,8 @@ function refused(err) {
 
 // host: the name Moonlight lists. paired(device) runs after a pairing.
 // chosen: the waiting request the pad opens for, or null. known: the names
-// of the sandboxes and the devices, for the choice of what it opens.
+// of the sandboxes and the devices, for the choice of what it opens, and
+// closed(): whether the host's Moonlight ports are.
 export function openPinPad(host, paired, chosen, known) {
   let selected = chosen || null;
   let waiting = [];
@@ -73,7 +74,9 @@ export function openPinPad(host, paired, chosen, known) {
     }
     let why = "";
     if (pollError) why = pollError;
-    else if (answered && !waiting.length) why = t("Start pairing in Moonlight on the device first.");
+    else if (answered && !waiting.length && known.closed()) {
+      why = t("Moonlight cannot reach podstage: access from the network is off. Switch it on in Setup first.");
+    } else if (answered && !waiting.length) why = t("Start pairing in Moonlight on the device first.");
     else if (answered && !selected) why = t("Choose your device. Check its address.");
     else if (selected && !pick.ready()) why = chooseText();
     if (note.textContent !== why) note.textContent = why;

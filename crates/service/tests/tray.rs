@@ -22,7 +22,7 @@ use podstage_service::tray::{
 use podstage_testkit::covers;
 use serde_json::json;
 
-use crate::common::local_session::trade;
+use crate::common::local_session::{forward_of, trade};
 use crate::common::tray::*;
 use crate::common::{Request, local};
 
@@ -151,6 +151,7 @@ fn test_menu_for_each_state() {
             name: "tablet".to_owned(),
             address: "192.168.1.50".to_owned(),
             check: 42,
+            handover: false,
         }],
         login_tray: true,
         load: true,
@@ -191,6 +192,22 @@ fn test_menu_for_each_state() {
     let setup = m.find(SHOW_PROBLEMS).unwrap();
     assert_eq!(setup.label, line);
     assert_eq!(setup.action, Some(Action::Open(Some(WebPage::Setup))));
+    // So is a failed build, also while the image before still serves.
+    for no_image in [true, false] {
+        let failed = Extras {
+            image_failed: true,
+            no_image,
+            ..unbuilt.clone()
+        };
+        let m = model::model(&idle, &failed, "en");
+        assert_eq!(m.icon, IconState::Attention);
+        let setup = m.find(SHOW_PROBLEMS).unwrap();
+        assert_eq!(
+            setup.label,
+            "Setup needed: building the session image failed"
+        );
+        assert_eq!(setup.action, Some(Action::Open(Some(WebPage::Setup))));
+    }
 
     // A sandbox whose gate holds a blocker needs an answer: its page.
     let mut gated = sandbox("stream-b", PlayStatus::Blocked);
@@ -338,7 +355,7 @@ fn test_start_without_a_startable_sandbox_is_a_plain_disabled_item() {
 fn page_of(scene: &Scene, url: &str) -> String {
     let t = url.rsplit("t=").next().unwrap();
     let answer = trade(scene.svc.as_ref().unwrap(), t);
-    answer.header("Location").unwrap_or_default().to_owned()
+    forward_of(&answer).unwrap_or_default()
 }
 
 #[test]
@@ -440,6 +457,7 @@ fn test_failed_checks_mark_the_icon_without_asking_for_attention() {
             name: "tablet".to_owned(),
             address: "192.168.1.50".to_owned(),
             check: 42,
+            handover: false,
         }],
         ..failed
     };

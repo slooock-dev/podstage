@@ -5,11 +5,11 @@
 //! 3. route: path unknown 404 `not_found`, method not on the path 405
 //!    `method_not_allowed` with `Allow`;
 //! 4. caller, over TCP: a socket route is 403 `local_only` at once;
-//!    then the local rule (`guards::local_rule`): a local web session is
-//!    the local caller, one that breaks the Host or Origin rule is
-//!    refused (421, 403); everyone else needs a token on every route that
-//!    is not open (401 `unauthorized`; a page sends the browser to
-//!    `/login` instead);
+//!    then, over http only, the local rule (`guards::local_rule`): a local
+//!    web session is the local caller, one that breaks the Host or Origin
+//!    rule is refused (421, 403); everyone else needs a token on every
+//!    route that is not open (401 `unauthorized`; a page sends the browser
+//!    to `/login` instead);
 //! 5. what a device may do (`auth::device`): a local route is 403
 //!    `local_only` for every device; a device that only plays
 //!    reaches the routes the table names for it, every other one is 403
@@ -154,7 +154,7 @@ async fn guarded(
     }
     // A socket route mints what makes a local caller: nothing on TCP
     // reaches it, whatever the request carries.
-    if route.caller == RouteCaller::Socket && matches!(transport, Transport::Tcp(_)) {
+    if route.caller == RouteCaller::Socket && !matches!(transport, Transport::Socket) {
         return Err(Refusal::new(
             Code::LocalOnly,
             "this route answers only on the local socket",
@@ -162,36 +162,36 @@ async fn guarded(
     }
     let token = match transport {
         Transport::Socket => None,
-        Transport::Tcp(_) => auth::presented(headers),
+        Transport::Tcp(_) | Transport::Tls(_) => auth::presented(headers),
+    };
+    let verdict = match transport {
+        Transport::Socket => Verdict::Local,
+        Transport::Tcp(peer) => {
+            guards::local_rule(&peer, shared.uid, headers, &host, &parts.method, |values| {
+                shared.local.live(&shared.ctx, values.iter().copied())
+            })
+        }
+        // No local session over TLS, whatever the request carries.
+        Transport::Tls(_) => Verdict::Device,
     };
     // The device a request came from, with what it may do; None for a
     // local caller and on an open route.
     let mut device = None;
-    let caller = match transport {
-        Transport::Socket => Some(Caller::Local),
-        Transport::Tcp(peer) => {
-            let verdict =
-                guards::local_rule(&peer, shared.uid, headers, &host, &parts.method, |values| {
-                    shared.local.live(&shared.ctx, values.iter().copied())
-                });
-            match verdict {
-                Verdict::Local => Some(Caller::Local),
-                Verdict::Refused(refusal) => return Err(refusal),
-                Verdict::Device if route.caller == RouteCaller::Open => None,
-                Verdict::Device => {
-                    let s = shared.clone();
-                    let presented = token.clone();
-                    let needs = route.caller;
-                    device =
-                        blocking(move || auth::device(&s.ctx, presented.as_ref(), needs)).await??;
-                    match &device {
-                        Some(found) => Some(Caller::Device(found.id.clone())),
-                        None if route.method == Method::Get && route.media == Media::Html => {
-                            return Ok(Reply::redirect("/login"));
-                        }
-                        None => return Err(unauthorized()),
-                    }
+    let caller = match verdict {
+        Verdict::Local => Some(Caller::Local),
+        Verdict::Refused(refusal) => return Err(refusal),
+        Verdict::Device if route.caller == RouteCaller::Open => None,
+        Verdict::Device => {
+            let s = shared.clone();
+            let presented = token.clone();
+            let needs = route.caller;
+            device = blocking(move || auth::device(&s.ctx, presented.as_ref(), needs)).await??;
+            match &device {
+                Some(found) => Some(Caller::Device(found.id.clone())),
+                None if route.method == Method::Get && route.media == Media::Html => {
+                    return Ok(Reply::redirect("/login"));
                 }
+                None => return Err(unauthorized()),
             }
         }
     };
@@ -205,8 +205,9 @@ async fn guarded(
         caller,
         peer: match transport {
             Transport::Socket => None,
-            Transport::Tcp(peer) => Some(peer),
+            Transport::Tcp(peer) | Transport::Tls(peer) => Some(peer),
         },
+        tls: matches!(transport, Transport::Tls(_)),
         token,
         captures,
         query,

@@ -51,6 +51,7 @@ pub struct AppSettings {
     #[serde(deserialize_with = "crate::unknown::read")]
     pub tray_load: TrayLoad,
     pub notifications: bool,
+    pub build_image: bool,
     #[serde(deserialize_with = "crate::unknown::read")]
     pub login_start: LoginStart,
     pub login_start_offered: bool,
@@ -124,6 +125,8 @@ pub struct AppSettingsPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notifications: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_image: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_start: Option<LoginStart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_start_offered: Option<bool>,
@@ -142,6 +145,28 @@ pub struct ServiceStatus {
     pub port: u16,
     pub addresses: Vec<String>,
     pub discovery: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<UpdateState>,
+}
+
+/// What there is to say of updates by button; absent while there is nothing. `running`: the version
+/// the service changes to now. `previous`: the version before, whose file is kept and which
+/// `setup.update_back` starts. `failed`: the last change that did not work.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct UpdateState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<UpdateFailed>,
+}
+
+/// `why`: a catalog sentence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UpdateFailed {
+    pub version: String,
+    pub why: String,
 }
 
 /// `stop_sessions` stops every session first; without it a running session or job refuses.

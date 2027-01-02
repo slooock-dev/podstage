@@ -1,14 +1,19 @@
-//! `podstage-play --ticket FILE [--fullscreen] [--stats] [--absolute-mouse]
-//! [--surface S] [--bitrate KBPS] [--codec C] [--audio A] [--vsync]`: reads the ticket
-//! (and removes it), streams the session into a window and reports on
+//! `podstage-play --ticket FILE [--fullscreen] [--stats] [--absolute-mouse |
+//! --auto-mouse] [--surface S] [--bitrate KBPS] [--adaptive-bitrate]
+//! [--codec C] [--audio A] [--vsync] [--beside]`: reads the ticket (and
+//! removes it), streams the session into a
+//! window and reports on
 //! stdout, one JSON object per line (`events.rs`). `--stats` shows the
 //! stats line from the start; the `stats` event comes once a second either
 //! way while the stream runs. The stream options (`args.rs`) left out keep
 //! the ticket's stream. SIGTERM and SIGINT end with `ended user`.
-//! `podstage-play --decoders` writes one `decoders` line and exits 0.
+//! `podstage-play --decoders` writes one `decoders` line and exits 0, `--hdr`
+//! one `hdr` line.
 //!
 //! Exit codes: 0 ended by the user or the host, 2 the connection failed or
-//! broke, 3 nothing decodes or shows the stream, 4 no usable ticket.
+//! broke, 3 nothing decodes or shows the stream, 4 no usable ticket, 5 the
+//! ciphers the ticket promises did not come through the handshake, 6 the
+//! session is HDR and this device does not show it.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -22,22 +27,22 @@ use podstage_play::conn::{Connection, Session, StreamConfig};
 use podstage_play::events::{Choice, Emitter, End, Event, Once, panicked};
 use podstage_play::faults::Faults;
 use podstage_play::input::{Capture, Input, View};
+use podstage_play::menu::{menu_raw, mouse_used};
 use podstage_play::overlay::Hud;
 use podstage_play::pads::Rules;
 use podstage_play::phase::Link;
-use podstage_play::present::{self, Presenter, Route, SdlScreen, fit};
+use podstage_play::pointer::{Mode, Pointer, Shown, Shows};
+use podstage_play::present::{self, Plan, Presenter, Route, SdlScreen, fit};
+use podstage_play::slow::Slow;
 use podstage_play::trackpad::RightTrackpad;
 use podstage_play::video::Ffmpeg;
-use podstage_play::{ffi, stats, ticket};
+use podstage_play::{cursor, ffi, hdr, stats, ticket};
+use podstage_proto::host::beside::{TO_HOST, body};
 use podstage_proto::i18n::env_lang;
-use podstage_sdlui::input::{Raw, StickAxis};
 use podstage_sdlui::sdl3::event::{Event as SdlEvent, WindowEvent};
-use podstage_sdlui::sdl3::gamepad::Axis;
-use podstage_sdlui::sdl3::mouse::MouseButton;
 use podstage_sdlui::sdl3::render::WindowCanvas;
 use podstage_sdlui::sdl3::video::WindowFlags;
 use podstage_sdlui::steam::{self, Gate};
-use podstage_sdlui::ui::{key_raw, pad_raw};
 use podstage_sdlui::{Cache, Router, scale, sdl3};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
@@ -100,6 +105,12 @@ fn main() {
             });
             std::process::exit(0);
         }
+        Ok(Command::Hdr) => {
+            out.emit(&Event::Hdr {
+                codecs: hdr::check(),
+            });
+            std::process::exit(0);
+        }
         Ok(Command::Stream(args)) => run(&args, lang, &mut out, &taken),
         Err(e) => {
             remove_tickets(&tickets);
@@ -129,6 +140,7 @@ fn run(args: &Args, lang: &str, out: &mut Emitter<std::io::Stdout>, taken: &Atom
     };
     match stream(args, lang, out, &ticket, &term) {
         Ok(end) => end,
+        Err(e) if ticket.hdr => End::hdr(e),
         Err(e) => End::decode(format!("no window: {e}")),
     }
 }
@@ -170,9 +182,9 @@ fn stream(
     // first hardware decoder that opens picks the renderer its pictures
     // reach without a copy; the device opened here is the one it decodes
     // on. The Vulkan device outlives the canvas (declared before it): the
-    // renderer draws with it.
-    let named = sdl3::hint::get("SDL_RENDER_DRIVER").is_some_and(|v| !v.is_empty());
-    let vaapi = if named {
+    // renderer draws with it. HDR has one path, Vulkan's.
+    let named = present::named();
+    let vaapi = if named || ticket.hdr {
         None
     } else {
         ffi::Device::vaapi()
@@ -182,18 +194,22 @@ fn stream(
     let vulkan = if named || vaapi.is_some() {
         None
     } else {
-        present::vulkan_device()
+        present::vulkan_device(ticket.hdr)
             .inspect_err(|e| eprintln!("podstage-play: {e}"))
             .ok()
     };
-    let plans = present::plans(named, vaapi.is_some(), vulkan.is_some());
+    let plans = match ticket.hdr {
+        true => vec![Plan::Hdr],
+        false => present::plans(named, vaapi.is_some(), vulkan.is_some()),
+    };
     let mut window = video.window(&ticket.sandbox, ticket.mode.width, ticket.mode.height);
     window.resizable().high_pixel_density();
     if args.fullscreen {
         window.fullscreen();
     }
     present::prepare(&mut window, &plans);
-    let opened = present::open(window.build().map_err(|e| s(&e))?, &plans, vulkan.as_ref())?;
+    let window = window.build().map_err(|e| s(&e))?;
+    let opened = present::open(window, &plans, vulkan.as_ref())?;
     // The Vulkan window surface goes after the renderer, which the canvas
     // and the texture creator keep (declared after it), and before FFmpeg's
     // instance (it keeps the device).
@@ -230,26 +246,44 @@ fn stream(
     let decoders = Ffmpeg {
         vaapi,
         vulkan: vulkan.as_ref().and_then(ffi::Device::try_clone),
-        route,
+        hdr: ticket.hdr,
+        route: route.clone(),
+    };
+    let (options, able) = match ticket.hdr {
+        true => (args.options.clone(), hdr::codecs(&decoders)),
+        false => (
+            (args.options.clone()).automatic(&decoders, ticket.codecs),
+            ffi::software_codecs(),
+        ),
     };
     let session = Arc::new(Session::new(Box::new(waker()), audio.is_some(), decoders));
     // A connect cancelled during the start-up spends no single-use key.
     if term.load(Ordering::Relaxed) {
         return Ok(End::user("SIGTERM"));
     }
-    let config = StreamConfig::from_ticket_with(ticket, &args.options, &ffi::software_codecs());
+    let config = StreamConfig::from_ticket_with(ticket, &options, &able);
+    if ticket.hdr && config.video_formats == 0 {
+        return Ok(End::hdr(
+            "no codec decodes at 10 bit here and is the host's",
+        ));
+    }
     let mut phase = Link::open(canvas.window(), args.vsync, config.frame_ns());
+    let mut slow = Slow::new(config.fps);
     let conn = match Connection::start(config, session.clone()) {
         Ok(c) => c,
         Err(e) => return Ok(End::connect(e)),
     };
-    let hud = Hud::new(lang, &ticket.sandbox, args.stats);
+    let hud = Hud::new(lang, &ticket.sandbox, args.stats)
+        .with_steam(args.steam_button)
+        .with_lowering(args.options.adaptive_bitrate)
+        .beside(args.beside);
     let mut router = Router::new(hud.screen());
     let rules = Rules {
         gaming: steam::gaming(env),
         raw,
-        right: RightTrackpad::of(args.surface, args.absolute_mouse),
+        right: RightTrackpad::of(args.surface, args.pointer == Mode::Desktop, args.controller),
         mouse: ticket.mouse_keyboard,
+        controller: args.controller,
     };
     eprintln!("podstage-play: pads: {rules:?}");
     let gate = if rules.gaming {
@@ -265,10 +299,12 @@ fn stream(
     } else {
         Gate::open()
     };
-    let mut input = Input::new(gamepads, rules);
+    let mut input = Input::new(gamepads, video.clipboard(), rules, args.steam_button);
     let mut focus = gate.now();
     input.focus(focus, false);
     let (mut connected, mut focused, mut captured) = (false, false, false);
+    let mut pointer = Pointer::new(args.pointer, ticket.mouse_keyboard);
+    let mut arrow = Shown::default();
     let (mut presented, mut second) = (0u32, Instant::now());
     // A picture taken and not yet on the screen.
     let mut fresh = false;
@@ -277,7 +313,7 @@ fn stream(
 
     let end = 'run: loop {
         let wait = if hud.moves() { MOVES } else { IDLE };
-        let first = pump.wait_event_timeout(wait);
+        let first = pump.wait_event_timeout(until(input.due()).min(wait));
         if term.load(Ordering::Relaxed) {
             break End::user("SIGTERM");
         }
@@ -293,12 +329,14 @@ fn stream(
         let shown = presenter
             .size()
             .unwrap_or((ticket.mode.width, ticket.mode.height));
+        let picture = fit(shown.0, shown.1, (ww as f32, wh as f32));
+        let absolute = pointer.free();
         let view = |send| View {
             send,
             now_ms: now,
             window: (ww as f32, wh as f32),
-            picture: fit(shown.0, shown.1, (ww as f32, wh as f32)),
-            absolute: args.absolute_mouse,
+            picture,
+            absolute,
         };
         let mut open_menu = false;
         let batch: Vec<SdlEvent> = first.into_iter().chain(pump.poll_iter()).collect();
@@ -334,9 +372,13 @@ fn stream(
                     dirty = true;
                 }
             } else {
+                if connected && let Some(moved) = mouse_used(&e) {
+                    pointer.used(moved, now);
+                }
                 open_menu |= input.event(&e, &view(connected));
             }
         }
+        input.turn(now, connected && !hud.is_open());
         open_menu |= input.combo_due(now);
         if open_menu && !hud.is_open() {
             hud.open();
@@ -352,25 +394,64 @@ fn stream(
                 Choice::EndSession => "end session",
             });
         }
+        if let Some(answer) = hud.take_answer() {
+            ffi::send_extension(TO_HOST, &body(&answer), true);
+        }
+        dirty |= hud.lapse(now);
+        let news = session.news();
+        for message in news.told {
+            if let Some(why) = hud.hears(message, now) {
+                out.emit(&Event::Over { why });
+            }
+            dirty = true;
+        }
+        for message in news.cursor {
+            pointer.heard(message, now);
+        }
+        if news.cursor_unread {
+            faults.note("cursor", "a message of the host does not read");
+        }
+        pointer.turn(now);
+        if let Some(body) = pointer.request() {
+            pointer.sent(ffi::send_extension(cursor::REQUEST, &body, true));
+        }
+        let menu = hud.is_open();
         let want = Capture {
             connected,
             focused,
-            menu: hud.is_open(),
-            absolute: args.absolute_mouse,
+            menu,
+            absolute: pointer.free(),
             mouse_keyboard: ticket.mouse_keyboard,
         }
         .wanted();
         if want != captured {
             mouse.set_relative_mouse_mode(canvas.window(), want);
             captured = want;
+            // Out of the capture the pointer is where the session has it.
+            if !want
+                && focused
+                && !menu
+                && let Some((x, y)) = pointer.place()
+            {
+                let at = (picture.x + x * picture.w, picture.y + y * picture.h);
+                mouse.warp_mouse_in_window(canvas.window(), at.0, at.1);
+            }
+        }
+        let look = if menu { Shows::Arrow } else { pointer.shows() };
+        if let Err(e) = arrow.show(&mouse, &look, picture.w / shown.0.max(1) as f32) {
+            faults.note("pointer not shown", &e);
+            pointer.give_up();
         }
 
-        let news = session.news();
         if let Some(event) = news.connected {
             out.emit(&event);
             connected = true;
             input.announce(hud.is_open());
             second = Instant::now();
+        }
+        if let Some(nits) = news.peak {
+            presenter.peak(nits);
+            dirty = true;
         }
         for (pad, low, high) in news.rumble {
             input.rumble(pad, low, high);
@@ -393,10 +474,11 @@ fn stream(
             phase.turn(canvas.window());
         }
         if second.elapsed() >= Duration::from_secs(1) {
-            let stats = session.stats(presented, second.elapsed());
+            let (figures, stats) = session.stats(presented, second.elapsed());
             (presented, second) = (0, Instant::now());
             if connected {
-                hud.set_line(stats::line(lang, &stats));
+                hud.set_line(stats::line(lang, &stats, session.color()));
+                hud.set_slow(slow.second(figures));
                 // The chip and the open menu's caption show the line.
                 dirty |= hud.visible();
                 out.emit(&stats);
@@ -425,6 +507,9 @@ fn stream(
                 Ok(()) => {}
                 Err(e) => faults.note("draw", &e),
             }
+        }
+        if ticket.hdr && route.failed() {
+            break End::hdr("the HDR picture does not reach the screen");
         }
     };
     conn.close();
@@ -458,70 +543,10 @@ fn draw(
     drawn
 }
 
-/// The menu's input: pad, keys, mouse and touch as a pointer in logical
-/// units. `window` is the window's size in window coordinates, those of
-/// mouse events; touch counts from 0 to 1 and SDL makes no mouse of it.
-fn menu_raw(e: &SdlEvent, window: (u32, u32)) -> Option<Raw> {
-    let k = scale(window.1.max(1));
-    let finger = |x: f32, y: f32| (x * window.0 as f32 / k, y * window.1 as f32 / k);
-    match e {
-        SdlEvent::GamepadButtonDown { which, button, .. } => {
-            pad_raw(u32::from(*which), *button, true)
-        }
-        SdlEvent::GamepadButtonUp { which, button, .. } => {
-            pad_raw(u32::from(*which), *button, false)
-        }
-        SdlEvent::GamepadAxisMotion {
-            which, axis, value, ..
-        } => {
-            let axis = match axis {
-                Axis::LeftX => StickAxis::X,
-                Axis::LeftY => StickAxis::Y,
-                _ => return None,
-            };
-            Some(Raw::Stick {
-                pad: u32::from(*which),
-                axis,
-                value: *value,
-            })
-        }
-        SdlEvent::GamepadRemoved { which, .. } => Some(Raw::PadGone {
-            pad: u32::from(*which),
-        }),
-        SdlEvent::KeyDown {
-            keycode: Some(key),
-            repeat,
-            ..
-        } => key_raw(*key, true, *repeat),
-        SdlEvent::KeyUp {
-            keycode: Some(key), ..
-        } => key_raw(*key, false, false),
-        SdlEvent::MouseButtonDown {
-            mouse_btn: MouseButton::Left,
-            x,
-            y,
-            ..
-        } => Some(Raw::PointerDown { x: x / k, y: y / k }),
-        SdlEvent::MouseButtonUp {
-            mouse_btn: MouseButton::Left,
-            x,
-            y,
-            ..
-        } => Some(Raw::PointerUp { x: x / k, y: y / k }),
-        SdlEvent::MouseMotion { x, y, .. } => Some(Raw::PointerMove { x: x / k, y: y / k }),
-        SdlEvent::MouseWheel { y, .. } => Some(Raw::Wheel { y: *y }),
-        SdlEvent::FingerDown { x, y, .. } => {
-            let (x, y) = finger(*x, *y);
-            Some(Raw::PointerDown { x, y })
-        }
-        SdlEvent::FingerUp { x, y, .. } => {
-            let (x, y) = finger(*x, *y);
-            Some(Raw::PointerUp { x, y })
-        }
-        SdlEvent::FingerMotion { x, y, .. } => {
-            let (x, y) = finger(*x, *y);
-            Some(Raw::PointerMove { x, y })
-        }
-        _ => None,
-    }
+/// From now to `due`, on SDL's clock; without one for as long as the loop
+/// likes.
+fn until(due: Option<u64>) -> Duration {
+    due.map_or(Duration::MAX, |due| {
+        Duration::from_millis(due.saturating_sub(sdl3::timer::ticks()))
+    })
 }

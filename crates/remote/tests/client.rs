@@ -2,12 +2,15 @@
 //! player beside it, the hosts on the network and the transport's rules.
 
 mod support;
+// The address that wakes a host, in the file.
+#[path = "client/wake.rs"]
+mod wake;
 
 use std::os::unix::fs::PermissionsExt;
 
-use podstage_client::{ClientError, normalize_host};
+use podstage_client::{ClientError, Fingerprint, normalize_host};
 use podstage_remote::args::{self, Command, Missing, Start, StartMode};
-use podstage_remote::state::{ClientState, Pointer};
+use podstage_remote::state::{ClientState, Known, Pointer};
 use podstage_remote::{discover, play};
 use podstage_testkit::covers;
 use serde_json::json;
@@ -75,16 +78,264 @@ fn test_state_is_saved_private_and_reads_back() {
         device: "steamdeck".to_owned(),
         ..ClientState::default()
     };
-    state
-        .pointer
-        .insert("stream-a".to_owned(), Pointer::Desktop);
+    state.pointer = Pointer::Desktop;
     state.save(&path).expect("save");
     let mode = |p: &std::path::Path| std::fs::metadata(p).expect("stat").permissions().mode();
     assert_eq!(mode(&path) & 0o777, 0o600);
     assert_eq!(mode(path.parent().expect("parent")) & 0o777, 0o700);
     assert_eq!(ClientState::load(&path), state);
-    assert_eq!(state.pointer_of("stream-b"), Pointer::Game);
     assert!(!format!("{state:?}").contains("secret-token"));
+}
+
+fn known(last: u8) -> Known {
+    Known {
+        host: format!("http://192.168.1.{last}:47800"),
+        token: format!("secret-{last}"),
+        device: "tablet".to_owned(),
+        name: format!("pc-{last}"),
+        cert: None,
+        wake: None,
+    }
+}
+
+#[test]
+fn test_several_hosts_are_saved_and_read_back() {
+    covers!("R-CLT-02", "F-CLT-11");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("client.json");
+    let written = |state: &ClientState| -> serde_json::Value {
+        state.save(&path).expect("save");
+        assert_eq!(&ClientState::load(&path), state);
+        serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json")
+    };
+    let mut state = ClientState::default();
+    state.use_first(known(50), Some(""));
+    let one = written(&state);
+    assert!(one.get("hosts").is_none(), "one host: no new key: {one}");
+    state.use_first(known(51), Some("pc-50"));
+    let two = written(&state);
+    // A 0.12 client reads the host used last where it looks for it.
+    assert_eq!(two["host"], "http://192.168.1.51:47800");
+    assert_eq!(two["token"], "secret-51");
+    assert_eq!(
+        two["hosts"],
+        json!([{
+            "host": "http://192.168.1.50:47800", "token": "secret-50",
+            "device": "tablet", "name": "pc-50",
+        }])
+    );
+    assert!(!format!("{state:?} {:?}", state.hosts).contains("secret"));
+    // A new sign-in at a known address replaces the old one.
+    let again = Known {
+        token: "newer".to_owned(),
+        ..known(50)
+    };
+    state.use_first(again, Some("pc-51"));
+    assert_eq!(state.hosts, [known(51)]);
+    state.remove(&known(50).host);
+    assert_eq!(written(&state).get("hosts"), None, "one is left");
+    assert_eq!(
+        (&*state.host, &*state.token),
+        (&*known(51).host, "secret-51")
+    );
+    // The last one keeps its address for the next sign-in, as in 0.12.
+    state.remove(&known(51).host);
+    assert_eq!((&*state.host, &*state.token), (&*known(51).host, ""));
+}
+
+/// The host used last keeps its name in the file beside another host, for
+/// the start at which it is silent; alone it does not.
+#[test]
+fn test_the_name_of_the_host_used_last_is_saved_among_several() {
+    covers!("R-CLT-02", "F-CLT-11");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("client.json");
+    let name = |state: &ClientState| -> serde_json::Value {
+        state.save(&path).expect("save");
+        assert_eq!(&ClientState::load(&path), state);
+        let file = std::fs::read(&path).expect("read");
+        let file: serde_json::Value = serde_json::from_slice(&file).expect("json");
+        file.get("name").cloned().unwrap_or_default()
+    };
+    let mut state = ClientState::default();
+    state.use_first(known(50), None);
+    assert_eq!(name(&state), json!(null), "one host: no new key");
+    assert!(!state.rename(&known(50).host, "pc-new"));
+    assert_eq!(name(&state), json!(null));
+    state.use_first(known(51), Some("pc-50"));
+    assert_eq!(name(&state), "pc-51");
+    // What the host says it is called now; unchanged is no news.
+    assert!(state.rename(&known(51).host, "pc-new"));
+    assert!(!state.rename(&known(51).host, "pc-new"));
+    assert_eq!(name(&state), "pc-new");
+    assert!(state.rename(&known(50).host, "pc-old"));
+    // Another host becomes the one used last.
+    let next = state.known(&known(50).host).expect("known");
+    state.use_first(next, Some("pc-new"));
+    assert_eq!(
+        (name(&state), &*state.hosts[0].name),
+        (json!("pc-old"), "pc-new")
+    );
+    // The one used last is removed: the next one of three brings its own.
+    state.use_first(known(52), Some("pc-old"));
+    state.remove(&known(52).host);
+    assert_eq!(name(&state), "pc-old");
+    state.remove(&known(50).host);
+    assert_eq!(state.host, known(51).host);
+    assert_eq!(name(&state), json!(null), "one is left");
+}
+
+/// The certificate of each host is in the file once known; not known, the
+/// file is the one without it.
+#[test]
+fn test_the_certificate_of_a_host_is_saved_once_known() {
+    covers!("R-CLT-02", "F-CLT-12");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("client.json");
+    let written = |state: &ClientState| {
+        state.save(&path).expect("save");
+        assert_eq!(&ClientState::load(&path), state);
+        std::fs::read_to_string(&path).expect("read")
+    };
+    let (one, two) = (Fingerprint::of(b"one"), Fingerprint::of(b"two"));
+    let mut state = ClientState::default();
+    state.use_first(known(51), None);
+    state.use_first(known(50), Some("pc-51"));
+    let without = written(&state);
+    assert!(!without.contains("cert"), "{without}");
+    state.pin(&known(50).host, one);
+    state.pin(&known(51).host, two);
+    // An address without a sign-in has no place for one.
+    state.pin(&known(52).host, two);
+    let file: serde_json::Value = serde_json::from_str(&written(&state)).expect("json");
+    assert_eq!(file["cert"], one.to_string());
+    assert_eq!(file["hosts"][0]["cert"], two.to_string());
+    assert_eq!(file["host"], known(50).host);
+    // It goes along when another host is the one used last, and with the
+    // sign-in it belongs to.
+    let last = state.known(&known(51).host).expect("known");
+    state.use_first(last, Some("pc-50"));
+    assert_eq!((state.cert, state.hosts[0].cert), (Some(two), Some(one)));
+    state.remove(&known(50).host);
+    state.remove(&known(51).host);
+    let bare = ClientState {
+        host: known(51).host,
+        device: "tablet".to_owned(),
+        ..ClientState::default()
+    };
+    assert_eq!(state, bare);
+}
+
+/// A certificate that does not read is not "none known": that would send
+/// the token over http.
+#[test]
+fn test_a_damaged_certificate_costs_the_sign_in() {
+    covers!("R-CLT-02", "F-CLT-12");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("client.json");
+    let print = Fingerprint::of(b"one").to_string();
+    for bad in [json!(""), json!(5), json!(["x"]), json!(&print[1..])] {
+        let mut file = json!({
+            "host": known(50).host, "token": "last", "device": "tablet",
+            "pointer_mode": "desktop", "cert": bad,
+        });
+        let load = |file: &serde_json::Value| {
+            std::fs::write(&path, file.to_string()).expect("write");
+            ClientState::load(&path)
+        };
+        let state = load(&file);
+        assert_eq!((&*state.host, &*state.token), (&*known(50).host, ""));
+        assert_eq!(state.pointer, Pointer::Desktop);
+        // Another host takes its place, with its own certificate; a damaged
+        // one there goes.
+        let (mut damaged, mut other) = (json!(known(52)), json!(known(51)));
+        damaged["cert"] = file["cert"].clone();
+        other["cert"] = json!(print);
+        file["hosts"] = json!([damaged, other]);
+        let state = load(&file);
+        assert_eq!(
+            (&state.host, state.cert),
+            (&known(51).host, print.parse().ok())
+        );
+        assert_eq!(state.hosts, []);
+    }
+}
+
+/// A certificate names a PC: a sign-in there at a new address takes the
+/// place of the old one, wherever it is in the list.
+#[test]
+fn test_one_certificate_is_one_pc_whatever_its_address() {
+    covers!("F-CLT-11", "F-CLT-12");
+    let with = |last, cert: Option<&[u8]>| Known {
+        cert: cert.map(Fingerprint::of),
+        ..known(last)
+    };
+    let mut state = ClientState::default();
+    state.use_first(with(51, Some(b"two")), None);
+    state.use_first(with(50, Some(b"one")), Some("pc-51"));
+    state.use_first(with(61, Some(b"two")), Some("pc-50"));
+    assert_eq!(state.host, known(61).host);
+    assert_eq!(state.hosts, [with(50, Some(b"one"))]);
+    // The one used last, too: it does not join the others.
+    state.use_first(with(71, Some(b"two")), Some("pc-61"));
+    assert_eq!(state.host, known(71).host);
+    assert_eq!(state.hosts, [with(50, Some(b"one"))]);
+    // None known is no name.
+    let mut state = ClientState::default();
+    state.use_first(with(51, None), None);
+    state.use_first(with(50, None), Some("pc-51"));
+    assert_eq!(state.hosts, [known(51)]);
+}
+
+#[test]
+fn test_a_damaged_host_costs_only_its_own_sign_in() {
+    covers!("R-CLT-02", "F-CLT-11");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("client.json");
+    let load = |data: serde_json::Value| {
+        std::fs::write(&path, data.to_string()).expect("write");
+        ClientState::load(&path)
+    };
+    let good = json!(known(52));
+    let of = |key: &str, value: serde_json::Value| {
+        let mut entry = json!(known(51));
+        entry[key] = value;
+        entry
+    };
+    let damaged = [
+        json!(null),
+        json!("http://192.168.1.51:47800"),
+        json!({"host": "http://192.168.1.51:47800"}),
+        of("host", json!("")),
+        of("host", json!("http://192.168.1.51:47800/path")),
+        of("token", json!("")),
+        of("token", json!(5)),
+        of("name", json!(["pc"])),
+        // The host used last, and a second one of the same address.
+        json!(known(50)),
+        of("host", json!(known(52).host)),
+    ];
+    for entry in damaged {
+        let hosts = json!([good, entry]);
+        let state = load(json!({
+            "host": known(50).host, "token": "last", "device": "tablet", "hosts": hosts,
+        }));
+        assert_eq!((&*state.host, &*state.token), (&*known(50).host, "last"));
+        assert_eq!(state.hosts, [known(52)], "{entry}");
+    }
+    let state = load(json!({"host": known(50).host, "token": "last", "hosts": 5}));
+    assert_eq!((&*state.token, state.hosts.len()), ("last", 0));
+    // Damage to the host used last leaves the others their sign-ins.
+    for token in [json!(5), json!("")] {
+        let state = load(json!({
+            "host": known(50).host, "token": token, "hosts": [good, known(53)],
+        }));
+        assert_eq!(
+            (&*state.host, &*state.token),
+            (&*known(52).host, "secret-52")
+        );
+        assert_eq!(state.hosts, [known(53)]);
+    }
 }
 
 #[test]
@@ -138,6 +389,10 @@ fn test_prefill_ignored_when_signed_in() {
         ..signed.clone()
     };
     assert_eq!(args::prefill(&elsewhere, "", "", name).1, "ABC234");
+    // Any host this device is signed in at, not only the one used last.
+    let mut second = elsewhere;
+    second.hosts.push(known(50));
+    assert_eq!(args::prefill(&second, "", "", name).1, "");
     let set_up = Start {
         has_player: true,
         placed: true,

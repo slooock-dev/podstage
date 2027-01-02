@@ -1,10 +1,10 @@
 //! The folder scan: game folders walked for a start file, one row per
-//! folder with its best start file.
+//! folder with its best start file and up to [`MAX_STARTS`] to choose from.
 //!
 //! Every folder directly below a scanned folder is one suggestion (a
 //! scanned folder with startable files of its own is one itself). The scan
 //! keeps no records: a row's reference is the folder and the start file
-//! (home-relative paths). A folder a desktop Steam shortcut starts from
+//! (home-relative paths), one of the ones the row offers. A folder a desktop Steam shortcut starts from
 //! lists that shortcut's row instead (`desktop-steam`), unless it cannot be
 //! taken over; [`one`] reads only the scan's own row.
 //!
@@ -35,7 +35,9 @@ use std::path::{Path, PathBuf};
 
 use super::links::{self, Lead};
 use super::probe::{Budget, Patterns, Start, start_of};
-use super::{Cand, LINUX, MAX_SCAN_FOLDERS, SCAN_DEPTH, home_relative, note, plain, unreadable};
+use super::{
+    Cand, LINUX, MAX_SCAN_FOLDERS, MAX_STARTS, SCAN_DEPTH, home_relative, note, plain, unreadable,
+};
 use podstage_proto::api::{GameSource, SourceRef, StartKind};
 
 use crate::config::{self, GameKind};
@@ -53,8 +55,9 @@ mod desktop;
 use desktop::swap_desktop;
 
 const NAME: &str = GameSource::Scan.as_str();
-/// Art is taken from this depth and above.
-const ART_DEPTH: usize = 2;
+/// Art is taken from the game folder itself and from these folders in it:
+/// a deeper picture belongs to a part of the game, a mod for instance.
+const ART_DIRS: [&str; 6] = ["art", "artwork", "covers", "icons", "images", "pictures"];
 const SKIP_DIRS: [&str; 12] = [
     "drive_c",
     "dosdevices",
@@ -111,6 +114,11 @@ fn fence_of(ctx: &Ctx, cfg: &config::Config) -> Result<Vec<PathBuf>> {
     Ok(fence)
 }
 
+/// `path` lies in the sandbox root or a sandbox HOME.
+pub(crate) fn in_a_sandbox(ctx: &Ctx, cfg: &config::Config, path: &Path) -> Result<bool> {
+    Ok(fenced(path, &fence_of(ctx, cfg)?))
+}
+
 /// The pin for the rows' `runs_with`. An unreadable or oversized Steam
 /// config of the desktop gives the default pin (the row text only), and is
 /// logged: it never fails the scan.
@@ -140,8 +148,16 @@ pub(super) fn candidates(ctx: &Ctx, dirs: Option<&[PathBuf]>) -> Result<Vec<Cand
     let mut out: Vec<Cand> = found
         .iter()
         .map(|s| {
-            let leads = leads(s, &roots, home.as_ref(), &mut budget);
-            cand(s, &pin, &roots, leads)
+            let mut row = |at: usize| {
+                let leads = leads(s, at, &roots, home.as_ref(), &mut budget);
+                cand(s, at, &pin, &roots, leads)
+            };
+            let mut c = row(0);
+            let offered = s.starts.len().min(MAX_STARTS);
+            if offered > 1 {
+                c.starts = (0..offered).map(row).collect();
+            }
+            c
         })
         .collect();
     if !out.is_empty() {
@@ -152,7 +168,7 @@ pub(super) fn candidates(ctx: &Ctx, dirs: Option<&[PathBuf]>) -> Result<Vec<Cand
 
 /// The row `r#ref` (folder and start file) names, read again from its own
 /// folder as `candidates` reads it. `None` when the folder is gone or
-/// fenced, or a complete walk finds no such start file. `SourceUnreadable`
+/// fenced, or a complete walk offers no such start file. `SourceUnreadable`
 /// when the start file is not found and something was left out (a folder
 /// that cannot be listed, a file that cannot be read): it may be there.
 /// `Invalid` for a folder or target that is not absolute after expansion.
@@ -191,10 +207,11 @@ pub(super) fn one(ctx: &Ctx, r: &SourceRef) -> Result<Option<Cand>> {
     let wanted = fs::canonicalize(&wanted).unwrap_or(wanted);
     let pats = Patterns::new()?;
     let mut budget = Budget::new();
-    let mut sug = walk_folder(&pats, &folder_path, SCAN_DEPTH, &fence, &mut budget, true)?;
+    let sug = walk_folder(&pats, &folder_path, SCAN_DEPTH, &fence, &mut budget, true)?;
     let at = sug
         .starts
         .iter()
+        .take(MAX_STARTS)
         .position(|s| fs::canonicalize(&s.path).is_ok_and(|p| p == wanted));
     let Some(at) = at else {
         if sug.partial || sug.unlisted || budget.left_out > 0 {
@@ -206,18 +223,22 @@ pub(super) fn one(ctx: &Ctx, r: &SourceRef) -> Result<Option<Cand>> {
         }
         return Ok(None);
     };
-    // The reference's start file leads, as it did when the row was listed.
-    sug.starts.swap(0, at);
     let home = places::home_link_here(ctx);
-    let leads = leads(&sug, &roots, home.as_ref(), &mut budget);
-    let mut c = cand(&sug, &pin_of(ctx), &roots, leads);
+    let leads = leads(&sug, at, &roots, home.as_ref(), &mut budget);
+    let mut c = cand(&sug, at, &pin_of(ctx), &roots, leads);
     c.place = Some((folder.to_owned(), target.to_owned()));
     Ok(Some(c))
 }
 
-/// The links the first start file of `s` depends on.
-fn leads(s: &Suggestion, roots: &Roots, home: Option<&HomeLink>, budget: &mut Budget) -> Vec<Lead> {
-    links::leads(&s.folder, &s.starts[0], &s.links, roots, home, budget)
+/// The links start file `at` of `s` depends on.
+fn leads(
+    s: &Suggestion,
+    at: usize,
+    roots: &Roots,
+    home: Option<&HomeLink>,
+    budget: &mut Budget,
+) -> Vec<Lead> {
+    links::leads(&s.folder, &s.starts[at], &s.links, roots, home, budget)
 }
 
 /// `file` below the game folder `folder`, both compared resolved too; a
@@ -230,8 +251,9 @@ fn below(roots: &Roots, folder: &Path, file: &Path) -> String {
     }
 }
 
-fn cand(s: &Suggestion, pin: &str, roots: &Roots, leads: Vec<Lead>) -> Cand {
-    let best = &s.starts[0];
+/// The row of `s` with its start file `at`.
+fn cand(s: &Suggestion, at: usize, pin: &str, roots: &Roots, leads: Vec<Lead>) -> Cand {
+    let best = &s.starts[at];
     let mut c = Cand::new("", &s.name, best.kind);
     c.start = Some((below(roots, &s.folder, &best.path), best.form));
     c.leads = leads;
@@ -254,9 +276,11 @@ fn cand(s: &Suggestion, pin: &str, roots: &Roots, leads: Vec<Lead>) -> Cand {
     } else {
         LINUX.to_owned()
     };
-    let more_exe = s.starts[1..]
+    let more_exe = s
+        .starts
         .iter()
-        .filter(|x| x.kind == GameKind::Proton)
+        .enumerate()
+        .filter(|(i, x)| *i != at && x.kind == GameKind::Proton)
         .count();
     let linux_build =
         best.kind == GameKind::Proton && s.starts.iter().any(|x| x.kind == GameKind::Native);
@@ -449,7 +473,12 @@ impl Walk<'_> {
         for f in &files {
             let path = dir.join(f);
             let low = f.to_lowercase();
-            if ART_EXTS.iter().any(|e| low.ends_with(e)) && depth <= ART_DEPTH {
+            let pictures = depth == 0
+                || (depth == 1
+                    && dir
+                        .file_name()
+                        .is_some_and(|n| ART_DIRS.iter().any(|d| n.eq_ignore_ascii_case(d))));
+            if pictures && ART_EXTS.iter().any(|e| low.ends_with(e)) {
                 let stem = low.rsplit_once('.').map_or(low.as_str(), |(s, _)| s);
                 for (slot, words) in ART_WORDS {
                     if words.iter().any(|w| stem.contains(w))

@@ -86,8 +86,6 @@ fn images_argv(image: &str) -> Vec<String> {
         "podman",
         "images",
         "--filter",
-        "dangling=true",
-        "--filter",
         &format!("label=io.podstage.image={image}"),
         "--format",
         "json",
@@ -134,11 +132,17 @@ fn test_prune_removes_only_this_instances_superseded_images() {
         // Another program's untagged images.
         image_row("other", &[], json!({ "maintainer": "someone" }), 1000),
         image_row("bare", &[], Value::Null, 1000),
-        // This instance's current image, if podman ignored "dangling".
+        // This instance's current image, and the one before.
         image_row(
             "own-now",
             &[IMAGE],
             json!({ "io.podstage.image": IMAGE, "io.podstage.src-hash": "d4" }),
+            1000
+        ),
+        image_row(
+            "own-before",
+            &["localhost/podstage-session:previous"],
+            json!({ "io.podstage.image": IMAGE, "io.podstage.src-hash": "e5" }),
             1000
         ),
         // A development variant on top of this instance's image.

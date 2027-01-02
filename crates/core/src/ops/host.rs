@@ -9,17 +9,19 @@ use std::path::Path;
 use std::time::Duration;
 
 use podstage_proto::host::{Capabilities, HeadApp, HeadDevice, PermittedApps, StreamPhase};
-use podstage_proto::session_files::{StreamFile, limits, paths as share};
+use podstage_proto::session_files::StreamFile;
 use podstage_proto::{Code, Sid};
 
 use crate::auth::{self, devices, rights::Sandboxes};
 use crate::config::{self, Language};
 use crate::error::{Error, Result};
-use crate::fsx::{self, beneath};
+use crate::fsx;
 use crate::paths::IDENTITY_CERT;
+use crate::podman::argv::{self, Listen};
 use crate::podman::calls::{self, HeadRow, Stopped};
-use crate::podman::{argv, cgroup, image};
+use crate::podman::{cgroup, image};
 use crate::run::{Cmd, Ctx};
+pub use crate::session::state::stream;
 use crate::session::{apps, state};
 
 /// Beside the caps file: the id of the image whose probe wrote it.
@@ -137,6 +139,26 @@ pub fn probed_caps(ctx: &Ctx, id: &str) -> Option<String> {
     fs::read_to_string(ctx.paths.caps_file()).ok()
 }
 
+/// Drops the mark that the stored probe is of the current image: what the
+/// probe saw of the GPU changed with the graphics libraries podstage
+/// fetched. The next head start probes again, and a running service starts
+/// its head for it ([`probe_due`]).
+pub fn forget_probe(ctx: &Ctx) {
+    let stamp = ctx.paths.host_dir().join(CAPS_IMAGE_FILE);
+    match fs::remove_file(&stamp) {
+        Err(e) if !fsx::absent(&e) => {
+            log::warn!("the GPU is not probed again until the image changes: {e}");
+        }
+        _ => {}
+    }
+}
+
+/// A stored probe without its mark ([`forget_probe`]): the head that runs
+/// offers what the GPU encoded before.
+pub fn probe_due(ctx: &Ctx) -> bool {
+    ctx.paths.caps_file().exists() && !ctx.paths.host_dir().join(CAPS_IMAGE_FILE).exists()
+}
+
 /// The entries of `devices.set` for `paired` ([`devices::moonlight`]):
 /// each with its certificate as one PEM block ([`auth::canonical_pem`])
 /// and the ids of `listed` it may open. A device whose certificate does
@@ -201,26 +223,12 @@ pub fn payload(ctx: &Ctx) -> Result<(Vec<HeadDevice>, Vec<HeadApp>)> {
             app_id: *app_id,
             title: sid.to_string(),
             // A state that does not read is a session too.
-            running: state::load(ctx, sid)
+            running: state::load_session(ctx, sid)
                 .map_or(true, |r| r.is_some_and(|r| r.container.is_some())),
             streaming: stream(ctx, sid).and_then(streamer_of),
         })
         .collect();
     Ok((devices, apps))
-}
-
-/// `stream.json` of `sid`'s session; None when it is missing, too long or
-/// does not read.
-pub fn stream(ctx: &Ctx, sid: &Sid) -> Option<StreamFile> {
-    // The session writes the share dir: a link planted at the name would
-    // read another session's stream, a fifo would block the state for good.
-    let bytes = beneath::read(
-        &ctx.paths.share_dir(sid),
-        Path::new(share::STREAM),
-        limits::STREAM_FILE_BYTES,
-    )
-    .ok()??;
-    serde_json::from_slice(&bytes).ok()
 }
 
 /// The Moonlight device a stream state holds: its `cert_sha256` while the
@@ -246,6 +254,16 @@ pub fn is_cert(device: &str) -> bool {
     device.len() == 64 && device.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Where the head's ports belong now: on the LAN while the service serves
+/// the network (`lan`), or while a Moonlight device is paired, which would
+/// lose its host otherwise. The register is read only without `lan`.
+pub fn listen(ctx: &Ctx, lan: bool) -> Result<Listen> {
+    if lan || !devices::moonlight(ctx)?.is_empty() {
+        return Ok(Listen::Lan);
+    }
+    Ok(Listen::Closed)
+}
+
 /// A head [`start_head`] started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Started {
@@ -260,7 +278,8 @@ pub struct Started {
 /// through `image`, which then holds what the head runs.
 /// `Code::ImageMissing` without a session image this build can talk to,
 /// before anything runs: the supervisor waits for the image on that code.
-pub fn start_head(ctx: &Ctx, image: &image::Cache) -> Result<Started> {
+/// `on`: where its ports are open, fixed until it starts again.
+pub fn start_head(ctx: &Ctx, image: &image::Cache, on: Listen) -> Result<Started> {
     image.forget();
     let missing = |why: &str| {
         Error::new(
@@ -279,7 +298,7 @@ pub fn start_head(ctx: &Ctx, image: &image::Cache) -> Result<Started> {
     ensure_caps(ctx, &id)?;
     let cfg = config::load(ctx)?;
     let parent = cgroup::manager(ctx).as_deref() == Some(cgroup::SYSTEMD);
-    let argv = argv::head(ctx, &cfg, parent)?;
+    let argv = argv::head(ctx, &cfg, parent, on)?;
     stop_head(ctx)?;
     // `--rm` removes a head that ran; one whose start failed stays and
     // holds the name, which refuses every later run.
@@ -329,9 +348,6 @@ fn same_image(a: &str, b: &str) -> bool {
 /// The host's language: the config's, or `env` (the environment's) when
 /// it says `auto` or cannot be read.
 pub fn language(ctx: &Ctx, env: &str) -> String {
-    match config::load(ctx).map(|c| c.app.language) {
-        Ok(Language::En) => "en".to_owned(),
-        Ok(Language::De) => "de".to_owned(),
-        _ => env.to_owned(),
-    }
+    let set = config::load(ctx).map_or(Language::Auto, |c| c.app.language);
+    set.on(env).to_owned()
 }

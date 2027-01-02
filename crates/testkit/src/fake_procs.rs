@@ -143,6 +143,7 @@ struct Table {
     listing_fails: bool,
     reaped: Vec<u32>,
     held: BTreeSet<Port>,
+    outgoing: BTreeSet<Port>,
     hostname: String,
 }
 
@@ -271,9 +272,19 @@ impl FakeProcs {
         lock(&self.table).held.insert(port);
     }
 
+    /// An outgoing connection of some program has `port` from now on:
+    /// [`Procs::port_outgoing`] says so too.
+    pub fn connect_from(&self, port: Port) {
+        let mut table = lock(&self.table);
+        table.held.insert(port);
+        table.outgoing.insert(port);
+    }
+
     /// The holder of `port` let it go.
     pub fn release_port(&self, port: Port) {
-        lock(&self.table).held.remove(&port);
+        let mut table = lock(&self.table);
+        table.held.remove(&port);
+        table.outgoing.remove(&port);
     }
 
     /// `pids()` fails (a `/proc` that cannot be listed).
@@ -506,5 +517,9 @@ impl Procs for FakeProcs {
     /// Held only when the test holds it ([`FakeProcs::hold_port`]).
     fn port_held(&self, port: Port) -> Result<bool> {
         Ok(lock(&self.table).held.contains(&port))
+    }
+
+    fn port_outgoing(&self, port: Port) -> bool {
+        lock(&self.table).outgoing.contains(&port)
     }
 }

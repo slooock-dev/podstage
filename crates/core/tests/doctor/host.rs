@@ -2,9 +2,11 @@
 //! the configured games and the desktop entries.
 
 use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
 
+use podstage_core::steam::shared;
 use podstage_proto::api::CheckStatus::{Fail, Info, Ok, Warn};
-use podstage_testkit::covers;
+use podstage_testkit::{Lines, covers};
 
 use super::world::{World, failed, ran};
 
@@ -255,6 +257,7 @@ fn test_ntsync_is_information_only() {
 fn test_steam_install_and_unreadable_libraries() {
     covers!("F-DOC-02");
     let w = World::new();
+    w.system_file("/usr/share/wayland-sessions/desk.desktop", "");
     // No Steam while the seeded sandbox uses Steam.
     let row = w.row("steam");
     assert_eq!(row.status, Fail);
@@ -292,6 +295,78 @@ fn test_steam_install_and_unreadable_libraries() {
     let row = w.row("steam");
     assert_eq!(row.status, Warn);
     assert!(row.detail.starts_with("could not look"), "{}", row.detail);
+}
+
+/// The host's own Steam library: a row only where there is one, and never
+/// counted as the desktop's.
+#[test]
+fn test_the_shared_steam_library_has_a_row_of_its_own() {
+    covers!("F-DOC-02", "F-PRV-12");
+    let w = World::new();
+    w.system_file("/usr/share/wayland-sessions/desk.desktop", "");
+    let listed = |w: &World| {
+        let report = podstage_core::doctor::run_all_on(&w.ctx, &w.host, &Lines::default());
+        report.rows.iter().any(|r| r.id == "steam-library")
+    };
+    assert!(!listed(&w));
+    assert_eq!(w.row("steam").status, Fail);
+
+    let folder = w.ctx.paths.default_steam_library();
+    shared::ready(&w.ctx, &folder).unwrap();
+    assert!(listed(&w));
+    let row = w.row("steam-library");
+    assert_eq!(row.status, Ok, "{}", row.detail);
+    assert!(row.detail.contains("(0 games, "), "{}", row.detail);
+    let row = w.row("steam");
+    assert_eq!(row.status, Info);
+    assert_eq!(
+        row.detail,
+        "no desktop Steam; the sandboxes share this host's own Steam library"
+    );
+    // Beside a desktop Steam its row counts the desktop's libraries.
+    w.home_file(
+        ".local/share/Steam/steamapps/libraryfolders.vdf",
+        "\"libraryfolders\"\n{\n}\n",
+    );
+    assert_eq!(w.row("steam").detail, "~/.local/share/Steam (1 library)");
+
+    // Not writable: no game can be installed.
+    let steamapps = folder.join("steamapps");
+    fs::set_permissions(&steamapps, fs::Permissions::from_mode(0o555)).unwrap();
+    let row = w.row("steam-library");
+    fs::set_permissions(&steamapps, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(row.status, Fail, "{}", row.detail);
+    assert!(row.detail.contains("cannot be written"), "{}", row.detail);
+
+    // Away: its games are missing, nothing else is.
+    fs::remove_file(folder.join(".podstage-library")).unwrap();
+    let row = w.row("steam-library");
+    assert_eq!(row.status, Warn);
+    assert!(row.detail.contains("is missing"), "{}", row.detail);
+    assert_eq!(w.row("steam").detail, "~/.local/share/Steam (1 library)");
+
+    // A folder of the desktop Steam.
+    fs::remove_dir_all(&folder).unwrap();
+    symlink(w.home().join(".local/share/Steam"), &folder).unwrap();
+    let row = w.row("steam-library");
+    assert_eq!(row.status, Fail);
+    assert!(row.detail.contains("desktop Steam"), "{}", row.detail);
+}
+
+#[test]
+fn test_a_host_without_a_desktop_misses_no_steam() {
+    covers!("F-DOC-16");
+    let w = World::new();
+    // A server may have the empty folder of a package.
+    fs::create_dir_all(w.host.path("/usr/share/xsessions")).unwrap();
+    let row = w.row("steam");
+    assert_eq!(row.status, Info);
+    assert_eq!(
+        row.detail,
+        "no desktop on this host, so no desktop Steam to share games with"
+    );
+    w.system_file("/usr/share/xsessions/desk.desktop", "");
+    assert_eq!(w.row("steam").status, Fail);
 }
 
 #[test]

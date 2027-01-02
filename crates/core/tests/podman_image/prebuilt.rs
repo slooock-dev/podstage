@@ -46,10 +46,16 @@ fn packaged() -> (Scene, std::path::PathBuf) {
 /// progress line, and the staged `prebuilt/` files.
 fn built(s: &Scene) -> (String, String, BTreeMap<String, Vec<u8>>) {
     let stage = s.data().join("setup/image");
+    around_build(&s.fake);
     s.fake.on("podman", ["build"]).answer(ran(0, ""));
     let lines = Lines(Mutex::new(Vec::new()));
-    image::build(&s.ctx, &lines).unwrap();
-    let call = s.fake.calls().pop().unwrap().display();
+    renew::image(&s.ctx, &lines).unwrap();
+    let calls = s.fake.calls();
+    let call = calls
+        .iter()
+        .rfind(|c| c.args[0] == "build")
+        .unwrap()
+        .display();
     let host = call
         .split_whitespace()
         .find_map(|w| w.strip_prefix("HOST_BUILD="))
@@ -330,8 +336,9 @@ fn test_a_failed_build_starts_with_what_the_recipe_said() {
                error: failed retrieving file 'extra.db' from archive.archlinux.org\n\
                podstage: the packages did not arrive.\n\
                Error: building at STEP \"RUN arch-install\": exit status 1\n";
+    around_build(&s.fake);
     s.fake.on("podman", ["build"]).answer(ran(1, out));
-    let e = image::build(&s.ctx, &Lines(Mutex::new(Vec::new()))).unwrap_err();
+    let e = renew::image(&s.ctx, &Lines(Mutex::new(Vec::new()))).unwrap_err();
     let lines: Vec<&str> = e.detail.lines().collect();
     assert_eq!(lines[0], "the packages did not arrive.", "{}", e.detail);
     assert!(lines[1].contains("failed (exit 1):"), "{}", e.detail);

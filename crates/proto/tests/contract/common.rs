@@ -95,6 +95,8 @@ pub fn full_extra() -> ErrorExtra {
         in_use_by: Some("steamdeck".into()),
         probe_cause: Some(ProbeCause::GpuDevice.into()),
         probe_detail: Some("Vulkan: vkCreateDevice failed: ERROR_OUT_OF_DEVICE_MEMORY".into()),
+        need_bytes: Some(3 << 30),
+        free_bytes: Some(1 << 30),
     }
 }
 

@@ -13,7 +13,7 @@ The tray icon is the service's face on the host. Its mark has three states:
 </p>
 
 - **Ring**: a device asks for access, a Moonlight pairing waits for its PIN,
-  the session image is missing or a setup check fails.
+  the session image is missing or could not be built, or a setup check fails.
 - **Menu**, top to bottom: a line per session with device, game, fps and
   Mbit/s (a click opens its tab), the host's CPU, GPU and VRAM load, setup
   problems, *Allow device '…'* and, per Moonlight waiting for its PIN, its
@@ -34,10 +34,10 @@ Setup → *Notifications*, on by default (`app.notifications`). The tray tells
 once per event: a device asking for access with its number, a pairing waiting,
 a device starting to stream, a stream dropping while its session keeps
 running, a session that ended on its own, a start that failed, a setup check
-that newly fails and the image being ready. A click on a notice opens its
-page in the web UI, where the desktop passes clicks on. Per sandbox, stream
-starts and drops are each told once a minute; a start after a told drop is
-told anyway. A failed start from the tray is reported with notifications off
+that newly fails, an image build that failed and the image being ready. A click
+on a notice opens its page in the web UI, where the desktop passes clicks on.
+Per sandbox, stream starts and drops are each told once a minute; a start after
+a told drop is told anyway. A failed start from the tray is reported with notifications off
 too.
 
 ## Start podstage at login
@@ -67,11 +67,53 @@ access from the network is on. For a start before anyone logs in, also run
 
 ## Update the host
 
-Setup → *Check for updates* → *Open release page*, then replace the AppImage;
-AppImageUpdate or Gear Lever update the file in place. Start it once: the unit
-moves to the new file and restarts once no start, stop or job runs, and
-running sessions stay up. *Build image* again when Setup says the update needs
-a new image.
+Setup → *Check for updates*. podstage looks for a release only at this press and
+never installs one by itself.
+
+**By button**: *Update to <version>* downloads the release from GitHub, compares
+it with its checksum ([what that proves](security-guide.md#where-the-software-comes-from)),
+asks it whether it is the version you saw and can read your settings and devices,
+and restarts podstage as it, while no session runs. The new file lies beside the
+old one as `podstage-<version>-x86_64.AppImage`; unit, menu entry and login start
+move to it. On a device that manages the PC, the podstage client has the same in
+its menu, *Update this PC*, once it is itself of the PC's version. Signed-in
+devices stay signed in.
+
+- **The new version does not start**: if it gives no answer within two minutes,
+  the version before comes back by itself, with its settings and devices. Setup
+  says so and offers that version no more; a later one it does.
+- **The power goes out meanwhile**: the PC starts the version before, or the new
+  one if that had answered already.
+- **The disk is full**: the version before runs again. Until there is room, Setup
+  says that the PC prepares the version, and settings the new one had changed
+  come back only then.
+- ***Back to <version>*** starts the version before again, with the settings and
+  devices of now. It is there while that AppImage is: the next update deletes
+  it, so one is kept at most. A second instance (`PODSTAGE_INSTANCE`) needs an
+  AppImage of its own for that reason.
+
+**By hand**: where there is no button, Setup says why: the release does not hold
+all its files yet, podstage runs from a source tree or from another copy than
+its service, or it may not write into its folder, or everybody may. Then *Open
+release page* and replace the AppImage; AppImageUpdate or Gear Lever update the
+file in place. Start it once: the unit moves to the new file and restarts once
+no start, stop or job runs, and running sessions stay up.
+
+**The session image**: when the update needs a new one, the service builds it by
+itself as soon as no session runs or starts, at a low share of CPU and disk.
+That can download more than 1 GB; Setup → *Build the session image after an
+update* (`app.build_image`) turns it off, and *Build image* then does it. Until
+it is there, sessions start from the image before, unless that one is too old
+for this podstage: then the `image` check fails. A failed build is not repeated
+by itself: the tray tells of it, the `image` check says why, and *Build image*
+tries again. A first install builds nothing before you say so.
+
+**Way back**: *Back to <version>*, or delete this AppImage and start the one
+before: it takes the service over only once the newer file is gone. Its session
+image is kept as `:previous` and is in use again at once, without a build. One
+image is kept, so this goes one version back; an older one builds its image
+again. podstage 0.12 and older do not look for the kept image and ask for *Build
+image*.
 
 **Way back to 0.11**: it does not read a device list with a device that only
 plays, and then no device gets in. Remove those devices first, or set them to
@@ -88,6 +130,11 @@ When the host runs another version, the client offers its package: *Update now*
 or *Later*; the menu then keeps *Update to <version>*. A host with another API
 level requires the update. The download must match the host's size and sha256
 and report the expected version before it replaces the client.
+
+A client signed in at several PCs offers only a version higher than its own,
+from the PC with the highest, and requires none. A 0.12 client knows only the PC
+used last and drops the others, and what it remembered of your PC's certificate,
+from `client.json` when it saves.
 
 **Rollback**: the previous client stays as `podstage.AppImage.prev`. If the new
 one does not come up, the next start through the Steam shortcut rolls back to
@@ -108,7 +155,7 @@ The full list of its files: [devices.md](devices.md#see-what-the-client-changes)
 
 Setup → *Remove podstage*, or `podstage uninstall`, detects and removes what
 setup created: udev rules, firewall ports, the session images, the user unit,
-data, configuration and the desktop entries. Root steps are printed or, in a
+data, configuration, the desktop entries and fetched NVIDIA libraries. Root steps are printed or, in a
 local session, run behind pkexec.
 
 | Option | Effect |
@@ -119,7 +166,8 @@ local session, run behind pkexec.
 | `--shared` | also remove shared pieces other software may use: the mDNS firewall service |
 | `--yes` | no confirmation prompt |
 
-The program itself goes last: delete the AppImage.
+The program itself goes last: delete the AppImage, and the version before beside
+it if an update by button kept one.
 
 ## Move from an older version
 

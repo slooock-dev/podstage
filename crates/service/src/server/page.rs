@@ -1,14 +1,13 @@
-//! The https side of the web port: the stream page for a browser, and
-//! nothing else.
+//! The stream page for a browser, on the https side of the web port
+//! ([`super::secure`]), and the certificate of that side.
 //!
 //! WebTransport and WebCodecs exist in a secure context only, so the page
-//! cannot come over the web UI's http. What a TLS client reaches here is the
-//! fixed list [`FILES`], over GET and HEAD, after the web UI's own guards for
-//! the header count and the Host (DNS rebinding). No route of the API, no
-//! folder, no upload. A browser sends the web UI's cookies here as well, they
-//! ignore scheme and port: this side reads no cookie and no token, sets none
-//! and answers the same with or without them. No CORS header, and no other
-//! page may frame this one.
+//! cannot come over the web UI's http. What answers here is the fixed list
+//! [`FILES`], over GET and HEAD, after the web UI's own guards for the header
+//! count and the Host (DNS rebinding): no folder, no upload. A browser sends
+//! the web UI's cookies here as well, they ignore scheme and port: the page
+//! reads no cookie and no token, sets none and answers the same with or
+//! without them. No CORS header, and no other page may frame this one.
 //!
 //! The page has no ticket and asks the host for none. The web UI that opened
 //! it hands it one (`web/js/play_tab.mjs`, `opener.js` of the page); it finds
@@ -26,6 +25,7 @@ use std::time::{Duration, SystemTime};
 use hyper::body::Incoming;
 use hyper::header::{ALLOW, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HeaderName, HeaderValue};
 use hyper::{HeaderMap, Method, Request, Response, StatusCode};
+use podstage_client::Fingerprint;
 use podstage_core::config::WebConfig;
 use podstage_core::run::Ctx;
 use podstage_core::session::files::LOCAL_NAMES;
@@ -79,8 +79,9 @@ pub static FILES: &[(&str, &str, &[u8])] = &[
 /// client asks for the certificate, and each try writes a log line.
 const RETRY: Duration = Duration::from_secs(3600);
 
-/// The certificate the page is served with, None when it could not be made:
-/// the web UI then offers no "Play here" to a browser.
+/// The certificate of the https side, None when it could not be made: no TLS
+/// client is answered then, and the web UI offers no "Play here" to a
+/// browser.
 pub struct StreamPage {
     file: PathBuf,
     name: String,
@@ -104,6 +105,18 @@ impl StreamPage {
             held: Mutex::new(held),
             retry_at: Mutex::new(None),
         }
+    }
+
+    /// Whether a TLS client is answered.
+    pub fn serves(&self) -> bool {
+        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.is_some()
+    }
+
+    /// The SHA-256 of the certificate, None without one.
+    pub fn fingerprint(&self) -> Option<Fingerprint> {
+        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.as_ref().map(|h| h.fingerprint)
     }
 
     /// The address of the page by the name a request used: None without a
@@ -151,7 +164,7 @@ pub(super) async fn acceptor(shared: &Arc<Shared>) -> Option<TlsAcceptor> {
         .flatten()
 }
 
-/// The answer to one request of a TLS client, which arrived on the address
+/// The answer to one request for the page, which arrived on the address
 /// `arrived`.
 pub(super) async fn answer(
     shared: Arc<Shared>,

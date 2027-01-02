@@ -164,7 +164,8 @@ PC
 static_libs() {
     local stamp name lib libs requires
     stamp=$({
-        sha256sum tools/build_play.sh vendor/pins.toml packaging/bundled.list
+        sha256sum tools/build_play.sh vendor/pins.toml packaging/bundled.list \
+            vendor/patches/sdl3/*.patch
         manifest
     } | sha256sum | cut -d' ' -f1)
     if [ -f "$deps/stamp" ] && [ "$(cat "$deps/stamp")" = "$stamp" ]; then

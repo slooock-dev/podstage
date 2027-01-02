@@ -1,4 +1,4 @@
-//! The play routes: state, start check, start and stop (jobs), preview,
+//! The play routes: state, the game library, start check, start and stop (jobs), preview,
 //! logs, the stream ticket, Moonlight's connect facts and the streamed
 //! login with its finish (jobs).
 //!
@@ -18,11 +18,12 @@ use hyper::header::{CACHE_CONTROL, ETAG, HeaderValue, IF_NONE_MATCH};
 use hyper::{HeaderMap, StatusCode};
 use podstage_core::auth::rights;
 use podstage_core::fsx;
-use podstage_core::ops::play;
+use podstage_core::ops::{handover, host, play};
+use podstage_core::podman::argv::Listen;
 use podstage_proto::Code;
 use podstage_proto::api::{
-    ConnectRequest, FinishLogin, LogQuery, LoginRequest, PreviewQuery, StartRequest, StopRequest,
-    StreamRequest,
+    ConnectRequest, FinishLogin, LogQuery, LoginRequest, PreviewQuery, StartRequest, State,
+    StopRequest, StreamRequest,
 };
 use sha2::{Digest, Sha256};
 
@@ -34,6 +35,7 @@ use crate::static_files::matches_etag;
 
 pub static HANDLERS: &[(&str, Handler)] = &[
     ("play.state", state),
+    ("play.library", library),
     ("play.check", check),
     ("play.start", start),
     ("play.stop", stop),
@@ -46,14 +48,33 @@ pub static HANDLERS: &[(&str, Handler)] = &[
 ];
 
 /// `GET /api/v1/state`, as the caller reads it: a device sees a job of
-/// a local-only route without its progress ([`Snapshot::for_reader`]).
+/// a local-only route without its progress ([`Snapshot::for_reader`]). The
+/// codes of a handover are added for the device they are meant for, and the
+/// address that wakes this host for every device that reached an armed
+/// network card: both over TLS only, and neither enters the shared state.
 ///
 /// [`Snapshot::for_reader`]: crate::snapshot::Snapshot::for_reader
 pub fn state(shared: &Shared, req: Req) -> Answer {
     let state = shared
         .snapshot
         .for_reader(&shared.ctx, &shared.jobs, req.caller.as_ref())?;
+    if let (true, Some(caller)) = (req.tls, &req.caller) {
+        let offers = handover::offers(&shared.ctx, caller);
+        let wake = (shared.wake)(arrival(&req));
+        if !offers.is_empty() || wake.is_some() {
+            let mut state = State::clone(&state);
+            state.offers = (!offers.is_empty()).then_some(offers);
+            state.wake = wake;
+            return Reply::ok(&state);
+        }
+    }
     Reply::ok(&*state)
+}
+
+/// `GET /api/v1/library`, cut to the caller's sandboxes where it only
+/// plays.
+fn library(shared: &Shared, req: Req) -> Answer {
+    Reply::ok(&play::library(&shared.ctx, req.caller()?)?)
 }
 
 /// A start request with a sandbox a client may name.
@@ -164,11 +185,16 @@ fn stream(shared: &Shared, req: Req) -> Answer {
     Reply::ok(&ticket)
 }
 
-/// The arrival address first (unless it is loopback), then the LAN's.
+/// The arrival address first (unless it is loopback), then the LAN's; none
+/// while the head's ports are closed.
 fn connect(shared: &Shared, req: Req) -> Answer {
     let body: ConnectRequest = req.json()?;
     client_sid("sandbox", body.sandbox.clone())?;
     let addresses = || {
+        let listen = host::listen(&shared.ctx, shared.lan_bound());
+        if listen.is_ok_and(|on| on == Listen::Closed) {
+            return Vec::new();
+        }
         let mut all: Vec<IpAddr> = vec![arrival(&req)];
         all.retain(|a| !a.is_loopback());
         all.extend(

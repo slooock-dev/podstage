@@ -7,9 +7,11 @@ pub mod contract;
 pub mod host;
 pub mod i18n;
 pub mod ids;
+pub mod mac;
 pub mod session_files;
 pub mod stream;
 pub mod unknown;
 
 pub use codes::{ApiError, Blocker, Code};
 pub use ids::{DeviceId, GameId, IdError, Sid};
+pub use mac::Mac;

@@ -4,6 +4,26 @@ use super::games::VaultStatus;
 use crate::ids::{GameId, Sid};
 use serde::{Deserialize, Serialize};
 
+/// Every vault of the games that sync saves, in the order of SaveState, then by name; empty
+/// while none does.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SaveList {
+    pub saves: Vec<SaveEntry>,
+}
+
+/// One vault of a game: sandbox null for a vault every sandbox shares. state: the first that
+/// applies.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SaveEntry {
+    pub game: GameId,
+    pub name: String,
+    pub sandbox: Option<Sid>,
+    #[serde(deserialize_with = "crate::unknown::read")]
+    pub state: SaveState,
+    pub last_sync: Option<u64>,
+    pub snapshots: u32,
+}
+
 /// The save sync of a game. scope shared: one vault for every sandbox, read through sandbox
 /// (null while no sandbox shows the game). save_sync false: the pairs are kept but not synced.
 /// save_lock: who holds the game's save lock, null while it is free.
@@ -130,6 +150,19 @@ str_enum! {
     SaveScope {
         Shared = "shared",
         Sandbox = "sandbox",
+    }
+}
+
+str_enum! {
+    /// conflict: both sides changed. problem: a pair cannot sync or the vault does not read.
+    /// locked: the game runs on the desktop, nothing syncs. waiting: never synced, or saves
+    /// still in the sandbox. synced: as of last_sync.
+    SaveState {
+        Conflict = "conflict",
+        Problem = "problem",
+        Locked = "locked",
+        Waiting = "waiting",
+        Synced = "synced",
     }
 }
 

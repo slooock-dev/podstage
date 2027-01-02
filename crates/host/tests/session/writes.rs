@@ -7,6 +7,7 @@
 
 use super::*;
 
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[test]
@@ -59,4 +60,27 @@ fn no_state_is_written_while_the_tick_holds_its_look_at_the_state() {
         h.until_phase("starting").device.as_deref(),
         Some("steamdeck")
     );
+}
+
+#[test]
+fn state_files_are_replaced_atomically() {
+    covers!("F-HST-10");
+    let dir = tempfile::tempdir().expect("temp dir");
+    let outside = tempfile::tempdir().expect("temp dir");
+    let target = outside.path().join("kept");
+    std::fs::write(&target, "kept").expect("write");
+    symlink(&target, dir.path().join("stream.json")).expect("symlink");
+    let h = Harness::start_in(dir, 60);
+    h.until("stream.json is a file", |h| {
+        std::fs::symlink_metadata(h.dir.path().join("stream.json"))
+            .is_ok_and(|m| m.file_type().is_file())
+    });
+    assert_eq!(std::fs::read_to_string(&target).expect("read"), "kept");
+    let stats = h.dir.path().join("stats.json");
+    h.until("stats.json exists", |_| stats.exists());
+    let first = std::fs::metadata(&stats).expect("stats").ino();
+    h.until("stats.json is replaced", |_| {
+        std::fs::metadata(&stats).is_ok_and(|m| m.ino() != first)
+    });
+    assert!(h.stats().is_some());
 }

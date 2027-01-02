@@ -26,10 +26,10 @@ use crate::config;
 use crate::error::{Error, Result};
 use crate::locks;
 use crate::podman::calls::{self, Inspect, OLD_CONTAINER};
-use crate::run::Ctx;
+use crate::run::{Ctx, Silent};
 use crate::sandbox;
 use crate::session::lifecycle::{self, StopReport};
-use crate::session::state;
+use crate::session::{state, way};
 
 /// What the question about the older version's session may take.
 const OTHER_SESSION_WAIT: Duration = Duration::from_secs(15);
@@ -160,6 +160,10 @@ pub(super) fn idle(ctx: &Ctx) -> Result<()> {
 /// (`Code::SavePending`, when no stop failed): its saves may not have
 /// reached the host, and its HOME may not go. The sandboxes stopped.
 pub(super) fn stop_sessions(ctx: &Ctx, removed: &str) -> Result<Vec<Sid>> {
+    if way::working(ctx) {
+        // Stopped under the hands of who drives it, it would start again.
+        drop(way::first(ctx, &Silent)?);
+    }
     let mut sids = live(ctx)?;
     match state::sids(ctx) {
         Ok(more) => sids.extend(more),

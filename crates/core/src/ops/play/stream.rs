@@ -17,31 +17,35 @@ use podstage_proto::api::{
     BrowserTicket, ConnectInfo, ConnectRequest, NativeTicket, StreamAudio, StreamKind, StreamMode,
     StreamRequest, StreamTicket,
 };
+use podstage_proto::host::beside::ASK_S;
 use podstage_proto::host::{
-    AppCommand, Audio, BROWSER_FPS, BROWSER_HEIGHT, BROWSER_WIDTH, BrowserPrepareRequest, Mode,
-    Peer, PrepareRequest, browser_mode_fits,
+    AppCommand, Audio, BROWSER_FPS, BROWSER_HEIGHT, BROWSER_WIDTH, Beside, BrowserPrepareRequest,
+    Mode, Peer, PrepareRequest, Sends, browser_mode_fits,
 };
-use podstage_proto::stream::exact_fps;
+use podstage_proto::stream::{PlayCodec, exact_fps};
 use podstage_proto::{Code, Sid};
 
-use crate::auth::rights;
-use crate::config;
+use crate::auth::{devices, rights};
+use crate::config::{self, Config};
 use crate::error::{Error, Result};
 use crate::ops::host;
 use crate::run::{Caller, Cmd, Ctx, Outcome};
 use crate::sandbox;
-use crate::session::apps;
-use crate::session::files::{self, App};
-use crate::session::hostlink::{self, Link};
+use crate::session::files::{self, App, Queued};
+use crate::session::hostlink::{self, Hello, Link};
 use crate::session::keys::Keys;
 use crate::session::state::{self, Record};
+use crate::session::{Kind, apps};
 use crate::sys;
 
 use super::device::{self, SANDBOX};
-use super::queued;
+use super::{into, queued, refusal};
 
 /// What a ticket waits for each answer of the streamer.
-const TICKET_WAIT: Duration = Duration::from_secs(20);
+pub const TICKET_WAIT: Duration = Duration::from_secs(20);
+/// The same for a ticket beside the device that plays: the streamer answers
+/// once its player did.
+pub const ASK_WAIT: Duration = Duration::from_secs(ASK_S + 15);
 /// What `ip` may take to list the host's addresses.
 const IP_TIMEOUT: Duration = Duration::from_secs(5);
 /// The arguments of `ip` that list the host's global IPv4 addresses.
@@ -78,6 +82,20 @@ const STEREO: Audio = Audio {
 /// `Code::Forbidden` again when the caller's rights narrowed while the
 /// launch was prepared (the launch is cancelled). A resume of the
 /// caller's own stream answers that stream's mode.
+///
+/// The ticket is HDR where the client names a codec it shows in HDR that the
+/// session encodes at 10 bit, and the session started with
+/// `experimental.hdr`, which is still on. A running session keeps its
+/// dynamic range: the ticket of an SDR one is SDR whatever was asked, and a
+/// client that names no codec gets `Code::Invalid` with the field `hdr` for
+/// an HDR one, the session left as it is.
+///
+/// With `req.beside` the ticket is one beside the device that plays
+/// ([`beside`]): it starts nothing, answers the running stream's mode, and
+/// its client sends neither mouse nor keyboard.
+///
+/// `req.game` is the game the session goes into ([`into`]), started only
+/// once the ticket stands.
 pub fn stream_ticket(
     ctx: &Ctx,
     caller: Caller,
@@ -95,10 +113,16 @@ pub fn stream_ticket(
     )?;
     if req.kind == StreamKind::Browser {
         page_mode(&mode)?;
+        if req.beside.is_some() {
+            return Err(config::field("beside", "a browser streams beside nobody"));
+        }
+    }
+    if req.beside.is_some() && req.game.is_some() {
+        return Err(config::field("game", "a stream beside starts no game"));
     }
     let cfg = config::load(ctx)?;
     sandbox::find(&cfg, sid)?;
-    let record = match state::load(ctx, sid)? {
+    let record = match state::load_session(ctx, sid)? {
         Some(record) if record.container.is_some() => record,
         _ => {
             return Err(Error::new(
@@ -108,13 +132,14 @@ pub fn stream_ticket(
             .with(SANDBOX, sid.as_str()));
         }
     };
+    let asked = into::asked(ctx, &cfg, sid, &record, req.game.as_deref())?;
     let container = record.container.as_deref().unwrap_or_default();
     let (mut link, hello) = device::proven(ctx, sid, container, TICKET_WAIT)?;
     let codecs = hello.capabilities.codecs;
     if codecs == 0 {
         return Err(hostlink::no_codec::refusal(sid, hello.probe.as_ref()));
     }
-    let queued = queued::pending(ctx, sid, &record);
+    let queued = into::carried(asked, queued::pending(ctx, sid, &record));
     let app = files::app_command(App::of(record.kind, record.surface), queued);
     let device = match &caller {
         Caller::Device(id) => Some(id.as_str().to_owned()),
@@ -122,6 +147,7 @@ pub fn stream_ticket(
     };
     if req.kind == StreamKind::Browser {
         let page = Page {
+            cfg: &cfg,
             sid,
             record: &record,
             container,
@@ -133,6 +159,7 @@ pub fn stream_ticket(
             },
             app,
             carried: queued,
+            asked,
         };
         return browser_ticket(ctx, &mut link, &caller, page, address, client)
             .map(StreamTicket::Browser);
@@ -143,21 +170,51 @@ pub fn stream_ticket(
         peer => (address, peer),
     };
     let mode = device::taken(mode, &hello);
+    let beside = match req.beside {
+        Some(sends) => Some(beside(ctx, &caller, sends, req.sealed, &hello)?),
+        None => None,
+    };
+    let joins = beside.is_some();
+    if joins {
+        link.set_timeout(ASK_WAIT);
+    }
+    let ten_bit = |c: &PlayCodec| c.hdr_bit().is_some_and(|bit| codecs & bit != 0);
+    let hdr = cfg.experimental.contains("hdr")
+        && device::keeps_range(&hello)
+        && req.hdr.iter().any(ten_bit);
     let keys = Keys::new()?;
-    let prepare = PrepareRequest {
+    let mut prepare = PrepareRequest {
         id: 0,
         device,
         app_id: apps::app_id(sid),
         mode: mode.clone(),
         keys: keys.wire(),
         audio: STEREO,
-        hdr: false,
+        hdr,
         bitrate_kbps: None,
-        app: Some(app),
+        app: (!joins).then_some(app),
+        own_guide: req.own_guide && hello.capabilities.own_guide,
+        sealed: req.sealed && hello.capabilities.sealed,
+        // Nobody watches somebody sign in to Steam.
+        lets_in: req.lets_in && hello.capabilities.beside && record.kind != Kind::Login,
+        beside,
         peer,
     };
-    let answer = device::prepare_on(ctx, sid, container, &mut link, &caller, prepare)?;
+    let first = device::prepare_on(ctx, sid, container, &mut link, &caller, prepare.clone());
+    let answer = match first {
+        // The running session is SDR, which this device shows too. The
+        // streamer judges again: the range it takes is the session's, and
+        // the ticket's.
+        Err(e) if hdr && refusal::other_range(&e) => {
+            prepare.hdr = false;
+            device::prepare_on(ctx, sid, container, &mut link, &caller, prepare.clone())?
+        }
+        answer => answer?,
+    };
     queued::sent(ctx, sid, &record, queued, !answer.resumed);
+    if let Some(app) = asked.filter(|_| answer.resumed) {
+        into::running(ctx, &cfg, sid, &record, app);
+    }
     // A resume keeps the running stream's mode; the client draws that one.
     let shown = answer
         .resumed
@@ -184,22 +241,40 @@ pub fn stream_ticket(
             mask: STEREO.mask,
         },
         codecs,
-        hdr: false,
-        mouse_keyboard: record.mouse_keyboard,
+        hdr: prepare.hdr,
+        mouse_keyboard: record.mouse_keyboard && !joins,
+        sealed: hello.capabilities.sealed,
     }))
+}
+
+/// What the streamer is told of `caller`, which wants to stream beside the
+/// device that plays: its name from the register, never one it sends.
+/// `Code::Invalid` with the field `beside` for a caller without one, for one
+/// that does not take the stream encrypted alone (`sealed`), and for a
+/// streamer of an older build, which would take the request for a launch.
+fn beside(ctx: &Ctx, caller: &Caller, sends: Sends, sealed: bool, hello: &Hello) -> Result<Beside> {
+    let device = match caller {
+        Caller::Device(id) if hello.capabilities.beside && sealed => devices::find(ctx, id)?,
+        _ => None,
+    };
+    let none = || config::field("beside", "this session takes no device beside its player");
+    let name = device.ok_or_else(none)?.name;
+    Ok(Beside { name, sends })
 }
 
 /// What a browser ticket launches: `device`'s stream of `sid` (session
 /// `record`, container `container`) with `app` at `mode`, `app` carrying
-/// the queued app `carried`.
+/// the queued app `carried`, which is the game `asked` for if there is one.
 struct Page<'a> {
+    cfg: &'a Config,
     sid: &'a Sid,
     record: &'a Record,
     container: &'a str,
     device: Option<String>,
     mode: Mode,
     app: AppCommand,
-    carried: Option<u64>,
+    carried: Option<Queued>,
+    asked: Option<u64>,
 }
 
 /// The streamer's ticket for the stream page of `page`, on the proven
@@ -229,6 +304,9 @@ fn browser_ticket(
         l.browser_prepare(prepare)
     })?;
     queued::sent(ctx, sid, page.record, page.carried, answer.launches);
+    if let Some(app) = page.asked.filter(|_| !answer.launches) {
+        into::running(ctx, page.cfg, sid, page.record, app);
+    }
     Ok(BrowserTicket {
         sandbox: sid.clone(),
         url: answer.url,

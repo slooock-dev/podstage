@@ -93,7 +93,9 @@ fn appears(game: &Game) -> String {
         .iter()
         .map(|a| {
             let mut text = a.sandbox.to_string();
-            if !a.left_out.is_empty() {
+            if a.status == EntryStatus::PathMissing {
+                text.push_str(" (path missing)");
+            } else if !a.left_out.is_empty() {
                 text.push_str(" (left out)");
             }
             if a.autostart {
@@ -121,7 +123,10 @@ fn state(game: &Game, status: Option<&GameStatus>, single: bool) -> String {
                 if a.autostart {
                     out.push("autostart".to_owned());
                 }
-                if !a.left_out.is_empty() {
+                // A missing start file is the first reason of the leave-out:
+                // the status says it.
+                let gone = a.status == EntryStatus::PathMissing;
+                if !a.left_out.is_empty() && !gone {
                     out.push(format!("left out: {}", a.left_out));
                 }
                 match a.status {

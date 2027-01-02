@@ -59,7 +59,7 @@ fn test_a_download_that_fails_runs_again() {
 }
 
 /// Nothing is installed from a partial download, and the last line names
-/// the server for the build's error (`image::build`).
+/// the server for the build's error (`renew::image`).
 #[test]
 fn test_a_server_that_never_delivers_ends_the_build_with_its_name() {
     podstage_testkit::covers!("F-RUN-05");

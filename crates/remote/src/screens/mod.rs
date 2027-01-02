@@ -5,22 +5,31 @@
 //! acts on a page that did not show what it was for.
 
 mod access;
+mod ask;
 mod assistant;
+mod choice;
 mod connect;
 mod entry;
+mod games;
 mod host;
+mod hostupdate;
 mod inbox;
 mod keys;
 mod layout;
 mod menu;
+mod offers;
+mod pc;
+mod pcs;
 mod session;
 mod shell;
+mod steam;
 mod stream;
 mod tiles;
+mod trust;
 mod unreachable;
 mod update;
+mod wake;
 
-use std::collections::BTreeMap;
 use std::net::SocketAddrV4;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -28,35 +37,48 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use podstage_client::{Client, ClientError, Transport};
+use podstage_client::ClientError;
 use podstage_core::run::Runner;
-use podstage_proto::api::{Hello, State, StreamMode};
-use podstage_proto::{Code, Sid};
-use podstage_sdlui::widgets::Image;
+use podstage_proto::api::{
+    GameLibrary, Hello, Sandbox, State, SteamApp, SteamGames, SteamWork, StreamMode,
+};
+use podstage_proto::{Mac, Sid};
 use podstage_sdlui::{Action, Frame, Id};
 
 pub use access::Access;
+pub use ask::Restart;
 pub use assistant::{Assistant, Button as SetupButton, Step as SetupStep};
+pub use choice::Choice;
 pub use connect::{FlowEvent, FlowHandle, status_text};
+pub use games::{
+    Game, Games, Install, Offer, OneGame, OneRow, Order, Place, Places, Room, Row as GameRow,
+    Wanted,
+};
 pub use host::{Host, Row as HostRow};
+pub use hostupdate::{HostUpdate, Phase as HostUpdatePhase};
 pub use menu::{Menu, Pick};
+pub use pc::{Key, Pc};
+pub use pcs::{Pcs, Prompt as PcPrompt, PromptPick, Row as PcRow};
 pub use session::{Do, Kind, Local, Row, Session, notices, quality_lines, screen_for};
 pub use shell::Shell;
+pub use steam::SteamPage;
 pub use stream::StreamPage;
 pub use tiles::Tiles;
+pub use trust::Trust;
 
 pub(crate) use layout::{
     SECONDARY_H, actions, bottom, column, dialog, heading_at, left, page, paragraph, scroll, step,
 };
 pub use unreachable::Unreachable;
 pub use update::{OWN_VERSION, Phase as UpdatePhase, Prompt as UpdatePrompt};
+pub use wake::Wake;
 
 use crate::args::{Missing, StartMode};
 use crate::discover::Found;
 use crate::flow::{Question, Reply};
 use crate::paths::Dirs;
 use crate::play::Player;
-use crate::state::ClientState;
+use crate::state::{ClientState, Known};
 use crate::stream::Codec;
 
 /// What the client runs with; `main` fills it from the environment.
@@ -69,6 +91,8 @@ pub struct Env {
     pub mode: StreamMode,
     /// The exact rate of `mode.fps` ([`stream::display_rate`](crate::stream::display_rate)).
     pub fps_millihz: Option<u32>,
+    /// The window's screen has HDR on.
+    pub hdr: bool,
     /// The language of the locale; a host that names one wins.
     pub lang: String,
     /// The name offered for this device.
@@ -89,6 +113,8 @@ pub struct Env {
     /// Where the own host search asks when `avahi-browse` cannot; none in
     /// tests that must stay off the network.
     pub mdns: Option<SocketAddrV4>,
+    /// Sends a magic packet, [`wake::send`](crate::wake::send).
+    pub wake: Box<dyn Fn(Mac)>,
 }
 
 /// The page shown.
@@ -98,15 +124,25 @@ pub enum Page {
     Host(Host),
     Access(Access),
     Tiles(Tiles),
+    Games(Games),
+    OneGame(OneGame),
+    Pcs(Pcs),
     Session(Session),
     Stream(StreamPage),
+    Steam(SteamPage),
 }
 
 pub enum Overlay {
     Menu(Menu),
+    Pc(PcPrompt),
+    Places(Places),
+    Choice(Choice),
     Unreachable(Unreachable),
+    Wake(Wake),
+    Trust(Trust),
     Ask(Ask),
     Update(UpdatePrompt),
+    HostUpdate(HostUpdate),
 }
 
 /// A question of the running connect flow.
@@ -121,20 +157,31 @@ pub enum Ask {
         reply: Sender<Option<String>>,
         focus: usize,
     },
+    Restart(Restart),
 }
 
+/// What a thread answers. Hello to HostUpdate come from one host and carry its
+/// [`Key`]; the others belong to the pages and carry the epoch.
 pub(crate) enum Msg {
     Hello(Result<Hello, ClientError>),
     State(Result<State, ClientError>),
+    Library(Result<GameLibrary, ClientError>),
+    SteamGames(Result<Vec<SteamGames>, ClientError>),
+    /// The orders after one was added or taken away.
+    SteamWork(Result<SteamWork, ClientError>),
+    /// The sandboxes and what one without a selection shows.
+    Boxes(Result<(Vec<Sandbox>, Vec<SteamApp>), ClientError>),
+    BoxPatched(Result<Sandbox, ClientError>),
     Preview(Sid, Result<Vec<u8>, ClientError>),
-    Hosts(Vec<Found>),
-    Probe(String, Result<Hello, ClientError>),
-    SignedIn(Result<host::SignedIn, host::SignInError>),
-    Access(access::Event),
     Flow(u64, FlowEvent),
     Stopped(Sid, Result<(), ClientError>),
     Patched(Sid, Result<(), ClientError>),
     Created(Result<Sid, ClientError>),
+    HostUpdate(hostupdate::Event),
+    Hosts(Vec<Found>),
+    Probe(String, Result<Hello, ClientError>),
+    SignedIn(Result<host::SignedIn, host::SignInError>),
+    Access(access::Event),
     Setup(assistant::SetupEvent),
     Update(update::UpdateEvent),
     /// The codecs `podstage-play` decodes.
@@ -146,32 +193,32 @@ pub struct App {
     pub state: ClientState,
     pub page: Page,
     pub overlay: Option<Overlay>,
-    /// What the host's last `state` answered.
-    pub host_state: Option<State>,
-    pub hello: Option<Hello>,
-    /// What this client knows of each sandbox beside the host's state.
-    pub local: BTreeMap<Sid, Local>,
-    /// The last preview of each running sandbox, for its tile.
-    pub previews: BTreeMap<Sid, Image>,
     /// Previews that arrived as a picture, shown or dropped.
     pub preview_pictures: usize,
     /// The client is to end.
     pub quit: bool,
-    client: Option<Client>,
+    /// The hosts this device is signed in at, in the order of the file: the
+    /// one used last first. Never empty: without a sign-in it is one without
+    /// a client.
+    pcs: Vec<Pc>,
+    /// The last key or epoch given.
+    keys: Key,
+    offers: offers::Offers,
     flow: Option<FlowHandle>,
     /// Flows started so far; names the current one.
     flows: u64,
     /// Threads of flows the user left, waited for at the end.
     left: Vec<JoinHandle<()>>,
-    tx: Sender<(u64, Msg)>,
-    rx: Receiver<(u64, Msg)>,
-    /// Answers of an earlier host or sign-in are dropped.
-    epoch: u64,
+    tx: Sender<(Key, Msg)>,
+    rx: Receiver<(Key, Msg)>,
+    /// Answers to the pages of an earlier sign-in are dropped.
+    epoch: Key,
+    /// A sign-in at another address takes the place of the only host, which
+    /// does not answer or no longer knows this device: a PC with a new
+    /// address stays one host.
+    replaces: bool,
     /// Changes of page or overlay.
     generation: u64,
-    polling: bool,
-    polled_ms: Option<u64>,
-    preview_polled_ms: Option<u64>,
     now_ms: u64,
     /// The assistant while its host step shows the sign-in page.
     setup: Option<Assistant>,
@@ -183,39 +230,40 @@ pub struct App {
     pub exec: Option<PathBuf>,
 }
 
-fn client_of(base: &str, token: &str, pause: Duration) -> Option<Client> {
-    Transport::tcp(base, token)
-        .ok()
-        .map(|t| Client::new(t).with_poll_interval(pause))
-}
-
 impl App {
     pub fn new(env: Env, state: ClientState, mode: StartMode, host: &str, code: &str) -> App {
         crate::play::sweep(&env.player.runtime);
         let (tx, rx) = mpsc::channel();
-        let client = client_of(&state.host, &state.token, env.pause);
+        let last = Known {
+            host: state.host.clone(),
+            token: state.token.clone(),
+            name: state.name.clone(),
+            cert: state.cert,
+            ..Known::default()
+        };
+        let known = std::iter::once(last).chain(state.hosts.iter().cloned());
+        let pcs: Vec<Pc> = (1..)
+            .zip(known)
+            .map(|(key, known)| Pc::new(key, known, env.pause))
+            .collect();
         let mut app = App {
             env,
             state,
             page: Page::Missing(Vec::new()),
             overlay: None,
-            host_state: None,
-            hello: None,
-            local: BTreeMap::new(),
-            previews: BTreeMap::new(),
             preview_pictures: 0,
             quit: false,
-            client,
+            keys: pcs.len() as Key,
+            pcs,
+            offers: offers::Offers::default(),
             flow: None,
             flows: 0,
             left: Vec::new(),
             tx,
             rx,
             epoch: 0,
+            replaces: false,
             generation: 0,
-            polling: false,
-            polled_ms: None,
-            preview_polled_ms: None,
             now_ms: 0,
             setup: None,
             postponed: None,
@@ -223,7 +271,7 @@ impl App {
             exec: None,
         };
         match mode {
-            StartMode::Tiles if app.client.is_some() => app.show_tiles(),
+            StartMode::Tiles if app.pcs[0].client.is_some() => app.show_tiles(),
             StartMode::Tiles | StartMode::SignIn => app.open_host(host, code),
             StartMode::Assistant => app.open_assistant(host, code),
             StartMode::Missing(missing) => app.go(Page::Missing(missing)),
@@ -231,10 +279,16 @@ impl App {
         app
     }
 
-    /// The language of the texts.
+    /// The language of the texts: that of the PC in front ([`App::host`]).
     pub fn lang(&self) -> &str {
-        let hello = self.hello.as_ref().and_then(|h| h.lang.as_deref());
-        hello.unwrap_or(&self.env.lang)
+        self.lang_of(self.host())
+    }
+
+    /// What `pc` is set to, else the device's: for `auto` and before its
+    /// first answer.
+    pub(super) fn lang_of<'a>(&'a self, pc: &'a Pc) -> &'a str {
+        let chosen = pc.hello.as_ref().and_then(|h| h.lang.as_deref());
+        chosen.unwrap_or(&self.env.lang)
     }
 
     /// The window is to be hidden: `podstage-play` shows the stream.
@@ -247,13 +301,17 @@ impl App {
         self.quit = true;
         self.cancel_flow();
         connect::wait(&mut self.left);
+        self.offers_end();
     }
 
     pub(crate) fn go(&mut self, page: Page) {
+        self.added_seen();
         self.page = page;
         self.close_overlay();
         self.generation += 1;
-        self.preview_polled_ms = None;
+        for pc in &mut self.pcs {
+            pc.preview_polled_ms = None;
+        }
     }
 
     pub(crate) fn open(&mut self, overlay: Overlay) {
@@ -267,78 +325,51 @@ impl App {
         }
     }
 
-    /// The signed-in client of the current host.
-    pub(crate) fn client(&self) -> Option<Client> {
-        self.client.clone()
-    }
-
-    /// Runs `work` on a thread; its message is read by [`App::tick`] unless
-    /// the host changed meanwhile.
-    pub(crate) fn spawn(&self, work: impl FnOnce(Sender<(u64, Msg)>, u64) + Send + 'static) {
-        let (tx, epoch) = (self.tx.clone(), self.epoch);
+    /// Runs `work` on a thread; its messages carry `tag`: a host's key, or
+    /// the epoch of a page. [`App::tick`] reads them while that host or
+    /// epoch is still there.
+    pub(crate) fn spawn(
+        &self,
+        tag: Key,
+        work: impl FnOnce(Sender<(Key, Msg)>, Key) + Send + 'static,
+    ) {
+        let tx = self.tx.clone();
         let started = thread::Builder::new()
             .name("host-call".to_owned())
-            .spawn(move || work(tx, epoch));
+            .spawn(move || work(tx, tag));
         if let Err(e) = started {
             log::error!("no thread for a host call: {e}");
         }
     }
 
-    /// One call on a thread whose answer is a message.
-    pub(crate) fn call(&self, work: impl FnOnce() -> Msg + Send + 'static) {
-        self.spawn(move |tx, epoch| {
-            let _ = tx.send((epoch, work()));
+    /// One call to host `key` on a thread whose answer is a message.
+    pub(crate) fn ask(&self, key: Key, work: impl FnOnce() -> Msg + Send + 'static) {
+        self.spawn(key, move |tx, tag| {
+            let _ = tx.send((tag, work()));
         });
     }
 
+    /// One call for the page on a thread whose answer is a message.
+    pub(crate) fn call(&self, work: impl FnOnce() -> Msg + Send + 'static) {
+        self.ask(self.epoch, work);
+    }
+
     pub(crate) fn show_tiles(&mut self) {
-        let selected = match &self.page {
-            Page::Session(s) => Some(s.sandbox.clone()),
+        let opened = match &self.page {
+            Page::Session(s) => Some((s.host, s.sandbox.clone())),
             _ => None,
         };
-        let mut tiles = Tiles::default();
-        tiles.select(selected.as_ref(), &self.shown(), self.manages());
+        let tiles = Tiles::new(self.groups(), self.has_games(), opened);
         self.go(Page::Tiles(tiles));
-        self.polled_ms = None;
-        if self.hello.is_none() {
-            self.ask_hello();
-        } else {
-            self.check_version();
+        for pc in &mut self.pcs {
+            pc.polled_ms = None;
         }
-    }
-
-    /// The hello of the signed-in host: its name and language.
-    pub(crate) fn ask_hello(&self) {
-        if let Some(client) = self.client() {
-            self.call(move || Msg::Hello(client.open_hello()));
+        // A silent one among several is asked again by its state.
+        let unknown = |pc: &&Pc| pc.hello.is_none() && !(self.several() && pc.silent);
+        for pc in self.pcs.iter().filter(unknown) {
+            self.ask_hello(pc.key);
         }
-    }
-
-    /// A new sign-in: the earlier host's answers, state and flow are gone.
-    pub(crate) fn signed_in(&mut self, base: &str, token: &str, device: &str, hello: Hello) {
-        self.state.host = base.to_owned();
-        self.state.token = token.to_owned();
-        self.state.device = device.to_owned();
-        self.save();
-        self.forget();
-        self.client = client_of(base, token, self.env.pause);
-        self.hello = Some(hello);
-        self.confirm_update();
-        if !self.resume_assistant() {
-            self.show_tiles();
-        }
-    }
-
-    /// Drops what belongs to the current host and sign-in.
-    fn forget(&mut self) {
-        self.epoch += 1;
-        self.cancel_flow();
-        self.client = None;
-        self.host_state = None;
-        self.hello = None;
-        self.local.clear();
-        self.previews.clear();
-        self.polling = false;
+        self.check_version();
     }
 
     pub(crate) fn save(&self) {
@@ -347,60 +378,12 @@ impl App {
         }
     }
 
-    /// Signs this device out here; the host keeps it until revoked there.
-    pub(crate) fn sign_out(&mut self) {
-        self.state.token.clear();
-        self.save();
-        self.forget();
-        self.open_host("", "");
-    }
-
-    /// Leaves for the sign-in page of another host.
-    pub(crate) fn other_host(&mut self) {
-        self.forget();
-        self.client = client_of(&self.state.host, &self.state.token, self.env.pause);
-        self.open_host("", "");
-    }
-
-    /// The host refused the token: the sign-in opens once; answers still on
-    /// the way belong to the dropped client.
-    fn rejected(&mut self) {
-        let host = self.state.host.clone();
-        self.forget();
-        self.open_host(host.trim_start_matches("http://"), "");
-        if let Page::Host(page) = &mut self.page {
-            page.note = podstage_sdlui::tr(
-                &self.env.lang,
-                "The host no longer knows this device. Sign in again.",
-                &[],
-            );
-        }
-    }
-
-    /// Words a failed call outside the flow. True when handled.
-    pub(crate) fn failed(&mut self, error: &ClientError) -> bool {
-        match error {
-            ClientError::Api(e) if e.code == Code::Unauthorized => {
-                self.rejected();
-                true
-            }
-            ClientError::Down(_) => {
-                if !matches!(self.overlay, Some(Overlay::Unreachable(_))) {
-                    let now = self.now_ms;
-                    self.open(Overlay::Unreachable(Unreachable::new(now)));
-                } else if let Some(Overlay::Unreachable(u)) = &mut self.overlay {
-                    u.failed(self.now_ms);
-                }
-                true
-            }
-            _ => false,
-        }
-    }
-
     /// A line on the page for an error it does not word.
     pub(crate) fn note(&mut self, text: String) {
         match &mut self.page {
             Page::Tiles(t) => t.note = text,
+            Page::Games(g) => g.note = text,
+            Page::OneGame(g) => g.note = text,
             Page::Host(h) => h.note = text,
             _ => log::warn!("{text}"),
         }
@@ -415,9 +398,15 @@ impl App {
         }
         match self.overlay {
             Some(Overlay::Menu(_)) => return self.on_menu(&action),
+            Some(Overlay::Pc(_)) => return self.on_pc_prompt(&action),
+            Some(Overlay::Places(_)) => return self.on_places(&action),
+            Some(Overlay::Choice(_)) => return self.on_choice(&action),
             Some(Overlay::Unreachable(_)) => return self.on_unreachable(&action),
+            Some(Overlay::Wake(_)) => return self.on_wake(&action),
+            Some(Overlay::Trust(_)) => return self.on_trust(&action),
             Some(Overlay::Ask(_)) => return self.on_ask(&action),
             Some(Overlay::Update(_)) => return self.on_update(&action),
+            Some(Overlay::HostUpdate(_)) => return self.on_host_update(&action),
             None => {}
         }
         if self.streaming() {
@@ -429,25 +418,41 @@ impl App {
             Page::Host(_) => self.on_host(&action),
             Page::Access(_) => self.on_access(&action),
             Page::Tiles(_) => self.on_tiles(&action),
+            Page::Games(_) => self.on_games(&action),
+            Page::OneGame(_) => self.on_one(&action),
+            Page::Pcs(_) => self.on_pcs(&action),
             Page::Session(_) => self.on_session(&action),
             Page::Stream(_) => self.on_stream(&action),
+            Page::Steam(_) => self.on_steam(&action),
         }
     }
 
     pub fn point(&mut self, id: Id) {
         match &mut self.overlay {
             Some(Overlay::Menu(m)) => m.point(id),
+            Some(Overlay::Pc(p)) => p.point(id),
+            Some(Overlay::Places(p)) => p.point(id),
+            Some(Overlay::Choice(q)) => q.point(id),
             Some(Overlay::Unreachable(u)) => u.point(id),
+            // It has one button.
+            Some(Overlay::Wake(_)) => {}
+            Some(Overlay::Trust(t)) => t.point(id),
             Some(Overlay::Ask(Ask::Blocker { focus, .. } | Ask::Resolution { focus, .. })) => {
                 *focus = id;
             }
+            Some(Overlay::Ask(Ask::Restart(r))) => r.point(id),
             Some(Overlay::Update(p)) => p.point(id),
+            Some(Overlay::HostUpdate(p)) => p.point(id),
+            None if matches!(self.page, Page::Pcs(_)) => self.point_pcs(id),
+            None if matches!(self.page, Page::Steam(_)) => self.point_steam(id),
+            None if matches!(self.page, Page::OneGame(_)) => self.point_one(id),
             None => match &mut self.page {
-                Page::Missing(_) => {}
+                Page::Missing(_) | Page::Pcs(_) | Page::Steam(_) | Page::OneGame(_) => {}
                 Page::Assistant(a) => a.point(id),
                 Page::Host(h) => h.point(id),
                 Page::Access(_) => {}
                 Page::Tiles(t) => t.point(id),
+                Page::Games(g) => g.point(id),
                 Page::Session(s) => s.focus = id,
                 Page::Stream(s) => s.point(id),
             },
@@ -473,9 +478,15 @@ impl App {
             f.scrim();
             match overlay {
                 Overlay::Menu(m) => self.view_menu(m, f),
+                Overlay::Pc(p) => self.view_pc_prompt(p, f),
+                Overlay::Places(p) => self.view_places(p, f),
+                Overlay::Choice(q) => self.view_choice(q, f),
                 Overlay::Unreachable(u) => self.view_unreachable(u, f),
+                Overlay::Wake(w) => self.view_wake(w, f),
+                Overlay::Trust(t) => self.view_trust(t, f),
                 Overlay::Ask(a) => self.view_ask(a, f),
                 Overlay::Update(p) => self.view_update(p, f),
+                Overlay::HostUpdate(p) => self.view_host_update(p, f),
             }
         }
         f.hint_bar(&self.hints());
@@ -488,8 +499,12 @@ impl App {
             Page::Host(h) => self.view_host(h, f),
             Page::Access(a) => self.view_access(a, f),
             Page::Tiles(t) => self.view_tiles(t, f),
+            Page::Games(g) => self.view_games(g, f),
+            Page::OneGame(g) => self.view_one(g, f),
+            Page::Pcs(p) => self.view_pcs(p, f),
             Page::Session(s) => self.view_session(s, f),
             Page::Stream(s) => self.view_stream(s, f),
+            Page::Steam(s) => self.view_steam(s, f),
         }
     }
 }

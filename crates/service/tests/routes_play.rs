@@ -64,6 +64,7 @@ fn running(s: &Scene, name: &str, surface: Surface) {
         prefixes: Vec::new(),
         kept: Vec::new(),
         app: None,
+        ends_with_app: false,
         mouse_keyboard: true,
         lan: None,
     };

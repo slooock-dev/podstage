@@ -5,22 +5,25 @@ use std::collections::HashMap;
 
 use podstage_sdlui::Rect;
 use podstage_sdlui::sdl3::GamepadSubsystem;
+use podstage_sdlui::sdl3::clipboard::ClipboardUtil;
 use podstage_sdlui::sdl3::event::{Event, WindowEvent};
 use podstage_sdlui::sdl3::gamepad::{Gamepad, GamepadType};
 use podstage_sdlui::sdl3::joystick::JoystickId;
-use podstage_sdlui::sdl3::keyboard::{Mod, Scancode};
 use podstage_sdlui::sdl3::sensor::SensorType;
 use podstage_sdlui::steam::{Focus, Traits};
+use podstage_sdlui::steam_button::Choice;
 
 use crate::ffi::{self, consts};
 use crate::pads::{MAX_PADS, PadInfo, Pads, Phase, Rules, Seen, Stream, Touch};
 
 mod keys;
 mod log;
+mod paste;
 
 pub use keys::vk;
 use keys::{modifiers, mouse_button};
 use log::{Clicks, title};
+pub use paste::{Chord, PASTE_MAX, chord, typed};
 
 /// The host sends a rumble level until it sends another; SDL wants an end.
 const RUMBLE_MS: u32 = 30_000;
@@ -46,7 +49,7 @@ pub struct Capture {
     pub focused: bool,
     /// The overlay is open.
     pub menu: bool,
-    /// Mouse movement is sent as a position (`--absolute-mouse`).
+    /// Mouse movement is sent as a position ([`Pointer::free`](crate::pointer::Pointer::free)).
     pub absolute: bool,
     /// The session takes mouse and keyboard.
     pub mouse_keyboard: bool,
@@ -60,6 +63,7 @@ impl Capture {
 
 pub struct Input {
     gamepads: GamepadSubsystem,
+    clipboard: ClipboardUtil,
     pads: Pads<Stream>,
     /// The open SDL pads by their id, those without a slot too.
     handles: HashMap<u32, Gamepad>,
@@ -77,10 +81,16 @@ pub struct Input {
 }
 
 impl Input {
-    pub fn new(gamepads: GamepadSubsystem, rules: Rules) -> Input {
+    pub fn new(
+        gamepads: GamepadSubsystem,
+        clipboard: ClipboardUtil,
+        rules: Rules,
+        steam: Option<Choice>,
+    ) -> Input {
         Input {
             gamepads,
-            pads: Pads::new(Stream, rules),
+            clipboard,
+            pads: Pads::new(Stream, rules).with_steam(steam),
             handles: HashMap::new(),
             told: HashMap::new(),
             clicks: Clicks::default(),
@@ -121,6 +131,21 @@ impl Input {
         self.pads.release();
     }
 
+    /// Types the text of this device's clipboard into the session. The
+    /// shortcut's own keys are let go first: held, they would turn the text
+    /// into shortcuts there.
+    fn paste(&mut self) {
+        let text = self.clipboard.clipboard_text().ok();
+        let Some(text) = text.as_deref().and_then(typed) else {
+            eprintln!("podstage-play: nothing to paste: no text, or more than {PASTE_MAX} bytes");
+            return;
+        };
+        for vk in self.keys.drain(..) {
+            ffi::send_key(vk, false, 0);
+        }
+        ffi::send_text(&text);
+    }
+
     /// Who has the input in Gaming Mode; `send`: the overlay is closed.
     pub fn focus(&mut self, focus: Focus, send: bool) {
         self.pads.focus(focus, send);
@@ -145,6 +170,17 @@ impl Input {
     /// True: a pad's combo ran its second; the overlay opens.
     pub fn combo_due(&mut self, now_ms: u64) -> bool {
         self.pads.combo_due(now_ms)
+    }
+
+    /// What the Steam button decides with time; `send`: the overlay is
+    /// closed.
+    pub fn turn(&mut self, now_ms: u64, send: bool) {
+        self.pads.turn(now_ms, send);
+    }
+
+    /// When [`turn`](Input::turn) has something to do next.
+    pub fn due(&self) -> Option<u64> {
+        self.pads.due()
     }
 
     pub fn rumble(&mut self, index: u16, low: u16, high: u16) {
@@ -277,13 +313,15 @@ impl Input {
                 repeat,
                 ..
             } => {
-                let all = Mod::LCTRLMOD | Mod::RCTRLMOD;
-                if *sc == Scancode::M
-                    && keymod.intersects(all)
-                    && keymod.intersects(Mod::LALTMOD | Mod::RALTMOD)
-                    && keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD)
-                {
-                    return true;
+                match chord(*sc, *keymod) {
+                    Some(Chord::Menu) => return true,
+                    Some(Chord::Paste) => {
+                        if v.send && !*repeat {
+                            self.paste();
+                        }
+                        return false;
+                    }
+                    None => {}
                 }
                 // The host repeats a held key itself.
                 if let (Some(vk), false, true) = (vk(*sc), *repeat, v.send) {

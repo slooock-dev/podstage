@@ -78,7 +78,7 @@ pub fn device_launch_on(
     let (w, h, fps) = (call.mode.width, call.mode.height, call.mode.fps);
     let mode = super::stream::checked(w, h, fps, call.mode.fps_millihz)
         .map_err(|e| e.with(SANDBOX, sid.as_str()))?;
-    let record = match state::load(ctx, &sid)? {
+    let record = match state::load_session(ctx, &sid)? {
         Some(record) if record.container.is_some() => record,
         Some(_) => {
             return Err(
@@ -98,6 +98,7 @@ pub fn device_launch_on(
                 confirm_desktop_steam: false,
                 always_close_desktop_steam: false,
                 leave_out_taken_over: false,
+                game: None,
             };
             let progress = Logged(&sid);
             lifecycle::start_for_device(ctx, caller.clone(), &req, &progress, on)
@@ -121,6 +122,10 @@ pub fn device_launch_on(
         hdr,
         bitrate_kbps: call.bitrate_kbps,
         app: Some(app),
+        own_guide: false,
+        sealed: false,
+        lets_in: false,
+        beside: None,
         peer: call.peer,
     };
     let answer = prepare(ctx, &sid, &record, &caller, req, deadline)?;
@@ -148,9 +153,13 @@ pub fn device_resume(ctx: &Ctx, device: &Device, call: HeadResume) -> Result<Pre
         mode,
         keys: call.keys,
         audio: call.audio,
-        hdr: false,
+        hdr: call.hdr && cfg.experimental.contains("hdr"),
         bitrate_kbps: None,
         app: None,
+        own_guide: false,
+        sealed: false,
+        lets_in: false,
+        beside: None,
         peer: call.peer,
     };
     prepare(ctx, &sid, &record, &caller, req, deadline)
@@ -220,30 +229,37 @@ pub fn cancel_stream(ctx: &Ctx, sid: &Sid, container: &str, device: Option<&str>
     proven(ctx, sid, container, CANCEL_WAIT)?.0.cancel(device)
 }
 
-/// The client whose stream session runs on `sid` while it may no longer
-/// open the sandbox (revoked, or narrowed to others), as `stream.json`
-/// names it: a Moonlight device's `cert_sha256` or a podstage client's
-/// device id. None when nobody streams it or the client may open it; an
-/// error when the register or the rights do not read (the caller judges
+/// The client that streams `sid`, or streams beside that one, while it may
+/// no longer open the sandbox (revoked, or narrowed to others), as
+/// `stream.json` names it: a Moonlight device's `cert_sha256` or a podstage
+/// client's device id. The one that plays comes first: its end ends the one
+/// beside it too. None when nobody streams it or each client may open it;
+/// an error when the register or the rights do not read (the caller judges
 /// again).
 pub fn revoked_stream(ctx: &Ctx, sid: &Sid) -> Result<Option<String>> {
-    let Some(holder) = host::stream(ctx, sid).and_then(host::holder_of) else {
+    let Some(stream) = host::stream(ctx, sid) else {
         return Ok(None);
     };
-    let allowed = match registered(ctx, &holder)? {
-        Some(device) => rights::may_open(ctx, &Caller::Device(device.id), sid)?,
-        None => false,
-    };
-    Ok((!allowed).then_some(holder))
+    let beside = stream.beside.clone().map(|guest| guest.device);
+    for client in host::holder_of(stream).into_iter().chain(beside) {
+        let allowed = match registered(ctx, &client)? {
+            Some(device) => rights::may_open(ctx, &Caller::Device(device.id), sid)?,
+            None => false,
+        };
+        if !allowed {
+            return Ok(Some(client));
+        }
+    }
+    Ok(None)
 }
 
-/// Ends the stream session of `device` on `sid` when it still streams
-/// there and still may not open the sandbox: `cancel` naming it on the
-/// proven streamer, the stream state and the rights read once more right
-/// after the proof (the wait for the link is time for a re-pairing or a
-/// new holder). The session stays: a device's session stops through the
-/// idle watch once its stream ended, a surface's runs on. True when it
-/// cancelled.
+/// Ends the stream session of `device` on `sid`, or its stream beside
+/// another device's, when it still streams there and still may not open the
+/// sandbox: `cancel` naming it on the proven streamer, the stream state and
+/// the rights read once more right after the proof (the wait for the link is
+/// time for a re-pairing or a new holder). The session stays: a device's
+/// session stops through the idle watch once its stream ended, a surface's
+/// runs on. True when it cancelled.
 pub fn end_revoked(ctx: &Ctx, sid: &Sid, device: &str) -> Result<bool> {
     let still = |ctx: &Ctx| -> Result<Option<String>> {
         let now = revoked_stream(ctx, sid)?;
@@ -290,7 +306,7 @@ fn sandbox_of(cfg: &Config, app_id: i32) -> Result<Sid> {
 /// The state of `sid`'s session with its container; `Code::NotFound`
 /// while none runs.
 pub(super) fn started(ctx: &Ctx, sid: &Sid) -> Result<Record> {
-    match state::load(ctx, sid)? {
+    match state::load_session(ctx, sid)? {
         Some(record) if record.container.is_some() => Ok(record),
         _ => {
             Err(Error::new(Code::NotFound, format!("{sid} does not run"))
@@ -363,6 +379,11 @@ fn prepare(
     let container = record.container.as_deref().unwrap_or_default();
     let (mut link, hello) = proven(ctx, sid, container, left).map_err(|e| tag(unproven(e)))?;
     req.mode = taken(req.mode, &hello);
+    req.hdr &= match req.app {
+        // A session from before the setting came on has an SDR picture.
+        Some(_) => hello.capabilities.hdr,
+        None => keeps_range(&hello),
+    };
     prepare_on(ctx, sid, container, &mut link, caller, req)
 }
 
@@ -373,6 +394,14 @@ pub(super) fn taken(mode: Mode, hello: &Hello) -> Mode {
         fps_millihz: mode.fps_millihz.filter(|_| hello.capabilities.fps_millihz),
         ..mode
     }
+}
+
+/// Whether the streamer of `hello` can stream HDR and refuses the other
+/// range than its session's before it changes anything (`other_range`). One
+/// from before that, which offers no `sealed` stream either, fails the
+/// resume (`launch_failed`), and the cancel that follows ends the game.
+pub(super) fn keeps_range(hello: &Hello) -> bool {
+    hello.capabilities.hdr && hello.capabilities.sealed
 }
 
 /// A refused proof as a failed start, `Code::Internal` with its detail:

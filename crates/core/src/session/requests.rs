@@ -43,7 +43,7 @@ pub fn handle(ctx: &Ctx, sid: &Sid) -> Result<Option<Answer>> {
     if *sid == Sid::RUNTIME {
         return Ok(None);
     }
-    let Some(record) = state::load(ctx, sid)? else {
+    let Some(record) = state::load_session(ctx, sid)? else {
         return Ok(None);
     };
     let home = record.home.clone();

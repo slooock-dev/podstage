@@ -20,10 +20,12 @@ use podstage_remote::paths::Dirs;
 use podstage_remote::play::{self, Player};
 use podstage_remote::screens::{App, Env, OWN_VERSION, Shell};
 use podstage_remote::state::ClientState;
-use podstage_remote::stream::display_rate;
-use podstage_remote::{setup, update};
-use podstage_sdlui::steam::{self, Gate};
-use podstage_sdlui::{Cache, Options, Ui};
+use podstage_remote::stream::{display_pixels, display_rate};
+use podstage_remote::{setup, update, wake};
+use podstage_sdlui::sdl3::gamepad::Button;
+use podstage_sdlui::sdl3::properties::Getter;
+use podstage_sdlui::steam::{self, Gate, Traits};
+use podstage_sdlui::{Cache, Hook, Options, Ui};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
 const DEFAULT_MODE: (u32, u32, u32) = (1280, 800, 60);
@@ -63,6 +65,19 @@ impl log::Log for Stderr {
     }
 
     fn flush(&self) {}
+}
+
+/// The pads' buttons for the page that takes some ([`App::pad`]).
+struct Pads(Rc<RefCell<App>>);
+
+impl Hook for Pads {
+    fn pad(&mut self, pad: u32, button: Button, down: bool, traits: &Traits) -> bool {
+        self.0.borrow_mut().pad(pad, button, down, traits)
+    }
+
+    fn pad_gone(&mut self, pad: u32) {
+        self.0.borrow_mut().pad_gone(pad);
+    }
 }
 
 fn main() -> ExitCode {
@@ -177,6 +192,7 @@ fn run(host: String, code: String) -> Result<Option<PathBuf>, String> {
         player: Player::new(binary, runner, dirs.runtime.clone()),
         mode: StreamMode { width, height, fps },
         fps_millihz: None,
+        hdr: false,
         lang: env_lang(var).to_owned(),
         device_name: if on_steamos { "steamdeck" } else { "client" }.to_owned(),
         pause: Duration::from_millis(500),
@@ -187,6 +203,7 @@ fn run(host: String, code: String) -> Result<Option<PathBuf>, String> {
         by_steam,
         steams_pad: false,
         mdns: Some(mdns::GROUP),
+        wake: Box::new(wake::send),
     };
     let app = Rc::new(RefCell::new(App::new(env, state, mode, &host, &code)));
     steam::show_deck(var);
@@ -216,8 +233,9 @@ fn run(host: String, code: String) -> Result<Option<PathBuf>, String> {
     let creator = ui.textures();
     let mut cache = Cache::new(&creator).map_err(|e| format!("no renderer: {e}"))?;
     let mut hidden = false;
+    let mut pads = Pads(app.clone());
     let end = loop {
-        match ui.step(&mut cache) {
+        match ui.step_with(&mut cache, &mut pads) {
             Ok(true) => {}
             Ok(false) => break Ok(()),
             Err(e) => break Err(e.to_string()),
@@ -228,6 +246,7 @@ fn run(host: String, code: String) -> Result<Option<PathBuf>, String> {
         // `podstage-play` shows the stream; hiding and showing gives the
         // focus back afterwards.
         app.borrow_mut().env.steams_pad = gaming && ui.only_steams_pad();
+        app.borrow_mut().env.hdr = has_hdr(&mut ui);
         let streaming = app.borrow().streaming();
         if streaming != hidden {
             hidden = streaming;
@@ -247,7 +266,7 @@ fn run(host: String, code: String) -> Result<Option<PathBuf>, String> {
     Ok(exec)
 }
 
-/// The mode of the window's display, which the stream asks for, and the
+/// The mode of the window's display in pixels, which the stream asks for, and the
 /// exact rate where the display's is no whole one.
 fn device_mode(ui: &mut Ui) -> Option<(StreamMode, Option<u32>)> {
     let mode = ui.window_mut().get_display().ok()?.get_mode().ok()?;
@@ -257,11 +276,18 @@ fn device_mode(ui: &mut Ui) -> Option<(StreamMode, Option<u32>)> {
         mode.refresh_rate,
     );
     let mode = StreamMode {
-        width: u32::try_from(mode.w).ok()?,
-        height: u32::try_from(mode.h).ok()?,
+        width: display_pixels(mode.w, mode.pixel_density)?,
+        height: display_pixels(mode.h, mode.pixel_density)?,
         fps: if fps == 0 { DEFAULT_MODE.2 } else { fps },
     };
     Some((mode, fps_millihz))
+}
+
+/// Whether the window is on a screen with HDR on, as the desktop says now.
+/// SDL names it under Wayland alone.
+fn has_hdr(ui: &mut Ui) -> bool {
+    let properties = ui.window_mut().properties().ok();
+    properties.is_some_and(|p| p.get("SDL.window.HDR_enabled", false).unwrap_or(false))
 }
 
 fn log_missing(mode: &StartMode) {

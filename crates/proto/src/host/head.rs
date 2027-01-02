@@ -235,6 +235,9 @@ pub struct HeadResume {
     pub app_id: i32,
     pub keys: Keys,
     pub audio: Audio,
+    /// The client's HDR setting; left out when off.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub hdr: bool,
     /// The resuming client as the head's HTTPS socket showed it, passed
     /// on in `prepare`. Required: a call without it does not read.
     pub peer: Peer,

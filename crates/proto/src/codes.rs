@@ -142,6 +142,9 @@ codes! {
     FixFailed = "fix_failed", 500;
     BuildFailed = "build_failed", 500;
     UpdateFailed = "update_failed", 502;
+    // This install cannot be replaced by a button; the detail is the
+    // catalog sentence that says why.
+    UpdateBlocked = "update_blocked", 409;
     UnitFailed = "unit_failed", 500;
     // Host login lease (T-API-23) and skipped batch rows (F-GAC-05).
     LeaseEnded = "lease_ended", 409;
@@ -162,6 +165,15 @@ codes! {
     HostOffline = "host_offline", 409;
     NoPending = "no_pending", 409;
     PairFailed = "pair_failed", 409;
+    // Devices of another podstage: one that knows no handover, and one that
+    // confirmed none although an invite was used (0.14).
+    HostTooOld = "host_too_old", 409;
+    InvitesUsed = "invites_used", 409;
+    // A stream beside the device that plays: its player said no, or nothing.
+    Declined = "declined", 409;
+    Unanswered = "unanswered", 409;
+    // An install that does not fit (0.14).
+    NoSpace = "no_space", 409;
 }
 
 /// A refusal: the `error` of `{"error": {...}}`. `blockers` (with
@@ -244,6 +256,10 @@ pub struct ErrorExtra {
     pub probe_cause: Option<Open<ProbeCause>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe_detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub need_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_bytes: Option<u64>,
 }
 
 impl Code {
@@ -264,6 +280,7 @@ impl Code {
             Code::MethodNotAllowed => &["allow"],
             Code::Forbidden => &["path"],
             Code::GpuUnknown => &["probe_cause", "probe_detail"],
+            Code::NoSpace => &["need_bytes", "free_bytes"],
             _ => &[],
         }
     }

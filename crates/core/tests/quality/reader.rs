@@ -126,6 +126,7 @@ fn of_stream_a() -> Access {
     Access {
         right: DeviceRight::Play,
         sandboxes: Sandboxes::Only(vec![sid("stream-a")]),
+        name: Some("tablet".to_owned()),
     }
 }
 
@@ -150,6 +151,7 @@ fn test_a_refusal_names_nothing_of_the_host() {
         if matches!(
             code,
             Code::BadRequest
+                | Code::Declined
                 | Code::DesktopSteamCloseFailed
                 | Code::ManageOnly
                 | Code::NoPreview
@@ -157,6 +159,7 @@ fn test_a_refusal_names_nothing_of_the_host() {
                 | Code::NotRunning
                 | Code::PortBusy
                 | Code::SandboxSteamCloseFailed
+                | Code::Unanswered
                 | Code::Unauthorized
         ) {
             continue;
@@ -335,6 +338,7 @@ fn closes_none(s: &Scene, tablet: &devices::Device, once: bool, always: bool) {
         confirm_desktop_steam: once,
         always_close_desktop_steam: always,
         leave_out_taken_over: false,
+        game: None,
     };
     let login = podstage_proto::api::LoginRequest {
         sandbox: sid("stream-a"),

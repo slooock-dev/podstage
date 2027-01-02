@@ -108,6 +108,8 @@ str_enum! {
         SetupFixRun = "setup.fix_run",
         SetupImageBuild = "setup.image_build",
         SetupImagePrune = "setup.image_prune",
+        SetupUpdateInstall = "setup.update_install",
+        SetupUpdateBack = "setup.update_back",
         SetupUninstallRun = "setup.uninstall_run",
         SettingsAppimagePlace = "settings.appimage_place",
     }

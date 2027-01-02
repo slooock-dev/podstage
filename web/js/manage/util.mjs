@@ -26,6 +26,12 @@ const SAID_BY_CODE = ["local_only", "manage_only", "host_offline", "no_pending",
 // device that only plays reads it (SEE_HOST, core ops/play/reader.rs).
 const SEE_HOST = "The log on the host names the reason.";
 
+// A labelled checkbox: {box, node}.
+export function check(label, action, onchange) {
+  const box = el("input", { type: "checkbox", "data-focus": true, onchange, ...action });
+  return { box, node: el("label", { class: "m-check" }, box, label) };
+}
+
 export function enc(name) {
   return encodeURIComponent(name);
 }
@@ -52,6 +58,8 @@ export function refusal(err) {
   // The details of these name hosts and devices in English.
   if (err && SAID_BY_CODE.includes(err.code)) return codeText(err.code, err.detail);
   if (err && err.code === "busy") return t("The host is busy with another job. Try again when it ends.");
+  // The detail is a sentence of the catalog, or one that stays English.
+  if (err && ["update_blocked", "update_failed"].includes(err.code)) return t(err.detail);
   if (err && err.code === "conversion_unsaved") return conversionUnsavedText(err.extra);
   if (err && err.detail === SEE_HOST) return t("The log on the host names the reason.");
   return String((err && (err.detail || err.message)) || err);

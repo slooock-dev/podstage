@@ -138,7 +138,7 @@ fn checked(ctx: &Ctx, new_root: &Path) -> Result<Checked> {
     let old_root = paths::resolve(&configured);
     let target = paths::resolve(new_root);
     let target_text = utf8(&target)?;
-    let steam = adopt::desktop_folders(ctx)?;
+    let steam = adopt::steam_folders(ctx, &cfg)?;
     if let Some(problem) = adopt::steam_problem(&steam, new_root) {
         return Err(field("path", problem));
     }
@@ -197,7 +197,7 @@ fn plan(
     old_root: &Path,
     target: &Path,
     target_text: &str,
-    steam: &[PathBuf],
+    steam: &adopt::SteamFolders,
 ) -> Result<Plan> {
     match fs::symlink_metadata(target) {
         Ok(meta) if !meta.is_dir() => return Err(field("path", "names a file")),

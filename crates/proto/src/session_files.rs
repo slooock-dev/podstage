@@ -308,11 +308,14 @@ pub struct PerfFile {
 wire_enum! {
     LaunchState {
         Interstitial = "interstitial",
+        Ended = "ended",
     }
 }
 
-/// `launch.json`: the game launch Steam holds; `app` the id in digits. A
-/// `state` other than `interstitial` reads as unknown: no launch is held.
+/// `launch.json`: the game launch Steam holds (`interstitial`), or that the
+/// launched game is over (`ended`, only from a session that ends with it);
+/// `app` the id in digits. Another `state` reads as unknown, which is
+/// neither.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchFile {
     pub app: String,
@@ -328,6 +331,7 @@ pub struct GamesFile {
     pub version: u32,
     pub sandbox: Sid,
     pub started: u64,
+    /// `en` or `de`; `auto` in the lists of a host before 0.14.
     pub language: String,
     pub guide_hold_ms: u64,
     /// A game id, `""` for none.

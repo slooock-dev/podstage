@@ -383,3 +383,20 @@ fn test_manifest_bytes_are_utf8_with_indent_one() {
     let area = text.find("\"AREA\"").unwrap();
     assert!(area < text.find("\"ZONE\"").unwrap());
 }
+
+/// The launcher in the stream has no environment of the PC: `auto` reaches
+/// it as the PC's language, and a language set in the config holds.
+#[test]
+fn test_an_automatic_language_is_the_pcs() {
+    let mut f = fix();
+    for (set, pc, want) in [
+        (Language::Auto, "de", "de"),
+        (Language::Auto, "en", "en"),
+        (Language::En, "de", "en"),
+    ] {
+        f.s.w.ctx.paths.lang = pc;
+        f.set(Vec::new(), |cfg| cfg.app.language = set);
+        f.write(&f.games(&[]));
+        assert_eq!(json(&f.own().join("games.json"))["language"], want);
+    }
+}

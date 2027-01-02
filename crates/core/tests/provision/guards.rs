@@ -202,3 +202,29 @@ fn test_no_write_while_the_sandbox_steam_runs() {
     assert_eq!(s.listing(&rels), before);
     assert!(lines.take().is_empty());
 }
+
+/// The desktop's newer manifest over a game the sandbox installed itself
+/// would tell Steam that the sandbox's older files are the newer version.
+#[test]
+fn test_a_newer_desktop_install_leaves_the_sandboxs_own_alone() {
+    covers!("R-PRV-02", "R-PRV-03");
+    let case = golden::path("provision").join("shared-earlier");
+    let s = Scene::planted(&case);
+    s.config(&[], "");
+    // The desktop's Demo Racer is at build 200, the sandbox's at 190.
+    let game = s.at(STEAMAPPS).join("common/Demo Racer");
+    fs::remove_file(&game).unwrap();
+    put(game.join("game.bin"), b"own");
+    let manifest = s.at(STEAMAPPS).join("appmanifest_1002.acf");
+    let before = fs::read_to_string(&manifest).unwrap();
+    assert!(before.contains("\"190\""), "{before}");
+
+    s.idle();
+    let lines = Lines::default();
+    let report = provision::run(&s.ctx(), &sid(), &lines).unwrap();
+    s.fake.finish();
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), before);
+    assert_eq!(fs::read(game.join("game.bin")).unwrap(), b"own");
+    assert!(!report.games.contains(&"Demo Racer".to_owned()));
+    assert!(report.games.contains(&"Example Game".to_owned()));
+}

@@ -340,3 +340,10 @@ pub enum Caller {
 pub trait Progress {
     fn step(&self, line: &str);
 }
+
+/// For a call whose progress nobody reads.
+pub struct Silent;
+
+impl Progress for Silent {
+    fn step(&self, _line: &str) {}
+}

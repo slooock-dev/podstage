@@ -1,9 +1,10 @@
 //! How `serve` runs: the options and the transport limits.
 
-use std::net::SocketAddr;
+use std::net::{SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use podstage_core::doctor::Host;
 use podstage_proto::api::Route;
 use podstage_proto::api::limits::{
     BODY_IMAGE_BYTES, BODY_JSON_BYTES, CONNECTIONS_MAX, CONNECTIONS_PER_PEER, DRAIN_BODY_FACTOR,
@@ -12,11 +13,13 @@ use podstage_proto::api::limits::{
 
 use super::{AwakeOpts, DiscoveryOpts};
 use crate::companion::CompanionOpts;
+use crate::discovery::Responder;
 use crate::local::OwnerLookup;
 #[cfg(feature = "stand-ins")]
 use crate::routes::Handler;
 use crate::snapshot;
 use crate::tray::TrayOpts;
+use crate::wake::WakeLookup;
 
 /// How long a whole request body may take, whatever the gaps between its
 /// frames. The service's own bound, not a contract limit: without it a
@@ -97,7 +100,8 @@ impl Default for Limits {
 ///
 /// Every other route without a lane is bounded by its own steps: config and
 /// state files, external programs with their timeouts, `devices.pair` up
-/// to `HEAD_CONNECT` plus `PAIR_WAIT` (62 s, a test holds it below the
+/// to `HEAD_CONNECT` plus `PAIR_WAIT` and `play.stream` up to the player's
+/// answer about a second device (`ASK_WAIT`; a test holds both below the
 /// limit). A route whose time grows with the data it touches goes here or
 /// becomes a job.
 pub const HANDLER_UNBOUNDED: &[&str] = &[
@@ -146,9 +150,19 @@ pub struct ServeOpts {
     /// The mDNS record, kept as [`Shared::discovery`] says; None publishes
     /// nothing, whatever the handle says.
     pub discovery: Option<DiscoveryOpts>,
+    /// How the service answers mDNS queries for its records while avahi
+    /// does not run; None: it never does. Needs `discovery`.
+    pub responder: Option<Responder>,
+    /// Where the search for other podstages browses by itself when
+    /// `avahi-browse` gives no answer ([`crate::handover`]); None: nowhere.
+    pub search: Option<SocketAddrV4>,
     /// Who owns the socket at the far end of a TCP connection;
     /// [`local::proc_owner`] over `/proc` when None. A test passes a fake.
     pub owner: Option<OwnerLookup>,
+    /// The MAC address that wakes this host, by the address a device reached;
+    /// [`crate::wake::armed_card`] over `/sys/class/net` when None. A test
+    /// passes a fake.
+    pub wake: Option<WakeLookup>,
     /// The tray on the session bus; None shows none.
     pub tray: Option<TrayOpts>,
     /// The head and its calls ([`crate::companion`]); None runs no head.
@@ -156,6 +170,14 @@ pub struct ServeOpts {
     /// Automatic sleep held off while a device streams ([`crate::awake`]);
     /// None leaves it alone. Needs `companion`, which reads the streams.
     pub awake: Option<AwakeOpts>,
+    /// The host whose fetched NVIDIA graphics part is kept at the driver's
+    /// version (`crate::nvidia_part`); None looks at none.
+    pub nvidia_part: Option<Host>,
+    /// The host whose session image is kept at this version
+    /// ([`crate::image_build`]); None looks at none.
+    pub image_build: Option<Host>,
+    /// The orders for Steam's games are worked on ([`crate::steam_work`]).
+    pub steam_work: bool,
 }
 
 impl Default for ServeOpts {
@@ -171,10 +193,16 @@ impl Default for ServeOpts {
             launcher: None,
             proc_root: None,
             discovery: None,
+            responder: None,
+            search: None,
             owner: None,
+            wake: None,
             tray: None,
             companion: None,
             awake: None,
+            nvidia_part: None,
+            image_build: None,
+            steam_work: false,
         }
     }
 }

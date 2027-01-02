@@ -1,15 +1,21 @@
 //! The web checks: the port, the unit, linger and discovery. All are quiet
 //! while LAN access is off: there is no TCP listener then.
 
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
 use podstage_proto::Code;
 
+use super::firewall::MDNS_PORT;
 use super::old::{property, unit_state};
 use super::{Env, Finding, Lan};
 use crate::podman::ports::{self, Port, Proto};
 use crate::run::Outcome;
 use crate::setup::{self, Install, Starts};
+use crate::sys;
+
+/// Where mDNS queries go over IPv4.
+const MDNS_GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 
 /// The web port binds, or the unit holds it. A port held by a program
 /// other than the unit is a warning, which is also what a `podstage serve`
@@ -135,8 +141,9 @@ pub(super) fn linger(env: &Env) -> Finding {
 }
 
 /// The service publishes `_podstage._tcp` through avahi's D-Bus interface
-/// while LAN access is on; without a running avahi nothing is published
-/// and devices find the host by address only.
+/// while LAN access is on. Without a running avahi it answers mDNS queries
+/// itself, unless another program holds UDP 5353 for itself alone: then
+/// devices find the host by address only.
 pub(super) fn discovery(env: &Env) -> Finding {
     match env.lan() {
         Ok(Lan::On(_)) => {}
@@ -158,15 +165,52 @@ pub(super) fn discovery(env: &Env) -> Finding {
             return Finding::unknown(format!("systemctl failed (exit {status})"));
         }
     };
-    if property(&out, "LoadState") != Some("loaded") {
-        return Finding::warn(
-            "avahi is not installed, nothing is published: devices find this host by address only",
-        )
+    let installed = property(&out, "LoadState") == Some("loaded");
+    if installed && property(&out, "ActiveState") == Some("active") {
+        return Finding::ok("avahi-daemon is running");
+    }
+    let mdns = SocketAddrV4::new(MDNS_GROUP, MDNS_PORT);
+    without_avahi(installed, sys::udp_shared(mdns).is_ok())
+}
+
+/// The verdict without a running avahi; `shared`: the service can listen
+/// on the mDNS port.
+fn without_avahi(installed: bool, shared: bool) -> Finding {
+    let avahi = if installed {
+        "avahi-daemon is not running"
+    } else {
+        "avahi is not installed"
+    };
+    if !shared {
+        return Finding::warn(format!(
+            "{avahi} and another program holds {MDNS_PORT}/udp for itself alone: devices find this host by address only"
+        ))
         .without_fix();
     }
-    if property(&out, "ActiveState") == Some("active") {
-        Finding::ok("avahi-daemon is running")
+    let detail = format!("{avahi}, the podstage service answers mDNS queries itself");
+    if installed {
+        // Nothing is missing; switching avahi on stays on offer.
+        Finding::info(detail).with_fix()
     } else {
-        Finding::warn("avahi-daemon is not running, nothing is published")
+        Finding::ok(detail)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use podstage_proto::api::CheckStatus;
+    use podstage_testkit::covers;
+
+    use super::*;
+
+    #[test]
+    fn test_a_port_held_alone_is_a_warning_without_a_fix() {
+        covers!("F-DOC-08");
+        for installed in [true, false] {
+            let found = without_avahi(installed, false);
+            assert_eq!(found.status, CheckStatus::Warn);
+            assert!(found.detail.contains("5353/udp"), "{}", found.detail);
+            assert!(!found.fix);
+        }
     }
 }

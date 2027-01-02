@@ -6,7 +6,7 @@ runs, in a container of its own. This page covers creating and changing
 sandboxes and running several sessions at once.
 
 <p align="center">
-  <img src="images/web-manage-sandboxes.png" width="49%" alt="Sandboxes page">
+  <img src="images/web-manage-sandboxes.png" width="49%" alt="Sandboxes page: the list, and the settings of the chosen sandbox">
   <img src="images/web-manage-session.png" width="49%" alt="Sessions page with two running sessions and the tab for a new one">
 </p>
 
@@ -19,9 +19,8 @@ that finds a `config.toml` of an older version starts without it, see
 
 ## Create a sandbox
 
-Manage → Sandboxes → *New …* (name, resolution, port), *New sandbox* in the
-Play view or the client of a device that [manages](devices.md#let-a-device-manage),
-or:
+*New sandbox* on Manage → Sandboxes, in the Play view or in the client of a
+device that [manages](devices.md#let-a-device-manage), or:
 
 ```bash
 podstage sandbox add stream-a                       # 1080p60, the next free port block
@@ -32,9 +31,21 @@ One sandbox per person, account or use case. The name is its app name in
 Moonlight: letters, digits, `-` and `_`, starting with a letter or digit. Port
 blocks step by 300 from 47989.
 
+## Change a sandbox
+
+Manage → Sandboxes lists the sandboxes and shows the settings of the chosen one;
+with one sandbox they show at once. A change saves by itself: a switch or a list
+when you set it, a text with Enter or when you leave its field. One the host
+refuses says why in its row. During a session a change counts from the next
+start; *With Steam*, *Discard …*, *Rename …* and *Delete …* are locked until it
+ends.
+
+*Start with the session* names a game that starts right away, a Steam game or
+one of your own.
+
 ## Adopt an existing folder
 
-*New …* → *Use an existing folder* → *Check folder*, or
+*New sandbox* → *Use an existing folder* → *Check folder*, or
 `podstage sandbox add stream-c --home DIR`. The folder becomes the sandbox's
 HOME as it is, with its Steam login. A folder name alone is looked up in the
 sandbox folder.
@@ -42,42 +53,51 @@ sandbox folder.
 ## Sign in to Steam
 
 - **Over the stream**: *Steam login* in the client, *Sign in over the stream*
-  in the Play view, `podstage sandbox login <name>`. See
+  in the Play view, *Sign in to Steam* on the Sandboxes page of a device,
+  `podstage sandbox login <name>`. See
   [play.md](play.md#sign-in-to-steam-over-the-stream).
-- **On the host's screen**: Sandboxes → *Steam login (opens on the host's
-  screen)* or `podstage sandbox setup <name>`. Log in, confirm Steam Guard,
-  quit Steam. The service must run inside your graphical session, and it asks
-  before closing a running desktop Steam.
+- **On the host's screen**: Sandboxes → *Sign in to Steam* on the PC itself,
+  later *Advanced* → *Open Steam …*, or `podstage sandbox setup <name>`. Log in,
+  confirm Steam Guard, quit Steam. The service must run inside your graphical
+  session. A running desktop Steam stays open, or is closed first with *Close the
+  desktop Steam when a session starts* on.
 
 Two sessions on one Steam account are refused unless
 *Same Steam account in several sessions* is on.
 
 ## Set the resolution
 
-*Edit …* → *Resolution*: `deck` (1280x800@60), `1080p60`, `1080p120`,
-`1440p60`, `4k60`, `WxH@R`, or *Choose at the start* (`ask`). With *Follow the
-client's resolution* on (the default) the session renders in the connecting
-device's mode and uses the setting only for a start without a device.
-`--fixed-resolution` turns that off.
+*Picture and keyboard* → *Resolution*: a mode of the list (`deck`, `1080p60`,
+`1080p120`, `1440p60`, `4k60` on the command line), *Another one* with `WxH@R`,
+or *Choose at the start* (`ask`). With *Follow the device* on (the default) the
+session renders in the connecting device's mode and uses the setting, then
+called *Otherwise*, only for a start without a device. `--fixed-resolution`
+turns that off.
 
 A game window smaller than the session is scaled up and keeps its shape, with
 bars beside it if the shapes differ. The session has no FSR or NIS scaling and
-no variable refresh rate. HDR reaches 64-bit games only.
+no variable refresh rate. HDR is
+[experimental](play.md#stream-hdr) and reaches 64-bit games only.
 
 ## Choose what the sandbox shares
 
-*Edit …*, host only for the paths:
+The folders and the library are under *Advanced* and change on the host only:
 
-- **Games**: the whole installed Steam library, or a selection (`--apps`).
-- **Extra mounts**: host folders, one per line; read-only overlay, `:rw` to
+- **Games here**: the whole installed Steam library, or a selection (`--apps`).
+- **Folders of the PC**: host folders, one per line; read-only overlay, `:rw` to
   write (`--mount PATH[:rw]`).
-- **Write game updates to the host library** (`library_rw`): updates persist to
-  the host instead of the sandbox's overlay. Such a sandbox runs alone.
-- **Keyboard**: the session's XKB layout and variant.
+- **Write game updates to the PC's library** (`library_rw`): updates persist to
+  the host instead of the sandbox's overlay. Such a sandbox runs alone, and can
+  [update the desktop's games](games.md#update-games-of-the-desktops-steam-without-a-session)
+  while nobody plays. The host's
+  [own Steam library](games.md#share-games-without-a-desktop-steam) stays an
+  overlay.
+- **Keyboard**: the session's XKB layout and variant. Empty takes those of the
+  host (`localectl status`), or `us` where it has none, as on many servers.
 
 ## Run a sandbox without Steam
 
-*Edit …* → *without Steam*, or `podstage sandbox edit <name> --no-steam`
+*Advanced* → *With Steam* off, or `podstage sandbox edit <name> --no-steam`
 (`--steam` turns it back). The session shows the [podstage
 surface](play.md#pick-big-picture-or-the-podstage-surface) and runs non-Steam
 games only. A Windows game there needs a Proton other than Valve's own,
@@ -96,7 +116,7 @@ starts another sandbox; a device opens another tile.
 | a `library_rw` sandbox runs alone | per sandbox |
 | two sessions never write the same `:rw` folder | per sandbox |
 | a game in a shared prefix runs in one session | [games.md](games.md#choose-a-prefix) |
-| one device streams a session at a time | none |
+| one device plays a session at a time; a second one can [watch or play along](play.md#watch-or-play-along) | none |
 
 A refused start names its rule. All sessions render and encode on the one GPU and
 share its memory, the CPU and the RAM; the Sessions page shows the load. The
@@ -138,7 +158,7 @@ The game needs a LAN mode, one that finds servers by itself or takes an address.
 
 Screen, sound, controllers, files, Steam login and saves stay separate on this
 LAN. What a game or Steam opens for a network, the other sessions reach, as
-between PCs in one home ([security.md](security.md#what-a-game-can-reach)).
+between PCs in one home ([security-guide.md](security-guide.md#what-a-game-can-reach)).
 
 Limits:
 
@@ -163,13 +183,15 @@ session with its device and game.
 ## Rename, clear or delete a sandbox
 
 - **Rename …** keeps the folder; the app gets a new id in Moonlight.
-- **Clear overlay …** discards the sandbox's game updates
-  (`podstage sandbox clear-overlay <name>`); they download again.
-- **Delete …** removes only the profile and keeps the folder, or deletes the
-  folder with its Steam login, settings and saves
+- **Changes to games → Discard …** drops what sessions changed in the games'
+  folders: updates, mods and the saves some games keep there
+  (`podstage sandbox clear-overlay <name>`). Updates download again.
+- **Delete …** takes the sandbox off the list and keeps its folder, or deletes
+  the folder with its Steam login, settings and saves
   (`podstage sandbox remove <name> [--data]`).
 
-All three are locked while the sandbox's session runs.
+All three are locked while the sandbox's session runs. *Measure* beside *Space
+in use* reads the size of the folder and of the changes.
 
 ## See also
 

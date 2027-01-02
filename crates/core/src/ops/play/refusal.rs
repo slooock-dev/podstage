@@ -53,6 +53,11 @@ pub fn failure(e: &Error, lang: &str) -> Failure {
             &[("sandbox", name)],
         ),
         (Code::Blocked, _) => blocker_sentence(e, lang).unwrap_or_else(|| e.detail.clone()),
+        (Code::Invalid, _) if other_range(e) => tr(
+            lang,
+            "{sandbox} runs with the other HDR setting. Change HDR in Moonlight, or end the session first.",
+            &[("sandbox", name)],
+        ),
         (Code::Invalid, _) if e.extra.contains_key(HOME_FOLDER) => {
             // The folder's name only: the path could name the host account.
             let path = e.extra.get(HOME_FOLDER).and_then(|v| v.as_str());
@@ -80,6 +85,12 @@ pub fn failure(e: &Error, lang: &str) -> Failure {
         status: e.code.http_status(),
         text,
     }
+}
+
+/// The running session has the other dynamic range.
+pub(super) fn other_range(e: &Error) -> bool {
+    let fields = e.extra.get("fields");
+    fields.is_some_and(|fields| fields.get("hdr").is_some())
 }
 
 /// The answer for a launch whose start still runs when Moonlight's wait

@@ -28,6 +28,9 @@
     "no_pending": 409,
     "not_subscribed": 503,
     "pair_failed": 409,
+    "declined": 409,
+    "unanswered": 409,
+    "other_range": 409,
     "unknown_message": 501
   },
   "common_codes": ["bad_request", "internal", "unknown_message"],
@@ -39,6 +42,7 @@
     "CallType": ["head.launch", "head.resume", "head.cancel"],
     "EventType": ["stream"],
     "StreamPhase": ["idle", "starting", "streaming", "grace"],
+    "Sends": ["watch", "pads"],
     "Codec": ["h264", "hevc", "av1", "pyrowave"],
     "ProbeCause": ["gpu_device", "no_encoder", "failed"],
     "AllApps": ["all"]
@@ -61,8 +65,8 @@
       "direction": "service_to_session",
       "request": "PrepareRequest",
       "answer": "PrepareAnswer",
-      "codes": ["in_use", "launch_failed"],
-      "note": "One message for launch and resume. Without a stream session it launches app (or session.json's app) at mode and answers resumed false. On a launched or active stream session it resumes with the new keys (resumed true) for the device that holds it, or for any device once none does: a device holds the session while its client pings the control stream (frames or not), and from the answer to its launch or resume for 30 s until its client connects. in_use: another device holds the session, or a launch, resume or cancel is under way. launch_failed: the launch or the resume failed. The streamer accepts RTSP only for a prepared launch."
+      "codes": ["in_use", "launch_failed", "declined", "unanswered", "other_range"],
+      "note": "One message for launch and resume. Without a stream session it launches app (or session.json's app) at mode and answers resumed false. On a launched or active stream session it resumes with the new keys (resumed true) for the device that holds it, or for any device once none does: a device holds the session while its client pings the control stream (frames or not), and from the answer to its launch or resume for 30 s until its client connects. in_use: another device holds the session, or a launch, resume or cancel is under way. launch_failed: the launch or the resume failed. other_range: the running session streams HDR and the request does not, or the other way round; nothing changes, nobody is asked and the session runs on. The streamer accepts RTSP only for a prepared launch. With beside it does neither: it lets the device stream beside the one that plays, one at a time. The streamer asks the player on its control stream each time a new device comes and waits 45 s (declined, unanswered); a yes or a no stands until the player changes, a no to watching covers pads, a yes to pads covers watching, a yes ends with the device's end by the player. in_use without a question: nobody plays, the client that plays does not take questions (lets_in), another device is beside it or asks. Its stream ends with the player's: 30 s after the player's client left, at once when another device takes the session, when a cancel names it, or when the session ends."
     },
     {
       "name": "cancel",
@@ -70,7 +74,7 @@
       "request": "CancelRequest",
       "answer": "DoneAnswer",
       "codes": [],
-      "note": "Ends the stream session and its app; the container keeps running. ok also when no stream session ran. A launch or resume under way finishes first and its prepare is answered launch_failed; ok means no stream session runs. With device, only a stream session that device holds or launches ends, and only its launch or resume under way is answered launch_failed; another device's stream runs on and ok means none of that device runs."
+      "note": "Ends the stream session and its app; the container keeps running. ok also when no stream session ran. A launch or resume under way finishes first and its prepare is answered launch_failed; ok means no stream session runs. With device, only a stream session that device holds or launches ends, and only its launch or resume under way is answered launch_failed; another device's stream runs on and ok means none of that device runs. With the device beside the one that plays, its stream alone ends."
     },
     {
       "name": "stop",
@@ -102,7 +106,7 @@
       "request": "StreamEvent",
       "answer": null,
       "codes": [],
-      "note": "Event on a subscribed connection, sent when state, device, app_id, mode or codec change. No id, no answer."
+      "note": "Event on a subscribed connection, sent when state, device, app_id, mode, codec, lets_in, hdr or beside change. No id, no answer."
     },
     {
       "name": "hello",
@@ -196,16 +200,16 @@
       "nullable": []
     },
     "PrepareRequest": {
-      "note": "device: the client's identity, the SHA-256 of a Moonlight client certificate in hex or a podstage device id; absent for a local start. app_id: the app id the client asked for. bitrate_kbps: informational, GameStream clients send theirs over RTSP. app: replaces session.json's app for this launch. peer: the client as the socket of its request showed it (the head's HTTPS connection for a Moonlight launch or resume, the service's for a ticket, the unix socket counting as loopback), never a value the client sends: its IP address; host when that is an address of a host interface (read at that request); loopback when it is loopback. pasta rewrites the source of a connection the host opens to the session: to the host's own address it arrives from the map-guest address, to loopback from an address of the session's interfaces; a ticket names the address its request arrived on. The RTSP handshake this prepare admits is taken: for an address from that address alone; for host from session.json's map_guest_addr alone (none without it); for loopback from loopback or an address of the session's own interfaces read at the prepare, never from map_guest_addr. A request from another address is refused and leaves the gate open for the client. In each the first SETUP binds the handshake, the video PINGs and the control stream to the address it came from. Required: a prepare without peer does not read, is answered bad_request and arms nothing. Residual: pasta passes a LAN source equal to map_guest_addr in unchanged, so a LAN host that holds that address and has a return path to it can race a host launch to its SETUP; it gets at most the session's video and fails the launch, no keys and no input (the control stream drops messages not sealed with the launch's key). A loopback launch admits no such host. Accepted: a game in the session (it shares the session's network) or another local user can race a host or loopback launch the same way and gets at most the session's video, no keys and no input.",
+      "note": "device: the client's identity, the SHA-256 of a Moonlight client certificate in hex or a podstage device id; absent for a local start. app_id: the app id the client asked for. hdr: the client takes and shows HDR; true only where Capabilities.hdr is. It is the dynamic range of a launch and must be that of the running session for everything else (other_range; a streamer without Capabilities.sealed answers launch_failed). bitrate_kbps: informational, GameStream clients send theirs over RTSP. app: replaces session.json's app for this launch. own_guide: the client sends the Guide button itself, so the session's rule that turns Select held into Guide is off until the next prepare or browser stream; absent is false, set only where Capabilities.own_guide is true. sealed: the client takes picture and sound encrypted alone: an ANNOUNCE of this launch or resume without both ciphers is refused with RTSP 406, since it travels in the clear; absent is false, set only where Capabilities.sealed is true. lets_in: the client asks its player whether another device may stream beside it (note Beside); absent is false. beside: the device streams beside the one that plays once its player agreed, which the streamer asks. Both are set only where Capabilities.beside is true. peer: the client as the socket of its request showed it (the head's HTTPS connection for a Moonlight launch or resume, the service's for a ticket, the unix socket counting as loopback), never a value the client sends: its IP address; host when that is an address of a host interface (read at that request); loopback when it is loopback. pasta rewrites the source of a connection the host opens to the session: to the host's own address it arrives from the map-guest address, to loopback from an address of the session's interfaces; a ticket names the address its request arrived on. The RTSP handshake this prepare admits is taken: for an address from that address alone; for host from session.json's map_guest_addr alone (none without it); for loopback from loopback or an address of the session's own interfaces read at the prepare, never from map_guest_addr. A request from another address is refused and leaves the gate open for the client. In each the first SETUP binds the handshake, the video PINGs and the control stream to the address it came from. Required: a prepare without peer does not read, is answered bad_request and arms nothing. Residual: pasta passes a LAN source equal to map_guest_addr in unchanged, so a LAN host that holds that address and has a return path to it can race a host launch to its SETUP; it gets at most the session's video and fails the launch, no keys and no input (the control stream drops messages not sealed with the launch's key). A loopback launch admits no such host. Accepted: a game in the session (it shares the session's network) or another local user can race a host or loopback launch the same way and gets at most the session's video, no keys and no input.",
       "emitter": "service",
       "readers": ["streamer"],
       "fields": {
         "id": "integer", "type": "MessageType", "device": "string", "app_id": "integer", "mode": "Mode",
         "keys": "Keys", "audio": "Audio", "hdr": "boolean", "bitrate_kbps": "integer", "app": "AppCommand",
-        "peer": "string"
+        "own_guide": "boolean", "sealed": "boolean", "lets_in": "boolean", "beside": "Beside", "peer": "string"
       },
       "required": ["id", "type", "app_id", "mode", "keys", "audio", "hdr", "peer"],
-      "optional": ["device", "bitrate_kbps", "app"],
+      "optional": ["device", "bitrate_kbps", "app", "own_guide", "sealed", "lets_in", "beside"],
       "nullable": []
     },
     "CancelRequest": {
@@ -262,6 +266,15 @@
       "optional": [],
       "nullable": []
     },
+    "Beside": {
+      "note": "A device that wants to stream beside the one that plays. name: as the player reads it in the question. sends: watch for no input at all, pads for its gamepads alone; the streamer enforces it.",
+      "emitter": "service",
+      "readers": ["streamer"],
+      "fields": {"name": "string", "sends": "Sends"},
+      "required": ["name", "sends"],
+      "optional": [],
+      "nullable": []
+    },
     "HelloAnswer": {
       "note": "contract: the answering side's version. build: its build text. session: the sid the streamer serves, _head for the head. addresses: the session's IPv4 addresses but loopback, read by the streamer inside the session's network namespace at its start (the host addresses pasta copied); absent from the head and when none read. An entry that is not an IPv4 address is skipped, not refused. A native ticket for a client on the host names the first one a host interface still holds. probe: why the streamer's capability probe found no codec, sent when capabilities.codecs is 0, absent otherwise and from the head. A start whose streamer names codecs 0 fails with that cause and stops its container, a ticket for such a session is refused with it; without probe the cause reads as no_encoder.",
       "emitter": "streamer, head",
@@ -275,11 +288,11 @@
       "nullable": []
     },
     "Capabilities": {
-      "note": "codecs: the GameStream ServerCodecModeSupport bit mask. pyrowave: the browser stream's intra-only codec. fps_millihz: prepare takes Mode.fps_millihz; absent reads as false.",
+      "note": "codecs: the GameStream ServerCodecModeSupport bit mask. pyrowave: the browser stream's intra-only codec. fps_millihz and own_guide: prepare takes Mode.fps_millihz and PrepareRequest.own_guide; absent reads as false. sealed: the streamer offers every client the ciphers of picture, sound and control stream (RTSP encryptionSupported 7), and prepare takes PrepareRequest.sealed; absent reads as false. beside: prepare takes PrepareRequest.lets_in and PrepareRequest.beside; absent reads as false.",
       "emitter": "streamer, head",
       "readers": ["service"],
-      "fields": {"fps_millihz": "boolean", "codecs": "integer", "hdr": "boolean", "pyrowave": "boolean"},
-      "required": ["codecs", "hdr", "pyrowave", "fps_millihz"],
+      "fields": {"fps_millihz": "boolean", "own_guide": "boolean", "sealed": "boolean", "beside": "boolean", "codecs": "integer", "hdr": "boolean", "pyrowave": "boolean"},
+      "required": ["codecs", "hdr", "pyrowave", "fps_millihz", "own_guide", "sealed", "beside"],
       "optional": [],
       "nullable": []
     },
@@ -359,16 +372,25 @@
       "nullable": []
     },
     "StreamState": {
-      "note": "state: starting until the client of the last launch or resume connects, streaming while a client pings the control stream (frames or not), grace once it stopped pinging. device, app_id and mode: the prepared launch, null while none is. codec: null while idle or before the first frame. A state or codec the reader does not know reads as unknown (note Enum values). Time: since (Unix seconds, wall clock): the last change of state or device.",
+      "note": "state: starting until the client of the last launch or resume connects, streaming while a client pings the control stream (frames or not), grace once it stopped pinging. device, app_id and mode: the prepared launch, null while none is. codec: null while idle or before the first frame. lets_in: PrepareRequest.lets_in of that launch, left out when false. hdr: the session was launched in HDR and its picture is no other, left out when false. beside: the device that streams beside it, from the moment it is let in, left out while none does. A state or codec the reader does not know reads as unknown (note Enum values). Time: since (Unix seconds, wall clock): the last change of state or device.",
       "emitter": "streamer",
       "readers": ["service"],
       "fields": {
         "state": "StreamPhase", "device": "string", "app_id": "integer", "since": "integer", "mode": "Mode",
-        "codec": "Codec"
+        "codec": "Codec", "lets_in": "boolean", "hdr": "boolean", "beside": "Guest"
       },
       "required": ["state", "device", "app_id", "since", "mode", "codec"],
-      "optional": [],
+      "optional": ["lets_in", "hdr", "beside"],
       "nullable": ["device", "app_id", "mode", "codec"]
+    },
+    "Guest": {
+      "note": "The device that streams beside the one that plays: its identity as its prepare named it, and what it may send.",
+      "emitter": "streamer",
+      "readers": ["service"],
+      "fields": {"device": "string", "sends": "Sends"},
+      "required": ["device", "sends"],
+      "optional": [],
+      "nullable": []
     },
     "StreamEvent": {
       "note": "The stream event: event beside the fields of StreamState. Time: since (Unix seconds, wall clock): the last change of state or device.",
@@ -376,10 +398,10 @@
       "readers": ["service"],
       "fields": {
         "event": "EventType", "state": "StreamPhase", "device": "string", "app_id": "integer",
-        "since": "integer", "mode": "Mode", "codec": "Codec"
+        "since": "integer", "mode": "Mode", "codec": "Codec", "lets_in": "boolean", "hdr": "boolean", "beside": "Guest"
       },
       "required": ["event", "state", "device", "app_id", "since", "mode", "codec"],
-      "optional": [],
+      "optional": ["lets_in", "hdr", "beside"],
       "nullable": ["device", "app_id", "mode", "codec"]
     },
     "DevicesSetRequest": {
@@ -473,15 +495,15 @@
       "nullable": []
     },
     "HeadResume": {
-      "note": "head.resume. device: the cert_sha256 of the resuming device. app_id, keys, audio: from the GameStream resume. peer: the resuming client as its TLS connection shows it, passed on in prepare: its IP address, host when that is an address of a host interface (read at the resume), loopback when it is loopback (prepare's note). Required: the head refuses a resume whose connection shows no address before it calls, and the service answers a head.resume without peer bad_request.",
+      "note": "head.resume. device: the cert_sha256 of the resuming device. app_id, keys, audio: from the GameStream resume. hdr: its HDR setting, left out when off. peer: the resuming client as its TLS connection shows it, passed on in prepare: its IP address, host when that is an address of a host interface (read at the resume), loopback when it is loopback (prepare's note). Required: the head refuses a resume whose connection shows no address before it calls, and the service answers a head.resume without peer bad_request.",
       "emitter": "head",
       "readers": ["service"],
       "fields": {
         "id": "integer", "type": "CallType", "device": "string", "app_id": "integer", "keys": "Keys",
-        "audio": "Audio", "peer": "string"
+        "audio": "Audio", "hdr": "boolean", "peer": "string"
       },
       "required": ["id", "type", "device", "app_id", "keys", "audio", "peer"],
-      "optional": [],
+      "optional": ["hdr"],
       "nullable": []
     },
     "HeadCancel": {

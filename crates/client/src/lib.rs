@@ -2,7 +2,8 @@
 //! a call for every route of `contracts/client-v2.json` that takes a JSON
 //! body or none and answers JSON (typed ones for the routes the surfaces
 //! use, plus the preview picture), the job wait and starting the service on
-//! demand. The objects sent and read are `podstage-proto` types.
+//! demand. The objects sent and read are `podstage-proto` types. [`discover`]
+//! finds the podstages of the network.
 
 use std::time::Duration;
 
@@ -14,13 +15,18 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 mod api;
+pub mod discover;
+pub mod mdns;
 mod service;
+mod socket;
+mod tls;
 mod transport;
 
 pub use podstage_core::paths::Paths;
 pub use podstage_core::run::{Runner, SystemRunner};
 pub use service::{ensure_service, ensure_service_within};
-pub use transport::{Download, Transport, normalize_host, start_download};
+pub use tls::Fingerprint;
+pub use transport::{Download, Transport, normalize_host};
 
 use transport::{Request, Response};
 
@@ -29,7 +35,9 @@ use transport::{Request, Response};
 /// `Down` is no answer (nothing listens, the connection closed or went
 /// quiet), which never means the thing asked about is gone; `Protocol` is an
 /// answer that is not the contract's (it cannot be framed or does not
-/// decode).
+/// decode). The last two are of a pinned host, and no request reached it:
+/// `OtherCert` is another certificate than the pinned one, `NoTls` a peer
+/// that answers without the API over TLS.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ClientError {
     #[error("{}", .0.detail)]
@@ -38,6 +46,10 @@ pub enum ClientError {
     Down(String),
     #[error("the service's answer is not the contract's: {0}")]
     Protocol(String),
+    #[error("the host shows another certificate than before")]
+    OtherCert(Fingerprint),
+    #[error("the host does not answer over TLS: {0}")]
+    NoTls(String),
 }
 
 /// How long one call may take in all, from connect to the last byte.
@@ -80,6 +92,43 @@ impl Client {
     pub fn with_timeout(mut self, timeout: Duration) -> Client {
         self.timeout = timeout;
         self
+    }
+
+    /// This client, for the host whose certificate is `cert`
+    /// ([`Transport::pinned`]); the clones made before stay as they are.
+    #[must_use]
+    pub fn with_pin(mut self, cert: Fingerprint) -> Client {
+        self.transport = self.transport.pinned(cert);
+        self
+    }
+
+    /// Pins the certificate of the host for this client and every clone of
+    /// it ([`Transport::pin`]).
+    pub fn pin(&self, cert: Fingerprint) {
+        self.transport.pin(cert);
+    }
+
+    /// The certificate this client is pinned to; it speaks TLS only then.
+    pub fn pinned(&self) -> Option<Fingerprint> {
+        self.transport.pin_of()
+    }
+
+    /// The certificate the host shows, for the first contact: a TLS
+    /// handshake that takes any certificate whose key signs it. No request.
+    pub fn certificate(&self) -> Result<Fingerprint, ClientError> {
+        self.transport.certificate(self.timeout)
+    }
+
+    /// Starts the download of `target`, an open route, without the token.
+    /// Each address gets `connect` to answer, every step after it `stall`;
+    /// the whole has no deadline and the body is the caller's to bound.
+    pub fn download(
+        &self,
+        target: &str,
+        connect: Duration,
+        stall: Duration,
+    ) -> Result<Download, ClientError> {
+        self.transport.download(target, connect, stall)
     }
 
     /// The pause between two reads of a job in [`Client::wait_job`].

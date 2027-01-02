@@ -71,6 +71,7 @@ pub fn f_source_row() -> SourceRow {
         start_file: Some("bin/game".into()),
         start_kind: Some(StartKind::Program),
         warnings: vec![f_note()],
+        start_choices: vec![f_start_choice()],
     }
 }
 
@@ -95,6 +96,35 @@ pub fn m_source_row() -> SourceRow {
         default_pick: true,
         start_file: None,
         start_kind: None,
+        warnings: vec![],
+        start_choices: vec![],
+    }
+}
+
+pub fn f_start_choice() -> StartChoice {
+    StartChoice {
+        target: "/srv/games/example/game.sh".into(),
+        start_file: "game.sh".into(),
+        start_kind: StartKind::Script,
+        kind: GameKind::Native,
+        runs_with: "Linux".into(),
+        prefix: Some(PrefixMode::Shared),
+        notes: vec![f_note()],
+        duplicate: "Sample Quest".into(),
+        warnings: vec![f_note()],
+    }
+}
+
+pub fn m_start_choice() -> StartChoice {
+    StartChoice {
+        target: "/srv/games/example/game.sh".into(),
+        start_file: "game.sh".into(),
+        start_kind: StartKind::Script,
+        kind: GameKind::Native,
+        runs_with: "Linux".into(),
+        prefix: None,
+        notes: Vec::new(),
+        duplicate: "".into(),
         warnings: vec![],
     }
 }
@@ -299,6 +329,7 @@ pub fn samples(out: &mut Vec<Sample>) {
     out.push(sample!(SourceRows, f_source_rows(), m_source_rows()));
     out.push(sample!(SourceRef, f_source_ref(), m_source_ref()));
     out.push(sample!(SourceRow, f_source_row(), m_source_row()));
+    out.push(sample!(StartChoice, f_start_choice(), m_start_choice()));
     out.push(sample!(BatchAdd, f_batch_add(), m_batch_add()));
     out.push(sample!(BatchItem, f_batch_item(), m_batch_item()));
     out.push(sample!(BatchResult, f_batch_result(), m_batch_result()));

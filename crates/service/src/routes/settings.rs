@@ -4,6 +4,7 @@
 use podstage_core::config::{Language, TrayLoad as ConfigTray};
 use podstage_core::locks;
 use podstage_core::ops::settings as ops;
+use podstage_core::setup::selfupdate;
 use podstage_proto::Code;
 use podstage_proto::api::{
     AppSettings, Empty, HostSettings, ServiceQuit, ServiceStatus, Settings, SettingsPatch,
@@ -70,6 +71,7 @@ fn service(shared: &Shared, req: Req) -> Answer {
         port,
         addresses,
         discovery: shared.discovery.published(),
+        update: selfupdate::state(&shared.ctx.paths),
     })
 }
 
@@ -194,6 +196,7 @@ fn answer(s: ops::Settings) -> Settings {
                 ConfigTray::Off => TrayLoad::Off,
             },
             notifications: a.notifications,
+            build_image: a.build_image,
             login_start: a.login_start,
             login_start_offered: a.login_start_offered,
             menu_entry: a.menu_entry,
@@ -244,6 +247,7 @@ fn core_patch(patch: SettingsPatch) -> Result<ops::SettingsPatch, Refusal> {
                 TrayLoad::Other(_) => None,
             }),
             notifications: a.notifications,
+            build_image: a.build_image,
             login_start_offered: a.login_start_offered,
             login_start: a.login_start,
             menu_entry: a.menu_entry,

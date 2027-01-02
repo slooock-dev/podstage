@@ -8,15 +8,20 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use podstage_proto::host::beside::{TO_CLIENT, ToClient, read};
 use podstage_proto::stream::AudioLayout;
 
+use crate::arrivals::{self, Arrivals};
 use crate::audio::Player;
+use crate::cursor;
 use crate::events::{Codec, End, Event};
 use crate::ffi::{self, Callbacks, OpusConfig, Picture, Unit, consts};
+use crate::hdr::{self, Color};
 use crate::phase::{self, Stamp};
+use crate::slow::Second;
 use crate::stats::Counters;
 use crate::ticket::{NativeTicket, REDACTED};
-use crate::video::{Chain, Ffmpeg, Step};
+use crate::video::{Chain, Ffmpeg, Open, Step, automatic};
 
 pub use podstage_proto::api::default_bitrate_kbps;
 
@@ -26,6 +31,17 @@ const PACKET_REMOTE: u32 = 1024;
 /// A running handshake that does not stop this long after the interrupt is
 /// left to the process exit (an RTSP read waits up to 15 s).
 const GRACE: Duration = Duration::from_secs(2);
+/// The host's answer (RTSP) to an ANNOUNCE that asks for less encryption
+/// than this client takes: something on the way changed it.
+const WEAKENED: i32 = 406;
+
+/// Messages of the session's cursor that wait for the main loop, at most: a
+/// host that floods the client fills no more. The main loop takes them ten
+/// times a second or more.
+const CURSORS: usize = 64;
+/// The same for what it says about a device beside another; it says it once a
+/// second.
+const TOLD: usize = 16;
 
 /// Everything `LiStartConnection` needs, from the ticket. Its `Debug`
 /// leaves key and IV out.
@@ -41,7 +57,11 @@ pub struct StreamConfig {
     pub fps: u32,
     /// The display rate the launch carries, hundredths of a frame per second.
     pub refresh_x100: u32,
+    /// What the host gives the stream at most.
     pub bitrate_kbps: u32,
+    /// The host hears of each packet's arrival and may go below
+    /// `bitrate_kbps` on a bad network.
+    pub adaptive_bitrate: bool,
     pub packet_size: u32,
     /// Internet rather than LAN: smaller packets, and the host knows.
     pub remote: bool,
@@ -54,19 +74,31 @@ pub struct StreamConfig {
     pub key: [u8; 16],
     /// The key id big-endian, then zeros.
     pub iv: [u8; 16],
+    /// The ticket's: a handshake without all three ciphers ends the start.
+    pub sealed: bool,
 }
 
 /// What the command line changes of the ticket's stream; each `None` keeps
 /// the stream without it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StreamOptions {
-    /// kbit/s, within [`podstage_proto::api::BITRATE_KBPS`]; none:
-    /// Moonlight's default for the ticket's mode.
+    /// kbit/s, within [`podstage_proto::api::BITRATE_KBPS`]; none: the
+    /// default for the ticket's mode.
     pub bitrate_kbps: Option<u32>,
+    /// The host may lower the bitrate on a bad network.
+    pub adaptive_bitrate: bool,
     /// The one codec asked; none: the automatic choice below.
     pub codec: Option<Codec>,
     /// 2, 6 or 8 with Moonlight's channel mask; none: the ticket's.
     pub audio_channels: Option<u8>,
+}
+
+impl StreamOptions {
+    /// Without a chosen codec: the one [`automatic`] finds, if any.
+    pub fn automatic<O: Open>(mut self, decoders: &O, host: u32) -> StreamOptions {
+        self.codec = self.codec.or_else(|| automatic(decoders, host));
+        self
+    }
 }
 
 impl StreamConfig {
@@ -80,9 +112,9 @@ impl StreamConfig {
     }
 
     /// The ticket's stream with `options`, asking only codecs `decoders`
-    /// (those this device decodes) names. A chosen codec the ticket's host
-    /// mask or `decoders` lacks falls back to the automatic choice: asked
-    /// alone, the connect would fail.
+    /// (those this device decodes, for an HDR ticket at 10 bit) names. A
+    /// chosen codec the ticket's host mask or `decoders` lacks falls back to
+    /// the automatic choice: asked alone, the connect would fail.
     pub fn from_ticket_with(
         t: &NativeTicket,
         options: &StreamOptions,
@@ -96,9 +128,10 @@ impl StreamConfig {
         let remote = !is_local(t.address);
         let mut iv = [0; 16];
         iv[..4].copy_from_slice(&t.keys.key_id.to_be_bytes());
-        // 8-bit 4:2:0 only. The library prefers AV1 over HEVC over H.264,
-        // and AV1 decodes in software only where FFmpeg has libdav1d:
-        // offered automatically only where H.264 and HEVC are not common.
+        // 4:2:0 only, and 8 bit but for HDR. The library prefers AV1 over
+        // HEVC over H.264, and AV1 decodes in software only where FFmpeg has
+        // libdav1d: offered automatically only where H.264 and HEVC are not
+        // common.
         let decodes = |codec: Codec| decoders.contains(&codec);
         let (mut video_formats, mut preferred) = (0, 0);
         if decodes(Codec::H264) {
@@ -122,6 +155,7 @@ impl StreamConfig {
             (codec, host, format)
         });
         match chosen {
+            _ if t.hdr => video_formats = hdr::formats(options.codec, decoders, t.codecs),
             Some((codec, ..)) if !decodes(codec) => {
                 eprintln!(
                     "podstage-play: no software decoder of this build decodes the chosen codec"
@@ -146,6 +180,7 @@ impl StreamConfig {
             fps: t.mode.fps,
             refresh_x100: t.fps_millihz.map_or(t.mode.fps * 100, |m| (m + 5) / 10),
             bitrate_kbps,
+            adaptive_bitrate: options.adaptive_bitrate,
             packet_size: if remote { PACKET_REMOTE } else { PACKET_LOCAL },
             remote,
             audio_config: ((mask as i32) << 16) | (i32::from(channels) << 8) | 0xCA,
@@ -153,6 +188,7 @@ impl StreamConfig {
             codecs: t.codecs,
             key: t.keys.key,
             iv,
+            sealed: t.sealed,
         }
     }
 }
@@ -167,6 +203,7 @@ impl fmt::Debug for StreamConfig {
             .field("fps", &self.fps)
             .field("refresh_x100", &self.refresh_x100)
             .field("bitrate_kbps", &self.bitrate_kbps)
+            .field("adaptive_bitrate", &self.adaptive_bitrate)
             .field("packet_size", &self.packet_size)
             .field("remote", &self.remote)
             .field("audio_config", &self.audio_config)
@@ -174,6 +211,7 @@ impl fmt::Debug for StreamConfig {
             .field("codecs", &self.codecs)
             .field("key", &REDACTED)
             .field("iv", &REDACTED)
+            .field("sealed", &self.sealed)
             .finish()
     }
 }
@@ -203,6 +241,15 @@ pub struct News {
     /// Pad index, a `LI_MOTION_TYPE_*`, how often a second the host wants
     /// it; 0 for no more.
     pub motion: Vec<(u16, u8, u16)>,
+    /// Of the session's cursor, at most [`CURSORS`].
+    pub cursor: Vec<cursor::Message>,
+    /// A message of the cursor did not read.
+    pub cursor_unread: bool,
+    /// The brightest of the PQ pictures from now on ([`hdr::peak`]).
+    pub peak: Option<u32>,
+    /// About a device beside another, in the host's order, at most
+    /// [`TOLD`].
+    pub told: Vec<ToClient>,
 }
 
 #[derive(Default)]
@@ -210,6 +257,9 @@ struct Notes {
     setup: Option<Event>,
     news: News,
 }
+
+/// The size to cut each picture to ([`Picture::cut`]), for AV1.
+type Cut = Option<(u32, u32)>;
 
 /// The state the library's threads share with the main loop. A panic in a
 /// holder of one of its locks does not poison the others' view: every lock
@@ -224,12 +274,15 @@ pub struct Session {
     /// The decoders a stream opens, on the presenter's devices.
     decoders: Ffmpeg,
     notes: Mutex<Notes>,
-    video: Mutex<Option<Chain<Ffmpeg>>>,
+    video: Mutex<Option<(Chain<Ffmpeg>, Cut)>>,
     picture: Mutex<Option<(Picture, Stamp)>>,
     /// Pictures decoded so far.
     pictures: AtomicU64,
     audio: Mutex<Option<Player>>,
     counters: Mutex<Counters>,
+    arrivals: Mutex<Arrivals>,
+    /// What the newest picture of an HDR stream holds.
+    color: Mutex<Option<Color>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -250,6 +303,8 @@ impl Session {
             pictures: AtomicU64::new(0),
             audio: Mutex::default(),
             counters: Mutex::default(),
+            arrivals: Mutex::default(),
+            color: Mutex::default(),
         }
     }
 
@@ -279,9 +334,32 @@ impl Session {
         lock(&self.picture).take()
     }
 
-    /// The `stats` event of the second that ends now.
-    pub fn stats(&self, presented: u32, elapsed: Duration) -> Event {
-        lock(&self.counters).take(presented, elapsed, ffi::rtt_ms())
+    /// What the newest picture of an HDR stream holds; `None` for an SDR
+    /// stream.
+    pub fn color(&self) -> Option<Color> {
+        *lock(&self.color)
+    }
+
+    fn colored(&self, color: Color) {
+        if lock(&self.color).replace(color) != Some(color) {
+            eprintln!("podstage-play: the pictures are {color:?} now");
+        }
+    }
+
+    /// Nothing decodes the stream.
+    fn undecoded(&self, detail: String) {
+        self.end(if self.decoders.hdr {
+            End::hdr(detail)
+        } else {
+            End::decode(detail)
+        });
+    }
+
+    /// The second that ends now and its `stats` event.
+    pub fn stats(&self, presented: u32, elapsed: Duration) -> (Second, Event) {
+        let mut counters = lock(&self.counters);
+        let second = counters.second(presented, elapsed);
+        (second, counters.take(presented, elapsed, ffi::rtt_ms()))
     }
 }
 
@@ -295,30 +373,40 @@ impl Callbacks for Session {
             Codec::H264
         };
         let Some(chain) = Chain::new(self.decoders.share(), codec) else {
-            self.end(End::decode(format!(
-                "no decoder opens the {codec:?} stream"
-            )));
+            self.undecoded(format!("no decoder opens the {codec:?} stream"));
             return false;
         };
         eprintln!("podstage-play: {codec:?} on {:?}", chain.kind());
-        *lock(&self.video) = Some(chain);
+        let (width, height) = (width.max(0) as u32, height.max(0) as u32);
+        let cut = (codec == Codec::Av1).then_some((width, height));
+        *lock(&self.video) = Some((chain, cut));
         lock(&self.notes).setup = Some(Event::Connected {
             codec,
-            width: width.max(0) as u32,
-            height: height.max(0) as u32,
+            width,
+            height,
             fps: fps.max(0) as u32,
         });
         true
     }
 
     fn video_submit(&self, mut unit: Unit) -> bool {
-        lock(&self.counters).unit(unit.number);
-        let step = match lock(&self.video).as_mut() {
-            Some(chain) => chain.submit(&mut unit.data, unit.idr),
+        {
+            let mut counters = lock(&self.counters);
+            counters.unit(unit.number);
+            counters.timed(unit.enqueued_us, unit.captured_us, unit.host_us);
+        }
+        let (step, cut) = match lock(&self.video).as_mut() {
+            Some((chain, cut)) => (chain.submit(&mut unit.data, unit.idr), *cut),
             None => return true,
         };
         match step {
-            Step::Picture(p) => {
+            Step::Picture(mut p) => {
+                if let Some((width, height)) = cut {
+                    p.cut(width, height);
+                }
+                if self.decoders.hdr {
+                    self.colored(p.color());
+                }
                 let took = ffi::now_us().saturating_sub(unit.enqueued_us);
                 lock(&self.counters).decoded(took);
                 let stamp = Stamp {
@@ -333,7 +421,7 @@ impl Callbacks for Session {
             Step::Nothing => true,
             Step::NeedIdr => false,
             Step::Exhausted(detail) => {
-                self.end(End::decode(detail));
+                self.undecoded(detail);
                 false
             }
         }
@@ -366,8 +454,16 @@ impl Callbacks for Session {
         *lock(&self.audio) = None;
     }
 
+    fn unsealed(&self) {
+        self.end(End::unsealed());
+    }
+
     fn stage_failed(&self, stage: &str, code: i32) {
-        self.end(End::connect(format!("stage {stage} failed ({code})")));
+        self.end(if code == WEAKENED {
+            End::unsealed()
+        } else {
+            End::connect(format!("stage {stage} failed ({code})"))
+        });
     }
 
     fn started(&self) {
@@ -393,6 +489,51 @@ impl Callbacks for Session {
     fn motion(&self, pad: u16, kind: u8, rate_hz: u16) {
         lock(&self.notes).news.motion.push((pad, kind, rate_hz));
         self.wake();
+    }
+
+    fn peak(&self, nits: u32) {
+        lock(&self.notes).news.peak = Some(nits);
+        self.wake();
+    }
+
+    fn extension(&self, kind: u16, body: &[u8]) {
+        if kind == TO_CLIENT {
+            let told = &mut lock(&self.notes).news.told;
+            if let Some(message) = read(body).filter(|_| told.len() < TOLD) {
+                told.push(message);
+                self.wake();
+            }
+            return;
+        }
+        if !matches!(kind, cursor::LOOK | cursor::STATE) {
+            return;
+        }
+        let message = cursor::read(kind, body);
+        let news = &mut lock(&self.notes).news;
+        match message {
+            None => news.cursor_unread = true,
+            Some(message) => {
+                // Only the last of several states in a row counts.
+                if matches!(message, cursor::Message::State(_))
+                    && matches!(news.cursor.last(), Some(cursor::Message::State(_)))
+                {
+                    news.cursor.pop();
+                }
+                if news.cursor.len() < CURSORS {
+                    news.cursor.push(message);
+                }
+            }
+        }
+        self.wake();
+    }
+
+    fn arrived(&self, id: u16, at_us: u64) {
+        let report = lock(&self.arrivals).packet(id, at_us);
+        if let Some(report) = report {
+            // Sent once: the reports are numbered, and the host goes on
+            // after one that is missing.
+            ffi::send_extension(arrivals::REPORT, &report, false);
+        }
     }
 }
 

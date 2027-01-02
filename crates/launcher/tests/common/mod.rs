@@ -9,10 +9,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use podstage_core::run::SystemRunner;
+use podstage_core::run::{Runner, SystemRunner};
 use podstage_core::sys::SystemProcs;
 use podstage_launcher::app::{Launcher, Setup};
 use podstage_launcher::procs::Times;
+use podstage_sdlui::Action;
+use podstage_testkit::FakeProcs;
 use serde_json::{Value, json};
 
 pub const STARTED: u64 = 1_700_000_000;
@@ -97,6 +99,26 @@ impl Scene {
 
     pub fn launcher(&self) -> Launcher {
         Launcher::new(self.setup())
+    }
+
+    /// A launcher that started its first game and saw it end, half a second
+    /// later by its own clock. A runner's line counts only in the first
+    /// seconds of a start: a clock that moves while the test waits passes
+    /// them on a slow machine, and the note stays empty.
+    pub fn play_to_end(&self) -> Launcher {
+        let runner: Arc<dyn Runner> = Arc::new(SystemRunner);
+        let mut l = Launcher::new(Setup {
+            runner: runner.clone(),
+            procs: Arc::new(FakeProcs::new()),
+            ..self.setup()
+        });
+        let idle = Arc::strong_count(&runner);
+        l.on(Action::Confirm);
+        // The game's thread holds the runner until it left what was said.
+        wait_for("the end of the game", || Arc::strong_count(&runner) == idle);
+        l.tick(500);
+        assert!(l.top().is_none(), "the end is not seen");
+        l
     }
 }
 

@@ -27,6 +27,7 @@
     "no_answer": "A check got no answer. Try again.",
     "no_login": "No Steam login yet.",
     "no_pending": "This pairing request is gone. Ask the device to pair again.",
+    "no_space": "There is not enough free space for this game.",
     "not_running": "The session does not run anymore.",
     "not_set_up": "Not set up: needs a Steam login.",
     "other_session": "A session is already running. Stop it first.",

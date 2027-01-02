@@ -1,0 +1,120 @@
+Why: ENet drops unsequenced messages while the round trip is longer than usual, and in the first 5 s of a connection the very first round trip counts as usual. On Wi-Fi hardly any of the client's reports of lost packets and arrivals came in that time (1 of 50 in the test), so the pace after lost frames and the bad-network switch started late. The host now tells both ends to drop none. To check when moonshine is updated: that the control host still sets it on every connection, and reports_arrive_while_the_round_trip_grows.
+diff --git a/src/session/stream/control/link.rs b/src/session/stream/control/link.rs
+index bc0b215..5ce85bd 100644
+--- a/src/session/stream/control/link.rs
++++ b/src/session/stream/control/link.rs
+@@ -422,4 +422,76 @@ mod tests {
+ 		}
+ 		assert_eq!(link.report().packets_missing, u64::from(total) * 2);
+ 	}
++
++	/// The client's reports also arrive while the round trip is several times that of the
++	/// connection, as on Wi-Fi once the pictures come. ENet's own setting drops them then, silently.
++	#[tokio::test]
++	async fn reports_arrive_while_the_round_trip_grows() {
++		use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++		let config = || HostConfig {
++			peer_count: 1,
++			channel_limit: 1,
++			..Default::default()
++		};
++		let bind = || "127.0.0.1:0".parse().unwrap();
++		let mut server = Host::bind(bind(), config()).unwrap();
++		let mut client = Host::bind(bind(), config()).unwrap();
++		// The way back to the client, with a delay in milliseconds.
++		let delay = Arc::new(AtomicU64::new(10));
++		let near = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
++		let far = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
++		far.connect(server.local_addr().unwrap()).await.unwrap();
++		let to_server = client.connect(near.local_addr().unwrap(), 1, 0).unwrap();
++		let (client_at, late) = (client.local_addr().unwrap(), delay.clone());
++		let (near_in, far_out) = (near.clone(), far.clone());
++		tokio::spawn(async move {
++			let mut bytes = [0; 2048];
++			while let Ok((length, _)) = near_in.recv_from(&mut bytes).await {
++				let _ = far_out.send(&bytes[..length]).await;
++			}
++		});
++		tokio::spawn(async move {
++			let mut bytes = [0; 2048];
++			while let Ok(length) = far.recv(&mut bytes).await {
++				let (packet, near) = (bytes[..length].to_vec(), near.clone());
++				let after = Duration::from_millis(late.load(Relaxed));
++				tokio::spawn(async move {
++					tokio::time::sleep(after).await;
++					let _ = near.send_to(&packet, client_at).await;
++				});
++			}
++		});
++
++		let report = fec_status(2, 10, 4, 8, 2);
++		let (mut ticks, mut sent, mut arrived) = (0, 0, 0);
++		let mut tick = tokio::time::interval(Duration::from_millis(10));
++		let mut connected = false;
++		// 40 pings with a long round trip, each enough to lower the throttle by a 16th, then 50
++		// reports.
++		while ticks < 120 {
++			tokio::select! {
++				event = server.recv() => match event.unwrap() {
++					Event::Connect { peer_id, .. } => {
++						server.peer_mut(peer_id).unwrap().set_throttle(super::super::peer_throttle());
++					},
++					Event::Receive { packet, .. } => arrived += usize::from(packet.data() == report),
++					_ => {},
++				},
++				event = client.recv() => connected |= matches!(event.unwrap(), Event::Connect { .. }),
++				_ = tick.tick(), if connected => {
++					ticks += 1;
++					delay.store(60, Relaxed);
++					let (body, mode) = match ticks {
++						..=40 => (vec![0], tokio_enet::PacketMode::ReliableSequenced),
++						51..=100 => (report.clone(), tokio_enet::PacketMode::Unsequenced),
++						_ => continue,
++					};
++					sent += usize::from(body == report);
++					let packet = tokio_enet::Packet::new(body, mode);
++					client.peer_mut(to_server).unwrap().send(0, packet).unwrap();
++				},
++			}
++		}
++		assert_eq!((sent, arrived), (50, 50));
++	}
+ }
+diff --git a/src/session/stream/control/mod.rs b/src/session/stream/control/mod.rs
+index 9f654d3..65c6bc8 100644
+--- a/src/session/stream/control/mod.rs
++++ b/src/session/stream/control/mod.rs
+@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
+ use async_shutdown::ShutdownManager;
+ use serde::{Deserialize, Serialize};
+ use tokio::sync::watch;
+-use tokio_enet::{Event, Host, HostConfig, PacketMode, Timeouts};
++use tokio_enet::{Event, Host, HostConfig, PacketMode, Throttle, Timeouts};
+ 
+ use crate::session::stream::client_ids::{Binding, ClientIds, Connect};
+ use client::Client;
+@@ -799,6 +799,16 @@ const PEER_TIMEOUTS: Timeouts = Timeouts {
+ 	maximum: Duration::from_secs(30),
+ };
+ 
++/// ENet drops unsequenced messages while the round trip is longer than usual, and for the first 5 s
++/// the very first round trip counts as usual: on Wi-Fi hardly any of the client's loss and arrival
++/// reports comes in that time. They are few, so none is dropped. The client takes this setting over.
++fn peer_throttle() -> Throttle {
++	Throttle {
++		deceleration: 0,
++		..Default::default()
++	}
++}
++
+ /// Wait until a message waits for a client.
+ async fn feedback(owner: &mut Client, guests: &mut ConnectedGuests) {
+ 	std::future::poll_fn(|cx| {
+@@ -975,6 +985,7 @@ async fn run_control_loop(
+ 			Event::Connect { peer_id, data } => {
+ 				if let Some(peer) = host.peer_mut(peer_id) {
+ 					peer.set_timeouts(PEER_TIMEOUTS);
++					peer.set_throttle(peer_throttle());
+ 				}
+ 				let ids = context.keys_rx.borrow().ids;
+ 				tracing::debug!(

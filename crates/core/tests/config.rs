@@ -18,6 +18,8 @@ use podstage_core::run::{Caller, Ctx};
 use podstage_proto::{Code, GameId};
 use podstage_testkit::{covers, ctx, fields, sid, write_config};
 
+#[path = "config/desktop_steam.rs"]
+mod desktop_steam;
 #[path = "config/host_name.rs"]
 mod host_name;
 #[path = "config/ports.rs"]
@@ -233,9 +235,12 @@ fn test_other_schema_refuses() {
     assert_eq!(config::load(&ctx).unwrap(), Config::default());
 }
 
-/// The seed as this program writes it: `app.language` and every sandbox
-/// key.
+/// The seed as this program writes it: the desktop Steam left open,
+/// `app.language` and every sandbox key.
 const SEED_FILE: &str = r#"schema = 1
+
+[host]
+close_desktop_steam = false
 
 [app]
 language = "auto"
@@ -273,6 +278,10 @@ fn test_no_file_gives_defaults_and_the_seed() {
     assert_eq!(
         cfg,
         Config {
+            host: HostConfig {
+                close_desktop_steam: false,
+                ..HostConfig::default()
+            },
             sandboxes: vec![seed],
             ..Config::default()
         }

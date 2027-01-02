@@ -56,6 +56,37 @@ fn sessions_page_shows_quality_and_hint() {
     assert!(dom.contains("The host encodes slower"), "{dom}");
 }
 
+/// A second device beside the one that plays: one line on both views, and
+/// none without it.
+#[test]
+fn the_second_device_is_named_while_it_is_there() {
+    if !present() {
+        return;
+    }
+    covers!("F-BSD-03");
+    let with = |guest: Value| streaming(|s| s["sessions"][0]["stream"]["beside"] = guest);
+    let dom = page(&streaming(|_| {}), "session", 3000);
+    assert_eq!(value(&dom, "Second device"), None, "{dom}");
+    let watches = || json!({"device": "phone", "sends": "watch"});
+    let dom = page(&with(watches()), "session", 3000);
+    assert_eq!(value(&dom, "Second device"), Some("phone watches"));
+    assert_eq!(value(&dom, "Device"), Some("tablet"));
+    let unknown = with(json!({"device": null, "sends": "pads"}));
+    let dom = page(&unknown, "session", 3000);
+    let shown = value(&dom, "Second device");
+    assert_eq!(shown, Some("Unnamed device plays along"));
+
+    for (site, there) in [(with(watches()), true), (streaming(|_| {}), false)] {
+        let sandbox = state()["sessions"][0]["sandbox"].clone();
+        let tile = format!("tile:{}", sandbox.as_str().expect("its sandbox"));
+        site.script(&format!(
+            "localStorage.setItem('podstage.mode', 'play'); after(500, '[data-key=\"{tile}\"]');"
+        ));
+        let dom = site.dom("/", 4000);
+        assert_eq!(dom.contains("phone watches"), there, "{dom}");
+    }
+}
+
 /// The course of the figures beside them: a band for each one the stream
 /// has, from the second answer on.
 #[test]

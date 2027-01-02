@@ -1,6 +1,7 @@
 //! The `podman run` arguments of the host's own containers, all from the
-//! session image: the head (`head`), the GPU probe (`caps`) and the one
-//! run that makes the identity (`identity new`). The in-container paths
+//! session image: the head (`head`), the GPU probe (`caps`), the one run
+//! that makes the identity (`identity new`), the check of a new build
+//! ([`check`]) and the one that unpacks NVIDIA's installer ([`unpack`]). The in-container paths
 //! are the entrypoint's: it refuses `head` and `identity` without a
 //! folder at [`IDENTITY_TARGET`], `head` without one at [`SOCKET_TARGET`].
 //! A head flag naming another path than the entrypoint checks would pass
@@ -20,6 +21,7 @@ use crate::fsx::absent;
 use crate::podman::cdi;
 use crate::podman::cgroup;
 use crate::podman::gpu::{self, Vendor};
+use crate::podman::nvidia;
 use crate::run::Ctx;
 use crate::session::apps::safe_name;
 
@@ -36,8 +38,18 @@ pub const SOCKET_TARGET: &str = "/run/podstage-head/sock";
 pub const CAPS_TARGET: &str = "/run/podstage-head/caps.json";
 pub use crate::podman::calls::HEAD_LABEL;
 
+/// Where the head's ports are open ([`crate::ops::host::listen`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listen {
+    /// On every address of the host, for Moonlight.
+    Lan,
+    /// Nowhere: no Moonlight has a reason to come. The head runs without a
+    /// network; its socket is a file and works as before.
+    Closed,
+}
+
 /// The arguments after `podman` that start the head, detached: on the
-/// host network (the head serves the LAN at the config's port base), no
+/// host network at the config's port base or on none (`listen`), no
 /// device, no GPU, a read-only root, the identity folder and the caps file
 /// read-only, the socket's folder writable. Creates the socket's folder
 /// (0700) when missing. `Code::NotFound` without the identity folder or
@@ -50,7 +62,7 @@ pub use crate::podman::calls::HEAD_LABEL;
 /// The head announces itself under [`safe_name`] of `host.name`.
 /// `cgroup_parent`: podman manages cgroups through systemd, and the head
 /// goes into the containers' slice.
-pub fn head(ctx: &Ctx, cfg: &Config, cgroup_parent: bool) -> Result<Vec<String>> {
+pub fn head(ctx: &Ctx, cfg: &Config, cgroup_parent: bool, listen: Listen) -> Result<Vec<String>> {
     cfg.head_ports()?;
     let paths = &ctx.paths;
     let identity = paths.identity_dir();
@@ -85,7 +97,11 @@ pub fn head(ctx: &Ctx, cfg: &Config, cgroup_parent: bool) -> Result<Vec<String>>
         a.push(["--cgroup-parent", cgroup::CONTAINER_SLICE]);
     }
     a.push(["--security-opt", "label=disable", "--userns=keep-id"]);
-    a.push(["--network", "host", "--read-only"]);
+    let network = match listen {
+        Listen::Lan => "host",
+        Listen::Closed => "none",
+    };
+    a.push(["--network", network, "--read-only"]);
     a.volume(&identity, Path::new(IDENTITY_TARGET), ":ro");
     a.volume(folder, Path::new(SOCKET_TARGET), "");
     a.volume(&caps, Path::new(CAPS_TARGET), ":ro");
@@ -104,10 +120,15 @@ pub fn head(ctx: &Ctx, cfg: &Config, cgroup_parent: bool) -> Result<Vec<String>>
 /// encodes only while both see the same devices. `Code::GpuUnknown`
 /// without a card of a known vendor.
 pub fn caps(ctx: &Ctx) -> Result<Vec<String>> {
-    let vendor = gpu::vendor_at(ctx, Path::new("/sys"));
+    caps_at(ctx, Path::new("/"))
+}
+
+/// [`caps`] of the host below `root`.
+pub fn caps_at(ctx: &Ctx, root: &Path) -> Result<Vec<String>> {
+    let vendor = gpu::vendor_at(ctx, &root.join("sys"));
     let cdi_dir = match vendor {
         Vendor::Unknown => return Err(gpu_unknown()),
-        Vendor::Nvidia => cdi::spec(ctx)?,
+        Vendor::Nvidia => cdi::spec(ctx, nvidia::in_use(ctx, root).as_ref())?,
         _ => None,
     };
     let mut a = Args(Vec::new());
@@ -141,6 +162,48 @@ pub fn identity_new(ctx: &Ctx) -> Result<Vec<String>> {
     a.volume(&identity, Path::new(IDENTITY_TARGET), "");
     a.push([paths.session_image().as_str(), "identity"]);
     a.push(["new", "--dir", IDENTITY_TARGET]);
+    Ok(a.0)
+}
+
+/// The image's probe report (`containers/session/healthcheck.sh`).
+const PROBE: &str = "/usr/local/bin/podstage-healthcheck";
+
+/// The arguments after `podman` of the check of a build before it becomes
+/// the session image: its probe report in the foreground, killed after
+/// `limit_s`. The user, `/proc` and `/run` are a session's, or the nested
+/// sandbox in it fails; no network, no device and no folder of the host.
+pub fn check(ctx: &Ctx, limit_s: u64) -> Vec<String> {
+    let mut a = Args(Vec::new());
+    a.push(["run", "--rm", "--pull=never", "--entrypoint", PROBE]);
+    a.push(["--log-driver=none", "--timeout", &limit_s.to_string()]);
+    a.push(["--security-opt", "label=disable", "--userns=keep-id"]);
+    a.push(["--security-opt", "unmask=/proc/*"]);
+    a.push(["--network", "none", "--tmpfs", "/run:rw,mode=1777"]);
+    a.push([ctx.paths.next_image().as_str()]);
+    a.0
+}
+
+/// Where [`unpack`] sees its one folder.
+const UNPACK_TARGET: &str = "/unpack";
+
+/// The arguments after `podman` of the run in which NVIDIA's installer
+/// `file` of the folder `work` unpacks itself to `into` there, killed after
+/// `limit_s`. The installer is a program of someone else: it gets no
+/// network, no capability, no device, a read-only root and `work` as the
+/// one path of the host. `Code::Invalid` for a path `-v` cannot spell.
+pub fn unpack(ctx: &Ctx, work: &Path, file: &str, into: &str, limit_s: u64) -> Result<Vec<String>> {
+    must_spell("the folder of NVIDIA's installer", work)?;
+    let mut a = Args(Vec::new());
+    a.push(["run", "--rm", "--pull=never", "--log-driver=none"]);
+    a.push(["--timeout", &limit_s.to_string()]);
+    a.push(["--security-opt", "label=disable", "--userns=keep-id"]);
+    a.push(["--security-opt", "no-new-privileges", "--cap-drop=all"]);
+    a.push(["--network", "none", "--read-only"]);
+    a.volume(work, Path::new(UNPACK_TARGET), "");
+    a.push(["--workdir", UNPACK_TARGET, "--entrypoint", "/bin/sh"]);
+    a.push([ctx.paths.session_image().as_str()]);
+    a.push([&format!("{UNPACK_TARGET}/{file}"), "--extract-only"]);
+    a.push(["--target", &format!("{UNPACK_TARGET}/{into}")]);
     Ok(a.0)
 }
 

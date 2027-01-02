@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use podstage_core::prefix::lock::{self, Holder, Probe};
 use podstage_proto::Code;
@@ -152,5 +152,11 @@ fn test_holder_record_after_the_lock() {
     let (who, _) = lock::holder(&ctx, &prefix).expect("no holder found");
     assert_eq!(who.as_str(), "stream-b");
     drop(held);
+    // A test beside this one that starts a program has a copy of every
+    // descriptor until its exec: the lock is free once that is closed too.
+    let until = Instant::now() + Duration::from_secs(5);
+    while lock::probe(&ctx, &prefix).held() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert_eq!(lock::probe(&ctx, &prefix), Probe::Free);
 }

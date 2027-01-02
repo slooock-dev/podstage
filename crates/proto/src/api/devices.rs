@@ -1,14 +1,19 @@
 //! Devices and pending access requests.
 
+use super::is_false;
 use crate::ids::{DeviceId, Sid};
 use crate::session_files::present;
 use serde::{Deserialize, Serialize};
 
-/// `current` is the calling device, none for a local caller.
+/// `current` is the calling device, none for a local caller;
+/// `handover_open` counts the devices taken over from another podstage that
+/// have yet to sign in, none for none.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeviceList {
     pub devices: Vec<Device>,
     pub current: Option<DeviceId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handover_open: Option<u32>,
 }
 
 /// `last_seen` is none before the first call or launch the register
@@ -81,7 +86,8 @@ pub struct DevicePatch {
 
 /// `right` of the new device, play without it; manage is taken from a
 /// local caller only. `sandboxes` as in [`DevicePatch`], for a device that
-/// only plays; absent, it opens what the caller opens.
+/// only plays; absent, it opens what the caller opens. `handover` answers a
+/// request of another podstage, and no other, without the two.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AllowRequest {
@@ -93,6 +99,8 @@ pub struct AllowRequest {
         skip_serializing_if = "Option::is_none"
     )]
     pub sandboxes: Option<Option<Vec<Sid>>>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub handover: bool,
 }
 
 /// The four digits a Moonlight shows while it waits to pair, and the
@@ -135,6 +143,8 @@ pub struct AccessRequestList {
     pub requests: Vec<AccessRequest>,
 }
 
+/// `handover`: another podstage named `name` asks for the devices of this
+/// one; only a local caller answers it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccessRequest {
     pub id: String,
@@ -142,4 +152,6 @@ pub struct AccessRequest {
     pub address: String,
     pub created: u64,
     pub check: u32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub handover: bool,
 }

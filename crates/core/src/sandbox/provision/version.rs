@@ -1,11 +1,9 @@
 //! Which of the two manifests of a shared app is ahead, the desktop's or
 //! the sandbox's, or whether both name one version.
 
-use crate::steam::acf::Manifest;
+use crate::steam::acf::{FULLY_INSTALLED, Manifest, UPDATE_PENDING};
 use crate::steam::libraries::InstalledApp;
 use crate::steam::vdf::Doc;
-
-use super::{FULLY_INSTALLED, UPDATE_PENDING};
 
 /// The desktop's manifest of `app` (`host`) is ahead of the sandbox's
 /// (`own`): a higher buildid, or the same buildid with other depot

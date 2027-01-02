@@ -7,7 +7,8 @@ use crate::rustlex::{Tok, lex};
 
 /// `(file, key argument)`.
 const LISTED: &[(&str, &str)] = &[
-    // tk(): [key, params] texts marked K, in manage/games_model.mjs.
+    // tk(): [key, params] texts marked K, in manage/games_model.mjs and
+    // manage/steam_model.mjs.
     ("web/js/i18n.mjs", "key"),
     // codeText, whyText: the [codes] and [why] tables of codes.toml.
     ("web/js/i18n.mjs", "sentence"),
@@ -17,6 +18,7 @@ const LISTED: &[(&str, &str)] = &[
     ("web/js/manage/addgames.mjs", "sourceLabelKey(name, true)"),
     ("web/js/manage/addgames.mjs", "sourceLabelKey(name)"),
     ("web/js/manage/addgames.mjs", "startKindKey(row.start_kind)"),
+    ("web/js/manage/games.mjs", "originKey(g)"),
     (
         "web/js/manage/game_editor.mjs",
         "autostartKey(names.length)",
@@ -24,6 +26,8 @@ const LISTED: &[(&str, &str)] = &[
     // The left-out reason: a tr_key! sentence of
     // core/src/games/model/leave.rs; other reasons stay English.
     ("web/js/manage/game_editor.mjs", "a.left_out"),
+    // The same reasons, as the games list of a session holds them.
+    ("crates/launcher/src/games.rs", "&g.reason"),
     ("web/js/manage/game_prefix.mjs", "backupWhy(b.why)"),
     // prefixRows and sharedChoices: K texts, or the host's own reason.
     ("web/js/manage/game_prefix.mjs", "reason"),
@@ -34,6 +38,20 @@ const LISTED: &[(&str, &str)] = &[
     ("web/js/manage/takeover.mjs", "t"),
     // The tr_key! constants of the file.
     ("crates/core/src/prefix/backups.rs", "self.as_str()"),
+    // Why there is no update by button and why one came to nothing (the
+    // tr_key! sentences of core/src/setup/selfupdate/words.rs), and the
+    // progress of its job, marked there too.
+    ("web/js/manage/setup_update.mjs", "u.why"),
+    ("web/js/manage/setup_update.mjs", "failed.why"),
+    ("web/js/manage/setup_update.mjs", "j.progress.text"),
+    ("web/js/manage/util.mjs", "err.detail"),
+    ("crates/remote/src/screens/hostupdate.rs", "why"),
+    ("crates/remote/src/screens/hostupdate.rs", "&failed.why"),
+    ("crates/remote/src/screens/hostupdate.rs", "step"),
+    ("crates/remote/src/screens/hostupdate.rs", "&e.detail"),
+    // Why an order of Steam failed: the tr_key! sentences of core/src/steam.
+    ("web/js/manage/steam_games.mjs", "o.why"),
+    ("crates/remote/src/screens/games/orders.rs", "why"),
     // code_sentence: the [codes] table of codes.toml, built into the binary.
     ("crates/core/src/i18n.rs", "sentence"),
 ];

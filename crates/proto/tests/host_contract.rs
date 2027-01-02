@@ -1,11 +1,11 @@
 //! `contracts/host-v3.json` against `podstage_proto::host`: every object
 //! through a full and a minimal sample, the messages of each direction, the
 //! codes and the unknown-key rule. The head's messages are in
-//! `host_contract/head.rs`, `browser.prepare` in `host_contract/browser.rs`,
+//! `host_contract/head.rs`, a second device in `host_contract/beside.rs`, `browser.prepare` in `host_contract/browser.rs`,
 //! framing, version and peer rule in `host_contract/rules.rs`.
 
 use std::fmt::Debug;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use podstage_proto::contract::{Contract, check_object};
 use podstage_proto::host::{
@@ -21,6 +21,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+#[path = "host_contract/beside.rs"]
+mod beside;
 #[path = "host_contract/browser.rs"]
 mod browser;
 #[path = "host_contract/head.rs"]
@@ -97,13 +99,16 @@ pub(crate) fn prepare_full() -> PrepareRequest {
             command: vec!["/home/player/.local/share/podstage/bin/podstage".into()],
             steam_integration: true,
         }),
+        own_guide: true,
+        sealed: true,
+        lets_in: true,
+        beside: Some(beside::beside()),
         peer: CLIENT,
     }
 }
 
 /// A client in the LAN.
-pub(crate) const CLIENT: Peer =
-    Peer::Address(std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 60)));
+pub(crate) const CLIENT: Peer = Peer::Address(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 60)));
 
 fn prepare_minimal() -> PrepareRequest {
     PrepareRequest {
@@ -111,6 +116,10 @@ fn prepare_minimal() -> PrepareRequest {
         bitrate_kbps: None,
         app: None,
         hdr: false,
+        own_guide: false,
+        sealed: false,
+        lets_in: false,
+        beside: None,
         ..prepare_full()
     }
 }
@@ -123,6 +132,9 @@ pub(crate) fn streaming() -> StreamState {
         since: 981_173_106,
         mode: Some(mode()),
         codec: Some(Codec::Hevc.into()),
+        lets_in: true,
+        hdr: true,
+        beside: Some(beside::guest()),
     }
 }
 
@@ -134,6 +146,9 @@ fn idle() -> StreamState {
         since: 981_173_106,
         mode: None,
         codec: None,
+        lets_in: false,
+        hdr: false,
+        beside: None,
     }
 }
 
@@ -149,6 +164,9 @@ pub(crate) fn hello_answer() -> HelloAnswer {
             hdr: false,
             pyrowave: true,
             fps_millihz: false,
+            own_guide: false,
+            sealed: false,
+            beside: false,
         },
         addresses: vec![Ipv4Addr::new(192, 168, 1, 50)],
         probe: None,
@@ -205,6 +223,8 @@ pub(crate) fn samples() -> Vec<Sample> {
                 steam_integration: false,
             },
         ),
+        beside::sample_beside(),
+        beside::sample_guest(),
         sample("HelloAnswer", probe::hello_no_codec(), head::hello_answer()),
         sample("Capabilities", caps, caps),
         probe::sample_problem(),
@@ -539,57 +559,4 @@ fn test_requests_refuse_unknown_keys_and_answers_ignore_them() {
             Incoming::UnknownEvent(name) => panic!("{name}: read as an unknown event"),
         }
     }
-}
-
-#[test]
-fn test_a_peer_is_an_address_host_or_loopback_as_the_socket_shows_it() {
-    covers!("F-TKT-09", "F-HST-09");
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-    let lan = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 60));
-    let host = [
-        IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)),
-        "fd00::50".parse().unwrap(),
-    ];
-    // Loopback, also mapped, is the loopback class.
-    for local in [
-        IpAddr::V4(Ipv4Addr::LOCALHOST),
-        IpAddr::V4(Ipv4Addr::new(127, 3, 4, 5)),
-        IpAddr::V6(Ipv6Addr::LOCALHOST),
-        IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped()),
-    ] {
-        assert_eq!(Peer::of(local, &host), Peer::Loopback, "{local}");
-        assert_eq!(Peer::of(local, &[]), Peer::Loopback, "{local}");
-    }
-    // An address of a host interface, also mapped, is the host class.
-    for own in [
-        host[0],
-        IpAddr::V6(Ipv4Addr::new(192, 168, 1, 50).to_ipv6_mapped()),
-        host[1],
-    ] {
-        assert_eq!(Peer::of(own, &host), Peer::Host, "{own}");
-    }
-    // A host in the LAN stays itself, as plain IPv4; so does pasta's
-    // map-guest address, which on the host names no interface of it.
-    assert_eq!(Peer::of(lan, &host), Peer::Address(lan));
-    let mapped = IpAddr::V6(Ipv4Addr::new(192, 0, 2, 60).to_ipv6_mapped());
-    assert_eq!(Peer::of(mapped, &host), Peer::Address(lan));
-    let map_guest = IpAddr::V4(Ipv4Addr::new(169, 254, 1, 2));
-    assert_eq!(Peer::of(map_guest, &host), Peer::Address(map_guest));
-    // Without the host's addresses a host address is no local address.
-    assert_eq!(Peer::of(host[0], &[]), Peer::Address(host[0]));
-    // On the wire: the address's text, `host` or `loopback`, nothing else.
-    assert_eq!(serde_json::to_value(Peer::Host).unwrap(), "host");
-    assert_eq!(serde_json::to_value(Peer::Loopback).unwrap(), "loopback");
-    assert_eq!(
-        serde_json::to_value(Peer::Address(lan)).unwrap(),
-        "192.0.2.60"
-    );
-    for text in ["host", "loopback", "192.0.2.60", "fd00::50"] {
-        let peer: Peer = serde_json::from_value(text.into()).unwrap();
-        assert_eq!(serde_json::to_value(peer).unwrap(), text);
-    }
-    for bad in ["local", "Host", "LOOPBACK", "", "192.168.1"] {
-        assert!(serde_json::from_value::<Peer>(bad.into()).is_err(), "{bad}");
-    }
-    assert!(serde_json::from_value::<Peer>(serde_json::json!(1)).is_err());
 }

@@ -3,15 +3,16 @@
 //! what it may open, and Manage ignores rights (design 6.6).
 
 use podstage_core::config::Surface;
-use podstage_proto::contract::RouteSpec;
+use podstage_proto::api::DeviceRight;
+use podstage_proto::contract::{RouteSpec, check_sample};
 use podstage_service::Running;
 use podstage_testkit::{contract, covers};
 use serde_json::{Value, json};
 
-use super::scene::scene;
+use super::scene::{put, scene};
 use super::{post, running, sample, serve};
 use crate::common::jobs::{held, session};
-use crate::common::{Answer, Request, local, send, token};
+use crate::common::{Answer, Request, local, send, signed_in, token};
 
 /// Sets, as the host, the sandboxes the device holding `token` may open.
 fn limit(svc: &Running, token: &str, sandboxes: Value) {
@@ -249,5 +250,76 @@ fn test_state_marks_allowed_per_caller() {
     // New rights mark the next read.
     limit(&svc, &listed, Value::Null);
     assert_eq!(allowed(state(&listed)), [true, true]);
+    svc.stop().unwrap();
+}
+
+/// The library of a device that only plays holds its sandboxes and their
+/// games alone, and a start with a game judges the sandbox first.
+#[test]
+fn test_library_and_start_with_a_game_of_a_device_that_plays() {
+    covers!("F-SES-11", "F-SES-12", "F-DEV-15");
+    crate::calls!("play.library", "play.check", "play.start");
+    let s = scene(61800);
+    let root = s.root();
+    let game = |id: &str| {
+        let target = root.join("games").join(id).join("run.sh");
+        put(&target, b"#!/bin/sh\n");
+        format!(
+            "\n[[game]]\nid = \"{id}\"\nname = \"{id}\"\nkind = \"native\"\n\
+             target = \"{}\"\nprefix_mode = \"none\"\n",
+            target.display()
+        )
+    };
+    s.config_with(
+        "hidden_games = [\"other-game\"]",
+        "hidden_games = [\"own-game\"]",
+        &format!("{}{}", game("own-game"), game("other-game")),
+    );
+    let svc = serve(&s);
+    let manager = token(&s.w);
+    let all = send(&svc, &Request::get("/api/v1/library").bearer(&manager));
+    assert_eq!(all.status, 200, "{all:?}");
+    check_sample(contract::client(), "GameLibrary", &all.json()).unwrap();
+    assert_eq!(all.json()["games"].as_array().unwrap().len(), 2);
+
+    let player = signed_in(&s.w, "tablet", DeviceRight::Play);
+    let list = send(&svc, &Request::get("/api/v1/auth/devices").bearer(&manager)).json();
+    let tablet = list["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["name"] == "tablet")
+        .unwrap();
+    let path = format!("/api/v1/auth/devices/{}", tablet["id"].as_str().unwrap());
+    let lower = Request::new("PATCH", &path)
+        .header("Content-Type", "application/json")
+        .body(json!({"sandboxes": ["stream-a"]}).to_string().as_bytes());
+    assert_eq!(local(&svc, &lower).status, 200);
+    let cut = send(&svc, &Request::get("/api/v1/library").bearer(&player));
+    assert_eq!(cut.status, 200, "{cut:?}");
+    assert_eq!(
+        cut.json(),
+        json!({"games": [{
+            "id": "own-game",
+            "name": "own-game",
+            "source": "own",
+            "sandboxes": [{"name": "stream-a", "direct": true}],
+        }]})
+    );
+
+    let ask = |path: &str, sandbox: &str, game: &str| {
+        post(path, json!({"sandbox": sandbox, "game": game})).bearer(&player)
+    };
+    for path in ["/api/v1/session/check", "/api/v1/session/start"] {
+        send(&svc, &ask(path, "stream-b", "other-game")).refused(403, "forbidden");
+        for game in ["other-game", "no-such-game"] {
+            let answer = send(&svc, &ask(path, "stream-a", game));
+            answer.refused(400, "invalid");
+            let error = &answer.json()["error"];
+            assert!(error["fields"]["game"].is_string(), "{error}");
+        }
+    }
+    let fine = send(&svc, &ask("/api/v1/session/check", "stream-a", "own-game"));
+    assert_eq!(fine.status, 200, "{fine:?}");
     svc.stop().unwrap();
 }

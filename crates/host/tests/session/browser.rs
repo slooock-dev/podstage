@@ -18,10 +18,10 @@ use wtransport::{ClientConfig, Connection, Endpoint, RecvStream, SendStream};
 use super::harness::{Client, Harness, WAIT};
 
 /// The Android app's asset origin.
-const ORIGIN: &str = "https://appassets.androidplatform.net";
+pub const ORIGIN: &str = "https://appassets.androidplatform.net";
 
 /// The server's `ready` control message.
-const READY: u8 = 1;
+pub const READY: u8 = 1;
 /// The server's `error` control message.
 const ERROR: u8 = 5;
 
@@ -40,7 +40,7 @@ fn browser_line(id: u64, device: &str, peer: &str) -> String {
 }
 
 /// A ticket, checked to be one.
-fn ticket(c: &mut Client, id: u64, device: &str, peer: &str) -> Value {
+pub fn ticket(c: &mut Client, id: u64, device: &str, peer: &str) -> Value {
     let answer = c.ask(&browser_line(id, device, peer));
     assert_eq!(answer["ok"], true, "{answer}");
     answer
@@ -144,7 +144,7 @@ impl Page {
 /// Opens the stream of `ticket` on loopback as a page of `origin` and
 /// sends the start message; the server's first control message, or why
 /// the connection failed.
-fn open(port: u16, ticket: &Value, origin: &str) -> Result<(u8, Value), ConnectingError> {
+pub fn open(port: u16, ticket: &Value, origin: &str) -> Result<(u8, Value), ConnectingError> {
     Page::connect(port, ticket, origin).map(Page::start)
 }
 

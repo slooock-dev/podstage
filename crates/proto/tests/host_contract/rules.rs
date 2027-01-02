@@ -2,13 +2,13 @@
 //! the session contracts must not carry.
 
 use podstage_proto::host::{
-    CONTRACT, ErrorAnswer, HelloRequest, HostCode, Incoming, MAX_LINE_BYTES, StreamEvent,
+    CONTRACT, ErrorAnswer, HelloRequest, HostCode, Incoming, MAX_LINE_BYTES, Peer, StreamEvent,
     compatible, decode_request, peer_admitted, read_incoming,
 };
 use podstage_testkit::covers;
 use serde_json::json;
 
-use super::{CONTRACT_FILE, contract, hello_answer, samples, streaming};
+use super::{CONTRACT_FILE, contract, hello_answer, prepare_full, samples, streaming};
 
 #[test]
 fn test_framing_is_one_bounded_line_with_a_readable_id() {
@@ -200,4 +200,68 @@ fn test_no_stream_implementation_names_in_the_session_contracts() {
             assert!(!lower.contains(b.as_str()), "{name} names {b}");
         }
     }
+}
+
+#[test]
+fn test_a_peer_is_an_address_host_or_loopback_as_the_socket_shows_it() {
+    covers!("F-TKT-09", "F-HST-09");
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    let lan = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 60));
+    let host = [
+        IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50)),
+        "fd00::50".parse().unwrap(),
+    ];
+    // Loopback, also mapped, is the loopback class.
+    for local in [
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V4(Ipv4Addr::new(127, 3, 4, 5)),
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+        IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped()),
+    ] {
+        assert_eq!(Peer::of(local, &host), Peer::Loopback, "{local}");
+        assert_eq!(Peer::of(local, &[]), Peer::Loopback, "{local}");
+    }
+    // An address of a host interface, also mapped, is the host class.
+    for own in [
+        host[0],
+        IpAddr::V6(Ipv4Addr::new(192, 168, 1, 50).to_ipv6_mapped()),
+        host[1],
+    ] {
+        assert_eq!(Peer::of(own, &host), Peer::Host, "{own}");
+    }
+    // A host in the LAN stays itself, as plain IPv4; so does pasta's
+    // map-guest address, which on the host names no interface of it.
+    assert_eq!(Peer::of(lan, &host), Peer::Address(lan));
+    let mapped = IpAddr::V6(Ipv4Addr::new(192, 0, 2, 60).to_ipv6_mapped());
+    assert_eq!(Peer::of(mapped, &host), Peer::Address(lan));
+    let map_guest = IpAddr::V4(Ipv4Addr::new(169, 254, 1, 2));
+    assert_eq!(Peer::of(map_guest, &host), Peer::Address(map_guest));
+    // Without the host's addresses a host address is no local address.
+    assert_eq!(Peer::of(host[0], &[]), Peer::Address(host[0]));
+    // On the wire: the address's text, `host` or `loopback`, nothing else.
+    assert_eq!(serde_json::to_value(Peer::Host).unwrap(), "host");
+    assert_eq!(serde_json::to_value(Peer::Loopback).unwrap(), "loopback");
+    assert_eq!(
+        serde_json::to_value(Peer::Address(lan)).unwrap(),
+        "192.0.2.60"
+    );
+    for text in ["host", "loopback", "192.0.2.60", "fd00::50"] {
+        let peer: Peer = serde_json::from_value(text.into()).unwrap();
+        assert_eq!(serde_json::to_value(peer).unwrap(), text);
+    }
+    for bad in ["local", "Host", "LOOPBACK", "", "192.168.1"] {
+        assert!(serde_json::from_value::<Peer>(bad.into()).is_err(), "{bad}");
+    }
+    assert!(serde_json::from_value::<Peer>(serde_json::json!(1)).is_err());
+}
+
+/// The key admits its holder to the session's input: no `Debug` of a request
+/// (a log line, a test failure) shows it.
+#[test]
+fn test_prepare_debug_leaves_the_key_out() {
+    covers!("F-TKT-03");
+    let full = prepare_full();
+    let shown = format!("{full:?}");
+    assert!(!shown.contains(&full.keys.key), "{shown}");
+    assert!(shown.contains("<redacted>"), "{shown}");
 }

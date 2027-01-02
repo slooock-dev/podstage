@@ -1,0 +1,193 @@
+Why: Steam opens its menu on a short press of Home and its power menu on a long one. Upstream holds Home for as long as Back is held, and its timer lets every button go when the rumble pulse ends, so the length of the press came down to chance. To check when moonshine is updated: whether HoldToHome ends the press itself, and what its advance() returns in the states without a deadline.
+diff --git a/src/session/stream/control/input/gamepad.rs b/src/session/stream/control/input/gamepad.rs
+index 3e4a7c4..7ade527 100644
+--- a/src/session/stream/control/input/gamepad.rs
++++ b/src/session/stream/control/input/gamepad.rs
+@@ -18,7 +18,8 @@ use crate::usb::vhci::{self, Vhci};
+ /// Configuration for the hold-to-Home gamepad button remap.
+ ///
+ /// When enabled, holding the Back/Select button for `hold_ms` emits the
+-/// Home/Guide button instead. A short tap (released early) still sends Back.
++/// Home/Guide button instead, as one short press. A short tap (released early)
++/// still sends Back.
+ #[derive(Clone, Debug, Serialize, Deserialize)]
+ #[serde(default)]
+ pub struct HomeButtonConfig {
+diff --git a/src/session/stream/control/input/remap.rs b/src/session/stream/control/input/remap.rs
+index 013efa0..a07b98f 100644
+--- a/src/session/stream/control/input/remap.rs
++++ b/src/session/stream/control/input/remap.rs
+@@ -1,8 +1,8 @@
+ //! Hold-to-Home button remapping for gamepads.
+ //!
+ //! When enabled, holding the Back/Select button for a given duration emits the
+-//! Home/Guide button instead of Back. A short tap (released before the
+-//! threshold) still emits Back.
++//! Home/Guide button instead of Back: one short press, however long Back stays
++//! held. A short tap (released before the threshold) still emits Back.
+ //! NOTE: since Back is withheld until either released or the threshold is
+ //! reached, you can't hold the Back button.
+ //!
+@@ -24,7 +24,7 @@ use super::virtual_pad::buttons;
+ pub enum HoldTransition {
+ 	/// No notable transition.
+ 	None,
+-	/// Home/Guide was just activated (Pending -> HomeHeld).
++	/// Home/Guide was just activated (Pending -> HomeTapping).
+ 	HomeActivated,
+ }
+ 
+@@ -32,8 +32,9 @@ pub enum HoldTransition {
+ pub const BACK_FLAG: u32 = 0x0020;
+ pub const SPECIAL_FLAG: u32 = 0x0400;
+ 
+-/// How long the synthesised source-button tap is held when the button is
+-/// released before the hold threshold, so games reliably register it.
++/// How long a synthesised tap is held, so games reliably register it: that of
++/// the source button when it is released before the hold threshold, and that of
++/// Home/Guide.
+ const TAP_DURATION: Duration = Duration::from_millis(100);
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -42,8 +43,10 @@ enum State {
+ 	Inactive,
+ 	/// Source button held, waiting to see if it becomes a hold. Source bit is withheld.
+ 	Pending { deadline: Instant },
+-	/// Threshold reached; Home/Guide is being emitted until the source is released.
+-	HomeHeld,
++	/// Threshold reached; Home/Guide is being emitted until `release_at`.
++	HomeTapping { release_at: Instant },
++	/// Home/Guide was emitted; nothing more until the source is released.
++	HomeDone,
+ 	/// Source released early; emitting a brief source tap until `release_at`.
+ 	Tapping { release_at: Instant },
+ }
+@@ -138,20 +141,17 @@ impl HoldToHome {
+ 					};
+ 					(passthrough | source_mask, HoldTransition::None)
+ 				} else if now >= deadline {
+-					// Home stays pressed as long as Back is held.
+-					self.state = State::HomeHeld;
+-					(passthrough | SPECIAL_FLAG, HoldTransition::HomeActivated)
++					self.press_home(now)
+ 				} else {
+ 					(passthrough, HoldTransition::None)
+ 				}
+ 			},
+-			State::HomeHeld => {
+-				if source_pressed {
+-					(passthrough | SPECIAL_FLAG, HoldTransition::None)
+-				} else {
++			State::HomeTapping { release_at } => self.tap_home(release_at, now),
++			State::HomeDone => {
++				if !source_pressed {
+ 					self.state = State::Inactive;
+-					(passthrough, HoldTransition::None)
+ 				}
++				(passthrough, HoldTransition::None)
+ 			},
+ 			State::Tapping { release_at } => {
+ 				if now >= release_at {
+@@ -178,12 +178,12 @@ impl HoldToHome {
+ 		match self.state {
+ 			State::Pending { deadline } => {
+ 				if now >= deadline && self.source_pressed {
+-					self.state = State::HomeHeld;
+-					(passthrough | SPECIAL_FLAG, HoldTransition::HomeActivated)
++					self.press_home(now)
+ 				} else {
+-					(0, HoldTransition::None)
++					(passthrough, HoldTransition::None)
+ 				}
+ 			},
++			State::HomeTapping { release_at } => self.tap_home(release_at, now),
+ 			State::Tapping { release_at } => {
+ 				if now >= release_at {
+ 					self.state = State::Inactive;
+@@ -192,8 +192,29 @@ impl HoldToHome {
+ 					(passthrough | source_mask, HoldTransition::None)
+ 				}
+ 			},
+-			_ => (0, HoldTransition::None),
++			// The end of the rumble pulse wakes the timer in these too.
++			State::Inactive | State::HomeDone => (passthrough, HoldTransition::None),
++		}
++	}
++
++	fn press_home(&mut self, now: Instant) -> (u32, HoldTransition) {
++		self.state = State::HomeTapping {
++			release_at: now + TAP_DURATION,
++		};
++		(self.last_passthrough | SPECIAL_FLAG, HoldTransition::HomeActivated)
++	}
++
++	/// Home until `release_at`, also when the source is released before.
++	fn tap_home(&mut self, release_at: Instant, now: Instant) -> (u32, HoldTransition) {
++		if now < release_at {
++			return (self.last_passthrough | SPECIAL_FLAG, HoldTransition::None);
+ 		}
++		self.state = if self.source_pressed {
++			State::HomeDone
++		} else {
++			State::Inactive
++		};
++		(self.last_passthrough, HoldTransition::None)
+ 	}
+ 
+ 	/// The next time at which `advance()` should be called, or `None` if
+@@ -201,8 +222,8 @@ impl HoldToHome {
+ 	pub fn next_deadline(&self) -> Option<Instant> {
+ 		match self.state {
+ 			State::Pending { deadline } => Some(deadline),
+-			State::Tapping { release_at } => Some(release_at),
+-			State::Inactive | State::HomeHeld => None,
++			State::Tapping { release_at } | State::HomeTapping { release_at } => Some(release_at),
++			State::Inactive | State::HomeDone => None,
+ 		}
+ 	}
+ }
+@@ -241,6 +262,44 @@ mod tests {
+ 		assert_eq!(remap.next_deadline(), None);
+ 	}
+ 
++	/// However long Back is held, Home is one short press: a host's overlay can tell a long one apart
++	/// and open something else.
++	#[test]
++	fn a_hold_is_one_short_press_of_home() {
++		let mut config = GamepadConfig::default();
++		config.home_button.hold_ms = 1000;
++		let start = Instant::now();
++		let at = |ms: u64| start + Duration::from_millis(ms);
++		let none = HoldTransition::None;
++		let other = 0x1000;
++
++		// Held on: pressed at the threshold, let go by the timer, and not again before Back is let go.
++		let mut remap = HoldToHome::new(&config);
++		remap.apply(other | BACK_FLAG, at(0));
++		assert_eq!(remap.advance(at(1000)), (other | SPECIAL_FLAG, HoldTransition::HomeActivated));
++		assert_eq!(remap.next_deadline(), Some(at(1100)));
++		// The end of the rumble pulse, and another button, leave the press as it is.
++		assert_eq!(remap.advance(at(1050)), (other | SPECIAL_FLAG, none));
++		assert_eq!(remap.apply(BACK_FLAG, at(1060)), (SPECIAL_FLAG, none));
++		assert_eq!(remap.advance(at(1100)), (0, none));
++		assert_eq!(remap.next_deadline(), None);
++		assert_eq!(remap.apply(other | BACK_FLAG, at(5000)), (other, none));
++		assert_eq!(remap.advance(at(5050)), (other, none), "a longer rumble pulse ends");
++		assert_eq!(remap.apply(other, at(6000)), (other, none), "no tap of Back at the end");
++		assert_eq!(remap.next_deadline(), None);
++
++		// Let go at once: still as long as a press that a game reliably registers.
++		remap.apply(BACK_FLAG, at(7000));
++		assert_eq!(remap.advance(at(8000)).1, HoldTransition::HomeActivated);
++		assert_eq!(remap.apply(0, at(8010)), (SPECIAL_FLAG, none));
++		assert_eq!(remap.advance(at(8100)), (0, none));
++		assert_eq!(remap.next_deadline(), None);
++
++		// And Back is Back again.
++		remap.apply(BACK_FLAG, at(9000));
++		assert_eq!(remap.apply(0, at(9100)), (BACK_FLAG, none));
++	}
++
+ 	/// A guest's pad presses Home neither by its own button nor by Back held, whatever the client
+ 	/// that plays has set for itself.
+ 	#[test]

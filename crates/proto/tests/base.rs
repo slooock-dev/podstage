@@ -127,6 +127,8 @@ fn test_each_extra_a_code_names_is_an_api_error_key_and_each_key_is_named() {
             in_use_by: Some(String::new()),
             probe_cause: Some(ProbeCause::Failed.into()),
             probe_detail: Some(String::new()),
+            need_bytes: Some(0),
+            free_bytes: Some(0),
         },
     };
     let mut keys: BTreeSet<String> = map(serde_json::to_value(every).unwrap())

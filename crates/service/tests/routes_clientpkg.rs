@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::common;
 use crate::common::invites::{assert_never_logged, invite_code, pair, sample};
+use crate::common::tls::tls;
 use crate::common::{Answer, LAN_ON, Request, send, start};
 
 /// A checkout's built package below `root`, served because the service's
@@ -66,6 +67,12 @@ fn test_download_route_takes_no_path_from_the_request() {
         );
         assert_eq!(answer.header("Content-Length"), Some("11"));
     }
+    // The one path the client fetches it from answers over TLS as well.
+    let secure = tls(
+        svc.tcp_addr().unwrap(),
+        &Request::get("/client/podstage.AppImage"),
+    );
+    assert_eq!((secure.status, &*secure.body), (200, &b"the package"[..]));
     for target in [
         "/client/../secret",
         "/client/%2e%2e%2fsecret",

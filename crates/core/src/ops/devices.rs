@@ -5,6 +5,9 @@
 //! any to play, lists the waiting requests, allows or denies any of them,
 //! and creates an invite. The caller decides only these:
 //!
+//! - The request of another podstage for the devices of this one is
+//!   answered by the local caller alone, denied as well ([`ops::handover`]
+//!   allows it): the answer concerns every device.
 //! - Manage is granted by the local caller alone ([`granted`]): with an
 //!   allow, an invite or a change of a device. A device that asks for it
 //!   is refused `local_only`, also for its own record and also where the
@@ -34,6 +37,8 @@
 //!
 //! Signing in with a code, asking, polling and cancelling are open: an unauthenticated
 //! device is no caller yet, so these take none.
+//!
+//! [`ops::handover`]: crate::ops::handover
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
@@ -137,7 +142,7 @@ fn granted(caller: &Caller, asked: Option<DeviceRight>) -> Result<DeviceRight> {
 /// and for playing the sandboxes it names, else those the caller opens. A
 /// device that manages opens every sandbox: a list beside it is `invalid`
 /// (field `sandboxes`), as it would limit nothing.
-fn grant(ctx: &Ctx, caller: &Caller, ask: Ask) -> Result<Grant> {
+pub(super) fn grant(ctx: &Ctx, caller: &Caller, ask: Ask) -> Result<Grant> {
     let right = granted(caller, ask.right)?;
     let sandboxes = match ask.sandboxes {
         Some(Sandboxes::Only(_)) if right.manages() => {
@@ -244,11 +249,17 @@ pub fn requests(ctx: &Ctx, caller: Caller) -> Result<AccessRequestList> {
 }
 
 /// Allows `request` with what `ask` asks for ([`grant`]); refused, the
-/// request goes on waiting.
+/// request goes on waiting. That of another podstage is `local_only` to a
+/// device and `invalid` (field `handover`) to the local caller.
 pub fn allow(ctx: &Ctx, caller: Caller, request: &str, ask: Ask) -> Result<()> {
+    if requests::is_handover(ctx, request) {
+        local_only(&caller, "a request of another podstage")?;
+    }
     requests::allow(ctx, request, grant(ctx, &caller, ask)?)
 }
 
+/// Denies `request`, that of another podstage as well: a deny hands nothing
+/// out, and a request holds the one place until it is answered.
 pub fn deny(ctx: &Ctx, _caller: Caller, request: &str) -> Result<()> {
     requests::deny(ctx, request)
 }

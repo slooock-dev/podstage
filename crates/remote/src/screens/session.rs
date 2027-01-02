@@ -1,22 +1,26 @@
 //! The session screen of one sandbox (F-CLT-05): one main action per state,
-//! the preview, the pointer and surface switches, Stop on a hold, and what
+//! the preview, the surface switch, Stop on a hold, and what
 //! runs beside the session.
 
 use podstage_core::i18n::blocker_sentence;
 use podstage_proto::api::{
     GameNotice, Hint, JobKind, JobState, PlaySandbox, SandboxPatch, SessionEntry, State, Surface,
 };
+use podstage_proto::host::Sends;
 use podstage_proto::{Code, Sid};
 use podstage_sdlui::input::Button as Pad;
 use podstage_sdlui::widgets::{Image, color};
 use podstage_sdlui::{Action, tr};
 
 use super::connect::{blocker_text, status_text};
+use super::games::{Games, Wanted};
+use super::pc::Key;
 use super::{App, Msg, Page, step};
 use crate::flow::{self, Status};
-use crate::state::Pointer;
 
+pub(super) mod beside;
 mod view;
+
 /// Blockers a streamed login cannot clear.
 const LOGIN_GATES: [Code; 4] = [
     Code::ImageMissing,
@@ -38,6 +42,8 @@ pub struct Local {
     pub gone: bool,
     /// The flow is Steam's sign-in.
     pub login: bool,
+    /// The game the flow was pressed for in the list of games.
+    pub game: Option<Wanted>,
     /// The decode time of the last second streamed, ms.
     pub decode_ms: Option<f64>,
 }
@@ -137,23 +143,30 @@ pub fn screen_for(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     Main(Do),
-    Pointer,
+    /// Streams beside the device that plays, once its player agrees.
+    Beside(Sends),
     Surface,
     Back,
 }
 
 pub struct Session {
+    pub host: Key,
     pub sandbox: Sid,
     pub focus: usize,
     pub preview: Option<Image>,
+    /// The list of games it was opened from: Back and the end of a stream
+    /// lead there.
+    pub(super) games: Option<Box<Games>>,
 }
 
 impl Session {
-    pub fn new(sandbox: Sid) -> Session {
+    pub fn new(host: Key, sandbox: Sid) -> Session {
         Session {
+            host,
             sandbox,
             focus: 0,
             preview: None,
+            games: None,
         }
     }
 }
@@ -253,7 +266,8 @@ fn desktop_lines(lang: &str, entry: &SessionEntry) -> Vec<String> {
 
 impl App {
     pub(super) fn sandbox(&self, sid: &Sid) -> Option<&PlaySandbox> {
-        self.host_state
+        self.host()
+            .state
             .as_ref()?
             .sandboxes
             .iter()
@@ -261,7 +275,8 @@ impl App {
     }
 
     fn entry_of(&self, sid: &Sid) -> Option<&SessionEntry> {
-        self.host_state
+        self.host()
+            .state
             .as_ref()?
             .sessions
             .iter()
@@ -271,11 +286,14 @@ impl App {
     /// The buttons of the session screen, top to bottom.
     pub fn rows(&self, sid: &Sid) -> Vec<Row> {
         let mut rows = Vec::new();
-        if let (Some(state), Some(sandbox)) = (&self.host_state, self.sandbox(sid)) {
-            let local = self.local.get(sid).cloned().unwrap_or_default();
-            let (_, main) = screen_for(state, sandbox, &local, self.busy_with(sid));
+        let pc = self.host();
+        if let (Some(state), Some(sandbox)) = (&pc.state, self.sandbox(sid)) {
+            let local = pc.local.get(sid).cloned().unwrap_or_default();
+            let (_, main) = screen_for(state, sandbox, &local, self.busy_with(pc.key, sid));
             rows.extend(main.map(Row::Main));
-            rows.push(Row::Pointer);
+            if self.joins(sid).is_some() {
+                rows.extend([Sends::Watch, Sends::Pads].map(Row::Beside));
+            }
             // A setting of the sandbox: a device that only plays starts it
             // as it is.
             if sandbox.steam && self.manages() {
@@ -288,17 +306,15 @@ impl App {
 
     /// The session runs and no flow of this client does: Stop is offered.
     pub(super) fn stoppable(&self, sid: &Sid) -> bool {
-        !self.busy_with(sid) && self.host_state.as_ref().is_some_and(|s| flow::runs(s, sid))
+        let pc = self.host();
+        !self.busy_with(pc.key, sid) && pc.runs(sid)
     }
 
-    /// Whether `row` takes a press: the surface switch not while locked,
-    /// the pointer switch not while the session drops the clients' mouse
-    /// and keyboard.
+    /// Whether `row` takes a press: the surface switch not while locked.
     pub fn row_enabled(&self, sid: &Sid, row: &Row) -> bool {
         match row {
             Row::Surface => !self.surface_locked(sid),
-            Row::Pointer => self.mouse_keyboard(sid).is_none_or(|(now, _)| now),
-            Row::Main(_) | Row::Back => true,
+            Row::Main(_) | Row::Beside(_) | Row::Back => true,
         }
     }
 
@@ -307,7 +323,7 @@ impl App {
     /// start, else the host's; the next start takes the host's
     /// `host.mouse_keyboard`. None before the first state.
     fn mouse_keyboard(&self, sid: &Sid) -> Option<(bool, bool)> {
-        let next = self.host_state.as_ref()?.host.mouse_keyboard;
+        let next = self.host().state.as_ref()?.host.mouse_keyboard;
         let now = self.entry_of(sid).and_then(|e| e.mouse_keyboard);
         Some((now.unwrap_or(next), next))
     }
@@ -315,9 +331,10 @@ impl App {
     /// The surface switch is read at the next start: locked while the
     /// session runs or starts.
     pub(super) fn surface_locked(&self, sid: &Sid) -> bool {
-        self.busy_with(sid)
-            || self
-                .host_state
+        let pc = self.host();
+        self.busy_with(pc.key, sid)
+            || pc
+                .state
                 .as_ref()
                 .is_none_or(|s| flow::runs(s, sid) || starting(s, sid))
     }
@@ -326,7 +343,7 @@ impl App {
         let Page::Session(page) = &self.page else {
             return;
         };
-        let (sid, mut focus) = (page.sandbox.clone(), page.focus);
+        let (host, sid, mut focus) = (page.host, page.sandbox.clone(), page.focus);
         let rows = self.rows(&sid);
         focus = focus.min(rows.len() - 1);
         step(&mut focus, rows.len(), a);
@@ -336,52 +353,62 @@ impl App {
         match a {
             Action::Confirm => {
                 if let Some(row) = rows.get(focus) {
-                    self.press(&sid, row.clone());
+                    self.press(host, &sid, row.clone());
                 }
             }
-            Action::Back => self.back_to_tiles(&sid),
-            Action::Hold(Pad::Y) if self.stoppable(&sid) => self.stop(&sid),
+            Action::Back => self.leave_session(),
+            Action::Hold(Pad::Y) if self.stoppable(&sid) => self.stop(host, &sid),
             _ => {}
         }
     }
 
-    fn back_to_tiles(&mut self, sid: &Sid) {
-        if self.busy_with(sid) {
-            self.cancel_flow();
+    /// Leaves the session page for the one it was opened from; a flow runs
+    /// for its session only.
+    pub(super) fn leave_session(&mut self) {
+        self.cancel_flow();
+        let games = match &mut self.page {
+            Page::Session(page) => page.games.take(),
+            _ => None,
+        };
+        match games {
+            Some(games) => self.open_games(*games),
+            None => self.show_tiles(),
         }
-        self.show_tiles();
     }
 
-    fn press(&mut self, sid: &Sid, row: Row) {
+    /// A stream of `sandbox` ended: one started from the list leads back to
+    /// it. What kept one from starting is on the page of the session.
+    pub(super) fn back_to_games(&mut self, host: Key, sandbox: &Sid) {
+        if let Page::Session(page) = &self.page
+            && (page.host, &page.sandbox) == (host, sandbox)
+            && page.games.is_some()
+        {
+            self.leave_session();
+        }
+    }
+
+    fn press(&mut self, host: Key, sid: &Sid, row: Row) {
         match row {
-            Row::Back => self.back_to_tiles(sid),
-            Row::Pointer if !self.row_enabled(sid, &Row::Pointer) => {}
-            Row::Pointer => {
-                let next = match self.state.pointer_of(sid.as_str()) {
-                    Pointer::Game => Pointer::Desktop,
-                    Pointer::Desktop => Pointer::Game,
-                };
-                self.state.pointer.insert(sid.to_string(), next);
-                self.save();
-            }
-            Row::Surface => self.switch_surface(sid),
+            Row::Back => self.leave_session(),
+            Row::Surface => self.switch_surface(host, sid),
+            Row::Beside(sends) => self.run_flow(host, sid.clone(), false, None, Some(sends)),
             Row::Main(action) => match action {
-                Do::Start => self.connect(sid.clone(), false),
-                Do::Connect => self.connect(sid.clone(), false),
+                Do::Start | Do::Connect => self.connect(host, sid.clone(), false, None),
                 Do::Retry => {
-                    let login = self.local.get(sid).is_some_and(|l| l.login);
-                    self.connect(sid.clone(), login);
+                    let last = self.host().local.get(sid).cloned().unwrap_or_default();
+                    self.connect(host, sid.clone(), last.login, last.game);
                 }
-                Do::Login => self.connect(sid.clone(), true),
-                Do::CheckAgain => self.polled_ms = None,
-                Do::ViewOther(other) => self.go(Page::Session(Session::new(other))),
+                Do::Login => self.connect(host, sid.clone(), true, None),
+                Do::CheckAgain => self.poll_soon(host),
+                Do::ViewOther(other) => self.go(Page::Session(Session::new(host, other))),
                 Do::Cancel => self.cancel_flow(),
             },
         }
     }
 
-    fn switch_surface(&mut self, sid: &Sid) {
-        let (Some(client), Some(sandbox)) = (self.client(), self.sandbox(sid)) else {
+    fn switch_surface(&mut self, host: Key, sid: &Sid) {
+        let client = self.host().client.clone();
+        let (Some(client), Some(sandbox)) = (client, self.sandbox(sid)) else {
             return;
         };
         if self.surface_locked(sid) {
@@ -398,51 +425,69 @@ impl App {
                 ..SandboxPatch::default()
             },
         );
-        self.call(move || {
+        self.ask(host, move || {
             let done = client.sandboxes_patch(sid.as_str(), &patch).map(drop);
             Msg::Patched(sid, done)
         });
     }
 
-    fn stop(&mut self, sid: &Sid) {
-        let Some(client) = self.client() else { return };
-        self.set_status(sid, Status::Stopping);
+    fn stop(&mut self, host: Key, sid: &Sid) {
+        let Some(pc) = self.pc_mut(host) else { return };
+        let Some(client) = pc.client.clone() else {
+            return;
+        };
+        pc.set_status(sid, Status::Stopping);
         let sid = sid.clone();
-        self.call(move || {
+        self.ask(host, move || {
             let done = flow::stop(&client, &sid);
             Msg::Stopped(sid, done)
         });
     }
 
-    pub(super) fn stopped(&mut self, sid: &Sid, result: Result<(), podstage_client::ClientError>) {
-        self.polled_ms = None;
-        let local = self.local.entry(sid.clone()).or_default();
+    pub(super) fn stopped(
+        &mut self,
+        host: Key,
+        sid: &Sid,
+        result: Result<(), podstage_client::ClientError>,
+    ) {
+        let Some(pc) = self.pc_mut(host) else { return };
+        pc.polled_ms = None;
+        let local = pc.local.entry(sid.clone()).or_default();
         local.returned = false;
         match result {
             Ok(()) => local.status = None,
             Err(e) => {
                 local.status = Some(Status::Refused(e.to_string()));
-                self.failed(&e);
+                self.failed(host, &e);
             }
         }
     }
 
     /// The lines below the title, each with its ink, what needs an answer
     /// first: the flow's status (a failure's reason), what blocks the
-    /// start, the warnings, why the pointer switch is off, then the game
+    /// start, the warnings, that mouse and keyboard are off, then the game
     /// and the figures. The column cuts at its bottom, so the order decides
     /// what stays.
     pub fn session_lines(&self, sid: &Sid) -> Vec<(String, color::Color)> {
         let lang = self.lang();
         let mut lines = Vec::new();
-        let (Some(state), Some(sandbox)) = (&self.host_state, self.sandbox(sid)) else {
-            return lines;
-        };
-        let local = self.local.get(sid).cloned().unwrap_or_default();
-        let (kind, _) = screen_for(state, sandbox, &local, self.busy_with(sid));
-        if let Some(status) = &local.status {
+        let pc = self.host();
+        let local = pc.local.get(sid).cloned().unwrap_or_default();
+        let status = local.status.as_ref();
+        if let Some(status) = status.filter(|s| !self.plays_again(sid, s)) {
             let (text, ink) = status_text(lang, sid, status);
             lines.extend(text.lines().map(|l| (l.to_owned(), ink)));
+        }
+        // A sandbox this device may not open any more keeps the line that
+        // says so.
+        let (Some(state), Some(sandbox)) = (&pc.state, self.sandbox(sid)) else {
+            return lines;
+        };
+        let (kind, _) = screen_for(state, sandbox, &local, self.busy_with(pc.key, sid));
+        lines.extend(self.joins_line(sid, local.status.as_ref()));
+        if kind == Kind::Busy {
+            let line = local.game.and_then(|game| game.line);
+            lines.extend(line.map(|l| (l, color::TEXT)));
         }
         if kind == Kind::Blocked {
             lines.extend(
@@ -503,12 +548,12 @@ impl App {
     pub fn session_preview<'a>(&'a self, page: &'a Session) -> Option<&'a Image> {
         page.preview
             .as_ref()
-            .or_else(|| self.previews.get(&page.sandbox))
+            .or_else(|| self.host().previews.get(&page.sandbox))
     }
 }
 
-/// Why the pointer switch is off, or that it turns off: `now` whether mouse
-/// and keyboard pass in the session, `next` from its next start.
+/// That mouse and keyboard are off, or turn off: `now` whether they pass in
+/// the session, `next` from its next start.
 fn mouse_keyboard_line(lang: &str, now: bool, next: bool) -> Option<String> {
     Some(match (now, next) {
         (false, false) => tr(lang, "Mouse and keyboard are off on the host.", &[]),

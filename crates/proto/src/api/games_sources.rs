@@ -25,7 +25,7 @@ pub struct SourceRows {
 
 /// Which candidate of a source, at least one key ({} answers invalid): key for a record source
 /// (desktop-steam, heroic, lutris), folder and target for scan. A client passes SourceRow.ref
-/// back unchanged as BatchItem.ref.
+/// back unchanged as BatchItem.ref; for a scan row the target may be one of its start_choices.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceRef {
@@ -53,7 +53,8 @@ pub struct Note {
 /// (empty for every other row), newest first. start_file is the file a row of the scan's list
 /// starts, below its game folder, and start_kind its kind; both are left out in the lists of the
 /// record sources. warnings name what the start of the game would miss in a session, a symbolic
-/// link out of the mounted folders.
+/// link out of the mounted folders. start_choices are the start files a scan row offers, its
+/// own among them, as the scan ranks them; left out with only one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SourceRow {
     pub r#ref: SourceRef,
@@ -86,6 +87,27 @@ pub struct SourceRow {
         deserialize_with = "crate::unknown::read"
     )]
     pub start_kind: Option<StartKind>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<Note>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start_choices: Vec<StartChoice>,
+}
+
+/// One start file of a scan row and what the row shows with it. target is SourceRef.target of the
+/// row's folder: BatchItem.ref names it to add this start file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StartChoice {
+    pub target: String,
+    pub start_file: String,
+    #[serde(deserialize_with = "crate::unknown::read")]
+    pub start_kind: StartKind,
+    #[serde(deserialize_with = "crate::unknown::read")]
+    pub kind: GameKind,
+    pub runs_with: String,
+    #[serde(default, deserialize_with = "crate::unknown::read")]
+    pub prefix: Option<PrefixMode>,
+    pub notes: Vec<Note>,
+    pub duplicate: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<Note>,
 }

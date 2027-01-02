@@ -11,7 +11,7 @@ use crate::podman::calls::{self, Inspect, PsRow, Running};
 use crate::run::Ctx;
 
 use super::super::state::{self, Record};
-use super::super::{Listing, SessionInfo};
+use super::super::{Kind, Listing, SessionInfo};
 use super::{REAP_AFTER, reap};
 
 /// The sessions of this instance and whether podman answered: each live
@@ -20,9 +20,11 @@ use super::{REAP_AFTER, reap};
 /// does not answer, every state as `Inspect::NoAnswer`. A state without a
 /// live container and a free lock is stale: never listed, and reaped once
 /// older than [`REAP_AFTER`]. A silent podman refuses every start
-/// (`Listing::NoAnswer`), never "nothing runs".
+/// (`Listing::NoAnswer`), never "nothing runs". Steam working on the orders
+/// for its games ([`Kind::Orders`]) is left out: it is nobody's session and
+/// ends for any start.
 pub fn listing(ctx: &Ctx) -> (Vec<SessionInfo>, Listing) {
-    let (sessions, listing, _) = listed(ctx, None, true);
+    let (sessions, listing, _) = listing_rows(ctx);
     (sessions, listing)
 }
 
@@ -30,8 +32,14 @@ pub fn listing(ctx: &Ctx) -> (Vec<SessionInfo>, Listing) {
 /// listing is `Answered`): the state poll hands them to the monitor, so one
 /// poll lists podman once.
 pub fn listing_rows(ctx: &Ctx) -> (Vec<SessionInfo>, Listing, Option<Vec<PsRow>>) {
-    let (sessions, listing, running) = listed(ctx, None, true);
-    (sessions, listing, running.map(|r| r.sessions))
+    let (mut sessions, listing, running) = listed(ctx, None, true);
+    let mut rows = running.map(|r| r.sessions);
+    let orders = |s: &SessionInfo| s.kind == Some(Kind::Orders);
+    if let (Some(rows), true) = (&mut rows, sessions.iter().any(orders)) {
+        rows.retain(|row| !sessions.iter().any(|s| orders(s) && s.sid == row.sid));
+    }
+    sessions.retain(|s| !orders(s));
+    (sessions, listing, rows)
 }
 
 /// [`listing`] for the start of `own`, which holds its lock: a state of

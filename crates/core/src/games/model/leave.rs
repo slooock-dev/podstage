@@ -29,13 +29,23 @@ const WINE_PREFIX: &str = crate::tr_key!(
     "its Wine prefix was not copied: run Detach from the desktop to finish the copy"
 );
 
+/// The sentence of [`Reason::Gone`], a catalog key. The folders of a
+/// session are bound at its start.
+const GONE: &str = crate::tr_key!(
+    "not installed on the host; a drive mounted later counts from the next session start"
+);
+
 /// Why a sandbox's session leaves a game out. [`left_out`] lists them in a
-/// fixed order: the entry's folders, the sandbox's view, the other areas,
-/// the host and the switches, what two kept games cannot share, then the
-/// desktop's state. The first is the one a surface shows; another order
-/// shows another reason for the same game.
+/// fixed order: the start file, the entry's folders, the sandbox's view,
+/// the other areas, the host and the switches, what two kept games cannot
+/// share, then the desktop's state. The first is the one a surface shows;
+/// another order shows another reason for the same game.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reason {
+    /// The start file is not on the host ([`Game::gone`]). First: a prefix
+    /// on the same drive is missing with it, and that is no cause of its
+    /// own.
+    Gone,
     /// A folder the game needs resolves into a system path
     /// (`games::mounts::hidden`): an own mount, the host prefix folder or
     /// the lock folder. On a host whose user is named like the session's
@@ -113,6 +123,7 @@ impl Reason {
     /// English, for logs and the manifest; surfaces translate by variant.
     pub fn detail(&self) -> String {
         match self {
+            Reason::Gone => GONE.into(),
             Reason::HidesSystem => {
                 "a folder of the game would hide the session's own system".into()
             }
@@ -179,6 +190,8 @@ impl Facts {
 /// except for a desktop game, which needs [`GameFacts::prefix`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GameFacts {
+    /// The start file is certainly not on the host ([`Game::gone`]).
+    pub gone: bool,
     /// The desktop prefix with its symlinks resolved (as far as it
     /// exists). Required for a desktop game: None leaves it out
     /// ([`Reason::PrefixUnresolved`]).
@@ -222,6 +235,9 @@ pub fn left_out(
     for game in shown {
         let f = facts.games.get(&game.id).unwrap_or(&none);
         let mut why = Vec::new();
+        if f.gone {
+            why.push(Reason::Gone);
+        }
         if !mounts::hidden(game).is_empty() {
             why.push(Reason::HidesSystem);
         }
@@ -382,7 +398,7 @@ pub fn autostart(sandbox: &SandboxConfig, kept: &[Game]) -> Option<u64> {
 /// A shown game's state in a sandbox, as the lists show it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
-    /// [`Game::host_target`] does not exist.
+    /// The start file is not on the host ([`Game::gone`]).
     PathMissing,
     /// The sandbox's Steam has no login.
     NeedsLogin,
@@ -391,10 +407,10 @@ pub enum Status {
     Ready,
 }
 
-/// The status from what the caller found: the host target missing, a
+/// The status from what the caller found: the start file gone, a
 /// Steam login, the game being the autostart; in that order.
-pub fn status(missing: bool, logged_in: bool, autostart: bool) -> Status {
-    if missing {
+pub fn status(gone: bool, logged_in: bool, autostart: bool) -> Status {
+    if gone {
         Status::PathMissing
     } else if !logged_in {
         Status::NeedsLogin

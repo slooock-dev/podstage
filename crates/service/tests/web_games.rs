@@ -29,6 +29,24 @@ fn games_site(change: impl FnOnce(&mut Value)) -> Site {
     s
 }
 
+/// The look at locks, prefixes and saves of every game can take a while.
+#[test]
+fn the_games_show_while_their_status_is_still_asked_for() {
+    let Some(browser) = open() else {
+        return;
+    };
+    covers!("F-WEB-09");
+    let s = games_site(|_| {});
+    s.script(
+        "const plain = window.fetch;
+         window.fetch = (url, options) => String(url).endsWith('/status')
+           ? new Promise(() => {}) : plain(url, options);",
+    );
+    let page = browser.page();
+    page.goto(&s.url("/#games"));
+    page.wait_until("document.querySelector('[data-key=\"example-game\"]')?.checkVisibility()");
+}
+
 #[test]
 fn the_game_tiles_show_the_lock_and_the_conflict() {
     if !present() {
@@ -44,6 +62,30 @@ fn the_game_tiles_show_the_lock_and_the_conflict() {
     );
     assert!(tile.contains("Conflict"), "{tile}");
     assert!(has_action(&dom, "games.filter"), "{dom}");
+}
+
+/// A tile says where its game comes from: one by hand, from a folder or from
+/// a shortcut of the desktop's Steam is an own one.
+#[test]
+fn a_tile_says_where_its_game_comes_from() {
+    let Some(browser) = open() else {
+        return;
+    };
+    covers!("F-WEB-09");
+    for (source, want) in [
+        (json!("heroic"), "Heroic | "),
+        (json!("lutris"), "Lutris | "),
+        (json!("scan"), "Own | "),
+        (json!("desktop-steam"), "Own | "),
+        (json!(null), "Own | "),
+    ] {
+        let s = games_site(|g| g["source"] = source.clone());
+        let page = browser.page();
+        page.goto(&s.url("/#games"));
+        page.wait_for("[data-key=\"example-game\"] .m-tile-sub");
+        let said = page.text("[data-key=\"example-game\"] .m-tile-sub");
+        assert!(said.starts_with(want), "{source}: {said}");
+    }
 }
 
 #[test]
@@ -157,7 +199,7 @@ fn the_add_dialog_lists_leftover_data() {
 }
 
 /// Add games over one desktop row, one added batch.
-fn add_site(row: Value, result: Value) -> Site {
+pub(crate) fn add_site(row: Value, result: Value) -> Site {
     let s = games_site(|_| {});
     german(&s);
     s.answer("GET", "/api/v1/games/leftover", 200, json!({"games": []}));
@@ -168,13 +210,13 @@ fn add_site(row: Value, result: Value) -> Site {
     s
 }
 
-fn note(key: &str, params: Value, nested: Value) -> Value {
+pub(crate) fn note(key: &str, params: Value, nested: Value) -> Value {
     json!({"key": key, "params": params, "nested": nested})
 }
 
-fn source_row() -> Value {
+pub(crate) fn source_row() -> Value {
     let tool = note(
-        "compat tool {tool} is not installed on the host",
+        "Proton version {tool} is not installed on the host",
         json!({"tool": "GE-Proton9-20"}),
         json!({}),
     );
@@ -198,7 +240,7 @@ fn a_note_with_a_value_reads_german() {
     let dom = page(&s, "games", 5000);
     assert!(
         dom.contains(
-            "Desktop-Verknüpfung nicht genutzt: Compat-Tool GE-Proton9-20 ist auf dem Host \
+            "Desktop-Verknüpfung nicht genutzt: Proton-Version GE-Proton9-20 ist auf dem Host \
              nicht installiert; kopiert"
         ),
         "{dom}"

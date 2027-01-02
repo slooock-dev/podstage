@@ -16,6 +16,11 @@ use std::path::{Path, PathBuf};
 /// The pages outside `docs/`.
 const ROOT_PAGES: &[&str] = &["README.md", "CONTRIBUTING.md", "CHANGELOG.md"];
 
+/// Pages that GitHub also shows on the front page of the repository. It looks
+/// in `docs/` for them too, but resolves their relative links from the root
+/// there, where every one of them is dead.
+const FRONT_PAGES: &[&str] = &["security.md", "contributing.md", "code_of_conduct.md"];
+
 /// `cargo xtask links [--root PATH]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let root = super::root_arg(args)?;
@@ -36,6 +41,13 @@ fn check(root: &Path) -> Result<Vec<String>, String> {
     let mut anchors = BTreeMap::new();
     let mut findings = Vec::new();
     for page in &pages {
+        let name = page.strip_prefix("docs/").unwrap_or("");
+        if FRONT_PAGES.contains(&name.to_lowercase().as_str()) {
+            findings.push(format!(
+                "{page}:1: {name}: GitHub also shows a page of this name on the front page, where its \
+                 links start at the root"
+            ));
+        }
         let text = mask_code_spans(&without_fences(&read(root, page)?));
         for (target, line) in targets(&text) {
             if let Some(reason) = broken(root, page, &target, &mut anchors)? {
@@ -319,6 +331,25 @@ mod tests {
                 "docs/page.md:4: images/none.png: no such file",
                 "docs/page.md:6: ../../x.md: leaves the tree",
                 "docs/page.md:8: missing.md: no such file",
+            ]
+        );
+    }
+
+    /// Every link of such a page works under docs/ and is dead on the front page.
+    #[test]
+    fn test_a_docs_page_github_lifts_to_the_front_page_fails() {
+        let dir = scratch("# Top\n", "# Page\n");
+        write(
+            dir.path(),
+            "docs/Security.md",
+            "# Security\n\n[ok](page.md)\n",
+        );
+        write(dir.path(), "docs/security-guide.md", "# Security\n");
+        assert_eq!(
+            check(dir.path()).unwrap(),
+            [
+                "docs/Security.md:1: Security.md: GitHub also shows a page of this name on the front \
+                 page, where its links start at the root"
             ]
         );
     }

@@ -1,5 +1,6 @@
 //! Automatic sleep held off while a device streams, from the first stream
-//! of any session to the end of the last. Suspending by hand, the power key
+//! of any session to the end of the last, and while Steam loads ordered
+//! games ([`crate::steam_work`]). Suspending by hand, the power key
 //! and the lid are left alone.
 //!
 //! One hold at a time. The desktop's own interface on the session bus comes
@@ -15,13 +16,15 @@
 //! restart), the hold is taken again; logind stands in until the name is
 //! back. No poll: `NameOwnerChanged` tells it.
 //!
-//! It follows the companion's streams ([`Companion::streaming`]) on a task
+//! It follows the companion's streams ([`Companion::streaming`],
+//! [`Companion::loading`]) on a task
 //! of its own, so no stream waits for a desktop or for logind. A take that
 //! fails is one line per cause and is tried again when the next stream
 //! starts. logind's descriptor is close-on-exec (zbus receives it so): a
 //! program the service starts must not keep the machine awake.
 //!
 //! [`Companion::streaming`]: crate::companion::Companion::streaming
+//! [`Companion::loading`]: crate::companion::Companion::loading
 
 use std::collections::{BTreeSet, HashSet};
 use std::future::{Future, poll_fn};
@@ -126,6 +129,8 @@ async fn answered<T>(call: impl Future<Output = zbus::Result<T>>) -> zbus::Resul
 pub(crate) async fn run(shared: Arc<Shared>, opts: AwakeOpts) {
     let mut stop = shared.stop_signal();
     let mut streaming = shared.companion.streaming();
+    let mut loading = shared.companion.loading();
+    let mut loaded = false;
     let mut held: Option<Held> = None;
     let mut watch: Option<Watch> = None;
     let mut before = BTreeSet::new();
@@ -133,19 +138,21 @@ pub(crate) async fn run(shared: Arc<Shared>, opts: AwakeOpts) {
     let mut owner_changed = false;
     loop {
         let now = streaming.borrow_and_update().clone();
-        let began = now.iter().any(|sid| !before.contains(sid));
+        let loads = *loading.borrow_and_update();
+        let began = now.iter().any(|sid| !before.contains(sid)) || loads && !loaded;
         before = now;
-        if before.is_empty() {
+        loaded = loads;
+        if before.is_empty() && !loads {
             if held.is_some() {
-                log::info!("no device streams: automatic sleep is allowed again");
+                log::info!("nothing streams or loads: automatic sleep is allowed again");
             }
             release(held.take(), watch.take()).await;
         } else if owner_changed || (held.is_none() && began) {
-            let why = tr(
-                &host::language(&shared.ctx, &opts.lang),
-                "A device is streaming",
-                &[],
-            );
+            let lang = host::language(&shared.ctx, &opts.lang);
+            let why = match before.is_empty() {
+                true => tr(&lang, "Steam is loading games", &[]),
+                false => tr(&lang, "A device is streaming", &[]),
+            };
             let taken = tokio::select! {
                 _ = discovery::stopped(&mut stop) => break,
                 taken = take(&opts, &why, &mut told) => taken,
@@ -165,6 +172,11 @@ pub(crate) async fn run(shared: Arc<Shared>, opts: AwakeOpts) {
         tokio::select! {
             _ = discovery::stopped(&mut stop) => break,
             changed = streaming.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+            }
+            changed = loading.changed() => {
                 if changed.is_err() {
                     break;
                 }
@@ -226,10 +238,7 @@ async fn release(held: Option<Held>, watch: Option<Watch>) {
 async fn take(opts: &AwakeOpts, why: &str, told: &mut Told) -> (Option<Held>, Option<Watch>) {
     match answered(take_desktop(opts, why)).await {
         Ok(Some((cookie, watch))) => {
-            log::info!(
-                "a device streams: automatic sleep is held off through {}",
-                watch.desktop.name
-            );
+            log::info!("automatic sleep is held off through {}", watch.desktop.name);
             return (Some(Held::Desktop(cookie)), Some(watch));
         }
         Ok(None) => {}
@@ -237,7 +246,7 @@ async fn take(opts: &AwakeOpts, why: &str, told: &mut Told) -> (Option<Held>, Op
     }
     match answered(take_logind(opts, why)).await {
         Ok(fd) => {
-            log::info!("a device streams: automatic sleep is held off through logind");
+            log::info!("automatic sleep is held off through logind");
             (Some(Held::Logind(fd)), None)
         }
         Err(e) => {

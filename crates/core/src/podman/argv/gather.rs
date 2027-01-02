@@ -9,14 +9,14 @@ use std::sync::Arc;
 
 use podstage_proto::{Code, Sid};
 
-use crate::config::{self, Config, EXPERIMENTAL, SandboxConfig, is_system_path};
+use crate::config::{self, Config, EXPERIMENTAL, SANDBOX_HOME, SandboxConfig, is_system_path};
 use crate::error::{Error, Result};
 use crate::fsx::absent;
 use crate::games::model::Game;
 use crate::games::mounts::{self, Cause, HomeLink};
 use crate::paths::{self, GPU_VENDOR_VAR};
 use crate::podman::gpu::{self, Vendor};
-use crate::podman::{cdi, cgroup, seccomp};
+use crate::podman::{cdi, cgroup, nvidia, seccomp};
 use crate::run::Ctx;
 use crate::sandbox::overlay;
 
@@ -123,15 +123,36 @@ pub fn gather_at(
     let mut mount = Mounting::new(ctx, cfg, &home, sandbox, link)?;
     let mut left_out = Vec::new();
     let scan = places::KeptLibraries::for_call();
-    let (libs, folders) = mount.judged(&parts.mounts, &scan, &mut left_out)?;
+    let (mut libs, folders) = mount.judged(&parts.mounts, &scan, &mut left_out)?;
+    if parts.steamapps.is_some() {
+        libs.clear();
+    }
     let own = mount.own();
     let judge = mount.judge(&own);
+    if let Some(games) = &parts.updates {
+        libs = judge.updating(libs, games, &mut left_out);
+    }
     let mut binds = judge.binds(&parts.binds)?;
     if let Some(s) = sandbox {
         let saves = vaults::binds(ctx, &s.name, &parts.vaults, &own, link, &binds)?;
         binds.extend(saves);
         let data = data::binds(ctx, &parts.shared_prefixes, &own, link, &binds)?;
         binds.extend(data);
+    }
+    if let Some(steamapps) = parts.steamapps {
+        must_be_dir(&steamapps, "the folder for Steam's games")?;
+        if !spellable(&steamapps, false) {
+            return Err(Error::new(
+                Code::Invalid,
+                "the folder for Steam's games holds ':' or is not UTF-8, which podman's -v \
+                 cannot spell",
+            ));
+        }
+        binds.push(Bind {
+            host: steamapps,
+            dest: Path::new(SANDBOX_HOME).join(paths::steam_home::STEAMAPPS),
+            read_only: false,
+        });
     }
     let env = env(cfg, &parts.env, runtime.is_some())?;
     let session = Session {
@@ -151,8 +172,12 @@ pub fn gather_at(
     if gid.is_none() {
         log::warn!("{sid}: no group for the input devices, the session gets no gamepad");
     }
-    let (cdi_dir, nvidia) = match vendor {
-        Vendor::Nvidia => (cdi::spec(ctx)?, host::nvidia_files(host)),
+    let (cdi_dir, nvidia_files) = match vendor {
+        Vendor::Nvidia => {
+            let part = nvidia::in_use(ctx, host);
+            let files = host::nvidia_files_with(host, part.as_ref());
+            (cdi::spec(ctx, part.as_ref())?, files)
+        }
         _ => (None, NvidiaFiles::default()),
     };
     for path in [Some(&seccomp), cdi_dir.as_ref()].into_iter().flatten() {
@@ -192,7 +217,7 @@ pub fn gather_at(
         home_link,
         env,
         ports,
-        nvidia,
+        nvidia: nvidia_files,
         devices: host::devices(host),
         left_out,
     })
@@ -328,7 +353,7 @@ impl<'a> Mounting<'a> {
         let libs = {
             let own = self.own();
             self.judge(&own)
-                .libraries(&host_folders.paths, library_rw, left_out)
+                .libraries(&host_folders, library_rw, left_out)
         };
         let mut wanted = Vec::new();
         for m in mounts {

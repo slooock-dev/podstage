@@ -1,7 +1,9 @@
 //! The update offer (F-UPD-02, F-UPD-03): the host runs another version.
 //! An offer may be postponed until the client restarts; a required update
 //! (another API level) leaves only Update or Quit. Never while a flow runs:
-//! the offer waits for its end.
+//! the offer waits for its end. Among several hosts only the highest
+//! version above this client's is offered and none is required: each host's
+//! own version would swap the client back and forth.
 
 use std::path::PathBuf;
 
@@ -9,6 +11,7 @@ use podstage_proto::api::API_LEVEL;
 use podstage_sdlui::widgets::color;
 use podstage_sdlui::{Action, Bind, Frame, Hints, Id, tr};
 
+use super::pc::{Key, Pc};
 use super::{App, Msg, Overlay, Page, dialog, step};
 use crate::state::ClientState;
 use crate::update::{self, Decision, Install, UpdateError};
@@ -24,6 +27,8 @@ pub enum Phase {
 }
 
 pub struct Prompt {
+    /// The host the package comes from.
+    pub host: Key,
     pub version: String,
     pub required: bool,
     pub phase: Phase,
@@ -58,37 +63,56 @@ pub(crate) enum UpdateEvent {
 }
 
 impl App {
-    /// What the host's hello means for this client.
-    pub fn update_decision(&self) -> Decision {
-        let Some(hello) = &self.hello else {
-            return Decision::None;
-        };
-        match update::decide(OWN_VERSION, API_LEVEL, hello, &self.state) {
-            Decision::Offer if self.postponed.as_deref() == Some(hello.version.as_str()) => {
-                Decision::None
-            }
-            other => other,
+    /// The host whose hello offers or requires an update, a postponed one
+    /// too.
+    pub(super) fn update_source(&self) -> Option<(&Pc, Decision)> {
+        if self.several() {
+            let answering = self
+                .pcs
+                .iter()
+                .filter(|pc| pc.client.is_some() && !pc.silent);
+            let hellos = answering.filter_map(|pc| Some((pc, pc.hello.as_ref()?)));
+            let from = update::highest(OWN_VERSION, hellos, &self.state)?;
+            return Some((from, Decision::Offer));
+        }
+        let pc = &self.pcs[0];
+        match update::decide(OWN_VERSION, API_LEVEL, pc.hello.as_ref()?, &self.state) {
+            Decision::None => None,
+            decision => Some((pc, decision)),
         }
     }
 
     /// Opens the offer when there is one and nothing else is in the way:
-    /// on the host's pages only, without a flow or another overlay.
+    /// on the hosts' pages only, without a flow or another overlay. A higher
+    /// version of a host that answers later takes the place of an offer.
     pub(super) fn check_version(&mut self) {
         let on_host = matches!(self.page, Page::Tiles(_) | Page::Session(_));
-        if !on_host || self.flow.is_some() || self.overlay.is_some() {
+        if !on_host || self.flow.is_some() {
             return;
         }
-        let required = match self.update_decision() {
-            Decision::None => return,
-            Decision::Offer => false,
-            Decision::Required => true,
+        let Some((pc, decision)) = self.update_source() else {
+            return;
         };
-        self.open_update(required);
+        let (from, version) = (pc.key, pc.hello.as_ref().map(|h| h.version.as_str()));
+        let free = match &self.overlay {
+            None => true,
+            Some(Overlay::Update(p)) => {
+                self.several() && p.phase == Phase::Ask && Some(p.version.as_str()) != version
+            }
+            Some(_) => false,
+        };
+        let postponed = decision == Decision::Offer && self.postponed.as_deref() == version;
+        if free && !postponed {
+            self.open_update(from, decision == Decision::Required);
+        }
     }
 
-    pub(super) fn open_update(&mut self, required: bool) {
-        let Some(hello) = &self.hello else { return };
+    pub(super) fn open_update(&mut self, from: Key, required: bool) {
+        let Some(hello) = self.pc(from).and_then(|pc| pc.hello.as_ref()) else {
+            return;
+        };
         let prompt = Prompt {
+            host: from,
             version: hello.version.clone(),
             required,
             phase: Phase::Ask,
@@ -113,17 +137,21 @@ impl App {
     }
 
     fn run_update(&mut self) {
-        let (Some(hello), Some(Overlay::Update(prompt))) = (self.hello.clone(), &mut self.overlay)
+        let Some(Overlay::Update(prompt)) = &mut self.overlay else {
+            return;
+        };
+        let from = self.pcs.iter().find(|pc| pc.key == prompt.host);
+        let Some((client, hello)) =
+            from.and_then(|pc| Some((pc.client.clone()?, pc.hello.clone()?)))
         else {
             return;
         };
         prompt.phase = Phase::Working(None);
         self.generation += 1;
         let state = self.state.clone();
-        let base = self.state.host.clone();
         let runner = self.env.runner.clone();
         let (dir, state_path) = (self.env.dirs.data.clone(), self.env.dirs.state_file());
-        self.spawn(move |tx, epoch| {
+        self.spawn(self.epoch, move |tx, epoch| {
             let mut state = state;
             let send = |event| {
                 let _ = tx.send((epoch, Msg::Update(event)));
@@ -137,7 +165,7 @@ impl App {
             let mut shown = None;
             let size = hello.client.as_ref().map_or(0, |c| c.size);
             let done = update::apply(&install, &hello, &mut state, &mut |new| {
-                update::download(&base, new, size, &mut |done, total| {
+                update::download(&client, new, size, &mut |done, total| {
                     let pct = (done * 100).checked_div(total);
                     if pct != shown {
                         shown = pct;
@@ -160,6 +188,9 @@ impl App {
             UpdateEvent::Done(state, result) => {
                 self.state.declined_versions = state.declined_versions;
                 self.state.pending_version = state.pending_version;
+                // The update saved the state it began with: what was learned
+                // of the hosts since, a certificate above all, goes back.
+                self.save();
                 let text = match result {
                     Ok(launcher) => {
                         // `main` runs it once the window is gone.
@@ -242,6 +273,16 @@ impl App {
                 lang,
                 "The host runs podstage {version}; this client ({own}) cannot work with it.",
                 &[("version", version), ("own", OWN_VERSION)],
+            )
+        } else if let Some(pc) = self.pc(prompt.host).filter(|_| self.several()) {
+            tr(
+                lang,
+                "{host} runs podstage {version}; this client is {own}.",
+                &[
+                    ("host", &self.pc_name(pc)),
+                    ("version", version),
+                    ("own", OWN_VERSION),
+                ],
             )
         } else {
             tr(

@@ -318,6 +318,23 @@ mod tests {
         );
     }
 
+    /// The kernel's pick stays over a switch: a browser holds that address.
+    #[test]
+    fn test_a_port_the_kernel_picked_is_kept() {
+        covers!("F-SVC-02", "F-SVC-05");
+        let world = World::new();
+        let over = Over {
+            tcp: Some(SocketAddr::from(([0, 0, 0, 0], 0))),
+            ..NONE
+        };
+        for (lan, ip) in [(true, [0, 0, 0, 0]), (false, [127, 0, 0, 1])] {
+            world.config(&format!("schema = 1\n\n[web]\nlan = {lan}\n"));
+            let addr = |kept| Bind::wanted(&world.ctx(), over, kept).addr;
+            assert_eq!(addr(Some(48700)), SocketAddr::from((ip, 48700)));
+            assert_eq!(addr(None), SocketAddr::from((ip, 0)));
+        }
+    }
+
     /// The fallback never widens the exposure: while the config wants
     /// loopback, a served LAN bind comes back as loopback at its port. This
     /// is the state a port taken between the patch's probe and the rebind

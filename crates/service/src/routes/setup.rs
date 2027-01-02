@@ -1,5 +1,5 @@
 //! The setup routes: doctor and setup plan (jobs whose last answer is
-//! read back), fixes, the image, the update check and the uninstall. A
+//! read back), fixes, the image, updates and the uninstall. A
 //! root part comes back as `root_shell`; only `setup.fix_run` and
 //! `setup.uninstall_run`, local routes, run one through `pkexec`.
 
@@ -9,6 +9,7 @@ use podstage_core::ops::setup as ops;
 use podstage_proto::Code;
 use podstage_proto::api::{
     AppliedRequest, DoctorReport, Empty, FixQuery, FixRequest, FixRun, SetupPlan, UninstallRequest,
+    UpdateInstall,
 };
 
 use super::{Answer, Handler, Refusal, Reply, Req};
@@ -28,6 +29,8 @@ pub static HANDLERS: &[(&str, Handler)] = &[
     ("setup.image_build", image_build),
     ("setup.image_prune", image_prune),
     ("setup.update", update),
+    ("setup.update_install", update_install),
+    ("setup.update_back", update_back),
     ("setup.uninstall_inventory", uninstall_inventory),
     ("setup.uninstall", uninstall),
     ("setup.uninstall_run", uninstall_run),
@@ -168,6 +171,32 @@ fn image_prune(shared: &Shared, req: Req) -> Answer {
 fn update(shared: &Shared, req: Req) -> Answer {
     let _: Empty = req.json()?;
     Reply::ok(&ops::update(&shared.ctx, req.caller()?)?)
+}
+
+fn update_install(shared: &Shared, req: Req) -> Answer {
+    let ask: UpdateInstall = req.json()?;
+    let (ctx, caller) = (shared.ctx.clone(), req.caller()?);
+    let spec = Spec::for_route(&req.route, None)?;
+    let (check_ctx, check_caller) = (ctx.clone(), caller.clone());
+    let id = shared.jobs.start(
+        spec,
+        move || ops::update_install_check(&check_ctx, check_caller),
+        move |job| ops::update_install(&ctx, caller, &ask, job),
+    )?;
+    Reply::started(id)
+}
+
+fn update_back(shared: &Shared, req: Req) -> Answer {
+    let _: Empty = req.json()?;
+    let (ctx, caller) = (shared.ctx.clone(), req.caller()?);
+    let spec = Spec::for_route(&req.route, None)?;
+    let (check_ctx, check_caller) = (ctx.clone(), caller.clone());
+    let id = shared.jobs.start(
+        spec,
+        move || ops::update_back_check(&check_ctx, check_caller),
+        move |job| ops::update_back(&ctx, caller, job),
+    )?;
+    Reply::started(id)
 }
 
 fn uninstall_inventory(shared: &Shared, req: Req) -> Answer {

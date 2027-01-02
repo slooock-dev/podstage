@@ -13,6 +13,7 @@ use podstage_core::fsx::{self, failpoint};
 use podstage_core::ops::sandboxes as ops;
 use podstage_core::run::Caller;
 use podstage_core::sandbox;
+use podstage_core::steam::shared;
 use podstage_proto::Code;
 use podstage_proto::api::{AdoptCheck, HomeRootMove, SandboxNew};
 use podstage_testkit::{Lines, covers, fields, sid};
@@ -221,6 +222,41 @@ fn test_no_home_is_lies_in_or_holds_a_desktop_steam_folder() {
         assert!(!e.detail.contains(steam.to_str().unwrap()), "{e}");
     }
     assert!(w.homes().join("stream-a/f").exists());
+    w.fake.finish();
+}
+
+/// The host's own Steam library is no sandbox's folder: refused before a
+/// root move copies anything, with a text of its own.
+#[test]
+fn test_no_home_is_lies_in_or_holds_the_shared_steam_library() {
+    covers!("F-PRV-12", "F-SBX-01", "R-SET-10");
+    let w = world();
+    let drive = w.root.join("drive");
+    let library = drive.join("steam");
+    fs::create_dir_all(&drive).unwrap();
+    shared::make(&library).unwrap();
+    w.config(&format!(
+        "[host]\nsteam_library = {:?}\n[[sandbox]]\nname = \"stream-a\"\nport_base = 47989\n",
+        library.to_str().unwrap()
+    ));
+    let path = |p: &Path| p.to_str().unwrap().to_owned();
+    for dir in [library.clone(), library.join("sub"), drive.clone()] {
+        fs::create_dir_all(&dir).unwrap();
+        let e =
+            ops::adopt_check(&w.ctx, Caller::Local, AdoptCheck { path: path(&dir) }).unwrap_err();
+        assert_eq!(fields(&e), ["path"], "{}: {e}", dir.display());
+        assert!(e.detail.contains("host's own Steam library"), "{e}");
+        let e = sandbox::add(
+            &w.ctx,
+            &new(json!({ "name": "stream-b", "home": path(&dir) })),
+        )
+        .unwrap_err();
+        assert_eq!(fields(&e), ["home"], "{}: {e}", dir.display());
+    }
+    w.idle();
+    let e = move_root(&w, &path(&library.join("sandboxes"))).unwrap_err();
+    assert_eq!(fields(&e), ["path"], "{e}");
+    assert!(!library.join("sandboxes").exists());
     w.fake.finish();
 }
 

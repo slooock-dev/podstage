@@ -197,8 +197,14 @@ fn test_uninstall_finds_every_image_of_this_version() {
     let p = w.run().podman();
     let ctx = ctx(&w);
     let image = ctx.paths.session_image();
-    // The current build, a superseded one, a build of another instance,
-    // an image of the older version and an unrelated image.
+    let previous = ctx.paths.previous_image();
+    // The current build, the one before it, a superseded one, a build of
+    // another instance, an image of the older version and an unrelated
+    // image.
+    p.image("bbbbbbbbbbbb0001")
+        .name(&previous)
+        .label(IMAGE_LABEL, &image)
+        .add();
     p.image("aaaaaaaaaaaa0001")
         .name(&image)
         .label(IMAGE_LABEL, &image)
@@ -218,12 +224,13 @@ fn test_uninstall_finds_every_image_of_this_version() {
     let images = item(&items(&ctx, &w, &keep()), UninstallKey::Images);
     assert!(images.present);
     // Tagged by name, untagged by short id.
-    assert_eq!(images.detail, format!("{image}, aaaaaaaaaaaa"));
+    assert_eq!(images.detail, format!("{image}, {previous}, aaaaaaaaaaaa"));
     assert_eq!(images.state, UninstallState::Removed);
     let removed = run(&ctx, &w, &keep());
     assert_eq!(keys(&removed.removed), [UninstallKey::Images]);
     assert_eq!(removed.removed[0].detail, images.detail);
     assert!(!p.has_image("aaaaaaaaaaaa0001") && !p.has_image("aaaaaaaaaaaa0002"));
+    assert!(!p.has_image("bbbbbbbbbbbb0001"));
     for other in ["dddddddddddd0001", "0ld0000000000001", "eeeeeeeeeeee0001"] {
         assert!(p.has_image(other), "{other}");
     }
@@ -235,6 +242,7 @@ fn test_uninstall_finds_every_image_of_this_version() {
     let p = w.run().podman();
     let ctx = super::ctx(&w);
     p.image("ffffffffffff0001").name(&image).add();
+    p.image("ffffffffffff0002").name(&previous).add();
     p.image("aaaaaaaaaaaa0003").label(IMAGE_LABEL, &image).add();
     p.container("my-box")
         .id("b0b000000001")
@@ -253,7 +261,7 @@ fn test_uninstall_finds_every_image_of_this_version() {
         .add();
     let removed = run(&ctx, &w, &keep());
     assert!(p.has_container(&same_name), "a container of the user");
-    assert!(!p.has_image("ffffffffffff0001"));
+    assert!(!p.has_image("ffffffffffff0001") && !p.has_image("ffffffffffff0002"));
     assert!(p.has_image("aaaaaaaaaaaa0003"));
     let images: Vec<&UninstallItem> = removed
         .left

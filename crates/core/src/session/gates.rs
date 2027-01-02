@@ -32,7 +32,7 @@ use crate::steam::{libraries, login};
 
 use super::{
     CONTRACT_LABEL, Facts, GameWrites, HostLock, Image, Kind, LAUNCHER_LABEL, Listing, Seat,
-    SessionInfo, admission,
+    SessionInfo, admission, way,
 };
 
 /// What the admission step waits for another one. The holder lists the
@@ -158,7 +158,8 @@ fn assemble(
         host_lock: HostLock::NotRead,
         image: machine.image.clone(),
         gpu_known: machine.gpu_known,
-        busy: !locks::held_here(sid) && locks::sandbox_busy(ctx, sid),
+        // The work on Steam's orders ends for the start.
+        busy: !locks::held_here(sid) && locks::sandbox_busy(ctx, sid) && !way::working(ctx),
         listing: Listing::NotListed,
         seats: machine.seats.clone(),
     };

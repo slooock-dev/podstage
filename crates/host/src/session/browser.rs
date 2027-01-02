@@ -22,7 +22,7 @@ use moonshine_ui::stream::{
 };
 use podstage_proto::host::{
     BROWSER_FPS, BROWSER_HEIGHT, BROWSER_WIDTH, BrowserAnswer, BrowserPrepareRequest, HostCode,
-    PAGE_JOIN_REFUSED, browser_mode_fits,
+    Over, PAGE_JOIN_REFUSED, browser_mode_fits,
 };
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -180,6 +180,8 @@ impl<E: Engine> Streamer<E> {
             device: req.device.clone(),
             app_id: req.app_id,
             mode: req.mode.clone(),
+            lets_in: false,
+            hdr: false,
         };
         let mut generation = 0;
         self.change(|t, now| {
@@ -240,11 +242,16 @@ impl<E: Engine> Streamer<E> {
         let prepared = match running.filter(|_| !launch) {
             Some(running) => Prepared {
                 device: device.clone(),
+                lets_in: false,
                 ..running
             },
-            None => waiting.prepared,
+            None => Prepared {
+                hdr: page.hdr,
+                ..waiting.prepared
+            },
         };
         self.gate.close();
+        self.empty(Over::Taken).await;
         if launch {
             self.change(|t, now| t.take(prepared.clone(), now));
         }

@@ -1,0 +1,86 @@
+Why: the encoder's buffer was the time of one frame in whole milliseconds, 16 of 16.67 at 60 fps, 8 of 8.33 at 120. HEVC and H.264 then leave 11 to 17 % of the bitrate unused, and a key frame becomes 3 to 10 frames large, which a small buffer on the way loses. With 1.2 frames (RTX 4080, 15 Mbit/s, 1080p60) the bitrate is used, a key frame is 1.1 to 1.4 frames large and the picture is 2 VMAF better; the first picture after a start is softer for about 8 frames. AV1 does not care. To check when moonshine is updated: both places that set the buffer, the start and a changed content rate.
+diff --git a/src/session/stream/video/pipeline/content_rate.rs b/src/session/stream/video/pipeline/content_rate.rs
+index 9996b4c..6f3fac4 100644
+--- a/src/session/stream/video/pipeline/content_rate.rs
++++ b/src/session/stream/video/pipeline/content_rate.rs
+@@ -1,7 +1,7 @@
+ //! The frame rate the content has, for the encoder's budget of each frame.
+ //!
+ //! The encoder gives each frame its bitrate divided by the frame rate it was made for, with a
+-//! buffer of one frame. Frames come only when the screen changes, so content at 30 fps in a
++//! buffer of 1.2 frames. Frames come only when the screen changes, so content at 30 fps in a
+ //! 60 fps stream would get half of the stream's bitrate. [`ContentRate`] counts the frames of
+ //! each second and tells the encoder the rate it gets, at least half of the stream's, so one
+ //! frame takes at most twice its share: a mostly still screen does not send a second's worth of
+diff --git a/src/session/stream/video/pipeline/encoder.rs b/src/session/stream/video/pipeline/encoder.rs
+index 762a213..0a11de0 100644
+--- a/src/session/stream/video/pipeline/encoder.rs
++++ b/src/session/stream/video/pipeline/encoder.rs
+@@ -14,6 +14,13 @@ use pixelforge::{
+ 	VideoContext,
+ };
+ 
++/// The encoder's buffer, in milliseconds, for `fps_millihz` frames a second: 1.2 frames. Shorter
++/// than one frame, as whole milliseconds of one make it (16 of 16.67), a part of the bitrate stays
++/// unused, and a key frame does not fit its share and becomes up to ten frames large.
++pub(super) fn buffer_ms(fps_millihz: u32) -> u32 {
++	1_200_000 / fps_millihz.max(1)
++}
++
+ /// The encoder of a stream.
+ // One per stream, so the size of its variants does not matter.
+ #[allow(clippy::large_enum_variant)]
+@@ -77,11 +84,11 @@ impl StreamEncoder {
+ 		}
+ 	}
+ 
+-	/// Budget each frame from the next one on for `fps_millihz` frames a second, with a buffer of
+-	/// one frame. PyroWave keeps its budget: the browser's frames come at the stream's rate.
++	/// Budget each frame from the next one on for `fps_millihz` frames a second, with the buffer of
++	/// [`buffer_ms`]. PyroWave keeps its budget: the browser's frames come at the stream's rate.
+ 	pub fn set_frame_rate(&mut self, fps_millihz: u32) -> Result<(), PixelForgeError> {
+ 		match self {
+-			Self::Video(encoder) => encoder.set_frame_rate(fps_millihz, 1000, 1_000_000 / fps_millihz.max(1)),
++			Self::Video(encoder) => encoder.set_frame_rate(fps_millihz, 1000, buffer_ms(fps_millihz)),
+ 			Self::PyroWave(_) => Ok(()),
+ 		}
+ 	}
+@@ -354,6 +361,16 @@ mod tests {
+ 		assert!(hlg.limited_range && hlg.hlg_transfer && !hlg.pq_transfer && hlg.bt2020_matrix);
+ 	}
+ 
++	#[test]
++	fn the_buffer_holds_more_than_a_frame() {
++		for fps_millihz in [24_000, 30_000, 59_940, 60_000, 90_000, 120_000, 144_000, 240_000] {
++			let frame = 1_000_000.0 / f64::from(fps_millihz);
++			let frames = f64::from(buffer_ms(fps_millihz)) / frame;
++			assert!((1.0..1.201).contains(&frames), "{fps_millihz}: {frames}");
++		}
++		assert_eq!(buffer_ms(60_000), 20);
++	}
++
+ 	#[test]
+ 	fn a_higher_limit_gives_frames_their_share_back() {
+ 		let mut budget = FrameBudget {
+diff --git a/src/session/stream/video/pipeline/mod.rs b/src/session/stream/video/pipeline/mod.rs
+index 702b70f..d7fd4f2 100644
+--- a/src/session/stream/video/pipeline/mod.rs
++++ b/src/session/stream/video/pipeline/mod.rs
+@@ -1015,7 +1015,7 @@ impl VideoPipelineInner {
+ 		.with_bit_depth(bit_depth)
+ 		.with_source(Source::Rgb(self.rgb_source(RgbFormat::BGRx, source, source_size)))
+ 		.with_color(color)
+-		// The 1-frame VBV below caps every frame either way.
++		// The buffer below caps every frame either way.
+ 		.with_rate_control(match self.config.rate_control {
+ 			RateControlMode::Cbr => RateControl::Cbr {
+ 				bitrate: ctx.bitrate as u32,
+@@ -1035,7 +1035,7 @@ impl VideoPipelineInner {
+ 		// The newest LTR frame the client acknowledged stays outside the window, to recover
+ 		// from a loss that covers all of it.
+ 		.with_acknowledged_references(ctx.acknowledged_references)
+-		.with_virtual_buffer_size_ms(1_000_000 / shape.fps_millihz.max(1))
++		.with_virtual_buffer_size_ms(encoder::buffer_ms(shape.fps_millihz))
+ 		.with_initial_virtual_buffer_size_ms(0);
+ 
+ 		let config = if ctx.packed_444 {

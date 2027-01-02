@@ -1,7 +1,7 @@
 //! Sign-in: an invite code, access requests, invites, logout, and the
 //! ticket of a local web session.
 
-use super::{DeviceRight, is_false};
+use super::{DeviceRight, HandedDevice, is_false};
 use crate::ids::Sid;
 use crate::session_files::present;
 use serde::{Deserialize, Serialize};
@@ -20,11 +20,14 @@ pub struct Token {
     pub token: String,
 }
 
-/// An access request without a code; `device` names the device.
+/// An access request without a code; `device` names the device. `handover`:
+/// a podstage of the name `device` asks for the devices of this one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccessAsk {
     pub device: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub handover: bool,
 }
 
 /// `poll` is the secret for polling and cancelling; `check` (10 to 99) is shown on both ends.
@@ -45,13 +48,16 @@ pub struct AccessPoll {
     pub cookie: bool,
 }
 
-/// `token` comes once, at the first poll after the allow, and never with `cookie`.
+/// `token` comes once, at the first poll after the allow, and never with `cookie`;
+/// `devices` comes once in its place for a handover.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccessPollState {
     #[serde(deserialize_with = "crate::unknown::read")]
     pub state: AccessState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub devices: Option<Vec<HandedDevice>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

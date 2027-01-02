@@ -2,9 +2,9 @@
 
 use podstage_proto::Sid;
 use podstage_proto::api::{
-    PreviewState, SessionEntry, SessionKind, SessionStatus, SessionStream, StreamMode,
+    PreviewState, SessionEntry, SessionGuest, SessionKind, SessionStatus, SessionStream, StreamMode,
 };
-use podstage_proto::host::Open;
+use podstage_proto::host::{Open, StreamPhase};
 
 use super::device::registered;
 use super::surface_out;
@@ -35,7 +35,7 @@ pub(super) fn entry(ctx: &Ctx, cfg: &Config, s: &SessionInfo) -> SessionEntry {
         status,
         kind: s.kind.map(|k| match (k, runtime) {
             (_, true) => SessionKind::Runtime,
-            (Kind::Play | Kind::Login, false) => SessionKind::Library,
+            (Kind::Play | Kind::Login | Kind::Orders, false) => SessionKind::Library,
         }),
         login: !runtime && s.kind == Some(Kind::Login),
         origin: s.origin,
@@ -93,21 +93,38 @@ pub(super) fn foreign_entry() -> SessionEntry {
     }
 }
 
-/// The stream of the session of `sid` started at `started`. The holder is
-/// named by the register, never by the id or certificate hash in
-/// `stream.json`; one it does not know has no name. A file from before this
-/// start is another session's.
+/// The device beside the one that plays the session of `sid` started at
+/// `started`.
+pub fn guest(ctx: &Ctx, sid: &Sid, started: Option<u64>) -> Option<SessionGuest> {
+    session_stream(ctx, sid, started)?.beside
+}
+
+/// The stream of the session of `sid` started at `started`. The holder and
+/// the device beside it are named by the register, never by the id or
+/// certificate hash in `stream.json`; one it does not know has no name. A
+/// file from before this start is another session's. `can_join` says that
+/// its player can be asked now; whom that concerns is the reader's
+/// ([`super::reader::state`]).
 pub(super) fn session_stream(ctx: &Ctx, sid: &Sid, started: Option<u64>) -> Option<SessionStream> {
     let file = host::stream(ctx, sid)?;
     if started.is_some_and(|s| file.since < s) {
         return None;
     }
-    let device = host::holder_of(file.clone()).and_then(|holder| {
-        registered(ctx, &holder)
-            .map_err(|e| log::warn!("{sid}: the stream's holder cannot be named: {e}"))
+    let name = |client: &str| {
+        registered(ctx, client)
+            .map_err(|e| log::warn!("{sid}: a device of the stream cannot be named: {e}"))
             .ok()?
             .map(|d| d.name)
+    };
+    let device = host::holder_of(file.clone()).and_then(|holder| name(&holder));
+    let beside = file.beside.map(|guest| SessionGuest {
+        device: name(&guest.device),
+        sends: bounded(guest.sends),
     });
+    let can_join = file.lets_in
+        && file.state == StreamPhase::Streaming
+        && device.is_some()
+        && beside.is_none();
     Some(SessionStream {
         state: bounded(file.state),
         device,
@@ -118,6 +135,9 @@ pub(super) fn session_stream(ctx: &Ctx, sid: &Sid, started: Option<u64>) -> Opti
             fps: m.fps,
         }),
         codec: file.codec.map(bounded),
+        beside,
+        can_join,
+        hdr: file.hdr,
     })
 }
 

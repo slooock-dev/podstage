@@ -6,8 +6,10 @@ use std::rc::Rc;
 
 use podstage_play::events::Codec;
 use podstage_play::ffi::AvDecoder;
+use podstage_play::present::Decoded;
 use podstage_play::video::{
-    Chain, Decode, Failure, GIVE_WAY_AFTER, Kind, Open, Step, decoder_name, invalidation_codecs,
+    AV1_PICTURE, Chain, Decode, Failure, GIVE_WAY_AFTER, Kind, Open, Step, automatic, decoder_name,
+    invalidation_codecs,
 };
 use podstage_testkit::covers;
 
@@ -258,4 +260,50 @@ fn a_decoder_that_recovers_keeps_its_place() {
         Kind::Vaapi,
         "errors between pictures are loss, not a broken decoder"
     );
+}
+
+/// Automatic takes AV1 only from a host that encodes it and where a hardware
+/// decoder here shows the picture it is given; the software decoder, which
+/// comes after them, does not count.
+#[test]
+fn automatic_takes_av1_from_hardware_to_hardware_alone() {
+    covers!("F-PLY-04", "F-PLY-10");
+    use podstage_proto::api::{SCM_AV1_MAIN8 as AV1, SCM_H264, SCM_HEVC};
+    let all = AV1 | SCM_H264 | SCM_HEVC;
+    let takes = |host: u32, kinds: [Fake; 3]| {
+        let opened = Rc::default();
+        automatic(&FakeOpen { kinds, opened }, host)
+    };
+    let none = [Fake::Refuses, Fake::Refuses, Fake::Works];
+    assert_eq!(
+        takes(all, [Fake::Works, Fake::Works, Fake::Works]),
+        Some(Codec::Av1)
+    );
+    assert_eq!(
+        takes(all, [Fake::Refuses, Fake::Works, Fake::Works]),
+        Some(Codec::Av1)
+    );
+    assert_eq!(takes(all, none), None);
+    assert_eq!(
+        takes(SCM_H264 | SCM_HEVC, [Fake::Works, Fake::Works, Fake::Works]),
+        None
+    );
+}
+
+/// The picture the hardware is tried with is one: FFmpeg's software decoder
+/// shows it. What an encoder of whole blocks adds at its edges is cut off.
+#[test]
+fn the_trial_picture_decodes_and_its_edge_is_cut() {
+    covers!("F-PLY-04");
+    let mut software = AvDecoder::open(Codec::Av1, Kind::Software, None).expect("a decoder");
+    let picture = software.decode(&mut AV1_PICTURE.to_vec(), true);
+    let mut picture = picture.ok().flatten().expect("a picture");
+    assert_eq!(picture.size(), (256, 256));
+    // Larger by a block or more, or smaller: another picture, left alone.
+    for (w, h) in [(192, 240), (300, 300), (256, 256)] {
+        picture.cut(w, h);
+        assert_eq!(picture.size(), (256, 256), "{w}x{h}");
+    }
+    picture.cut(250, 248);
+    assert_eq!(picture.size(), (250, 248));
 }

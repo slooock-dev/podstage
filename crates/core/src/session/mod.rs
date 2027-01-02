@@ -20,10 +20,12 @@ pub mod files;
 pub mod gates;
 pub mod headlink;
 pub mod hostlink;
+pub mod interim;
 pub mod keys;
 pub mod lifecycle;
 pub mod requests;
 pub mod state;
+pub mod way;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -41,13 +43,16 @@ use crate::steam::Fact;
 /// podstage surface needs it (`launcher_image`).
 pub const LAUNCHER_LABEL: &str = "io.podstage.launcher";
 
-/// What a session runs: a stream of the sandbox, or Steam's sign-in over
-/// the stream (a streamed login: no provisioning, no app).
+/// What a session runs: a stream of the sandbox, Steam's sign-in over the
+/// stream (a streamed login: no provisioning, no app), or Steam alone for
+/// the orders of its games ([`way`]): nobody streams that one, no surface
+/// lists it, and it ends for every other start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Play,
     Login,
+    Orders,
 }
 
 /// What a running session started with, from its state file: the

@@ -5,7 +5,7 @@ use std::fs;
 
 use podstage_core::config::Surface;
 use podstage_core::session::Kind;
-use podstage_core::session::files::{self, App};
+use podstage_core::session::files::{self, App, Queued};
 use podstage_proto::session_files::SessionFile;
 use podstage_testkit::covers;
 use serde_json::json;
@@ -60,7 +60,13 @@ fn test_app_command_per_surface() {
 #[test]
 fn test_the_queued_app_starts_beside_big_picture() {
     covers!("F-IMG-04");
-    let app = |app| files::app_command(app, Some(1234));
+    let queued = |reports_end| {
+        Some(Queued {
+            app: 1234,
+            reports_end,
+        })
+    };
+    let app = |app| files::app_command(app, queued(false));
     assert_eq!(
         app(App::BigPicture).command,
         [
@@ -75,4 +81,9 @@ fn test_the_queued_app_starts_beside_big_picture() {
     for other in [App::Launcher, App::Login] {
         assert_eq!(app(other), files::app_command(other, None));
     }
+    // A session that ends with the game alone keeps the helper for its end.
+    assert_eq!(
+        files::app_command(App::BigPicture, queued(true)).command[2],
+        "\"/run/podstage-bin/podstage\" launch-when-ready 1234 --report-end &\nexec \"$@\""
+    );
 }

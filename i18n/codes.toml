@@ -30,6 +30,7 @@ forbidden = "This device may not open this sandbox."
 local_only = "This can only be changed on the host."
 manage_only = "This device may only play. Only the host can let it manage."
 not_running = "The session does not run anymore."
+no_space = "There is not enough free space for this game."
 
 # The words on a blocked tile; a code without them reads "blocked".
 [blocker_labels]

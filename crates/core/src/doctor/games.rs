@@ -12,7 +12,7 @@ use podstage_proto::api::VaultStatus;
 use super::{Env, Finding, LOGIN_MARK};
 use crate::config::{Config, SandboxConfig, trim_space};
 use crate::fsx::{self, Kind, Walked};
-use crate::games::model::{self, Facts, Game, GameFacts, Kind as GameKind, Roots};
+use crate::games::model::{self, Facts, Game, GameFacts, Kind as GameKind, Reason, Roots};
 use crate::games::mounts::{self, Cause, HomeLink, Origin};
 use crate::games::own::{self, Scope};
 use crate::games::shortcuts;
@@ -259,9 +259,17 @@ impl Look<'_> {
         let facts = self.facts(sandbox, &home, &shown, lines);
         let left_out = model::left_out(sandbox, &shown, &facts);
         for (id, why) in &left_out {
-            let why = why.first().map(model::Reason::detail).unwrap_or_default();
-            let why = self.scrub(&why);
-            lines.problems.push(format!("{sid}/{id}: left out, {why}"));
+            let target = shown.iter().find(|g| &g.id == id);
+            let line = match (why.first(), target.and_then(Game::host_target)) {
+                (Some(Reason::Gone), Some(path)) => {
+                    format!("target missing ({})", self.shown(path))
+                }
+                (why, _) => {
+                    let why = why.map(Reason::detail).unwrap_or_default();
+                    format!("left out, {}", self.scrub(&why))
+                }
+            };
+            lines.problems.push(format!("{sid}/{id}: {line}"));
         }
         let usable = compat::usable_tools(&home);
         let scope = Scope::new(self.env.ctx, self.cfg, sid);
@@ -345,6 +353,7 @@ impl Look<'_> {
             let reach = places::Reach::new(&make);
             let paths = &self.env.ctx.paths;
             let of = GameFacts {
+                gone: self.gone(game),
                 prefix,
                 pfx_missing,
                 move_unfinished: prefix::left_out(self.env.ctx, game),
@@ -362,24 +371,23 @@ impl Look<'_> {
         facts
     }
 
-    /// The target and the folders of a kept game.
-    fn folders(&self, game: &Game, tag: &str, lines: &mut Lines) {
+    /// [`Game::gone`], a link a session can plant not followed.
+    fn gone(&self, game: &Game) -> bool {
         let writable: Vec<PathBuf> = mounts::rows(game)
             .into_iter()
             .filter(|r| r.writable)
             .map(|r| r.path)
             .collect();
-        if let Some(path) = game.host_target()
-            && matches!(self.there(path, &writable), Ok(None))
-        {
-            lines
-                .problems
-                .push(format!("{tag}: target missing ({})", self.shown(path)));
-        }
+        game.host_target()
+            .is_some_and(|p| matches!(self.there(p, &writable), Ok(None)))
+    }
+
+    /// The folders of a kept game.
+    fn folders(&self, game: &Game, tag: &str, lines: &mut Lines) {
         let rows = mounts::rows(game);
         let (_, missing) = mounts::for_session(std::slice::from_ref(game));
         for m in missing.iter().filter(|m| m.cause == Cause::Absent) {
-            // The target's folder is the "target missing" line.
+            // The target's folder is the line of the target.
             let target = rows
                 .iter()
                 .any(|r| r.path == m.path && r.origin == Origin::Target);

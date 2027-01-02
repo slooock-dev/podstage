@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::{SCM_AV1_MAIN8, SCM_H264, SCM_HEVC};
+use crate::api::{SCM_AV1_MAIN8, SCM_AV1_MAIN10, SCM_H264, SCM_HEVC, SCM_HEVC_MAIN10};
 
 /// Whether `millihz`, thousandths of a frame per second, is an exact form of
 /// the rate `fps` within 1 to `max` frames per second: it rounds to `fps`,
@@ -16,7 +16,7 @@ pub fn exact_fps(fps: u32, millihz: u32, max: u32) -> bool {
         && millihz.saturating_add(500) / 1000 == fps
 }
 
-/// A codec `podstage-play` decodes, 8-bit 4:2:0.
+/// A codec `podstage-play` decodes, 4:2:0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PlayCodec {
@@ -40,7 +40,17 @@ impl PlayCodec {
         PlayCodec::ALL.into_iter().find(|c| c.name() == name)
     }
 
-    /// The codec's bit of the host's `ServerCodecModeSupport` mask.
+    /// The bit of its 10-bit stream, the only one that carries HDR; H.264
+    /// has none here.
+    pub fn hdr_bit(self) -> Option<u32> {
+        match self {
+            PlayCodec::H264 => None,
+            PlayCodec::Hevc => Some(SCM_HEVC_MAIN10),
+            PlayCodec::Av1 => Some(SCM_AV1_MAIN10),
+        }
+    }
+
+    /// The codec's 8-bit stream in the host's `ServerCodecModeSupport` mask.
     pub fn host_bit(self) -> u32 {
         match self {
             PlayCodec::H264 => SCM_H264,

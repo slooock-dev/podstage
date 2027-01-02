@@ -29,5 +29,7 @@ mod rows;
 pub(crate) mod scene;
 #[path = "argv/session.rs"]
 mod session;
+#[path = "argv/shared.rs"]
+mod shared;
 #[path = "argv/vaults.rs"]
 mod vaults;

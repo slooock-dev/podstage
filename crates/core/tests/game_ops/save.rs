@@ -107,8 +107,10 @@ fn test_unknown_confirm_code_is_a_field_error() {
 fn test_library_rw_question_and_switch() {
     covers!("R-GAM-10", "T-GAM-31", "F-GAC-02");
     let f = fix("");
+    let home = f.ctx().paths.home.unwrap();
+    podstage_testkit::put(home.join("Games/racer/Racer.exe"), b"MZ");
     let req = new(
-        json!({"name": "Demo Racer", "target": "/srv/games/racer/Racer.exe",
+        json!({"name": "Demo Racer", "target": "~/Games/racer/Racer.exe",
                          "compat_tool": "proton_experimental", "prefix_mode": "desktop",
                          "prefix_path": "/srv/steam/steamapps/compatdata/4000",
                          "appears_in": ["stream-a"]}),

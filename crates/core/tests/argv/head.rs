@@ -4,7 +4,9 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
-use podstage_core::podman::argv::{self, CAPS_TARGET, IDENTITY_TARGET, Mode, Parts, SOCKET_TARGET};
+use podstage_core::podman::argv::{
+    self, CAPS_TARGET, IDENTITY_TARGET, Listen, Mode, Parts, SOCKET_TARGET,
+};
 use podstage_proto::Code;
 use podstage_testkit::covers;
 
@@ -30,18 +32,18 @@ fn test_head_args_have_host_network_and_no_device_or_gpu() {
 
     // Without the identity folder or the caps file nothing runs: podman
     // would create either empty.
-    let e = argv::head(&s.w.ctx, &s.w.cfg(), true).unwrap_err();
+    let e = argv::head(&s.w.ctx, &s.w.cfg(), true, Listen::Lan).unwrap_err();
     assert_eq!(e.code, Code::NotFound, "{e}");
     assert!(e.detail.contains(caps.to_str().unwrap()), "{e}");
     put(&caps, b"{\"codecs\":1,\"hdr\":false,\"pyrowave\":false}\n");
     fs::remove_dir(&identity).unwrap();
-    let e = argv::head(&s.w.ctx, &s.w.cfg(), true).unwrap_err();
+    let e = argv::head(&s.w.ctx, &s.w.cfg(), true, Listen::Lan).unwrap_err();
     assert_eq!(e.code, Code::NotFound, "{e}");
     assert!(e.detail.contains(identity.to_str().unwrap()), "{e}");
     assert!(!identity.exists(), "a refusal creates nothing");
     dir(&identity);
 
-    let args = argv::head(&s.w.ctx, &s.w.cfg(), true).unwrap();
+    let args = argv::head(&s.w.ctx, &s.w.cfg(), true, Listen::Lan).unwrap();
     assert!(s.w.fake.calls().is_empty(), "no podman or nvidia-ctk call");
     assert_eq!(&args[..3], ["run", "-d", "--rm"]);
     assert_eq!(values(&args, "--name")[0], "podstage-host");
@@ -99,12 +101,19 @@ fn test_head_args_have_host_network_and_no_device_or_gpu() {
     let mode = fs::metadata(&folder).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700);
 
+    // Closed: the same head without a network, and nothing else differs.
+    let mut closed = argv::head(&s.w.ctx, &s.w.cfg(), true, Listen::Closed).unwrap();
+    assert_eq!(values(&closed, "--network"), ["none"]);
+    let at = closed.iter().position(|a| a == "none").unwrap();
+    closed[at] = "host".to_owned();
+    assert_eq!(closed, args);
+
     // Another instance and the config's name and port base.
     s.w.ctx.paths.instance = "dev".into();
     s.config("[host]\nname = \"podstage\"\nport_base = 48100\n");
     dir(&s.w.ctx.paths.identity_dir());
     put(s.w.ctx.paths.caps_file(), b"{}");
-    let args = argv::head(&s.w.ctx, &s.w.cfg(), true).unwrap();
+    let args = argv::head(&s.w.ctx, &s.w.cfg(), true, Listen::Lan).unwrap();
     assert_eq!(values(&args, "--name")[0], "podstage-host-dev");
     assert!(args.contains(&"io.podstage.instance=dev".to_owned()));
     assert_eq!(values(&args, "--port-base"), ["48100"]);
@@ -196,7 +205,7 @@ fn test_head_and_session_runs_never_pull() {
     dir(&paths.identity_dir());
     put(paths.caps_file(), b"{}");
     let mut runs = vec![
-        argv::head(&s.w.ctx, &s.w.cfg(), true).unwrap(),
+        argv::head(&s.w.ctx, &s.w.cfg(), true, Listen::Lan).unwrap(),
         argv::caps(&s.w.ctx).unwrap(),
         argv::identity_new(&s.w.ctx).unwrap(),
     ];

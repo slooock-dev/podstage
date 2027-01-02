@@ -6,9 +6,12 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::fsx::{self, Folder, Kind};
+use crate::paths::steam_home;
+use crate::run::{Ctx, Progress};
+use crate::steam::libraries;
 
 use super::super::compat;
-use super::Target;
+use super::{Target, list};
 
 /// Links each folder of the desktop's `compatibilitytools.d` into the
 /// sandbox's, by the resolved Steam root: only that spelling exists in
@@ -77,4 +80,29 @@ pub(super) fn link_custom_tools(target: &Target, root: Option<&Path>) -> Result<
         linked.push(name.to_string_lossy().into_owned());
     }
     Ok(linked)
+}
+
+/// The tool step of [`run`](super::run) alone, for a start without Steam: the games
+/// list names a custom Proton by its path in `home`. Under the caller's
+/// session lock. Nothing without a desktop Steam.
+pub(crate) fn link_tools(ctx: &Ctx, home: &Path, progress: &dyn Progress) -> Result<()> {
+    let root = libraries::host(ctx)?.steam_root;
+    let target = Target {
+        home: home.to_path_buf(),
+        steamapps: home.join(steam_home::STEAMAPPS),
+    };
+    let linked = link_custom_tools(&target, root.as_deref())?;
+    if !linked.is_empty() {
+        progress.step(&format!("custom compat tools linked: {}", list(&linked)));
+    }
+    Ok(())
+}
+
+/// The tool and mapping steps of [`run`](super::run) alone: what an order
+/// for a game of the desktop is judged by. Under the caller's session lock
+/// with the sandbox's Steam off.
+pub(crate) fn mirror_tools(ctx: &Ctx, home: &Path, progress: &dyn Progress) -> Result<()> {
+    link_tools(ctx, home, progress)?;
+    compat::mirror(ctx, home)?;
+    compat::ensure_default(home).map(drop)
 }

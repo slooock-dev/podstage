@@ -8,6 +8,12 @@ use podstage_sdlui::sdl3::video::{Window, WindowBuilder, WindowContext};
 
 use super::{Decoded, Layout, Path, Presenter, Screen, VkBinds, VkSide, fit, nv12_planes};
 use crate::ffi::{self, Device, Picture};
+use crate::hdr;
+
+/// Whether the environment names the renderer: SDL takes that one.
+pub fn named() -> bool {
+    hint::get("SDL_RENDER_DRIVER").is_some_and(|v| !v.is_empty())
+}
 
 /// Sets a hint over the environment's value: a wrong one of these shows
 /// wrong colours or loses the import, silently.
@@ -27,7 +33,8 @@ fn force_egl() -> Result<(), String> {
 
 /// Sets `window` up for the first plan before it is built (an OpenGL
 /// window on EGL for [`super::Plan::Egl`], a Vulkan window for
-/// [`super::Plan::Vulkan`]), so SDL does not make it again.
+/// [`super::Plan::Vulkan`] and [`super::Plan::Hdr`]), so SDL does not make
+/// it again.
 pub fn prepare(window: &mut WindowBuilder, plans: &[super::Plan]) {
     match plans.first() {
         Some(super::Plan::Egl) => {
@@ -36,7 +43,7 @@ pub fn prepare(window: &mut WindowBuilder, plans: &[super::Plan]) {
             }
             window.opengl();
         }
-        Some(super::Plan::Vulkan) => {
+        Some(super::Plan::Vulkan | super::Plan::Hdr) => {
             window.vulkan();
         }
         Some(super::Plan::Sdl) | None => {}
@@ -48,10 +55,14 @@ pub fn prepare(window: &mut WindowBuilder, plans: &[super::Plan]) {
 /// and the extensions SDL's renderer calls into. SDL looks for the YCbCr
 /// conversion extensions among those the GPU offers and then calls their
 /// functions: on a device that did not enable them it calls a null
-/// pointer. The Vulkan decoders open on this device.
-pub fn vulkan_device() -> Result<Device, String> {
+/// pointer. The Vulkan decoders open on this device. `hdr`: also what an
+/// extended-range output needs.
+pub fn vulkan_device(hdr: bool) -> Result<Device, String> {
     let mut instance = ffi::vulkan_instance_extensions()?;
     instance.push("VK_KHR_get_physical_device_properties2".to_owned());
+    if hdr {
+        instance.push("VK_EXT_swapchain_colorspace".to_owned());
+    }
     let device = [
         "VK_KHR_swapchain",
         "VK_KHR_sampler_ycbcr_conversion",
@@ -81,8 +92,8 @@ pub struct Opened {
 }
 
 /// Builds the renderer of the first plan that runs on `window`. `vulkan`:
-/// the device [`super::Plan::Vulkan`] draws on. A plan that does not run
-/// is logged and the next one is tried.
+/// the device [`super::Plan::Vulkan`] and [`super::Plan::Hdr`] draw on. A
+/// plan that does not run is logged and the next one is tried.
 pub fn open(
     mut window: Window,
     plans: &[super::Plan],
@@ -100,8 +111,8 @@ pub fn open(
                 }),
                 Err(e) => Err((window, e)),
             },
-            super::Plan::Vulkan => match vulkan {
-                Some(device) => ffi::vulkan_renderer(window, device)
+            super::Plan::Vulkan | super::Plan::Hdr => match vulkan {
+                Some(device) => ffi::vulkan_renderer(window, device, *plan == super::Plan::Hdr)
                     .map(|(canvas, vk, surface)| (canvas, Import::Vulkan(vk), Some(surface))),
                 None => Err((window, "no Vulkan device".to_owned())),
             },
@@ -143,6 +154,8 @@ struct Video<'a> {
 struct SdlVk<'a> {
     vk: ffi::Vk,
     creator: &'a TextureCreator<WindowContext>,
+    /// The brightest of the PQ pictures ([`hdr::peak`]).
+    peak: u32,
 }
 
 impl<'a> VkSide for SdlVk<'a> {
@@ -156,10 +169,13 @@ impl<'a> VkSide for SdlVk<'a> {
     }
     fn texture(&mut self, picture: &Picture, image: u64) -> Result<Texture<'a>, String> {
         let (w, h) = picture.surface_size();
-        ffi::vulkan_texture(self.creator, image, w, h)
+        ffi::vulkan_texture(self.creator, image, w, h, picture.color(), self.peak)
     }
+    /// With the colours: a texture keeps those it was made with. A pool is
+    /// an address, whose top 16 bits are free for them.
     fn pool(&self, picture: &Picture) -> usize {
-        picture.pool()
+        let pq = picture.color().pq;
+        picture.pool().rotate_left(16) ^ if pq { self.peak as usize } else { 0 }
     }
 }
 
@@ -176,7 +192,14 @@ impl<'a> SdlScreen<'a> {
         let (egl, vk) = match import {
             Import::None => (None, None),
             Import::Egl(egl) => (Some(egl), None),
-            Import::Vulkan(vk) => (None, Some(VkBinds::new(SdlVk { vk, creator }))),
+            Import::Vulkan(vk) => (
+                None,
+                Some(VkBinds::new(SdlVk {
+                    vk,
+                    creator,
+                    peak: hdr::peak(0, 0),
+                })),
+            ),
         };
         SdlScreen {
             creator,
@@ -286,6 +309,13 @@ impl Screen for SdlScreen<'_> {
 }
 
 impl Presenter<SdlScreen<'_>> {
+    /// The PQ pictures from now on get no brighter than `nits`.
+    pub fn peak(&mut self, nits: u32) {
+        if let Some(vk) = &mut self.screen.vk {
+            vk.side.peak = nits;
+        }
+    }
+
     /// Black, then the picture fitted into the output. An imported texture
     /// is the surface's size, which can exceed the picture (coded height):
     /// only the picture's part is drawn.

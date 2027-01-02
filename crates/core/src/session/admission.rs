@@ -116,7 +116,7 @@ fn sandbox_gates(
     let name = &sandbox.name;
     let login = kind == Kind::Login;
     // A login is Big Picture's sign-in, whatever surface was asked for.
-    let podstage = !login && facts.surface == Surface::Podstage;
+    let podstage = kind == Kind::Play && facts.surface == Surface::Podstage;
     let steam = !podstage && sandbox.steam;
     if steam && !login {
         set_up(name, facts, out);
@@ -155,7 +155,7 @@ fn sandbox_gates(
         out.0.push(blocker);
     }
     match &facts.host_lock {
-        _ if login => {}
+        _ if kind != Kind::Play => {}
         HostLock::Read(held) if held.is_empty() => {}
         HostLock::Read(held) => out.add(
             Code::HostLock,
@@ -171,7 +171,7 @@ fn sandbox_gates(
             Vec::new(),
         ),
     }
-    desktop_steam(cfg, name, login, steam, facts, out);
+    desktop_steam(cfg, name, kind != Kind::Play, steam, facts, out);
 }
 
 /// `not_set_up` and `no_login` of a play start on Big Picture.
@@ -236,7 +236,7 @@ fn sandbox_steam(name: &Sid, facts: &Facts, out: &mut Found) {
 fn desktop_steam(
     cfg: &Config,
     name: &Sid,
-    login: bool,
+    no_games: bool,
     steam: bool,
     facts: &Facts,
     out: &mut Found,
@@ -259,13 +259,13 @@ fn desktop_steam(
         out.add(Code::DesktopSteam, detail, table(Code::DesktopSteam));
     }
     // Asked of every caller: with the setting off nothing closes the
-    // desktop Steam. A login writes no shortcuts, so those of the last
+    // desktop Steam. A start without games writes no shortcuts, so those of the last
     // session stay and would launch beside the desktop Steam: no answer.
     // Only a known same account is in the way (see `Facts::desktop_account`).
     if steam && facts.taken_over && !host.close_desktop_steam && facts.desktop_account == Fact::Yes
     {
         let what = format!("the desktop Steam runs with the account of {name}");
-        let (answers, way) = if login {
+        let (answers, way) = if no_games {
             (Vec::new(), "close it first")
         } else {
             (

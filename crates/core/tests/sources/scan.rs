@@ -390,3 +390,31 @@ fn test_a_reference_into_a_sandbox_home_answers_no_row_whether_it_reads_or_not()
         assert!(got.unwrap().is_none());
     }
 }
+
+#[test]
+fn test_scan_art_comes_from_the_folder_or_a_picture_folder() {
+    covers!("F-SRC-05");
+    let w = World::new();
+    let game = home(&w).join("Games/Example Game");
+    scan_config(&w, "");
+    write(game.join("a.exe"), "MZ");
+    write(game.join("mods/Some Mod/icon.png"), "png");
+    write(game.join("mods/icon.png"), "png");
+    write(game.join("data/banner.png"), "png");
+    write(game.join("Images/cover.png"), "png");
+    write(game.join("art/deeper/hero.png"), "png");
+    write(game.join("logo.png"), "png");
+    let ctx = w.ctx();
+    let rows = sources::rows(&ctx, "scan").unwrap();
+    let art = by_name(&rows, "Example Game").entry.art.clone().unwrap();
+    let at = |rel: &str| format!("~/Games/Example Game/{rel}");
+    assert_eq!(
+        art,
+        [
+            ("grid".to_owned(), at("Images/cover.png")),
+            ("logo".to_owned(), at("logo.png")),
+        ]
+        .into_iter()
+        .collect()
+    );
+}

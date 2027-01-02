@@ -4,7 +4,9 @@
 // opens to them by group, and a long detail opens on its button. A fix that runs as root shows its command to
 // copy; a local session may have the host run it through pkexec, where the
 // person authenticates in the system's dialog. "Mark as applied" is for a
-// check whose effect the doctor cannot read back (fix_by_hand).
+// check whose effect the doctor cannot read back (fix_by_hand). The fix of
+// NVIDIA's graphics part downloads from NVIDIA: its row says what and under
+// whose licence, and the press agrees to it.
 // Doctor names, details and commands are host text: text nodes only.
 
 import { api } from "../api.mjs";
@@ -18,6 +20,11 @@ const GLYPHS = { ok: "✓", warn: "!", fail: "✗", info: "i" };
 
 // The order of the checks listed on top.
 const RANKS = { fail: 0, warn: 1 };
+
+// The check whose fix downloads NVIDIA's graphics libraries. It is there only
+// on a host whose driver came without them.
+const NVIDIA = "nvidia-graphics";
+const NVIDIA_LICENCE = "https://www.nvidia.com/en-us/drivers/nvidia-license/linux/";
 
 // A note with nothing to press is no problem: it folds with the passed checks.
 function folds(check) {
@@ -91,8 +98,9 @@ export function checksCard(page) {
   const opened = new Set();
   let passedOpen = false;
 
+  // A reason can hold an address or a file name with no place to break.
   function say(text, ...more) {
-    output.replaceChildren(el("p", {}, text), ...more);
+    output.replaceChildren(el("p", { class: "m-wrap" }, text), ...more.flat().filter(Boolean));
   }
 
   function lock() {
@@ -103,7 +111,7 @@ export function checksCard(page) {
   function row(c) {
     const actions = el("div", { class: "m-actions" });
     if (c.status !== "ok") {
-      if (c.fix && !c.fix_root) {
+      if (c.fix && !c.fix_root && c.id !== NVIDIA) {
         actions.append(button(t("Fix"), "", () => fix(c), { "data-action": "setup.fix", "data-job": true }));
       }
       if (c.fix && c.fix_root) {
@@ -134,7 +142,20 @@ export function checksCard(page) {
       long ? more : detail,
       actions.childElementCount ? actions : null,
       long ? detail : null,
+      c.id === NVIDIA && c.fix && c.status !== "ok" ? nvidiaStep(c) : null,
       lines.has(c.id) ? rootBox(lines.get(c.id), c.id) : null);
+  }
+
+  // What the download is, before the press that starts it.
+  function nvidiaStep(c) {
+    return el("div", { class: "m-panel m-full", role: "group", "aria-labelledby": "nvidia-step" },
+      el("h3", { id: "nvidia-step" }, t("NVIDIA graphics part")),
+      el("p", {}, t("The NVIDIA driver here came without libraries that a session needs. podstage can fetch them: it downloads NVIDIA's installer from NVIDIA (about 550 MB) and keeps the libraries in its own folder (about 660 MB). Nothing is installed on the system.")),
+      el("p", {}, t("After a driver update podstage fetches the matching version by itself.")),
+      el("p", {}, `${t("NVIDIA's driver licence applies:")} `,
+        el("a", { href: NVIDIA_LICENCE, target: "_blank", rel: "noreferrer", class: "m-wrap" }, NVIDIA_LICENCE)),
+      el("div", {}, button(t("Agree and download"), "", () => fix(c),
+        { "data-action": "setup.fix", "data-job": true })));
   }
 
   // The line that stands for the folded checks, and they by group.
@@ -208,10 +229,11 @@ export function checksCard(page) {
       (p) => say(checkName(p.text)));
     if (!job) return;
     if (job.state !== "done") {
-      say(jobRefusal(job));
+      const msg = jobRefusal(job);
+      say(c.id === NVIDIA ? t("NVIDIA's graphics libraries were not fetched: {msg}", { msg }) : msg);
       return;
     }
-    say(job.result.output || t("Done."),
+    say(c.id === NVIDIA ? t("NVIDIA's graphics libraries are in place.") : job.result.output || t("Done."),
       job.result.root_shell ? rootBox(job.result.root_shell, c.id) : null);
     await run();
   }

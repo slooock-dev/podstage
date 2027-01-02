@@ -90,3 +90,48 @@ fn test_mapping_and_build_read_nothing_through_a_planted_link() {
     let got = bounded(move || build(&at, "common/Fifo")).expect("a fifo held the read");
     assert_eq!(got, "");
 }
+
+/// The build a sandbox runs of a Proton in the host's own Steam library is
+/// its overlay's, with `library_rw` too: that folder is an overlay there.
+/// Of a desktop library it is the library's then.
+#[test]
+fn test_the_build_of_a_shared_proton_is_the_overlays() {
+    podstage_testkit::covers!("F-PRV-10", "F-PRV-12");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let ctx = crate::run::Ctx::system(crate::paths::Paths::under(&root));
+    let home = ctx.paths.data_dir.join("homes/stream-a");
+    let desktop = ctx
+        .paths
+        .home
+        .as_ref()
+        .unwrap()
+        .join(".local/share/Steam/steamapps");
+    let shared = ctx.paths.default_steam_library();
+    crate::steam::shared::ready(&ctx, &shared).unwrap();
+    for (steamapps, appid, name) in [
+        (&desktop, "3001", "Proton 8.0"),
+        (&shared.join("steamapps"), "3002", "Proton 9.0"),
+    ] {
+        podstage_testkit::put(
+            steamapps.join(format!("appmanifest_{appid}.acf")),
+            format!(
+                "\"AppState\" {{ \"appid\" \"{appid}\" \"name\" \"{name}\" \
+                 \"StateFlags\" \"4\" \"installdir\" \"{name}\" }}"
+            ),
+        );
+        podstage_testkit::put(
+            steamapps.join("common").join(name).join("version"),
+            "1 library\n",
+        );
+        let upper = crate::sandbox::overlay::dirs(&ctx, &home, steamapps).upper;
+        podstage_testkit::put(upper.join("common").join(name).join("version"), "2 upper\n");
+    }
+    let mut sc = crate::config::SandboxConfig::new(podstage_testkit::sid("stream-a"), 47989);
+    let build = |sc: &_, tool| super::tool_build(&ctx, sc, &home, tool).unwrap();
+    assert_eq!(build(&sc, "proton_8"), "2 upper");
+    assert_eq!(build(&sc, "proton_9"), "2 upper");
+    sc.library_rw = true;
+    assert_eq!(build(&sc, "proton_8"), "1 library");
+    assert_eq!(build(&sc, "proton_9"), "2 upper");
+}

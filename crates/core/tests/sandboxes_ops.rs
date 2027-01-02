@@ -254,6 +254,44 @@ fn test_patch_checks_first_and_guards_steam_and_surface() {
 }
 
 #[test]
+fn test_the_steam_app_of_a_session() {
+    covers!("F-SBX-02", "F-STM-02");
+    let w = world();
+    w.config(
+        "[[game]]\nid = \"example-game\"\nname = \"Example Game\"\nkind = \"native\"\n\
+         target = \"/srv/games/example\"\nprefix_mode = \"none\"\n\
+         [[sandbox]]\nname = \"stream-a\"\nport_base = 47989\nautostart_game = \"example-game\"\n",
+    );
+    let patch = |p: serde_json::Value| {
+        let p: SandboxPatch = serde_json::from_value(p).unwrap();
+        sandbox::patch(&w.ctx, &sid("stream-a"), &p)
+    };
+    let set = patch(json!({"autostart_app": 1001})).unwrap();
+    assert_eq!(set.autostart_app, Some(1001));
+    assert_eq!(set.autostart_game, None, "a session starts one game");
+    assert!(w.file_text().contains("autostart_app = 1001"));
+    // Only a game the sandbox shows; a list without it clears it.
+    for (bad, what) in [
+        (json!({"autostart_app": 0}), "no app id"),
+        (json!({"autostart_app": 1001, "apps": [1002]}), "not shown"),
+        (json!({"autostart_app": 1001, "steam": false}), "no Steam"),
+    ] {
+        let e = patch(bad).unwrap_err();
+        assert_eq!(fields(&e), ["autostart_app"], "{what}");
+    }
+    let kept = patch(json!({"apps": [1001, 1002], "fec_percent": 5})).unwrap();
+    assert_eq!(kept.autostart_app, Some(1001), "absent keeps it");
+    assert_eq!(patch(json!({"apps": [1002]})).unwrap().autostart_app, None);
+    // None is not in the file.
+    patch(json!({"autostart_app": 1002})).unwrap();
+    assert_eq!(
+        patch(json!({"autostart_app": null})).unwrap().autostart_app,
+        None
+    );
+    assert!(!w.file_text().contains("autostart_app"));
+}
+
+#[test]
 fn test_list_rows_are_complete() {
     covers!("F-SBX-07");
     let w = world();

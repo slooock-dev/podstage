@@ -27,6 +27,8 @@ pub struct Req {
     pub caller: Option<Caller>,
     /// What the transport knows of the TCP connection; None on the socket.
     pub peer: Option<Peer>,
+    /// It came over TLS, where no cookie reaches the caller.
+    pub tls: bool,
     /// The token the request presented; for the route that ends it.
     pub token: Option<Token>,
     /// `(name, value)` per capture of the pattern, in path order.
@@ -46,6 +48,7 @@ impl fmt::Debug for Req {
             .field("route", &self.route.id)
             .field("caller", &self.caller)
             .field("peer", &self.peer)
+            .field("tls", &self.tls)
             .field("token", &self.token)
             .field("captures", &self.captures)
             .field("query", &self.query.keys().collect::<Vec<_>>())
@@ -290,6 +293,7 @@ mod tests {
             route: ROUTES[0],
             caller: None,
             peer: None,
+            tls: false,
             token: auth::presented(&headers),
             captures: Vec::new(),
             query: BTreeMap::from([("t".to_owned(), "s3cr3t-ticket".to_owned())]),

@@ -8,6 +8,10 @@ pub(crate) mod bench;
 pub(crate) mod golden;
 #[path = "saves/hold_rules.rs"]
 mod hold_rules;
+#[path = "saves/interim_cuts.rs"]
+mod interim_cuts;
+#[path = "saves/interim_rules.rs"]
+mod interim_rules;
 #[path = "saves/link_rules.rs"]
 mod link_rules;
 #[path = "saves/liveness_rules.rs"]

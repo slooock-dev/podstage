@@ -27,6 +27,11 @@ pub(super) fn between_sessions(
             Vec::new(),
         );
     }
+    // Steam alone works on the orders only while nobody plays: a session that
+    // came between its look and this one goes first.
+    if kind == Kind::Orders && count > 0 {
+        out.add(Code::Busy, "another session runs or starts", Vec::new());
+    }
     // The runtime session starts only while nothing runs (above), and one
     // that runs is `other_session` for every start: the rules between
     // sandboxes have nothing to add about it.
@@ -144,13 +149,15 @@ fn library_rw(cfg: &Config, sid: &Sid, others: &[&SessionInfo], foreign: bool, o
 /// does not know may.
 fn starts_steam(cfg: &Config, sid: &Sid, kind: Kind, facts: &Facts) -> bool {
     find(cfg, sid)
-        .is_none_or(|s| s.steam && (kind == Kind::Login || facts.surface == Surface::Bigpicture))
+        .is_none_or(|s| s.steam && (kind != Kind::Play || facts.surface == Surface::Bigpicture))
 }
 
 /// Whether a running session runs Steam. Unknown sandbox or surface: it may.
 fn runs_steam(cfg: &Config, session: &SessionInfo) -> bool {
     let steam = find(cfg, &session.sid).is_none_or(|s| s.steam);
-    steam && (session.kind == Some(Kind::Login) || session.surface != Some(Surface::Podstage))
+    steam
+        && (session.kind.is_some_and(|k| k != Kind::Play)
+            || session.surface != Some(Surface::Podstage))
 }
 
 /// `same_account`: unless allowed, two Steam sessions never run logged

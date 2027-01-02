@@ -16,7 +16,7 @@ use podstage_proto::api::{
     PrefixReport, SavePair, SourceApply,
 };
 
-use super::add::{kind_of, pairs, print_saved, save_pair, set_autostart};
+use super::add::{kind_of, pairs, print_linked, print_saved, save_pair, set_autostart};
 use super::{APPLIED, Entry, address, game_id, load, roots, sandbox_id, sandbox_of, split, tri};
 use super::{Done, Stop};
 
@@ -145,8 +145,10 @@ pub fn edit(ctx: &Ctx, args: &EditArgs) -> Done {
             confirm.push(Confirm::LibraryRw.as_str().to_owned());
         }
         patch.confirm = Some(confirm);
+        let mounts = patch.mounts.as_ref().unwrap_or(&old.mounts).clone();
         let saved = games::save(ctx, Caller::Local, &old.id, patch)?;
         print_saved(&saved);
+        print_linked(&mounts, &saved);
         if saved.new_shortcut_id {
             println!(
                 "The shortcut id changes with this edit: play time and the Steam Input layout \

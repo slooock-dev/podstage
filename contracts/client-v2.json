@@ -10,7 +10,7 @@
     "Unknown keys: a request refuses a key its object does not define (bad_json in a body, invalid in a query). A reader of an answer ignores keys it does not know: the service may add fields to an answer object within a level. An object both sides emit (Empty, SavePair, SourceRef) gains no key within a level.",
     "Unknown enum values: a reader of an answer takes a value or code it does not know as unknown, keeps its text and treats it as none of those it knows; the service adds values within a level. A request with such a value answers bad_json or invalid.",
     "Reserved names: a literal path segment where another route has an id parameter is a reserved name of that id type and never a valid id: sandbox names adoptable and adopt-check, game ids batch, leftover and own-add.",
-    "Error body: ErrorBody. Extras by code: fields with invalid; blockers with blocked; job with busy when a service job holds the lane (absent when a CLI lock holds it); in_use_by with busy when another device streams the session (the holder's name as the device register knows it, empty when it does not: a client builds the catalog's in-use sentence from it, the detail stays English for logs); confirm with confirm_needed, plus sandboxes (the overlay sandboxes that switch) for library_rw and autostart_from_name (the game whose autostart moves) for autostart_moves; sandboxes with session_running (the running sandboxes, or one whose start or stop is under way) and with sandbox_steam_open where the refusal names its sandbox (setup.uninstall: the sandbox whose check refused); sandboxes with save_pending (the sandboxes whose saves a stop could not bring to the host); sandboxes with local_only where a device's game write or batch would switch them to library_rw (the overlay sandboxes that switch); container with other_session and no_answer (the container of the session in the way; other_session is a foreign session, named only by its container, its sandbox is unknown); port and proto with port_busy; allow with method_not_allowed (as the Allow header); path with forbidden where a path was refused (the refused path as sent; a play route's forbidden for a sandbox the device may not open carries none); probe_cause and probe_detail with gpu_unknown when a session's streamer probed no codec (the probe's cause and its check's English line, empty when no check failed: a client words the refusal from them, the detail stays English for logs; an unknown cause reads as failed). Every other code carries none. A failed job carries its blockers in Job.blockers and the other extras of its code in Job.extra (an ErrorExtra, which has no blockers).",
+    "Error body: ErrorBody. Extras by code: fields with invalid; blockers with blocked; job with busy when a service job holds the lane (absent when a CLI lock holds it); in_use_by with busy when another device streams the session (the holder's name as the device register knows it, empty when it does not: a client builds the catalog's in-use sentence from it, the detail stays English for logs); confirm with confirm_needed, plus sandboxes (the overlay sandboxes that switch) for library_rw and autostart_from_name (the game whose autostart moves) for autostart_moves; sandboxes with session_running (the running sandboxes, or one whose start or stop is under way) and with sandbox_steam_open where the refusal names its sandbox (setup.uninstall: the sandbox whose check refused); sandboxes with save_pending (the sandboxes whose saves a stop could not bring to the host); sandboxes with local_only where a device's game write or batch would switch them to library_rw (the overlay sandboxes that switch); container with other_session and no_answer (the container of the session in the way; other_session is a foreign session, named only by its container, its sandbox is unknown); port and proto with port_busy; allow with method_not_allowed (as the Allow header); path with forbidden where a path was refused (the refused path as sent; a play route's forbidden for a sandbox the device may not open carries none); probe_cause and probe_detail with gpu_unknown when a session's streamer probed no codec (the probe's cause and its check's English line, empty when no check failed: a client words the refusal from them, the detail stays English for logs; an unknown cause reads as failed); need_bytes and free_bytes with no_space (what the install needs, the space that has to stay free included, and what is free at its place). Every other code carries none. A failed job carries its blockers in Job.blockers and the other extras of its code in Job.extra (an ErrorExtra, which has no blockers).",
     "Job routes answer 202 JobStarted; the job is read with jobs.get until its state is not running; result holds the route's result object. One running job per lane; a second start gets busy.",
     "common_codes may come from any route; a route's codes list its own refusals, job_codes the codes a failed job carries. conversion_unsaved is not answered by level 2. duplicate, write_failed and prefix_not_copied are row codes: they appear only inside a 200 answer, as BatchSkip.code of a batch result; the status codes gives them is never sent.",
     "blocker_codes: the start gates in check order, each with the answers it may carry. sandbox_steam_open carries none while a host login waits for its Steam (sandboxes.host_login_prepare), close_sandbox_steam otherwise.",
@@ -110,6 +110,7 @@
     "fix_failed": 500,
     "build_failed": 500,
     "update_failed": 502,
+    "update_blocked": 409,
     "unit_failed": 500,
     "lease_ended": 409,
     "duplicate": 409,
@@ -121,7 +122,12 @@
     "not_running": 409,
     "host_offline": 409,
     "no_pending": 409,
-    "pair_failed": 409
+    "pair_failed": 409,
+    "host_too_old": 409,
+    "invites_used": 409,
+    "declined": 409,
+    "unanswered": 409,
+    "no_space": 409
   },
   "common_codes": [
     "bad_request", "bad_json", "bad_length", "short_body", "unauthorized", "bad_origin",
@@ -174,6 +180,7 @@
     "FsKind": ["dir", "file"],
     "Side": ["host", "sandbox"],
     "SaveScope": ["shared", "sandbox"],
+    "SaveState": ["conflict", "problem", "locked", "waiting", "synced"],
     "SaveAction": ["resolve", "restore", "sync"],
     "CheckGroup": ["host", "streaming", "web"],
     "CheckStatus": ["ok", "warn", "fail", "info"],
@@ -182,13 +189,16 @@
     "WebPage": ["session", "sandboxes", "games", "setup", "logs", "devices", "quit"],
     "CallerKind": ["local", "device"],
     "StreamKind": ["native", "browser"],
+    "Sends": ["watch", "pads"],
     "StreamPhase": ["idle", "starting", "streaming", "grace"],
-    "LaunchState": ["interstitial"],
+    "LaunchState": ["interstitial", "ended"],
     "Codec": ["h264", "hevc", "av1", "pyrowave"],
+    "PlayCodec": ["h264", "hevc", "av1"],
     "ProbeCause": ["gpu_device", "no_encoder", "failed"],
     "Hint": ["network", "host"],
     "DeviceKind": ["web", "moonlight"],
     "DeviceRight": ["play", "manage"],
+    "HandoverState": ["none", "waiting", "listed", "denied", "expired"],
     "AppImageState": ["none", "outside", "placed"],
     "PlaceLeft": ["unit", "autostart", "menu", "source"],
     "UninstallKey": [
@@ -202,6 +212,13 @@
       "failed", "option_off", "not_confirmed"
     ],
     "GameSource": ["desktop-steam", "scan", "manual", "heroic", "lutris"],
+    "LibrarySource": ["steam", "own"],
+    "LibraryUpdate": ["current", "waiting", "running"],
+    "SteamPlace": ["shared", "sandbox", "desktop"],
+    "SteamAction": ["install", "update", "remove"],
+    "SteamOrderState": ["waiting", "running", "failed"],
+    "SteamRun": ["off", "starting", "running", "ending"],
+    "SteamWait": ["session", "desktop_steam", "sandbox_steam", "soon"],
     "StartKind": ["script", "program", "windows-exe", "appimage", "desktop-entry"],
     "NoteCode": [
       "detach_note", "unpinned_umu", "save_not_added", "prefix_not_copied",
@@ -214,7 +231,8 @@
       "games.sources", "games.batch", "games.prefix", "games.detach", "games.source_check",
       "games.source_apply", "games.backup_delete", "saves.candidates", "setup.doctor_run",
       "setup.plan_run", "setup.fix", "setup.fix_all", "setup.fix_run", "setup.image_build",
-      "setup.image_prune", "setup.uninstall_run", "settings.appimage_place"
+      "setup.image_prune", "setup.update_install", "setup.update_back", "setup.uninstall_run",
+      "settings.appimage_place"
     ]
   },
   "objects": {
@@ -258,13 +276,15 @@
         "container": "string",
         "in_use_by": "string",
         "probe_cause": "ProbeCause",
-        "probe_detail": "string"
+        "probe_detail": "string",
+        "need_bytes": "integer",
+        "free_bytes": "integer"
       },
       "required": ["code", "detail"],
       "optional": [
                     "blockers", "fields", "job", "confirm", "sandboxes", "autostart_from_name",
                     "port", "proto", "allow", "path", "container", "in_use_by", "probe_cause",
-                    "probe_detail"
+                    "probe_detail", "need_bytes", "free_bytes"
                   ],
       "nullable": []
     },
@@ -285,13 +305,15 @@
         "container": "string",
         "in_use_by": "string",
         "probe_cause": "ProbeCause",
-        "probe_detail": "string"
+        "probe_detail": "string",
+        "need_bytes": "integer",
+        "free_bytes": "integer"
       },
       "required": [],
       "optional": [
                     "fields", "job", "confirm", "sandboxes", "autostart_from_name", "port",
                     "proto", "allow", "path", "container", "in_use_by", "probe_cause",
-                    "probe_detail"
+                    "probe_detail", "need_bytes", "free_bytes"
                   ],
       "nullable": []
     },
@@ -379,7 +401,7 @@
       "nullable": ["index", "total", "fraction"]
     },
     "Hello": {
-      "note": "api is API_LEVEL; client names the client package, null without one; lang is the host's language, none for automatic. stream_page is the https address of the stream page by the name the request used (https://<host>:<web.port>/), absent where the host serves none to it: over the socket, by an IPv6 name, at another port than web.port, without a certificate.",
+      "note": "api is API_LEVEL; client names the client package, null without one; lang is the host's language, none for automatic. stream_page is the https address of the stream page by the name the request used (https://<host>:<web.port>/), absent where the host serves none to it: over the socket, by an IPv6 name, at another port than web.port, without a certificate. api_tls says that the port the request came to answers the API over TLS as well, under the host's own certificate and for a Bearer token only; absent is false.",
       "emitter": "service",
       "readers": ["client", "web"],
       "fields": {
@@ -391,10 +413,11 @@
         "client": "ClientPackage",
         "lang": "string",
         "access_requests": "boolean",
-        "stream_page": "string"
+        "stream_page": "string",
+        "api_tls": "boolean"
       },
       "required": ["product", "version", "api", "auth", "host", "client", "lang", "access_requests"],
-      "optional": ["stream_page"],
+      "optional": ["stream_page", "api_tls"],
       "nullable": ["client", "lang"]
     },
     "ClientPackage": {
@@ -434,14 +457,15 @@
       "nullable": []
     },
     "AccessAsk": {
-      "note": "An access request without a code; device names the device.",
+      "note": "An access request without a code; device names the device. handover: another podstage asks for the devices of this one, device is its name; only over https.",
       "emitter": "client",
       "readers": ["service"],
       "fields": {
-        "device": "string"
+        "device": "string",
+        "handover": "boolean"
       },
       "required": ["device"],
-      "optional": [],
+      "optional": ["handover"],
       "nullable": []
     },
     "AccessTicket": {
@@ -458,7 +482,7 @@
       "nullable": []
     },
     "AccessPoll": {
-      "note": "cookie: hand the token over only as the cookie.",
+      "note": "cookie: hand the token over only as the cookie; invalid over TLS, where no answer sets one.",
       "emitter": "client",
       "readers": ["service"],
       "fields": {
@@ -471,15 +495,16 @@
       "nullable": []
     },
     "AccessPollState": {
-      "note": "token comes once, at the first poll after the allow, and never with cookie.",
+      "note": "token comes once, at the first poll after the allow, and never with cookie. devices comes once in its place for a request with handover, which gets no token.",
       "emitter": "service",
       "readers": ["client", "web"],
       "fields": {
         "state": "AccessState",
-        "token": "string"
+        "token": "string",
+        "devices": "array<HandedDevice>"
       },
       "required": ["state"],
-      "optional": ["token"],
+      "optional": ["token", "devices"],
       "nullable": []
     },
     "AccessCancel": {
@@ -556,15 +581,16 @@
       "nullable": []
     },
     "DeviceList": {
-      "note": "current is the calling device, none for a local caller.",
+      "note": "current is the calling device, none for a local caller. handover_open: how many devices taken over from another podstage have yet to sign in here; absent for none.",
       "emitter": "service",
       "readers": ["client", "web"],
       "fields": {
         "devices": "array<Device>",
-        "current": "string"
+        "current": "string",
+        "handover_open": "integer"
       },
       "required": ["devices", "current"],
-      "optional": [],
+      "optional": ["handover_open"],
       "nullable": ["current"]
     },
     "Device": {
@@ -598,14 +624,155 @@
       "nullable": ["sandboxes"]
     },
     "AllowRequest": {
-      "note": "right: what the new device may do, play without it; manage from a device answers local_only. sandboxes: as in DevicePatch, for a device that only plays; absent, it opens those the caller opens (a local or managing caller: every one). A device that manages opens every sandbox: a list beside manage answers invalid with the field sandboxes. A refusal leaves the request waiting. A sandbox renamed or removed before the device picks its token up is renamed or left out in its list; a list left empty opens none.",
+      "note": "right: what the new device may do, play without it; manage from a device answers local_only. sandboxes: as in DevicePatch, for a device that only plays; absent, it opens those the caller opens (a local or managing caller: every one). A device that manages opens every sandbox: a list beside manage answers invalid with the field sandboxes. A refusal leaves the request waiting. A sandbox renamed or removed before the device picks its token up is renamed or left out in its list; a list left empty opens none. handover: true answers a request with handover and no other, and takes neither right nor sandboxes; without it such a request answers invalid with the field handover.",
       "emitter": "client",
       "readers": ["service"],
       "fields": {
         "right": "DeviceRight",
-        "sandboxes": "array<string>"
+        "sandboxes": "array<string>",
+        "handover": "boolean"
       },
       "required": [],
+      "optional": ["right", "sandboxes", "handover"],
+      "nullable": ["sandboxes"]
+    },
+    "HandedDevice": {
+      "note": "A device another podstage may take over. id is random and holds for this handover only, it is never the device's own; name and right are the device's here.",
+      "emitter": "service",
+      "readers": ["client", "web"],
+      "fields": {
+        "id": "string",
+        "name": "string",
+        "right": "DeviceRight"
+      },
+      "required": ["id", "name", "right"],
+      "optional": [],
+      "nullable": []
+    },
+    "HandoverCodes": {
+      "note": "What the taking podstage sends the other one: id and poll are those of its access request, port and cert (SHA-256 of the certificate, 64 lowercase hex digits) are where the devices reach it over https, codes holds one invite per device.",
+      "emitter": "client",
+      "readers": ["service"],
+      "fields": {
+        "id": "string",
+        "poll": "string",
+        "port": "integer",
+        "cert": "string",
+        "codes": "array<HandoverCode>"
+      },
+      "required": ["id", "poll", "port", "cert", "codes"],
+      "optional": [],
+      "nullable": []
+    },
+    "HandoverCode": {
+      "note": "id as in HandedDevice; code is a single use code for auth.pair, 64 lowercase hex digits.",
+      "emitter": "client",
+      "readers": ["service"],
+      "fields": {
+        "id": "string",
+        "code": "string"
+      },
+      "required": ["id", "code"],
+      "optional": [],
+      "nullable": []
+    },
+    "HandoverDone": {
+      "note": "id as in HandoverOffer.",
+      "emitter": "client",
+      "readers": ["service"],
+      "fields": {
+        "id": "string"
+      },
+      "required": ["id"],
+      "optional": [],
+      "nullable": []
+    },
+    "HandoverOffer": {
+      "note": "Another podstage lets the reading device sign in: at address and port over https, where it shows the certificate cert, with the single use code. host is its name. auth.handover_done ends the offer.",
+      "emitter": "service",
+      "readers": ["client"],
+      "fields": {
+        "id": "string",
+        "host": "string",
+        "address": "string",
+        "port": "integer",
+        "cert": "string",
+        "code": "string"
+      },
+      "required": ["id", "host", "address", "port", "cert", "code"],
+      "optional": [],
+      "nullable": []
+    },
+    "HandoverHosts": {
+      "note": "The other podstages the search found.",
+      "emitter": "service",
+      "readers": ["client", "web"],
+      "fields": {
+        "hosts": "array<HandoverHost>"
+      },
+      "required": ["hosts"],
+      "optional": [],
+      "nullable": []
+    },
+    "HandoverHost": {
+      "note": "address is host:port, as HandoverStart takes it.",
+      "emitter": "service",
+      "readers": ["client", "web"],
+      "fields": {
+        "name": "string",
+        "address": "string"
+      },
+      "required": ["name", "address"],
+      "optional": [],
+      "nullable": []
+    },
+    "HandoverStart": {
+      "note": "address: a host name or an IP address, with the port where it is not the default one.",
+      "emitter": "client",
+      "readers": ["service"],
+      "fields": {
+        "address": "string"
+      },
+      "required": ["address"],
+      "optional": [],
+      "nullable": []
+    },
+    "Handover": {
+      "note": "The handover this podstage asked another one for. none: there is none, and no other field. waiting: the other host has not answered; both ends show check. listed: devices can be taken over, each with the right it gets here: play for every one unless the handover was asked for and is read by a local caller. denied and expired: how it ended. host is the name of the other podstage, address where it was reached.",
+      "emitter": "service",
+      "readers": ["client", "web"],
+      "fields": {
+        "state": "HandoverState",
+        "host": "string",
+        "address": "string",
+        "check": "integer",
+        "devices": "array<HandedDevice>"
+      },
+      "required": ["state"],
+      "optional": ["host", "address", "check", "devices"],
+      "nullable": []
+    },
+    "HandoverTake": {
+      "note": "The devices to take over; the others get nothing.",
+      "emitter": "client",
+      "readers": ["service"],
+      "fields": {
+        "devices": "array<HandoverPick>"
+      },
+      "required": ["devices"],
+      "optional": [],
+      "nullable": []
+    },
+    "HandoverPick": {
+      "note": "id as in HandedDevice. right: what the device may do here, play without it; manage from a device answers local_only, and for a device that only plays there invalid with the field right. sandboxes of a device that will only play here: null opens every one, a list those, absent none. One that will manage opens every sandbox: a list beside manage answers invalid with the field sandboxes.",
+      "emitter": "client",
+      "readers": ["service"],
+      "fields": {
+        "id": "string",
+        "right": "DeviceRight",
+        "sandboxes": "array<string>"
+      },
+      "required": ["id"],
       "optional": ["right", "sandboxes"],
       "nullable": ["sandboxes"]
     },
@@ -659,6 +826,7 @@
       "nullable": []
     },
     "AccessRequest": {
+      "note": "handover: another podstage named name asks for the devices of this one; only a local caller allows it, a managing device may deny it. Absent for a device that asks for access.",
       "emitter": "service",
       "readers": ["client", "web"],
       "fields": {
@@ -666,14 +834,15 @@
         "name": "string",
         "address": "string",
         "created": "integer",
-        "check": "integer"
+        "check": "integer",
+        "handover": "boolean"
       },
       "required": ["id", "name", "address", "created", "check"],
-      "optional": [],
+      "optional": ["handover"],
       "nullable": []
     },
     "State": {
-      "note": "GET /api/v1/state. config_rev changes with every config write; hint asks the surfaces to show the note on an old config. jobs lists the running jobs; a job of a local-only route has progress null for any caller but the local one, by the rule of jobs.get. caller says who reads it: the page shows the local-only actions to local only. right is what the reader may do, manage for a local caller; absent (an older service) reads as manage. A reader whose right is play gets the sandboxes it may open and their sessions only, of the jobs its own of the play routes, without progress; hint and old_config_present are false, GameNotice.holder is null, SessionStream.device names the device that streams a sandbox it may open, and Blocker.detail is the code's catalog sentence.",
+      "note": "GET /api/v1/state. config_rev changes with every config write; hint asks the surfaces to show the note on an old config. jobs lists the running jobs; a job of a local-only route has progress null for any caller but the local one, by the rule of jobs.get. caller says who reads it: the page shows the local-only actions to local only. right is what the reader may do, manage for a local caller; absent (an older service) reads as manage. A reader whose right is play gets the sandboxes it may open and their sessions only, of the jobs its own of the play routes, without progress; hint and old_config_present are false, GameNotice.holder is null, SessionStream.device names the device that streams a sandbox it may open, and Blocker.detail is the code's catalog sentence. offers: where the reading device can sign in as well; only over https, only to the device they are for, by its bearer token, and absent for none. wake: the MAC address that wakes this host (six bytes, colons between), for the client to send a magic packet to once the host sleeps; only over https, only to a signed-in device, and only when the network card the request reached is armed for wake-up; absent otherwise. A reader takes anything but the address of one card as absent. steam: the orders for Steam's games and the library run that works on them, for a reader that manages; absent while there is no order and no run. The run is in no entry of sessions and counts in no limit: a start ends it first, which takes up to half a minute, and the open orders go on after the session.",
       "emitter": "service",
       "readers": ["client", "web"],
       "fields": {
@@ -686,13 +855,16 @@
         "old_config_present": "boolean",
         "hint": "boolean",
         "caller": "CallerKind",
-        "right": "DeviceRight"
+        "right": "DeviceRight",
+        "offers": "array<HandoverOffer>",
+        "wake": "string",
+        "steam": "SteamWork"
       },
       "required": [
                     "sessions", "sandboxes", "jobs", "config_rev", "limits", "host",
                     "old_config_present", "hint", "caller", "right"
                   ],
-      "optional": [],
+      "optional": ["offers", "wake", "steam"],
       "nullable": []
     },
     "SessionEntry": {
@@ -753,7 +925,7 @@
       "nullable": ["name"]
     },
     "SessionStream": {
-      "note": "The session's stream as stream.json says it. device is the name the register has for the holder, null for none or one it does not know, never the holder's id or certificate hash. since: the last change of state or holder.",
+      "note": "The session's stream as stream.json says it. device is the name the register has for the holder, null for none or one it does not know, never the holder's id or certificate hash. since: the last change of state or holder. beside: the device that streams beside it, left out while none does. can_join: the reading device may ask the player to stream beside it (StreamRequest.beside), left out where it may not. hdr: it streams in HDR and takes only a device that asks for HDR, left out when false.",
       "emitter": "service",
       "readers": ["client", "web"],
       "fields": {
@@ -761,11 +933,26 @@
         "device": "string",
         "since": "integer",
         "mode": "StreamMode",
-        "codec": "Codec"
+        "codec": "Codec",
+        "beside": "SessionGuest",
+        "can_join": "boolean",
+        "hdr": "boolean"
       },
       "required": ["state", "device", "since", "mode", "codec"],
-      "optional": [],
+      "optional": ["beside", "can_join", "hdr"],
       "nullable": ["device", "mode", "codec"]
+    },
+    "SessionGuest": {
+      "note": "A device beside the one that plays. device: its name in the register, null for one it does not know, never its id. sends: watch for no input, pads for its gamepads.",
+      "emitter": "service",
+      "readers": ["client", "web"],
+      "fields": {
+        "device": "string",
+        "sends": "Sends"
+      },
+      "required": ["device", "sends"],
+      "optional": [],
+      "nullable": ["device"]
     },
     "Quality": {
       "note": "The streamer's figures of the last second, none when older than 6 s, from before this start or without a negotiated stream. round_trip_ms and loss_percent null where the host has no figure. loss_percent is null also while the client reports no packet loss (the browser stream, loss_unmeasured of stats.json): the loss is not measured, which is not 0. hint: network at a loss of 2 percent or more, else host when encode_ms is over the frame time of the stream.",
@@ -823,7 +1010,7 @@
       "nullable": ["holder"]
     },
     "PlaySandbox": {
-      "note": "A sandbox as Play shows it; blockers are the start gates that hold now; allowed: the asking device may open it (always true for a local caller); a play route for a sandbox that is not allowed answers forbidden.",
+      "note": "A sandbox as Play shows it; blockers are the start gates that hold now; allowed: the asking device may open it (always true for a local caller); a play route for a sandbox that is not allowed answers forbidden. steam_login: its Steam is signed in to an account, so the host has Steam games to show; absent (an older service) reads as false.",
       "emitter": "service",
       "readers": ["client", "web"],
       "fields": {
@@ -834,11 +1021,12 @@
         "dynamic_resolution": "boolean",
         "status": "PlayStatus",
         "blockers": "array<Blocker>",
-        "allowed": "boolean"
+        "allowed": "boolean",
+        "steam_login": "boolean"
       },
       "required": [
                     "name", "steam", "surface", "resolution", "dynamic_resolution", "status",
-                    "blockers", "allowed"
+                    "blockers", "allowed", "steam_login"
                   ],
       "optional": [],
       "nullable": []
@@ -856,17 +1044,25 @@
       "nullable": []
     },
     "HostInfo": {
-      "note": "load is sampled only while a session runs. up: the head answers on its socket, so Moonlight devices find the host; port is the head's port base (host.port_base), the port a Moonlight client adds the host by. mouse_keyboard is host.mouse_keyboard, which the next start takes; a running session keeps its own (SessionEntry.mouse_keyboard). fps_millihz: the service takes StreamRequest.fps_millihz; absent reads as false.",
+      "note": "load is sampled only while a session runs. up: the head answers on its socket; Moonlight devices find the host while its ports are open, with LAN access on or a Moonlight device paired; port is the head's port base (host.port_base), the port a Moonlight client adds the host by. mouse_keyboard is host.mouse_keyboard, which the next start takes; a running session keeps its own (SessionEntry.mouse_keyboard). fps_millihz, own_guide and sealed: the service takes StreamRequest.fps_millihz, own_guide and sealed; absent reads as false. beside: it takes StreamRequest.lets_in and beside; absent reads as false. library: the service has play.library and takes StartRequest.game; absent reads as false. steam_orders: it has steam.games, steam.order and steam.cancel; absent reads as false. hdr: experimental.hdr is on and the service takes StreamRequest.hdr; absent reads as false. stream_game: the service takes StreamRequest.game; absent reads as false.",
       "emitter": "service",
       "readers": ["client", "web"],
       "fields": {
-        "fps_millihz": "boolean", "name": "string",
+        "fps_millihz": "boolean",
+        "library": "boolean",
+        "own_guide": "boolean",
+        "sealed": "boolean",
+        "beside": "boolean",
+        "steam_orders": "boolean",
+        "stream_game": "boolean",
+        "hdr": "boolean",
+        "name": "string",
         "load": "HostLoad",
         "up": "boolean",
         "port": "integer",
         "mouse_keyboard": "boolean"
       },
-      "required": ["name", "load", "up", "port", "mouse_keyboard", "fps_millihz"],
+      "required": ["name", "load", "up", "port", "mouse_keyboard", "fps_millihz", "library", "own_guide", "sealed", "beside", "steam_orders", "hdr", "stream_game"],
       "optional": [],
       "nullable": ["load"]
     },
@@ -898,7 +1094,7 @@
       "nullable": ["percent", "vram_used_mb", "vram_total_mb", "encoder_sessions"]
     },
     "StartRequest": {
-      "note": "resolution answers resolution_needed: a preset name (Blocker.choices) or WxH@R such as 1920x1080@60, never ask. surface left out starts the sandbox's own. Each flag answers the blocker whose answers name it.",
+      "note": "resolution answers resolution_needed: a preset name (Blocker.choices) or WxH@R such as 1920x1080@60, never ask. surface left out starts the sandbox's own. Each flag answers the blocker whose answers name it. game is a LibraryGame.id the sandbox contains, another value answers invalid with the field game: where the sandbox's direct is true and no surface is sent the session starts with that game once (the one the sandbox starts with by itself stays for later starts), else the start is as without it. On Big Picture a session a device started that way ends with the game: a few seconds after its last process, unless another game runs. A service whose HostInfo.library is not true refuses the key.",
       "emitter": "client",
       "readers": ["service"],
       "fields": {
@@ -909,13 +1105,151 @@
         "close_sandbox_steam": "boolean",
         "confirm_desktop_steam": "boolean",
         "always_close_desktop_steam": "boolean",
-        "leave_out_taken_over": "boolean"
+        "leave_out_taken_over": "boolean",
+        "game": "string"
       },
       "required": ["sandbox"],
       "optional": [
                     "resolution", "surface", "force", "close_sandbox_steam",
-                    "confirm_desktop_steam", "always_close_desktop_steam", "leave_out_taken_over"
+                    "confirm_desktop_steam", "always_close_desktop_steam", "leave_out_taken_over", "game"
                   ],
+      "nullable": []
+    },
+    "GameLibrary": {
+      "emitter": "service",
+      "readers": ["client"],
+      "fields": {
+        "games": "array<LibraryGame>"
+      },
+      "required": ["games"],
+      "optional": [],
+      "nullable": []
+    },
+    "LibraryGame": {
+      "note": "One installed game of the host. id is steam:<appid> for a Steam game, the game's id for an own one. origin: where an own game was added from, as Game.source; absent for a Steam game and for an entry that does not say it. size_bytes and update are absent where the host does not know them.",
+      "emitter": "service",
+      "readers": ["client"],
+      "fields": {
+        "id": "string",
+        "name": "string",
+        "source": "LibrarySource",
+        "origin": "GameSource",
+        "size_bytes": "integer",
+        "update": "LibraryUpdate",
+        "sandboxes": "array<LibrarySandbox>"
+      },
+      "required": ["id", "name", "source", "sandboxes"],
+      "optional": ["origin", "size_bytes", "update"],
+      "nullable": []
+    },
+    "LibrarySandbox": {
+      "note": "A sandbox that contains the game. direct: a start of it with StartRequest.game and no surface starts straight into the game.",
+      "emitter": "service",
+      "readers": ["client"],
+      "fields": {
+        "name": "string",
+        "direct": "boolean"
+      },
+      "required": ["name", "direct"],
+      "optional": [],
+      "nullable": []
+    },
+    "SteamGamesQuery": {
+      "note": "Without sandbox: the first one signed in to Steam, in the config's order.",
+      "emitter": "client",
+      "readers": ["service"],
+      "fields": {
+        "sandbox": "string"
+      },
+      "required": [],
+      "optional": ["sandbox"],
+      "nullable": []
+    },
+    "SteamGames": {
+      "note": "The games the Steam account of sandbox owns, by name. sandboxes: every sandbox signed in to Steam, in the config's order; with none of them sandbox is null and games empty. place: where an install goes, never desktop: shared is podstage's own folder of Steam games on this host, which every sandbox can show; sandbox is the own HOME of sandbox. free_bytes: the space left there, null where it cannot be read. An install needs the game's size_bytes and leaves spare_bytes free, else no_space. unnamed: licences Steam has not told a name for yet; its next start does.",
+      "emitter": "service",
+      "readers": ["client", "web"],
+      "fields": {
+        "sandbox": "string",
+        "sandboxes": "array<string>",
+        "place": "SteamPlace",
+        "free_bytes": "integer",
+        "spare_bytes": "integer",
+        "games": "array<SteamGame>",
+        "unnamed": "integer"
+      },
+      "required": ["sandbox", "sandboxes", "place", "free_bytes", "spare_bytes", "games", "unnamed"],
+      "optional": [],
+      "nullable": ["sandbox", "free_bytes"]
+    },
+    "SteamGame": {
+      "note": "One owned game. size_bytes: an installed one's size on disk as Steam counted it; else what Steam says an install takes, an estimate without what Proton and the game's tools add, marked by size_estimated; absent where neither is known. linux: it has a build for Linux, else it runs through Proton. installed: it is there as a whole; one Steam still loads is not. place: where it lies, null for one that is not installed: desktop is a library of the desktop's Steam, sandbox the own HOME of this sandbox. update: absent for a game that is not installed and where the host does not know it. removable: a remove of it is taken, and an update; false on the desktop, and in the sandbox's HOME while installs go to the shared folder. updatable: an update of it is taken: of every removable one, and of one in the desktop's library whose update waits while this sandbox writes that library (Sandbox.library_rw) and the desktop's Steam has not begun the update itself. Absent reads as the value of removable: a host before this field takes no other. prefix: this sandbox has a Proton prefix of the game, where saves can lie; no other sandbox's prefix is meant. art: steam.art has an upright picture of it; absent reads as false. sandboxes: every sandbox with Steam that shows the installed game at its next start (Sandbox.apps, empty: every game; one in a HOME only its own sandbox), empty for one that is not installed.",
+      "emitter": "service",
+      "readers": ["client", "web"],
+      "fields": {
+        "appid": "integer",
+        "name": "string",
+        "size_bytes": "integer",
+        "size_estimated": "boolean",
+        "linux": "boolean",
+        "installed": "boolean",
+        "place": "SteamPlace",
+        "update": "LibraryUpdate",
+        "removable": "boolean",
+        "updatable": "boolean",
+        "prefix": "boolean",
+        "art": "boolean",
+        "sandboxes": "array<string>"
+      },
+      "required": ["appid", "name", "linux", "installed", "place", "removable", "prefix", "sandboxes"],
+      "optional": ["size_bytes", "size_estimated", "update", "updatable", "art"],
+      "nullable": ["place"]
+    },
+    "SteamOrderRequest": {
+      "note": "install and remove name one appid, else invalid; update without one orders every installed game that is removable and every one that is updatable and waits. sandbox: left out it is the one signed in to Steam, invalid while several are. prefix, with remove only: the Proton prefix this sandbox has of the game goes too, and every save in it that lies nowhere else; another sandbox keeps its own.",
+      "emitter": "client",
+      "readers": ["service"],
+      "fields": {
+        "action": "SteamAction",
+        "appid": "integer",
+        "sandbox": "string",
+        "prefix": "boolean"
+      },
+      "required": ["action"],
+      "optional": ["appid", "sandbox", "prefix"],
+      "nullable": []
+    },
+    "SteamWork": {
+      "note": "The open and the failed orders, oldest first, and the library run: the sandbox's Steam, started with nobody connected, that works on them. A finished order leaves the list. A finished install shows in the sandbox it was ordered for: a selection of games there (Sandbox.apps) gains it. run: off while none is there. sandbox: the one whose Steam runs, null with run off. waits: why no run works on the open orders, null while one does and while none is open; session goes away when the last session ended, desktop_steam and sandbox_steam when that Steam is closed on the desktop: podstage closes neither for a run.",
+      "emitter": "service",
+      "readers": ["client", "web"],
+      "fields": {
+        "run": "SteamRun",
+        "sandbox": "string",
+        "waits": "SteamWait",
+        "orders": "array<SteamOrder>"
+      },
+      "required": ["run", "sandbox", "waits", "orders"],
+      "optional": [],
+      "nullable": ["sandbox", "waits"]
+    },
+    "SteamOrder": {
+      "note": "One order; an app has one, a later order takes its place. done_bytes of total_bytes: what Steam has loaded of it, both absent until Steam names a size and for a remove. why, of a failed one: an English sentence of the catalog. A failed order stays until steam.cancel takes it or the app is ordered again.",
+      "emitter": "service",
+      "readers": ["client", "web"],
+      "fields": {
+        "appid": "integer",
+        "name": "string",
+        "action": "SteamAction",
+        "sandbox": "string",
+        "state": "SteamOrderState",
+        "prefix": "boolean",
+        "done_bytes": "integer",
+        "total_bytes": "integer",
+        "why": "string"
+      },
+      "required": ["appid", "name", "action", "sandbox", "state"],
+      "optional": ["prefix", "done_bytes", "total_bytes", "why"],
       "nullable": []
     },
     "StartCheck": {
@@ -1015,16 +1349,16 @@
       "nullable": []
     },
     "StreamRequest": {
-      "note": "A ticket for the running session of sandbox at mode (width and height 1 to 8192, fps 1 to 1000). kind native answers a NativeTicket for podstage-play, kind browser a BrowserTicket for the stream page; a browser stream launches at mode too, which the stream page takes from 320 to 7680 wide, 200 to 4320 high and at 10 to 240 fps (invalid, field mode, outside). fps_millihz: the exact rate in thousandths of a frame per second where it is not fps * 1000 (59940 for fps 60). It rounds to fps, halves up, and lies within the same limits, else invalid with field mode. A service from before it refuses the key, so a client sends it only where HostInfo.fps_millihz is true. A browser stream runs at fps.",
+      "note": "A ticket for the running session of sandbox at mode (width and height 1 to 8192, fps 1 to 1000). kind native answers a NativeTicket for podstage-play, kind browser a BrowserTicket for the stream page; a browser stream launches at mode too, which the stream page takes from 320 to 7680 wide, 200 to 4320 high and at 10 to 240 fps (invalid, field mode, outside). fps_millihz: the exact rate in thousandths of a frame per second where it is not fps * 1000 (59940 for fps 60). It rounds to fps, halves up, and lies within the same limits, else invalid with field mode. A service from before it refuses the key, so a client sends it only where HostInfo.fps_millihz is true. A browser stream runs at fps. own_guide: the client sends the Guide button itself, so Select held for host.guide_hold_ms stays Select in this stream; the next ticket, launch or resume of any client says anew. Left out when false, sent only where HostInfo.own_guide is true, without effect on a browser stream. sealed: the client takes picture and sound encrypted alone. Its RTSP ANNOUNCE names what it encrypts in the clear, so the streamer refuses one that asks for less than both (406), for a launch and a resume. Left out when false, sent only where HostInfo.sealed is true, without effect on a browser stream and on a streamer that does not take it. lets_in: the client asks its player whether another device may stream beside it; sent only where HostInfo.beside is true. beside: a native stream beside the device that plays the session, to watch or with its own pads, sent only where SessionStream.can_join is true (invalid, field beside, where nobody can be let in); its player is asked first, so the answer comes after up to 45 s: declined for a no, unanswered without an answer, busy while another device is beside it or asks. hdr: the codecs this client decodes at 10 bit and shows in HDR, left out when none, sent only where HostInfo.hdr is true; NativeTicket.hdr says whether the stream is HDR, which takes experimental.hdr at the session's start and an encoder for one of them. A running session keeps its dynamic range: a request with hdr gets an SDR one in SDR, a request without is invalid with field hdr for an HDR one, also beside the device that plays, before that one is asked. game: a LibraryGame.id of the sandbox (another value is invalid with field game) the session on Big Picture goes into: with the app this ticket launches, in place of one still queued, or into the Steam that runs, unless a game runs in it or Steam still comes up; the ticket is the same either way. Sent only where HostInfo.stream_game is true, without effect on podstage's surface and a login, invalid with beside. Such a game's end leaves the session as it is.",
       "emitter": "client",
       "readers": ["service"],
       "fields": {
-        "fps_millihz": "integer", "sandbox": "string",
+        "fps_millihz": "integer", "own_guide": "boolean", "sealed": "boolean", "lets_in": "boolean", "beside": "Sends", "hdr": "array<PlayCodec>", "game": "string", "sandbox": "string",
         "kind": "StreamKind",
         "mode": "StreamMode"
       },
       "required": ["sandbox", "kind", "mode"],
-      "optional": ["fps_millihz"],
+      "optional": ["fps_millihz", "own_guide", "sealed", "lets_in", "beside", "hdr", "game"],
       "nullable": []
     },
     "StreamMode": {
@@ -1041,7 +1375,7 @@
       "nullable": []
     },
     "NativeTicket": {
-      "note": "The answer the client hands to podstage-play as its ticket file, unchanged (crates/play/tests/fixtures/ticket.json pins the shape). Single use: the streamer consumes the prepared launch at the first RTSP SETUP; a second needs a new ticket. address: the host's address the request arrived on (127.0.0.1 on the unix socket), no name and no port. rtsp_port: the session's RTSP port; every other stream port comes from RTSP. app_id: the sandbox's GameStream app id. keys: the session keys, made for this ticket and kept nowhere else. mode: the asked mode for a launch, the running stream's for a resume. audio: stereo. codecs: the session's ServerCodecModeSupport mask, never 0. fps_millihz: the exact rate of mode.fps as StreamRequest names it, the running stream's for a resume, absent for a whole one; beside mode, whose readers refuse unknown keys. hdr: false. mouse_keyboard: host.mouse_keyboard as the session started (off: the client captures no pointer). The service always writes it; a reader takes a ticket without it, from an earlier 0.11 host, as on.",
+      "note": "The answer the client hands to podstage-play as its ticket file, unchanged (crates/play/tests/fixtures/ticket.json pins the shape). Single use: the streamer consumes the prepared launch at the first RTSP SETUP; a second needs a new ticket. address: the host's address the request arrived on (127.0.0.1 on the unix socket), no name and no port. rtsp_port: the session's RTSP port; every other stream port comes from RTSP. app_id: the sandbox's GameStream app id. keys: the session keys, made for this ticket and kept nowhere else. mode: the asked mode for a launch, the running stream's for a resume. audio: stereo. codecs: the session's ServerCodecModeSupport mask, never 0. fps_millihz: the exact rate of mode.fps as StreamRequest names it, the running stream's for a resume, absent for a whole one; beside mode, whose readers refuse unknown keys. hdr: the session streams HDR; podstage-play then asks for a 10-bit codec alone. True only for a request that named a codec in hdr. mouse_keyboard: host.mouse_keyboard as the session started (off: the client captures no pointer). The service always writes it; a reader takes a ticket without it, from an earlier 0.11 host, as on. sealed: true when the session's streamer offers the ciphers of picture, sound and control stream; podstage-play then ends a stream in which one is missing (exit 5), since the offer itself travels in the clear. Absent is false: an older streamer's picture is plain.",
       "emitter": "service",
       "readers": ["client"],
       "fields": {
@@ -1054,10 +1388,11 @@
         "fps_millihz": "integer", "audio": "StreamAudio",
         "codecs": "integer",
         "hdr": "boolean",
-        "mouse_keyboard": "boolean"
+        "mouse_keyboard": "boolean",
+        "sealed": "boolean"
       },
       "required": ["sandbox", "address", "rtsp_port", "app_id", "keys", "mode", "audio", "codecs", "hdr", "mouse_keyboard"],
-      "optional": ["fps_millihz"],
+      "optional": ["fps_millihz", "sealed"],
       "nullable": []
     },
     "BrowserTicket": {
@@ -1109,7 +1444,7 @@
       "nullable": []
     },
     "ConnectInfo": {
-      "note": "What a Moonlight client adds and opens: the host's name (host.name as the mDNS record carries it), its addresses (the one the request arrived on first, then the LAN addresses), the head's port (host.port_base) and the app, titled with the sandbox name. The session need not run: Moonlight's launch starts it.",
+      "note": "What a Moonlight client adds and opens: the host's name (host.name as the mDNS record carries it), its addresses (the one the request arrived on first, then the LAN addresses; none while the head's ports are closed: LAN access is off and no Moonlight device is paired), the head's port (host.port_base) and the app, titled with the sandbox name. The session need not run: Moonlight's launch starts it.",
       "emitter": "service",
       "readers": ["client", "web"],
       "fields": {
@@ -1165,7 +1500,7 @@
       "nullable": []
     },
     "Sandbox": {
-      "note": "A sandbox with its folder (home_dir), its Steam login and whether its session runs.",
+      "note": "A sandbox with its folder (home_dir), its Steam login and whether its session runs. autostart_app: the Steam app that starts with the session, in place of autostart_game; absent without one.",
       "emitter": "service",
       "readers": ["client", "web"],
       "fields": {
@@ -1186,6 +1521,7 @@
         "keyboard_variant": "string",
         "disconnect_grace_min": "integer",
         "autostart_game": "string",
+        "autostart_app": "integer",
         "hidden_games": "array<string>",
         "login": "LoginState",
         "running": "boolean"
@@ -1196,7 +1532,7 @@
                     "fec_percent", "keyboard_layout", "keyboard_variant", "disconnect_grace_min",
                     "autostart_game", "hidden_games", "login", "running"
                   ],
-      "optional": [],
+      "optional": ["autostart_app"],
       "nullable": ["autostart_game"]
     },
     "SandboxNew": {
@@ -1229,7 +1565,7 @@
       "nullable": []
     },
     "SandboxPatch": {
-      "note": "Settings to change; absent ones keep their value. extra_mounts are host paths the session mounts and library_rw mounts the host's Steam libraries plain rw in place of overlay lowerdirs: a device caller that sends either answers local_only and nothing is written.",
+      "note": "Settings to change; absent ones keep their value. autostart_app: a Steam app the sandbox shows, which takes the place of its autostart_game (games.membership with autostart true clears it in turn); null starts none, and a list apps without the one that is set clears it. extra_mounts are host paths the session mounts and library_rw mounts the host's Steam libraries plain rw in place of overlay lowerdirs: a device caller that sends either answers local_only and nothing is written.",
       "emitter": "client",
       "readers": ["service"],
       "fields": {
@@ -1245,15 +1581,17 @@
         "fec_percent": "integer",
         "keyboard_layout": "string",
         "keyboard_variant": "string",
-        "disconnect_grace_min": "integer"
+        "disconnect_grace_min": "integer",
+        "autostart_app": "integer"
       },
       "required": [],
       "optional": [
                     "resolution", "dynamic_resolution", "port_base", "apps", "preview_interval_s",
                     "extra_mounts", "library_rw", "steam", "surface", "fec_percent",
-                    "keyboard_layout", "keyboard_variant", "disconnect_grace_min"
+                    "keyboard_layout", "keyboard_variant", "disconnect_grace_min",
+                    "autostart_app"
                   ],
-      "nullable": [],
+      "nullable": ["autostart_app"],
       "local_only": ["extra_mounts", "library_rw"]
     },
     "SandboxRename": {
@@ -1772,7 +2110,7 @@
       "nullable": []
     },
     "SourceRef": {
-      "note": "Which candidate of a source, at least one key ({} answers invalid): key for a record source (desktop-steam, heroic, lutris), folder and target for scan. A client passes SourceRow.ref back unchanged as BatchItem.ref.",
+      "note": "Which candidate of a source, at least one key ({} answers invalid): key for a record source (desktop-steam, heroic, lutris), folder and target for scan. A client passes SourceRow.ref back unchanged as BatchItem.ref; for a scan row the target may be one of its start_choices.",
       "emitter": "both",
       "readers": ["client", "service", "web"],
       "fields": {
@@ -1799,7 +2137,7 @@
       "nullable": []
     },
     "SourceRow": {
-      "note": "A candidate of a source. prefix is the default among prefix_choices, null exactly when prefix_choices is empty (a native row is added with prefix_mode none, a blocked row is not added). entry holds the fields an add takes; blocked says why it cannot be added (empty when it can). notes and blocked_note word note and blocked for the reader's language. save_candidates are the save folders of the source prefix of a Wine-runner row (empty for every other row), newest first; a prefix copy offers them as save pairs. start_file is the file a row of the scan's list starts, below its game folder, start_kind its kind (desktop-entry: only a .desktop file names it); both are left out in the lists of the record sources. warnings name what the start would miss in a session (a symbolic link out of the mounted folders), left out without one.",
+      "note": "A candidate of a source. prefix is the default among prefix_choices, null exactly when prefix_choices is empty (a native row is added with prefix_mode none, a blocked row is not added). entry holds the fields an add takes; blocked says why it cannot be added (empty when it can). notes and blocked_note word note and blocked for the reader's language. save_candidates are the save folders of the source prefix of a Wine-runner row (empty for every other row), newest first; a prefix copy offers them as save pairs. start_file is the file a row of the scan's list starts, below its game folder, start_kind its kind (desktop-entry: only a .desktop file names it); both are left out in the lists of the record sources. warnings name what the start would miss in a session (a symbolic link out of the mounted folders), left out without one. start_choices are the start files a scan row offers, its own among them, as the scan ranks them, at most 20; left out with only one.",
       "emitter": "service",
       "readers": ["client", "web"],
       "fields": {
@@ -1822,15 +2160,38 @@
         "default_pick": "boolean",
         "start_file": "string",
         "start_kind": "StartKind",
-        "warnings": "array<Note>"
+        "warnings": "array<Note>",
+        "start_choices": "array<StartChoice>"
       },
       "required": [
                     "ref", "source", "name", "kind", "runs_with", "prefix_choices", "prefix",
                     "note", "notes", "sandboxes_note", "duplicate", "blocked", "blocked_note",
                     "save_hint", "save_candidates", "entry", "default_pick"
                   ],
-      "optional": ["start_file", "start_kind", "warnings"],
+      "optional": ["start_file", "start_kind", "warnings", "start_choices"],
       "nullable": ["prefix", "blocked_note", "save_hint"]
+    },
+    "StartChoice": {
+      "note": "One start file of a scan row and what the row shows with it: start_file, start_kind, kind, runs_with, prefix (null for a native start), notes, duplicate and warnings as SourceRow's. target is SourceRef.target beside the row's folder: BatchItem.ref names it to add this start file.",
+      "emitter": "service",
+      "readers": ["client", "web"],
+      "fields": {
+        "target": "string",
+        "start_file": "string",
+        "start_kind": "StartKind",
+        "kind": "GameKind",
+        "runs_with": "string",
+        "prefix": "PrefixMode",
+        "notes": "array<Note>",
+        "duplicate": "string",
+        "warnings": "array<Note>"
+      },
+      "required": [
+                    "target", "start_file", "start_kind", "kind", "runs_with", "prefix", "notes",
+                    "duplicate"
+                  ],
+      "optional": ["warnings"],
+      "nullable": ["prefix"]
     },
     "BatchAdd": {
       "emitter": "client",
@@ -2246,6 +2607,33 @@
       "optional": [],
       "nullable": []
     },
+    "SaveList": {
+      "note": "Every vault of the games that sync saves, in the order of SaveState, then by name; empty while none does.",
+      "emitter": "service",
+      "readers": ["client", "web"],
+      "fields": {
+        "saves": "array<SaveEntry>"
+      },
+      "required": ["saves"],
+      "optional": [],
+      "nullable": []
+    },
+    "SaveEntry": {
+      "note": "One vault of a game: sandbox null for a vault every sandbox shares. state: conflict (both sides changed), problem (a pair cannot sync or the vault does not read), locked (the game runs on the desktop, so nothing syncs), waiting (never synced, or saves still in the sandbox: the game runs, or a stop could not sync it), synced (as of last_sync). The first that applies.",
+      "emitter": "service",
+      "readers": ["client", "web"],
+      "fields": {
+        "game": "string",
+        "name": "string",
+        "sandbox": "string",
+        "state": "SaveState",
+        "last_sync": "integer",
+        "snapshots": "integer"
+      },
+      "required": ["game", "name", "sandbox", "state", "last_sync", "snapshots"],
+      "optional": [],
+      "nullable": ["sandbox", "last_sync"]
+    },
     "SaveStatus": {
       "note": "The save sync of a game. scope shared: one vault for every sandbox, read through sandbox (null while no sandbox shows the game). save_sync false: the pairs are kept but not synced. save_lock: who holds the game's save lock, null while it is free.",
       "emitter": "service",
@@ -2595,7 +2983,7 @@
       "nullable": []
     },
     "UpdateInfo": {
-      "note": "The latest release against this version.",
+      "note": "The latest release against this version. install: setup.update_install can put it in place of this one; why, a catalog key, says what is in the way where it cannot. Both absent for a release that is not newer, and from an older service: then only the release page helps.",
       "emitter": "service",
       "readers": ["client", "web"],
       "fields": {
@@ -2603,9 +2991,33 @@
         "latest": "string",
         "newer": "boolean",
         "url": "string",
-        "image_rebuild": "boolean"
+        "image_rebuild": "boolean",
+        "install": "boolean",
+        "why": "string"
       },
       "required": ["current", "latest", "newer", "url", "image_rebuild"],
+      "optional": ["install", "why"],
+      "nullable": []
+    },
+    "UpdateInstall": {
+      "note": "version: the release to install, as UpdateInfo.latest named it.",
+      "emitter": "client",
+      "readers": ["service"],
+      "fields": {
+        "version": "string"
+      },
+      "required": ["version"],
+      "optional": [],
+      "nullable": []
+    },
+    "UpdateHandoff": {
+      "note": "The service restarts as version within seconds. Whether that one stayed is in hello and in ServiceStatus.update after it.",
+      "emitter": "service",
+      "readers": ["client", "web"],
+      "fields": {
+        "version": "string"
+      },
+      "required": ["version"],
       "optional": [],
       "nullable": []
     },
@@ -2726,14 +3138,15 @@
         "game_dirs": "array<string>",
         "tray_load": "TrayLoad",
         "notifications": "boolean",
+        "build_image": "boolean",
         "login_start": "LoginStart",
         "login_start_offered": "boolean",
         "menu_entry": "boolean",
         "appimage": "AppImageState"
       },
       "required": [
-                    "language", "game_dirs", "tray_load", "notifications", "login_start",
-                    "login_start_offered",
+                    "language", "game_dirs", "tray_load", "notifications", "build_image",
+                    "login_start", "login_start_offered",
                     "menu_entry", "appimage"
                   ],
       "optional": [],
@@ -2799,21 +3212,22 @@
         "game_dirs": "array<string>",
         "tray_load": "TrayLoad",
         "notifications": "boolean",
+        "build_image": "boolean",
         "login_start": "LoginStart",
         "login_start_offered": "boolean",
         "menu_entry": "boolean"
       },
       "required": [],
       "optional": [
-                    "language", "game_dirs", "tray_load", "notifications", "login_start",
-                    "login_start_offered",
+                    "language", "game_dirs", "tray_load", "notifications", "build_image",
+                    "login_start", "login_start_offered",
                     "menu_entry"
                   ],
       "nullable": [],
       "local_only": ["game_dirs", "login_start", "menu_entry"]
     },
     "ServiceStatus": {
-      "note": "The service unit, the LAN listener with its addresses, discovery.",
+      "note": "The service unit, the LAN listener with its addresses, discovery. update: what there is to say of updates by button, absent while there is nothing.",
       "emitter": "service",
       "readers": ["client", "web"],
       "fields": {
@@ -2824,14 +3238,40 @@
         "lan": "boolean",
         "port": "integer",
         "addresses": "array<string>",
-        "discovery": "boolean"
+        "discovery": "boolean",
+        "update": "UpdateState"
       },
       "required": [
                     "version", "unit_installed", "unit_enabled", "unit_active", "lan", "port",
                     "addresses", "discovery"
                   ],
-      "optional": [],
+      "optional": ["update"],
       "nullable": ["unit_active"]
+    },
+    "UpdateState": {
+      "note": "running: the version the service changes to now. previous: the version before, whose file is kept and which setup.update_back starts. failed: the last change that did not work, until one does.",
+      "emitter": "service",
+      "readers": ["client", "web"],
+      "fields": {
+        "running": "string",
+        "previous": "string",
+        "failed": "UpdateFailed"
+      },
+      "required": [],
+      "optional": ["running", "previous", "failed"],
+      "nullable": []
+    },
+    "UpdateFailed": {
+      "note": "why: a catalog key.",
+      "emitter": "service",
+      "readers": ["client", "web"],
+      "fields": {
+        "version": "string",
+        "why": "string"
+      },
+      "required": ["version", "why"],
+      "optional": [],
+      "nullable": []
     },
     "ServiceQuit": {
       "note": "stop_sessions stops every session first; without it a running session or job refuses.",
@@ -3241,7 +3681,7 @@
       "read": null,
       "codes": ["invalid", "busy"],
       "job_codes": [],
-      "note": "Revoking the calling device also clears its cookie. Revoking a device that only plays removes the Moonlight devices it paired in the same write. Revoking a device that manages, or its sign-out, lowering it and giving it fewer sandboxes (auth.logout, devices.patch) also end the live invite and turn every allowed request nobody picked up into a denied one, whoever made them."
+      "note": "Revoking the calling device also clears its cookie. Revoking a device that only plays removes the Moonlight devices it paired in the same write. Revoking a device that manages, or its sign-out, lowering it and giving it fewer sandboxes (auth.logout, devices.patch) also end the live invite and the open invites of a handover and turn every allowed request nobody picked up into a denied one, whoever made them."
     },
     {
       "id": "devices.requests",
@@ -3274,7 +3714,7 @@
       "read": null,
       "codes": ["invalid", "requests_off", "busy"],
       "job_codes": [],
-      "note": "The new device only plays unless a local caller sends right manage."
+      "note": "The new device only plays unless a local caller sends right manage. A request with handover takes handover true, from a local caller only (local_only); its next poll gets the list of devices and no token."
     },
     {
       "id": "devices.deny",
@@ -3290,7 +3730,8 @@
       "result": null,
       "read": null,
       "codes": ["invalid", "busy"],
-      "job_codes": []
+      "job_codes": [],
+      "note": "A managing device may deny a request with handover as well."
     },
     {
       "id": "devices.pair",
@@ -3325,6 +3766,142 @@
       "codes": ["invalid", "host_offline", "image_missing"],
       "job_codes": [],
       "note": "The Moonlight pairings that wait for a PIN. image_missing: the head speaks another host contract."
+    },
+    {
+      "id": "auth.handover_codes",
+      "method": "POST",
+      "path": "/api/v1/auth/handover/codes",
+      "caller": "open",
+      "body": "json",
+      "request": "HandoverCodes",
+      "response": "Empty",
+      "status": 200,
+      "media": "json",
+      "lane": null,
+      "result": null,
+      "read": null,
+      "codes": ["invalid", "busy"],
+      "job_codes": [],
+      "note": "The second half of a handover a local caller allowed: the podstage that asked sends an invite for each device it takes over, and each device reads its own in State.offers. Only over https (invalid), only with the id and the poll secret of that request, from the address the request came from, within ten minutes of the poll that gave the list and before a restart; anything else is not_found. The address the devices get is that one, never one the body names. At most handover_devices_max codes, each for a device of the list. Kept once: sent again it is not_found."
+    },
+    {
+      "id": "auth.handover_done",
+      "method": "POST",
+      "path": "/api/v1/auth/handover/done",
+      "caller": "device",
+      "body": "json",
+      "request": "HandoverDone",
+      "response": "Empty",
+      "status": 200,
+      "media": "json",
+      "lane": null,
+      "result": null,
+      "read": null,
+      "codes": ["invalid", "busy"],
+      "job_codes": [],
+      "note": "Ends an offer of the calling device: it signed in there or never will. Only over https (invalid). Answers the same for an id that is not one of its offers. A local caller has none (invalid)."
+    },
+    {
+      "id": "devices.handover_hosts",
+      "method": "GET",
+      "path": "/api/v1/auth/handover/hosts",
+      "caller": "manage",
+      "body": "none",
+      "request": null,
+      "response": "HandoverHosts",
+      "status": 200,
+      "media": "json",
+      "lane": null,
+      "result": null,
+      "read": null,
+      "codes": ["invalid"],
+      "job_codes": [],
+      "note": "Searches the network for about three seconds, for every call anew, and asks each host found once for its name; at most eight that answer as podstage are listed, this one is left out. The one place a service searches: nothing repeats it."
+    },
+    {
+      "id": "devices.handover_start",
+      "method": "POST",
+      "path": "/api/v1/auth/handover",
+      "caller": "manage",
+      "body": "json",
+      "request": "HandoverStart",
+      "response": "Handover",
+      "status": 200,
+      "media": "json",
+      "lane": null,
+      "result": null,
+      "read": null,
+      "codes": ["invalid", "busy", "no_answer", "host_too_old", "requests_off", "request_pending", "too_many"],
+      "job_codes": [],
+      "note": "Asks the podstage at address for its devices, over https only. A device names only an address devices.handover_hosts found. busy: another handover runs, or the store is locked. no_answer: nobody there answers. host_too_old: it answers without the API over https or does not know a handover. requests_off, request_pending and too_many are the other host's answer to the access request."
+    },
+    {
+      "id": "devices.handover",
+      "method": "GET",
+      "path": "/api/v1/auth/handover",
+      "caller": "manage",
+      "body": "none",
+      "request": null,
+      "response": "Handover",
+      "status": 200,
+      "media": "json",
+      "lane": null,
+      "result": null,
+      "read": null,
+      "codes": ["invalid"],
+      "job_codes": [],
+      "note": "Asks the other host for its answer while it waits. Kept in memory for ten minutes at most, one at a time."
+    },
+    {
+      "id": "devices.handover_cancel",
+      "method": "DELETE",
+      "path": "/api/v1/auth/handover",
+      "caller": "manage",
+      "body": "json",
+      "request": "Empty",
+      "response": "Empty",
+      "status": 200,
+      "media": "json",
+      "lane": null,
+      "result": null,
+      "read": null,
+      "codes": ["invalid"],
+      "job_codes": [],
+      "note": "Ends the handover and withdraws the request at the other host. Invites already sent stay."
+    },
+    {
+      "id": "devices.handover_take",
+      "method": "POST",
+      "path": "/api/v1/auth/handover/take",
+      "caller": "manage",
+      "body": "json",
+      "request": "HandoverTake",
+      "response": "Empty",
+      "status": 200,
+      "media": "json",
+      "lane": null,
+      "result": null,
+      "read": null,
+      "codes": ["invalid", "no_answer", "invites_used", "too_many", "busy"],
+      "job_codes": [],
+      "note": "Makes an invite for each device and sends them to the other host; not_found without a list to take from, and when the other host no longer waits for the codes: it keeps them once, also where its answer got lost. A device only plays here unless a local caller that began the handover asks for manage for it. A failed send takes the invites back (no_answer) and leaves the list for another try. invites_used: an invite of the failed send was used by then, the others are taken back and the list is gone. too_many: more than handover_devices_max are open."
+    },
+    {
+      "id": "devices.handover_withdraw",
+      "method": "DELETE",
+      "path": "/api/v1/auth/handover/invites",
+      "caller": "manage",
+      "body": "json",
+      "request": "Empty",
+      "response": "Empty",
+      "status": 200,
+      "media": "json",
+      "lane": null,
+      "result": null,
+      "read": null,
+      "codes": ["invalid", "busy"],
+      "job_codes": [],
+      "note": "Ends every invite of a handover that was not used yet."
     },
     {
       "id": "jobs.get",
@@ -3505,7 +4082,7 @@
       "read": null,
       "codes": [
         "invalid", "forbidden", "not_running", "busy", "no_answer", "session_died", "image_missing",
-        "gpu_unknown"
+        "gpu_unknown", "declined", "unanswered"
       ],
       "job_codes": [],
       "note": "A sandbox the calling device may not open answers forbidden before anything else, and also when its rights narrowed while the launch was prepared (the launch is cancelled). not_running while its session does not run: the client starts it first (play.start). The service prepares a launch with the streamer (only after the streamer proved it runs in the session's container) and answers the ticket of the request's kind: NativeTicket for native, BrowserTicket for browser; busy while another device streams the session or starts a stream of it, in_use_by naming that device (empty when unknown); gpu_unknown when the session's streamer encodes no codec. The streamer takes the ticket's RTSP handshake from the address the request came from alone (127.0.0.1 on the socket). A prepare that fails otherwise is cancelled. Nothing of the ticket is stored or logged, and no other caller can read it; it is answered here, never as a job."
@@ -3526,6 +4103,23 @@
       "codes": ["invalid", "forbidden"],
       "job_codes": [],
       "note": "A sandbox the calling device may not open answers forbidden."
+    },
+    {
+      "id": "play.library",
+      "method": "GET",
+      "path": "/api/v1/library",
+      "caller": "device",
+      "body": "none",
+      "request": null,
+      "response": "GameLibrary",
+      "status": 200,
+      "media": "json",
+      "lane": null,
+      "result": null,
+      "read": null,
+      "codes": ["invalid"],
+      "job_codes": [],
+      "note": "Every installed game of the host once, sorted by name; no path, account or argument. A Steam game is in the sandboxes with Steam that select it (no selection: every game), an own one in those that do not hide it. A device that only plays gets the sandboxes it may open and the games in them alone. A library that is not there costs its own games."
     },
     {
       "id": "sandboxes.list",
@@ -4230,6 +4824,22 @@
       "note": "A local caller lists inside the home, the game dirs and the Steam libraries, a device inside app.game_dirs alone; never a sandbox HOME or a dot folder."
     },
     {
+      "id": "saves.list",
+      "method": "GET",
+      "path": "/api/v1/saves",
+      "caller": "manage",
+      "body": "none",
+      "request": null,
+      "response": "SaveList",
+      "status": 200,
+      "media": "json",
+      "lane": null,
+      "result": null,
+      "read": null,
+      "codes": ["invalid"],
+      "job_codes": []
+    },
+    {
       "id": "saves.status",
       "method": "GET",
       "path": "/api/v1/sandboxes/{sid}/games/{game}/saves",
@@ -4483,6 +5093,46 @@
       "note": "POST: it asks the release server."
     },
     {
+      "id": "setup.update_install",
+      "method": "POST",
+      "path": "/api/v1/update/install",
+      "caller": "manage",
+      "body": "json",
+      "request": "UpdateInstall",
+      "response": "JobStarted",
+      "status": 202,
+      "media": "json",
+      "lane": "maintenance",
+      "result": "UpdateHandoff",
+      "read": "jobs.get",
+      "codes": ["invalid", "update_blocked", "session_running", "no_answer", "busy"],
+      "job_codes": [
+        "update_blocked", "update_failed", "target_exists", "handoff_failed",
+        "session_running", "no_answer", "busy"
+      ],
+      "note": "Replaces this podstage by the release version, which must be the latest one and newer. Refused before the job: update_blocked (the detail is the catalog key that UpdateInfo.why gives), session_running while a session runs, busy while one starts, a job holds the lane or a change of the version is under way. The job fetches the AppImage beside the running one, compares it with its checksum and asks it for its version, in this order, and hands over to a transient unit that runs the version of now. update_failed: no usable answer of the release server, another version than asked for, or a file that does not run as that version. target_exists: a file with other content lies under the name of the new one. handoff_failed: that unit did not start. Every error means that nothing changed. Done means that the service stops within seconds and starts again as the new version: the reader waits for hello. If that version does not answer within two minutes, the one before is started again with its settings and devices, and ServiceStatus.update.failed says so. No address, key or file can be named in the request."
+    },
+    {
+      "id": "setup.update_back",
+      "method": "POST",
+      "path": "/api/v1/update/back",
+      "caller": "manage",
+      "body": "json",
+      "request": "Empty",
+      "response": "JobStarted",
+      "status": 202,
+      "media": "json",
+      "lane": "maintenance",
+      "result": "UpdateHandoff",
+      "read": "jobs.get",
+      "codes": ["invalid", "not_found", "update_blocked", "session_running", "no_answer", "busy"],
+      "job_codes": [
+        "not_found", "update_blocked", "update_failed", "config_invalid", "handoff_failed",
+        "session_running", "no_answer", "busy"
+      ],
+      "note": "Starts the version before again (ServiceStatus.update.previous), from its kept file, the way setup.update_install starts a new one; the file of the version left goes once the other one answered. Settings and devices stay as they are. not_found without a kept file, or with one that holds something else by now. config_invalid when that version cannot read the settings or the devices of this one: nothing changed then."
+    },
+    {
       "id": "setup.uninstall_inventory",
       "method": "GET",
       "path": "/api/v1/uninstall",
@@ -4640,6 +5290,74 @@
       "codes": ["invalid", "not_found", "nothing_to_fix", "busy"],
       "job_codes": ["not_found", "nothing_to_fix", "target_exists", "move_failed"],
       "note": "A job: moves the AppImage the service runs from into ~/Applications under its name, then repoints the unit, the autostart entry and the menu entry at it, in that order. Every error code means nothing changed: not_found when appimage is none (there is no AppImage to move), nothing_to_fix when it is placed, target_exists when a link, a non-file or a file with other bytes lies under that name in ~/Applications (a plain file with the same bytes is the finished move, so a retry after a copy whose source could not be removed succeeds; the same file under the target name, a hard link, is in place: the move ends done and the old name stays), move_failed when the file could not be put in place (a partial copy is removed) or when the copy changed or went before the old file was removed (the old file stays, and the unit and the entries name it again), busy while another job holds the lane, local_only for a device caller: a device never rewrites the service's own unit or the host's menu and autostart entries, and the restart belongs to a local session (F-API-07, T-API-21). Once the file is in place the job ends done, and AppImagePlaced.left names what is left. The service keeps running from the file it was started from; the local session restarts the service from path in every done case and shows what is left; the doctor's unit and desktop entries checks repair the entries."
+    },
+    {
+      "id": "steam.games",
+      "method": "GET",
+      "path": "/api/v1/steam/games",
+      "caller": "manage",
+      "body": "none",
+      "request": "SteamGamesQuery",
+      "response": "SteamGames",
+      "status": 200,
+      "media": "json",
+      "lane": null,
+      "result": null,
+      "read": null,
+      "codes": ["invalid"],
+      "job_codes": [],
+      "note": "Read from the files Steam leaves in the sandbox, without starting it: a game bought since its last start is not in the list. A sandbox that is unknown, or not signed in to Steam, answers invalid, field sandbox."
+    },
+    {
+      "id": "steam.art",
+      "method": "GET",
+      "path": "/api/v1/steam/art/{appid}",
+      "caller": "manage",
+      "body": "none",
+      "request": "SteamGamesQuery",
+      "response": null,
+      "status": 200,
+      "media": "image",
+      "lane": null,
+      "result": null,
+      "read": null,
+      "codes": ["invalid"],
+      "job_codes": [],
+      "note": "The upright picture (600x900, or a smaller one of that shape) the Steam of the sandbox keeps of a game, png or jpeg, ETag, private, no-cache. Steam loads it when it first shows the game, so most games have none: not_found. Nothing is fetched."
+    },
+    {
+      "id": "steam.order",
+      "method": "POST",
+      "path": "/api/v1/steam/orders",
+      "caller": "manage",
+      "body": "json",
+      "request": "SteamOrderRequest",
+      "response": "SteamWork",
+      "status": 200,
+      "media": "json",
+      "lane": null,
+      "result": null,
+      "read": null,
+      "codes": ["invalid", "not_found", "no_login", "no_space", "desktop_steam", "busy"],
+      "job_codes": [],
+      "note": "Answers the list with the new orders at once; State.steam follows them. Nothing is ever bought. not_found: the account does not own this app, or Steam has not named it yet. no_login: the sandbox, or every one without sandbox, is not signed in to Steam. no_space: an install that does not fit, with need_bytes and free_bytes. desktop_steam: the desktop's Steam is open and an install or update cannot begin; podstage does not close it for that, and the surface says so in its own words, the code's sentence is the start gate's. One opened later lets the order wait (SteamWork.waits). invalid: field sandbox for an unknown one and while several are signed in and none is named, field appid for an install of an installed game, a remove of one that is not removable and an update of one that is not updatable. update without an app adds nothing when nothing is there to update. busy: another podstage process writes the orders."
+    },
+    {
+      "id": "steam.cancel",
+      "method": "DELETE",
+      "path": "/api/v1/steam/orders/{appid}",
+      "caller": "manage",
+      "body": "json",
+      "request": "Empty",
+      "response": "SteamWork",
+      "status": 200,
+      "media": "json",
+      "lane": null,
+      "result": null,
+      "read": null,
+      "codes": ["invalid", "busy"],
+      "job_codes": [],
+      "note": "Takes the order of this app away, a failed one too, and answers the rest; not_found for an app without one. What an install has loaded is removed. An update Steam has begun goes on at its next start, with or without an order."
     }
   ],
   "limits": {
@@ -4677,9 +5395,24 @@
     "local_sessions_max": 16,
     "game_name_max": 128,
     "sandbox_name_max": 64,
-    "device_name_max": 40
+    "device_name_max": 40,
+    "handover_ttl_s": 2592000,
+    "handover_devices_max": 64,
+    "handover_offers_max": 16
   },
   "changes": [
+    {
+      "level1": null,
+      "change": "added",
+      "now": ["play.library"],
+      "why": "a client with several hosts shows every game once, with the sandboxes that hold it"
+    },
+    {
+      "level1": null,
+      "change": "added",
+      "now": ["saves.list"],
+      "why": "the save sync of every game at once, for the saves view and the CLI"
+    },
     {
       "level1": "POST /api/v1/session/login",
       "change": "changed",
@@ -5389,6 +6122,28 @@
       "change": "added",
       "now": ["play.state", "devices.list", "devices.rename", "devices.allow", "auth.invite"],
       "why": "a signed-in device may play, or play and manage: right, and the code manage_only on every route whose caller is manage"
+    },
+    {
+      "level1": null,
+      "change": "added",
+      "now": [
+        "auth.handover_codes", "auth.handover_done", "devices.handover_hosts", "devices.handover_start",
+        "devices.handover", "devices.handover_cancel", "devices.handover_take", "devices.handover_withdraw",
+        "auth.request", "auth.request_poll", "devices.list", "devices.requests", "devices.allow", "play.state"
+      ],
+      "why": "a podstage takes the signed-in devices of another one over, once the person there allowed it; the listed older routes gain optional fields"
+    },
+    {
+      "level1": null,
+      "change": "added",
+      "now": ["setup.update_install", "setup.update_back", "setup.update", "settings.service"],
+      "why": "a podstage that runs from an AppImage installs a release on request and goes back to the version before; the two older routes gain optional fields"
+    },
+    {
+      "level1": null,
+      "change": "added",
+      "now": ["steam.games", "steam.order", "steam.cancel", "play.state"],
+      "why": "install, update and remove the games a sandbox's Steam account owns without a stream; the older route gains an optional field"
     }
   ]
 }

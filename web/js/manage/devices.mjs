@@ -19,6 +19,9 @@
 // Allow, Add device and the PIN pad ask first what the new device gets
 // (access.mjs): it plays unless the host's own page picked otherwise.
 //
+// Another podstage that asks for the devices of this one, and taking over
+// those of another one, are in handover.mjs.
+//
 // Device names are typed on the devices: they reach the page as text nodes
 // only.
 
@@ -26,7 +29,8 @@ import { api, report, sleep } from "../api.mjs";
 import { append, clear, el } from "../dom.mjs";
 import { focus, focusables } from "../focus.mjs";
 import { t } from "../i18n.mjs";
-import { accessPick, accessRefusal, rightPick, sandboxList } from "./access.mjs";
+import { accessPick, accessRefusal, mayText, rightPick, sandboxList } from "./access.mjs";
+import { askedCard, handoverPart } from "./handover.mjs";
 import { deviceLines, openPinPad } from "./pinpad.mjs";
 import { ask, closeDialog, every, openDialog, registerPage } from "./shell.mjs";
 import { button, clock, enc, field, refusal, textInput, when } from "./util.mjs";
@@ -84,10 +88,6 @@ function kindText(kind) {
 
 // -- what a device may do --------------------------------------------------------
 
-function mayText(right) {
-  return right === "manage" ? t("May play and manage") : t("May play");
-}
-
 function rightsShown(d) {
   if (ui.sandboxes.length >= 2 || d.right === "play") return true;
   return d.sandboxes !== null && ui.sandboxes.some((name) => !d.sandboxes.includes(name));
@@ -144,8 +144,14 @@ function requestLines(r) {
     el("p", { class: "m-state" }, t("Allow only if the device shows {check}.", { check: r.check })));
 }
 
-// A device asking for access without a code.
+// A device asking for access without a code, or another podstage.
 function requestRow(r) {
+  if (r.handover) {
+    return askedCard(r, { local: ui.ctx.local, answered: (text, error) => {
+      say(text, error);
+      load().catch(report);
+    } });
+  }
   return el("section", { class: "card m-card" },
     el("h2", { class: "m-sb-name" }, r.name),
     requestLines(r),
@@ -216,6 +222,7 @@ async function load() {
     const [res, asked] = await Promise.all([api.get("auth/devices"), api.get("auth/requests")]);
     ui.devices = res.devices;
     ui.current = res.current || "";
+    ui.f.handover.open(res.handover_open || 0);
     ui.requests = asked.requests;
     ui.requestsOn = asked.enabled === true;
     ui.loaded = true;
@@ -523,7 +530,13 @@ async function pairMoonlight(chosen) {
   openPinPad(ui.host ? ui.host.name : "podstage", async (device) => {
     say(t("'{name}' paired.", { name: device.name }));
     await load();
-  }, chosen, { names: ui.sandboxes, devices: ui.devices });
+  }, chosen, { names: ui.sandboxes, devices: ui.devices, closed: moonlightClosed });
+}
+
+// The host opens its Moonlight ports with access from the network or a
+// paired Moonlight. A device that reads this page came over the network.
+function moonlightClosed() {
+  return Boolean(ui.ctx.local && ui.lanOff) && !ui.devices.some((d) => d.kind === "moonlight");
 }
 
 // -- mount ---------------------------------------------------------------------
@@ -550,11 +563,14 @@ function mount(content, ctx) {
     t("A device you let in from here may play. Only the host lets one manage."));
   f.requests = el("div", { class: "m-cards" });
   f.rows = el("div", { class: "m-cards" });
+  f.handover = handoverPart({ local: ctx.local, say, reload: load,
+    known: async () => (await sandboxesKnown() ? { names: ui.sandboxes, devices: ui.devices } : null) });
   ui.f = f;
   content.append(
     el("div", { class: "m-row" }, el("h1", { class: "m-grow" }, t("Devices")), f.download, f.pair, f.add),
-    f.status, f.lan, f.hostDown, f.off, f.remote, f.requests, f.pending, f.empty, f.rows);
+    f.status, f.lan, f.hostDown, f.off, f.remote, f.requests, f.pending, f.empty, f.rows, f.handover.node);
   every(content, POLL_MS, load);
+  f.handover.search().catch(report);
 }
 
 registerPage("devices", mount);

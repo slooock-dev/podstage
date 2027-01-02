@@ -226,6 +226,11 @@ fn report(ctx: &Ctx) -> Report {
             };
         }
     };
+    read(status, &out)
+}
+
+/// The report [`PROBE`] printed as `out` before it exited with `status`.
+fn read(status: i32, out: &str) -> Report {
     let mut devices = Vec::new();
     let mut error = None;
     let mut probes = Vec::new();
@@ -269,6 +274,25 @@ fn report(ctx: &Ctx) -> Report {
     Report {
         devices,
         probes: Ok(probes),
+    }
+}
+
+/// Whether the probe report of a container without a GPU says that the
+/// image is whole: a Vulkan device (the software one), no failed probe and
+/// a stream host that runs. What it encodes is not read: without a GPU
+/// that is nothing.
+pub(crate) fn offline(status: i32, out: &str) -> Result<(), String> {
+    let report = read(status, out);
+    report.devices.as_ref().map_err(Clone::clone)?;
+    for kind in ["kcmp", "sandbox", "audio"] {
+        let (status, _, text) = verdict("", report.probe(kind));
+        if status == Status::Fail {
+            return Err(format!("{kind}: {text}"));
+        }
+    }
+    match report.probe("encoder")? {
+        (ENCODER_INTERFACE, _) => Ok(()),
+        (_, text) => Err(format!("encoder: {text}")),
     }
 }
 

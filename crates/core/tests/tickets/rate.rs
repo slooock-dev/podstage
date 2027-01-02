@@ -80,10 +80,7 @@ fn test_a_streamer_from_before_the_exact_rate_gets_whole_ones() {
     covers!("F-TKT-01");
     let s = running(23600);
     let deck = signed_in(&s, "steamdeck");
-    let _streamer = restream(&s, |o| Options {
-        whole_rates_only: true,
-        ..o
-    });
+    let _streamer = restream(&s, |o| Options { older: true, ..o });
     let t = ticket(&s, &deck, at(60, Some(59_940))).unwrap();
     assert_eq!((t.mode.fps, t.fps_millihz), (60, None));
     let prepare = _streamer.prepares().pop().unwrap();

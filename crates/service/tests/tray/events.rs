@@ -16,6 +16,9 @@ fn stream(phase: StreamPhase, device: Option<&str>) -> SessionStream {
         since: 1,
         mode: None,
         codec: None,
+        beside: None,
+        can_join: false,
+        hdr: false,
     }
 }
 
@@ -222,6 +225,7 @@ fn test_requests_and_pairing_are_told_once_and_not_at_the_start() {
         name: "tablet".to_owned(),
         address: "192.168.1.50".to_owned(),
         check: 42,
+        handover: false,
     };
     let asks = Extras {
         requests: vec![request],
@@ -244,6 +248,43 @@ fn test_requests_and_pairing_are_told_once_and_not_at_the_start() {
     );
     assert_eq!(n[1].page, Some(WebPage::Devices));
     assert!(e.observe(&asks, "en").is_empty());
+}
+
+/// The question of another podstage says what it is, and no click of the
+/// menu answers it.
+#[test]
+fn test_another_podstage_is_a_question_for_the_devices_page() {
+    covers!("F-HND-02", "F-TRY-01");
+    let asks = Extras {
+        requests: vec![PendingDevice {
+            id: "r1".to_owned(),
+            name: "desk".to_owned(),
+            address: "192.168.1.50".to_owned(),
+            check: 42,
+            handover: true,
+        }],
+        ..Extras::default()
+    };
+    let mut e = Events::new();
+    e.observe(&Extras::default(), "en");
+    let n = e.observe(&asks, "en");
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert_eq!(
+        n[0].body,
+        "Hand the devices of this PC over to podstage on 'desk' (192.168.1.50)?\n\
+         Allow only if 'desk' shows 42."
+    );
+    assert_eq!(n[0].page, Some(WebPage::Devices));
+    // One sandbox: a device that asks could be let in from the menu.
+    let s = state(ready(&["stream-a"]), vec![]);
+    let m = model::model(&s, &asks, "en");
+    let entry = m.find(&format!("{ALLOW}:r1")).unwrap();
+    assert_eq!(entry.label, "Hand the devices over to 'desk' …");
+    assert_eq!(entry.action, Some(Action::Open(Some(WebPage::Devices))));
+    assert!(
+        m.tooltip
+            .contains("podstage on 'desk' asks for the devices of this PC.")
+    );
 }
 
 fn checked(failed: &[&str], warned: &[&str]) -> Checked {
@@ -300,6 +341,26 @@ fn test_a_finished_image_is_told_when_the_head_is_up() {
 }
 
 #[test]
+fn test_a_failed_image_build_is_told_once() {
+    covers!("F-TRY-01", "F-RUN-07");
+    let at = |image_failed| Extras {
+        image_failed,
+        ..Extras::default()
+    };
+    // One that failed before this start is no news.
+    let mut e = Events::new();
+    assert!(e.observe(&at(true), "en").is_empty());
+    assert!(e.observe(&at(false), "en").is_empty());
+    let n = e.observe(&at(true), "en");
+    assert_eq!(
+        bodies(&n),
+        ["Setup needed: building the session image failed"]
+    );
+    assert_eq!(n[0].page, Some(WebPage::Setup));
+    assert!(e.observe(&at(true), "en").is_empty());
+}
+
+#[test]
 fn test_menu_order_with_every_part() {
     covers!("F-TRY-01");
     let mut s = super::state(
@@ -324,6 +385,7 @@ fn test_menu_order_with_every_part() {
             name: "tablet".to_owned(),
             address: "192.168.1.50".to_owned(),
             check: 42,
+            handover: false,
         }],
         ..Extras::default()
     };

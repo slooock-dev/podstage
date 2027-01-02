@@ -4,7 +4,8 @@
 //!
 //! A config write and a job that starts or ends show at once: the cache
 //! is keyed by the config revision and the jobs' generation besides its
-//! age. A failed build is not cached; the next request tries again.
+//! age. So does an order for Steam's games ([`Snapshot::invalidate`]). A
+//! failed build is not cached; the next request tries again.
 //!
 //! Every new build is also handed to [`Snapshot::subscribe`]rs: the one
 //! read the pages make feeds the tray too (R-UI-03), so the tray needs no
@@ -122,10 +123,10 @@ impl Snapshot {
         *self.built_at.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Drops the cached state: the next read builds anew. For a change no
-    /// route or job made, which a state cached before it would hide for as
-    /// long as nothing else ages it. Waits for a build that runs, which may
-    /// have read from before the change.
+    /// Drops the cached state: the next read builds anew. For a change that
+    /// neither the config nor a job shows, which a state cached before it
+    /// would hide for as long as nothing else ages it. Waits for a build
+    /// that runs, which may have read from before the change.
     pub(crate) fn invalidate(&self) {
         *self.cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }

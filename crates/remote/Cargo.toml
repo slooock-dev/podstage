@@ -17,5 +17,5 @@ sha2.workspace = true
 signal-hook.workspace = true
 
 [dev-dependencies]
-podstage-testkit.workspace = true
+podstage-testkit = { workspace = true, features = ["tls"] }
 tempfile.workspace = true

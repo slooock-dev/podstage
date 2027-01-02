@@ -2,9 +2,16 @@ use std::cell::{Cell, RefCell};
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// Whether a failure that stays fails the step of this name.
+pub type Fails = fn(&str) -> bool;
+
 thread_local! {
     /// Steps until the armed failure, counting the failing one.
     static LEFT: Cell<Option<u32>> = const { Cell::new(None) };
+    /// The armed failure ends the thread's work instead ([`cut`]).
+    static CUT: Cell<bool> = const { Cell::new(false) };
+    /// The armed failure stays ([`stays`]): which steps it fails.
+    static STAYS: Cell<Option<Fails>> = const { Cell::new(None) };
     /// The kind of the armed failure.
     static KIND: Cell<io::ErrorKind> = const { Cell::new(io::ErrorKind::Other) };
     /// Devices set by [`device`], last set first.
@@ -75,7 +82,27 @@ pub fn arm(n: u32) {
 /// answers `CrossesDevices`).
 pub fn arm_as(n: u32, kind: io::ErrorKind) {
     KIND.with(|k| k.set(kind));
+    CUT.with(|c| c.set(false));
+    STAYS.with(|s| s.set(None));
     LEFT.with(|left| left.set(Some(n).filter(|n| *n > 0)));
+}
+
+/// The `n`-th write step from now in this thread does not happen and nothing
+/// after it does: it panics, as a power cut ends a program at its next
+/// write. The test catches the unwinding and goes on with what is on the
+/// disk. Destructors run, which a power cut leaves out: a test that counts
+/// on what one of them removes puts it back.
+pub fn cut(n: u32) {
+    arm(n);
+    CUT.with(|c| c.set(true));
+}
+
+/// From the `n`-th write step of this thread on every step whose name
+/// `fails` names fails, until [`disarm`]: a disk that stays full or went
+/// read-only.
+pub fn stays(n: u32, fails: Fails) {
+    arm(n);
+    STAYS.with(|s| s.set(Some(fails)));
 }
 
 type Hook = Box<dyn Fn(&str, &Path)>;
@@ -105,11 +132,13 @@ pub fn clear_hook() {
 /// a move under way and the rename of the prefix folder `path`, `copy
 /// sync` between a sandbox folder's copy across file systems and the
 /// sync of the copy `path`, `save push` between a save mirror and the
-/// scan of its source `path`, `move conclude` between a failed step of a
-/// sandbox move and the read of the config `path` that decides it, `lutris
-/// read` between the last row of the Lutris database `path` and the check
-/// that the file did not change, `upper compare` before file `path` (its
-/// name) of an overlay upper is compared with the desktop's.
+/// scan of its source `path`, `save interim` between the copy an interim
+/// sync makes of the saves of vault `path` and the check that they did not
+/// change, `move conclude` between a failed step of a sandbox move and the
+/// read of the config `path` that decides it, `lutris read` between the
+/// last row of the Lutris database `path` and the check that the file did
+/// not change, `upper compare` before file `path` (its name) of an overlay
+/// upper is compared with the desktop's.
 pub fn reached(name: &str, path: &Path) {
     HOOK.with(|h| {
         if let Some(hook) = h.borrow().as_ref() {
@@ -155,6 +184,7 @@ pub fn pending() -> bool {
 pub fn disarm() {
     SPLIT.with(|s| s.set(false));
     LEFT.with(|left| left.set(None));
+    STAYS.with(|s| s.set(None));
     DEVICES.with(|d| d.borrow_mut().clear());
     TABLE.with(|t| *t.borrow_mut() = None);
     clear_hook();
@@ -166,9 +196,23 @@ pub fn step(name: &str) -> io::Result<()> {
     if PAUSED.with(Cell::get) {
         return Ok(());
     }
+    if let Some(fails) = STAYS.with(Cell::get) {
+        let before = LEFT.with(|left| {
+            let more = left.get().filter(|n| *n > 1);
+            left.set(more.map(|n| n - 1));
+            more.is_some()
+        });
+        return match !before && fails(name) {
+            true => Err(io::Error::other(format!("failpoint stays at {name}"))),
+            false => Ok(()),
+        };
+    }
     LEFT.with(|left| match left.get() {
         Some(1) => {
             left.set(None);
+            if CUT.with(|c| c.replace(false)) {
+                std::panic::panic_any(format!("cut at {name}"));
+            }
             let kind = KIND.with(Cell::get);
             Err(io::Error::new(kind, format!("failpoint at {name}")))
         }

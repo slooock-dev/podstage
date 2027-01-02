@@ -8,7 +8,7 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use rustix::fs as at;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
@@ -16,6 +16,7 @@ use rustix::io::Errno;
 
 use super::failpoint;
 
+mod fifo;
 mod list;
 mod marks;
 mod remove;
@@ -36,6 +37,9 @@ pub enum Kind {
 pub struct Meta {
     pub kind: Kind,
     pub mtime: SystemTime,
+    /// The last change of the content, the name or the attributes
+    /// (`ctime`): no program can set it back.
+    pub changed: SystemTime,
     /// The inode number: with the device, what names the entry while it
     /// exists. A freed number goes to the next entry made.
     pub ino: u64,
@@ -166,11 +170,10 @@ impl Folder {
                     FileType::Symlink => Kind::Link,
                     _ => Kind::Other,
                 };
-                let secs = u64::try_from(st.st_mtime).unwrap_or(0);
-                let nanos = u32::try_from(st.st_mtime_nsec).unwrap_or(0);
                 Ok(Some(Meta {
                     kind,
-                    mtime: SystemTime::UNIX_EPOCH + std::time::Duration::new(secs, nanos),
+                    mtime: stamp(st.st_mtime, st.st_mtime_nsec as i64),
+                    changed: stamp(st.st_ctime, st.st_ctime_nsec as i64),
                     ino: st.st_ino,
                 }))
             }
@@ -491,6 +494,12 @@ impl Folder {
         Ok(stat.st_dev)
     }
 
+    /// [`Meta::changed`] of the folder itself.
+    pub fn changed(&self) -> io::Result<SystemTime> {
+        let stat = at::fstat(&self.fd)?;
+        Ok(stamp(stat.st_ctime, stat.st_ctime_nsec as i64))
+    }
+
     /// The permission bits of the folder.
     pub fn mode(&self) -> io::Result<u32> {
         Ok(at::fstat(&self.fd)?.st_mode & 0o7777)
@@ -564,6 +573,12 @@ const DIR_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
+
+/// A file time of `stat`; one before the epoch is the epoch.
+fn stamp(secs: i64, nanos: i64) -> SystemTime {
+    let (secs, nanos) = (secs.try_into(), nanos.try_into());
+    SystemTime::UNIX_EPOCH + Duration::new(secs.unwrap_or(0), nanos.unwrap_or(0))
+}
 
 /// A single path component: not empty, not `.` or `..`, no `/`.
 fn check_name(name: &OsStr) -> io::Result<()> {

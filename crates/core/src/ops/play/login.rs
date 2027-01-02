@@ -33,6 +33,7 @@ fn login_start(req: &LoginRequest) -> StartRequest {
         confirm_desktop_steam: req.confirm_desktop_steam,
         always_close_desktop_steam: req.always_close_desktop_steam,
         leave_out_taken_over: false,
+        game: None,
     }
 }
 
@@ -237,6 +238,7 @@ fn regular_start(cfg: &config::Config, req: &FinishLogin, login: &Record) -> Sta
         confirm_desktop_steam: req.confirm_desktop_steam,
         always_close_desktop_steam: req.always_close_desktop_steam,
         leave_out_taken_over: req.leave_out_taken_over,
+        game: None,
     }
 }
 

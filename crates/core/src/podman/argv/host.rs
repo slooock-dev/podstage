@@ -4,8 +4,8 @@
 //! a real start.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
-use std::io::{self, Read};
+use std::fs;
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -18,12 +18,10 @@ use crate::error::{Error, Result};
 
 use super::{Devices, LinkedHome, NvidiaFiles};
 use crate::fsx::absent;
+use crate::podman::nvidia::{Elf, LIB32_DIRS, Part, elf};
 
-/// Searched in this order, each for every name of [`NV32_NAMES`]: the
-/// first 32-bit file of a name wins.
-const NV32_DIRS: [&str; 3] = ["usr/lib32", "usr/lib/i386-linux-gnu", "usr/lib"];
-
-/// Name prefixes of the 32-bit GL stack (`<prefix>*`).
+/// Name prefixes of the 32-bit GL stack (`<prefix>*`), each searched in
+/// [`LIB32_DIRS`]: the first 32-bit file of a name wins.
 const NV32_NAMES: [&str; 8] = [
     "libGLX_nvidia.so.",
     "libEGL_nvidia.so.",
@@ -59,14 +57,14 @@ pub(super) const WINE_TARGET: &str = "/usr/lib/nvidia/wine";
 const INPUT_NODES: [&str; 3] = ["uinput", "uhid", "cuse"];
 
 /// The NVIDIA files below `host`. 32-bit libraries: one per name, the
-/// first in [`NV32_DIRS`] order whose ELF class is 32-bit, checked before
+/// first in [`LIB32_DIRS`] order whose ELF class is 32-bit, checked before
 /// the name is taken, so a 64-bit file in `/usr/lib32` does not hide the
 /// 32-bit one of the multiarch folder (bound, it breaks 32-bit GL
 /// silently). A file that cannot be read or is no ELF is no candidate.
 pub fn nvidia_files(host: &Path) -> NvidiaFiles {
     let mut lib32 = Vec::new();
     let mut seen: Vec<OsString> = Vec::new();
-    for dir in NV32_DIRS.map(|d| host.join(d)) {
+    for dir in LIB32_DIRS.map(|d| host.join(d)) {
         let mut names: Vec<OsString> = fs::read_dir(&dir)
             .into_iter()
             .flatten()
@@ -80,7 +78,8 @@ pub fn nvidia_files(host: &Path) -> NvidiaFiles {
                 .filter(|n| n.as_bytes().starts_with(prefix.as_bytes()))
             {
                 let path = dir.join(name);
-                if seen.contains(name) || path.to_str().is_none() || !is_elf32(&path) {
+                if seen.contains(name) || path.to_str().is_none() || elf(&path) != Some(Elf::Bits32)
+                {
                     continue;
                 }
                 seen.push(name.clone());
@@ -109,12 +108,17 @@ pub fn nvidia_wine_dir(host: &Path) -> Option<PathBuf> {
         .find(|d| d.to_str().is_some() && fs::metadata(d.join("nvngx.dll")).is_ok())
 }
 
-/// The first five bytes are a 32-bit ELF identification.
-fn is_elf32(path: &Path) -> bool {
-    let mut ident = [0u8; 5];
-    File::open(path)
-        .and_then(|mut f| f.read_exact(&mut ident))
-        .is_ok_and(|()| ident == *b"\x7fELF\x01")
+/// [`nvidia_files`], with the sides `part` gives from there: the host has
+/// none of them.
+pub(super) fn nvidia_files_with(host: &Path, part: Option<&Part>) -> NvidiaFiles {
+    let own = nvidia_files(host);
+    let Some(part) = part else { return own };
+    let lib32 = part.lib32();
+    NvidiaFiles {
+        lib32: if lib32.is_empty() { own.lib32 } else { lib32 },
+        glxserver: own.glxserver.or_else(|| part.glxserver()),
+        wine: own.wine.or_else(|| part.wine()),
+    }
 }
 
 /// The healthcheck mode's nodes below `host/dev`, spelled as in the

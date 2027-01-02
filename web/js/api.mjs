@@ -1,6 +1,11 @@
 // JSON calls to /api/v1. The device token travels as the HttpOnly cookie;
 // no module reads it. A 401 means the token is gone (revoked, expired) and
 // sends the browser to the sign-in page, unless api.keepPage was called.
+//
+// An answer, a refusal included, and the end of a wait reach the page only
+// while nobody presses a button (press.mjs): most of them redraw it.
+
+import { settled } from "./press.mjs";
 
 const BASE = "/api/v1/";
 const JOB_POLL_MS = 1000;
@@ -32,6 +37,14 @@ export class ApiError extends Error {
 // abort never reads as the host being unreachable. opts.raw ({blob, type})
 // sends a file as the body with its own type (the artwork upload).
 async function request(method, path, body, opts) {
+  try {
+    return await send(method, path, body, opts);
+  } finally {
+    await settled();
+  }
+}
+
+async function send(method, path, body, opts) {
   const init = { method, credentials: "same-origin", headers: { Accept: "application/json" },
     signal: opts && opts.signal };
   // The server requires a JSON body with its content type on every
@@ -71,7 +84,7 @@ export function report(err) {
 
 // Resolves after ms; the polls of every page wait with it.
 export function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve) => setTimeout(resolve, ms)).then(settled);
 }
 
 export const api = {

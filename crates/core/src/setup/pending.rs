@@ -39,6 +39,8 @@ pub(crate) struct Item {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Opened {
     pub(crate) ufw: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) unread: bool,
     pub(crate) tcp: Vec<u16>,
     pub(crate) udp: Vec<u16>,
     pub(crate) mdns: bool,
@@ -48,6 +50,7 @@ impl Opened {
     pub(crate) fn of(gaps: &Gaps) -> Opened {
         Opened {
             ufw: gaps.tool == Tool::Ufw,
+            unread: gaps.unread,
             tcp: gaps.tcp.clone(),
             udp: gaps.udp.clone(),
             mdns: gaps.mdns,
@@ -57,6 +60,7 @@ impl Opened {
     pub(crate) fn gaps(&self) -> Gaps {
         Gaps {
             tool: if self.ufw { Tool::Ufw } else { Tool::Firewalld },
+            unread: self.unread,
             tcp: self.tcp.clone(),
             udp: self.udp.clone(),
             mdns: self.mdns,

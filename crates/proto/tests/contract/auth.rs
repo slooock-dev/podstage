@@ -33,12 +33,14 @@ pub fn m_token() -> Token {
 pub fn f_access_ask() -> AccessAsk {
     AccessAsk {
         device: "tablet".into(),
+        handover: true,
     }
 }
 
 pub fn m_access_ask() -> AccessAsk {
     AccessAsk {
         device: "tablet".into(),
+        handover: false,
     }
 }
 
@@ -78,6 +80,7 @@ pub fn f_access_poll_state() -> AccessPollState {
     AccessPollState {
         state: AccessState::Pending,
         token: Some("secret".into()),
+        devices: Some(vec![super::handover::f_handed_device()]),
     }
 }
 
@@ -85,6 +88,7 @@ pub fn m_access_poll_state() -> AccessPollState {
     AccessPollState {
         state: AccessState::Pending,
         token: None,
+        devices: None,
     }
 }
 

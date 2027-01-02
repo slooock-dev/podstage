@@ -230,6 +230,8 @@ impl SessionBackend for Relay {
                         // A resume carries the count only.
                         mask: AudioLayout::of_channels(channels).mask(),
                     },
+                    // Moonlight leaves it out for SDR.
+                    hdr: request.hdr.unwrap_or(false),
                     peer,
                 })
             })

@@ -171,3 +171,27 @@ file = "session/lifecycle/lan.rs"
 fn = "save"
 call = "fsx::write_atomic"
 why = "the addresses of the session LAN in data_dir/state: no session binds it, no device names it"
+
+[[allow]]
+file = "steam/orders.rs"
+fn = "load"
+call = "fsx::read_json_strict"
+why = "the orders for Steam's games in data_dir/state: no session binds it, no device names it"
+
+[[allow]]
+file = "steam/orders.rs"
+fn = "alter"
+call = "fs::create_dir_all"
+why = "the orders for Steam's games in data_dir/state: no session binds it, no device names it"
+
+[[allow]]
+file = "steam/orders.rs"
+fn = "alter"
+call = "fs::remove_file"
+why = "the orders for Steam's games in data_dir/state: no session binds it, no device names it"
+
+[[allow]]
+file = "steam/orders.rs"
+fn = "alter"
+call = "fsx::write_private"
+why = "the orders for Steam's games in data_dir/state: no session binds it, no device names it"

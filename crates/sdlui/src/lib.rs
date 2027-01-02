@@ -15,6 +15,7 @@
 //! `podstage-proto`'s, which embeds `i18n/de.toml`.
 
 pub mod chrome;
+pub mod controller;
 pub mod focus;
 pub mod hints;
 pub mod input;
@@ -23,6 +24,7 @@ pub mod router;
 pub mod scale;
 pub mod shape;
 pub mod steam;
+pub mod steam_button;
 pub mod text;
 pub mod theme;
 pub mod tile;

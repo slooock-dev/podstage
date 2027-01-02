@@ -10,8 +10,9 @@
 // save folders; the ticked ones go as their host paths, which the host
 // matches against what it finds again. Rows that are listed
 // already or cannot be added are greyed. A scan row names its start file
-// and kind below the name, and the links its start would miss in a session
-// across the row. Host strings reach the page as
+// and kind below the name, as a choice when its folder holds several (the
+// ref then names the chosen one), and the links its start would miss in a
+// session across the row. Host strings reach the page as
 // text nodes; the English note pieces of a source are translated where the
 // catalog has them.
 
@@ -21,7 +22,7 @@ import { focus, focusables } from "../focus.mjs";
 import { codeText, t, tk } from "../i18n.mjs";
 import { pickPath } from "./filepicker.mjs";
 import { BY_HAND, SOURCES, batchItems, confirmCodes, defaultPick, noteKey, rowNoteKey, sourceLabelKey, sourceRows,
-  startKindKey, switchesSandboxes } from "./games_model.mjs";
+  startKindKey, switchesSandboxes, withStart } from "./games_model.mjs";
 import { ask, closeDialog, openDialog } from "./shell.mjs";
 import { jobRefusal, prefixLabel, refusal, sizeText } from "./util.mjs";
 
@@ -95,15 +96,31 @@ export function rowNote(row, local) {
   return rowNoteKey(row, tk, local).map(tk).join("; ");
 }
 
+function kindName(row) {
+  return t(startKindKey(row.start_kind));
+}
+
 // The line below a scan row's name: its start file and kind, and that a
-// row the scan lists is a desktop shortcut. Null for a row without them
-// (the record sources, an older host).
+// row the scan lists is a desktop shortcut. Null for a row without a start
+// file (the record sources, an older host) and for one with a choice.
 function startLine(row) {
-  if (!row.start_file) return null;
-  const rest = [row.start_kind ? t(startKindKey(row.start_kind)) : "",
+  if (!row.start_file || row.start_choices) return null;
+  const rest = [row.start_kind ? kindName(row) : "",
     row.source === "desktop-steam" ? t("from Desktop Steam") : ""].filter(Boolean);
   return el("span", { class: "m-add-start muted" }, el("span", { class: "mono" }, row.start_file),
     rest.map((text) => ` · ${text}`));
+}
+
+// The start files of a scan row's folder, across the row; choose(target)
+// takes one. Null for a row without start_choices.
+function startChoice(row, choose) {
+  if (!row.start_choices) return null;
+  const select = el("select", { class: "m-add-choice", "data-focus": true, "data-key": `start:${row.name}`,
+    "aria-label": t("Start file"), disabled: Boolean(row.blocked) || row.pick.added },
+  row.start_choices.map((c) => el("option", { value: c.target }, `${c.start_file} · ${kindName(c)}`)));
+  select.value = row.ref.target;
+  select.addEventListener("change", () => choose(select.value));
+  return select;
 }
 
 let warnIds = 0;
@@ -184,6 +201,16 @@ export function openAddGames({ local, onByHand, onAdded }) {
     addButton.disabled = n === 0 || busy;
   }
 
+  // Takes another start file of a scan row: what it shows follows, and a
+  // start file listed already cannot stay ticked.
+  function choose(r, target) {
+    Object.assign(r, withStart(r, target));
+    Object.assign(r.pick, { prefix: r.prefix, checked: r.pick.checked && !r.duplicate,
+      result: "", failed: false });
+    renderList();
+    focus(focusables(list).find((n) => n.dataset.key === `start:${r.name}`) || null);
+  }
+
   function renderRow(r) {
     const usable = !r.blocked && !r.duplicate;
     const warn = warnLines(r);
@@ -220,6 +247,7 @@ export function openAddGames({ local, onByHand, onAdded }) {
       el("span", { class: "m-wrap" }, r.runs_with),
       prefix,
       el("span", { class: `m-wrap m-add-note${r.pick.failed ? " warn" : ""}` }, text),
+      startChoice(r, (target) => choose(r, target)),
       warn,
       saveRow);
   }

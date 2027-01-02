@@ -6,18 +6,21 @@
 use std::net::{IpAddr, Ipv4Addr};
 
 use hyper::StatusCode;
-use hyper::header::{CACHE_CONTROL, HeaderValue, LOCATION, REFERRER_POLICY, SET_COOKIE};
+use hyper::header::{CACHE_CONTROL, HeaderValue, REFERRER_POLICY, SET_COOKIE};
+use podstage_core::auth::requests;
 use podstage_core::auth::requests::AccessState as Picked;
 use podstage_core::auth::rights::Sandboxes;
 use podstage_core::config;
 use podstage_core::ops::devices::{self, Ask};
+use podstage_core::ops::handover as handing;
 use podstage_proto::api::{
     AccessAsk, AccessCancel, AccessPoll, AccessPollState, AccessState, AccessTicket, Empty, Invite,
     InviteRequest, LocalTicket, LocalTicketRequest, PairRequest, Token, WebPage,
 };
 use podstage_proto::{Code, Sid};
 
-use super::{Answer, Handler, Refusal, Reply, Req};
+use super::handover::{self, https_only};
+use super::{Answer, Handler, Refusal, Reply, Req, invalid};
 use crate::auth::{cleared_cookie, token_cookie};
 use crate::guards;
 use crate::local;
@@ -28,6 +31,8 @@ pub static HANDLERS: &[(&str, Handler)] = &[
     ("auth.request", request),
     ("auth.request_poll", request_poll),
     ("auth.request_cancel", request_cancel),
+    ("auth.handover_codes", handover::codes),
+    ("auth.handover_done", handover::done),
     ("auth.invite", invite),
     ("auth.logout", logout),
     ("auth.local_ticket", local_ticket),
@@ -52,16 +57,26 @@ pub fn pair(shared: &Shared, req: Req) -> Answer {
     with_cookie(Reply::ok(&Token { token })?, &cookie)
 }
 
+/// The address of the connected peer, without its port.
+pub(super) fn peer_address(req: &Req) -> String {
+    req.peer.map_or_else(
+        || SOCKET_ADDRESS.to_owned(),
+        |p| p.addr.ip().to_canonical().to_string(),
+    )
+}
+
 /// `POST /api/v1/auth/request`. The address the host is shown, and the
 /// limit counts per, is the connected peer's, never a header's and without
 /// its port (R-AUT-09).
 pub fn request(shared: &Shared, req: Req) -> Answer {
     let ask: AccessAsk = req.json()?;
-    let address = req.peer.map_or_else(
-        || SOCKET_ADDRESS.to_owned(),
-        |p| p.addr.ip().to_canonical().to_string(),
-    );
-    let ticket = devices::ask(&shared.ctx, &ask.device, &address)?;
+    let address = peer_address(&req);
+    let ticket = if ask.handover {
+        https_only(&req, "handover")?;
+        handing::ask(&shared.ctx, &ask.device, &address)?
+    } else {
+        devices::ask(&shared.ctx, &ask.device, &address)?
+    };
     Reply::ok(&AccessTicket {
         id: ticket.id,
         poll: ticket.poll.into_string(),
@@ -70,12 +85,29 @@ pub fn request(shared: &Shared, req: Req) -> Answer {
 }
 
 /// `POST /api/v1/auth/request/poll`. The token comes once: in the body, or
-/// with `cookie` only as the cookie.
+/// with `cookie` only as the cookie, which is refused over TLS before the
+/// token is made: no answer there sets one, and it would be lost. A request
+/// of another podstage is answered over TLS only, with the devices in place
+/// of a token.
 pub fn request_poll(shared: &Shared, req: Req) -> Answer {
     let ask: AccessPoll = req.json()?;
+    if ask.cookie && req.tls {
+        return Err(invalid("cookie", "no cookie is set over https"));
+    }
+    if !req.tls && requests::is_handover(&shared.ctx, &ask.id) {
+        https_only(&req, "handover")?;
+    }
     let (state, token) = match devices::poll(&shared.ctx, &ask.id, &ask.poll)? {
         Picked::Pending => (AccessState::Pending, None),
         Picked::Allowed { token } => (AccessState::Allowed, Some(token.into_string())),
+        Picked::HandedOver { devices, giving } => {
+            shared.handovers.give(&shared.ctx, giving);
+            return Reply::ok(&AccessPollState {
+                state: AccessState::Allowed,
+                token: None,
+                devices: Some(devices),
+            });
+        }
         Picked::Denied => (AccessState::Denied, None),
         Picked::Expired => (AccessState::Expired, None),
         Picked::Unknown => (AccessState::Unknown, None),
@@ -83,9 +115,18 @@ pub fn request_poll(shared: &Shared, req: Req) -> Answer {
     match token {
         Some(token) if ask.cookie => {
             let cookie = token_cookie(&token);
-            with_cookie(Reply::ok(&AccessPollState { state, token: None })?, &cookie)
+            let state = AccessPollState {
+                state,
+                token: None,
+                devices: None,
+            };
+            with_cookie(Reply::ok(&state)?, &cookie)
         }
-        token => Reply::ok(&AccessPollState { state, token }),
+        token => Reply::ok(&AccessPollState {
+            state,
+            token,
+            devices: None,
+        }),
     }
 }
 
@@ -94,6 +135,7 @@ pub fn request_poll(shared: &Shared, req: Req) -> Answer {
 pub fn request_cancel(shared: &Shared, req: Req) -> Answer {
     let ask: AccessCancel = req.json()?;
     devices::cancel(&shared.ctx, &ask.id, &ask.poll)?;
+    shared.handovers.forget(&ask.id, &ask.poll);
     Reply::ok(&Empty {})
 }
 
@@ -175,12 +217,12 @@ pub fn local_ticket(shared: &Shared, req: Req) -> Answer {
 }
 
 /// `GET /local?t=<ticket>`: trades the ticket for a local session (a new
-/// cookie value, 303 to the page) or answers the sign-in page, which shows
-/// its one line, for every failure alike: a ticket that is wrong, used or
-/// old, and a caller that is not local. Neither the ticket nor the reason
-/// reaches the log or the answer. `no-store` keeps the answer out of every
-/// cache and `no-referrer` keeps the address with the ticket out of the
-/// next request.
+/// cookie value, and [`forward`] to the page) or answers the sign-in page,
+/// which shows its one line, for every failure alike: a ticket that is
+/// wrong, used or old, and a caller that is not local. Neither the ticket
+/// nor the reason reaches the log or the answer. `no-store` keeps the
+/// answer out of every cache and `no-referrer` keeps the address with the
+/// ticket out of the next request.
 pub fn local_open(shared: &Shared, req: Req) -> Answer {
     let host = guards::host(&req.headers)?;
     let ticket = req.query.get("t").map(String::as_str).unwrap_or_default();
@@ -196,8 +238,8 @@ pub fn local_open(shared: &Shared, req: Req) -> Answer {
         Ok(session) => {
             let cookie = HeaderValue::from_str(&session.cookie())
                 .map_err(|_| Refusal::new(Code::Internal, "the cookie is no header value"))?;
-            Reply::bytes(StatusCode::SEE_OTHER, "text/plain", "")
-                .header(LOCATION, location(session.page, session.sandbox.as_ref())?)
+            let to = location(session.page, session.sandbox.as_ref());
+            Reply::bytes(StatusCode::OK, "text/html; charset=utf-8", forward(&to))
                 .header(SET_COOKIE, cookie)
         }
         Err(refusal) if refusal.code == Code::Internal => return Err(refusal),
@@ -214,15 +256,35 @@ pub fn local_open(shared: &Shared, req: Req) -> Answer {
         .header(REFERRER_POLICY, HeaderValue::from_static("no-referrer")))
 }
 
+/// The page that sends the browser on to `to`, an address of this service.
+/// Not a redirect: a running Firefox that gets the address from another
+/// program leaves a new SameSite=Strict cookie out of the redirect's
+/// request, silently, and the browser ends on the sign-in page. A request
+/// this page makes is its own site's and carries the cookie.
+fn forward(to: &str) -> String {
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="color-scheme" content="dark light">
+<link rel="icon" href="/static/podstage.svg" type="image/svg+xml">
+<meta http-equiv="refresh" content="0;url={to}">
+<title>podstage</title>
+<a href="{to}">podstage</a>
+</html>
+"#
+    )
+}
+
 /// [`page`], with the sandbox's tab after a colon (`/#session:stream-a`).
-fn location(to: Option<WebPage>, sandbox: Option<&Sid>) -> Result<HeaderValue, Refusal> {
+/// Neither part holds a character HTML gives a meaning.
+fn location(to: Option<WebPage>, sandbox: Option<&Sid>) -> String {
     let mut url = page(to).to_owned();
     if let Some(sid) = sandbox {
         url.push(':');
         url.push_str(sid.as_str());
     }
-    HeaderValue::from_str(&url)
-        .map_err(|_| Refusal::new(Code::Internal, "the page is no header value"))
+    url
 }
 
 /// Where the browser goes after a trade.

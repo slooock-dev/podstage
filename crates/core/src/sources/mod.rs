@@ -33,7 +33,9 @@
 //!   `[desktop, shared]`. `prefix` is the default among them without the
 //!   `library_rw` question, which the add decides.
 //! - `start_file` and `start_kind` are set in the scan's list, for the
-//!   desktop shortcut rows in it too.
+//!   desktop shortcut rows in it too. [`Found::starts`] holds the scan row
+//!   once per start file it offers; `start_choices` stays empty,
+//!   `ops::games::source_rows` fills it.
 //! - `duplicate`, `sandboxes_note`, `save_hint` and `warnings` (from
 //!   [`Found::leads`]) stay empty, and `default_pick` is only "not blocked
 //!   and not an installer": they need the game list and the sandboxes,
@@ -78,6 +80,7 @@ pub(crate) use proton::host_has;
 pub use proton::{Resolved, default_pin, default_tool, resolve};
 pub use row::COPIED;
 pub(crate) use row::{CANNOT_READ, Cand, NO_CONFIG, NOT_FOUND, WINE_NOTE};
+pub(crate) use scan::in_a_sandbox;
 
 /// Largest record file of a store (installed games, library). Larger is
 /// `SourceUnreadable`.
@@ -99,6 +102,9 @@ pub const MAX_SCAN_ENTRIES: usize = 100_000;
 pub const MAX_SCAN_READ_BYTES: u64 = 16 << 20;
 /// Game folders one scan lists (the folders directly below a scanned one).
 pub const MAX_SCAN_FOLDERS: usize = 2000;
+/// Start files one scan row offers, the best ones by rank. A reference names
+/// one of them.
+pub const MAX_STARTS: usize = 20;
 /// Depth of the walk below a game folder.
 pub const SCAN_DEPTH: usize = 3;
 /// Names read from one folder when a path is matched case-insensitively
@@ -237,6 +243,11 @@ fn found(c: Cand, source: GameSource) -> Found {
     let prefix = c.desktop_prefix.clone();
     let wine_runner = c.wine_runner;
     let leads = c.leads.clone();
+    let mut c = c;
+    let starts = std::mem::take(&mut c.starts)
+        .into_iter()
+        .map(|s| found(s, source))
+        .collect();
     let row = c.into_row(source);
     let desktop_prefix = prefix.filter(|p| row.blocked.is_empty() && p.starts_with('/'));
     Found {
@@ -244,6 +255,7 @@ fn found(c: Cand, source: GameSource) -> Found {
         desktop_prefix,
         wine_runner,
         leads,
+        starts,
     }
 }
 
@@ -278,6 +290,9 @@ pub struct Found {
     /// The links a scan row's start depends on that leave its game folder:
     /// dead in a session that does not mount where they lead.
     pub leads: Vec<Lead>,
+    /// A scan row with each start file it offers, its own among them, as
+    /// the scan ranks them; empty with only one.
+    pub starts: Vec<Found>,
 }
 
 /// The row `r#ref` names, read again. A record source (`desktop-steam`,

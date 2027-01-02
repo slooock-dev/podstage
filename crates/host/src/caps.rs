@@ -37,5 +37,8 @@ pub fn probe() -> Capabilities {
         hdr: codecs != 0 && probed.hdr_supported,
         pyrowave: probed.pyrowave_supported,
         fps_millihz: true,
+        own_guide: true,
+        sealed: true,
+        beside: false,
     }
 }

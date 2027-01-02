@@ -2,7 +2,9 @@
 //! takes it off again. The udev rule and the modules file (`udev`), the
 //! fixes behind the doctor's fix ids (`fix`), the user unit (`unit`), the
 //! menu and autostart entries and the AppImage's place (`desktop`), the
-//! uninstall (`uninstall`), the update check (`update`) and opening the web
+//! uninstall (`uninstall`), NVIDIA's graphics part for a host without it
+//! (`nvidia`), the releases and their checksum (`release`), the update
+//! check (`update`), the update by button (`selfupdate`) and opening the web
 //! UI in the browser (`browser`).
 //!
 //! A root part is one shell line of fixed text over files staged below
@@ -20,8 +22,11 @@ pub mod clientpkg;
 pub mod desktop;
 pub mod elevate;
 pub mod fix;
+pub mod nvidia;
 mod pending;
 mod record;
+pub mod release;
+pub mod selfupdate;
 pub mod shell;
 mod steps;
 pub mod udev;
@@ -285,10 +290,20 @@ pub(crate) fn service_env(paths: &Paths) -> Vec<(&'static str, String)> {
 /// error the caller names. A user manager that does not answer is no
 /// success.
 pub(crate) fn systemctl(ctx: &Ctx, args: &[&str]) -> std::result::Result<(), String> {
+    systemctl_within(ctx, args, SYSTEMCTL_TIMEOUT)
+}
+
+/// [`systemctl`] for a call that may take longer: a stop waits for the
+/// unit's last process.
+pub(crate) fn systemctl_within(
+    ctx: &Ctx,
+    args: &[&str],
+    timeout: Duration,
+) -> std::result::Result<(), String> {
     let cmd = Cmd::new("systemctl")
         .arg("--user")
         .args(args)
-        .timeout(SYSTEMCTL_TIMEOUT);
+        .timeout(timeout);
     match ctx.run.run(&cmd) {
         Outcome::Ran { status: 0, .. } => Ok(()),
         Outcome::Ran {

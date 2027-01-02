@@ -249,6 +249,8 @@ pub fn f_update_info() -> UpdateInfo {
         newer: true,
         url: "https://example.org/releases/0.10.5".into(),
         image_rebuild: true,
+        install: true,
+        why: Some("This release is not complete yet.".into()),
     }
 }
 
@@ -259,7 +261,29 @@ pub fn m_update_info() -> UpdateInfo {
         newer: true,
         url: "https://example.org/releases/0.10.5".into(),
         image_rebuild: true,
+        install: false,
+        why: None,
     }
+}
+
+pub fn f_update_install() -> UpdateInstall {
+    UpdateInstall {
+        version: "0.10.6".into(),
+    }
+}
+
+pub fn m_update_install() -> UpdateInstall {
+    f_update_install()
+}
+
+pub fn f_update_handoff() -> UpdateHandoff {
+    UpdateHandoff {
+        version: "0.10.6".into(),
+    }
+}
+
+pub fn m_update_handoff() -> UpdateHandoff {
+    f_update_handoff()
 }
 
 pub fn f_uninstall_inventory() -> UninstallInventory {
@@ -379,6 +403,16 @@ pub fn samples(out: &mut Vec<Sample>) {
     out.push(sample!(ImageBuilt, f_image_built(), m_image_built()));
     out.push(sample!(Pruned, f_pruned(), m_pruned()));
     out.push(sample!(UpdateInfo, f_update_info(), m_update_info()));
+    out.push(sample!(
+        UpdateInstall,
+        f_update_install(),
+        m_update_install()
+    ));
+    out.push(sample!(
+        UpdateHandoff,
+        f_update_handoff(),
+        m_update_handoff()
+    ));
     out.push(sample!(
         UninstallInventory,
         f_uninstall_inventory(),

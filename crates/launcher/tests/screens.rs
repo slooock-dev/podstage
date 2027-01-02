@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{STARTED, Scene, wait_for};
+use common::{STARTED, Scene};
 use podstage_launcher::overlay::{Choice, Kind};
 use podstage_launcher::window::{self, Window};
 use podstage_sdlui::input::Button;
@@ -51,6 +51,21 @@ fn menu_details_questions_and_holds() {
     );
     l.on(Action::Confirm);
     assert_eq!(l.top().expect("menu").kind, Kind::Menu);
+}
+
+/// Select held is the button of everybody without one of their own: the bar
+/// names it, unless the host turned it off.
+#[test]
+fn the_bar_names_the_button_that_ends_a_game() {
+    podstage_testkit::covers!("F-LCH-02");
+    let s = Scene::new();
+    s.games(STARTED, "", &[("example-game", "Example Game")]);
+    let note = || s.launcher().hints().note;
+    assert_eq!(note(), "Steam button or hold Select: end game");
+    let path = s.file(".local/share/podstage/games.json");
+    let doc = std::fs::read_to_string(&path).expect("games.json");
+    std::fs::write(&path, doc.replace("2000", "0")).expect("games.json");
+    assert_eq!(note(), "Steam button: end game");
 }
 
 #[test]
@@ -104,14 +119,7 @@ fn a_game_that_ends_returns_home_with_its_line() {
     let s = Scene::new();
     s.games(STARTED, "", &[("example-game", "Example Game")]);
     s.stub("example-game", "echo 'podstage: not here' >&2\nexit 2\n");
-    let mut l = s.launcher();
-    l.on(Action::Confirm);
-    let mut now = 0;
-    wait_for("the end", || {
-        now += 500;
-        l.tick(now);
-        l.top().is_none()
-    });
+    let l = s.play_to_end();
     assert_eq!(l.note(), "not here");
     assert!(l.visible());
 }

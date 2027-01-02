@@ -141,6 +141,9 @@ fn streams(svc: &Running, of: &[(&str, StreamPhase)]) {
                 since: 100,
                 mode: None,
                 codec: None,
+                beside: None,
+                can_join: false,
+                hdr: false,
             };
             (sid(name), stream)
         })

@@ -1,0 +1,224 @@
+Why: a device that connects anew while its old connection is still on record (standby or a lost network: 30 seconds) took over that one's estimate, link notices, loss pace and display, since only the end of the connection on record resets them and the old one's end no longer counts. A client without arrival reports then kept the lowered bitrate until the session ended, silently.
+diff --git a/src/session/stream/control/mod.rs b/src/session/stream/control/mod.rs
+index 3395e31..78a9629 100644
+--- a/src/session/stream/control/mod.rs
++++ b/src/session/stream/control/mod.rs
+@@ -47,6 +47,8 @@ mod link;
+ mod owner;
+ pub(crate) mod phase_lock;
+ pub(crate) mod repeat_input;
++#[cfg(test)]
++mod replaced_owner;
+ mod roaming;
+ pub(crate) mod screen_change;
+ pub(crate) mod stream_requests;
+@@ -750,7 +752,12 @@ fn owner_connected(
+ 	link: &LinkStats,
+ ) {
+ 	link.connected();
+-	owner.peer = Some(peer_id);
++	// Its connection before has not ended yet, as after standby. That end comes later and no longer
++	// counts, so what it does for the next connection happens here.
++	if owner.peer.replace(peer_id).is_some() {
++		features.left();
++		owner.stream.reset();
++	}
+ 	owner.repeat_input.connected();
+ 	features.connected();
+ 	guest_links.set_owner_connected(true);
+diff --git a/src/session/stream/control/replaced_owner.rs b/src/session/stream/control/replaced_owner.rs
+new file mode 100644
+index 0000000..4383e77
+--- /dev/null
++++ b/src/session/stream/control/replaced_owner.rs
+@@ -0,0 +1,190 @@
++//! The client's device connects anew while its old connection is still on record, over the real
++//! port: after standby or a lost network nothing ends that one for [`PEER_TIMEOUTS`].
++
++use tokio_enet::{Packet, PeerId};
++
++use super::*;
++use crate::session::stream::video::congestion::{ArrivalReport, TRANSPORT_FEEDBACK_MESSAGE};
++
++const LAUNCH_KBPS: u32 = 20_000;
++const LOST: u16 = u16::MAX;
++
++/// The control stream of a device, as Moonlight has one.
++struct Device {
++	host: Host,
++	peer: PeerId,
++	keys: SessionKeyData,
++	sequence_number: u32,
++	reports: u32,
++}
++
++impl Device {
++	async fn connect(server: SocketAddr, keys: &SessionKeyData) -> Self {
++		let config = HostConfig {
++			channel_limit: 0x30,
++			..Default::default()
++		};
++		let mut host = Host::bind("127.0.0.1:0".parse().unwrap(), config).expect("a client");
++		let peer = host.connect(server, 1, keys.ids.connect_data).expect("a connection");
++		let connected = async { while !matches!(host.recv().await, Ok(Event::Connect { .. })) {} };
++		(tokio::time::timeout(Duration::from_secs(10), connected).await).expect("the host answers");
++		let mut device = Self {
++			host,
++			peer,
++			keys: keys.clone(),
++			sequence_number: 0,
++			reports: 0,
++		};
++		// The first message of the device proves it.
++		device.send(ControlMessageType::Ping as u16, &[]);
++		device
++	}
++
++	fn send(&mut self, kind: u16, body: &[u8]) {
++		let mut payload = [&kind.to_le_bytes(), &(body.len() as u16).to_le_bytes(), body].concat();
++		let nonce = control_nonce(self.sequence_number, b'C');
++		let aead = Aead::session(self.keys.ciphers.cipher, &self.keys).expect("a cipher");
++		let tag = aead.seal(&nonce, b"", &mut payload).expect("sealed");
++		let message = EncryptedControlMessage {
++			length: (4 + ENCRYPTION_TAG_LENGTH + payload.len()) as u16,
++			sequence_number: self.sequence_number,
++			tag,
++			payload,
++		};
++		self.sequence_number += 1;
++		let peer = self.host.peer_mut(self.peer).expect("connected");
++		let packet = Packet::new(message.as_bytes(), PacketMode::ReliableSequenced);
++		peer.send(0, packet).expect("sent");
++	}
++
++	/// Every second packet of the picture got lost.
++	fn report_loss(&mut self) {
++		let report = ArrivalReport {
++			flags: 0,
++			base: (self.reports * 40) as u16,
++			stride: 1,
++			sequence: self.reports,
++			base_arrival: self.reports * 50_000,
++			late: 0,
++			offsets: (0..40).map(|at| if at % 2 == 0 { at } else { LOST }).collect(),
++		};
++		self.reports += 1;
++		self.send(TRANSPORT_FEEDBACK_MESSAGE, &report.encode());
++	}
++
++	/// Runs the device, `step` every 50 ms, until `done`.
++	async fn until(&mut self, what: &str, mut step: impl FnMut(&mut Self), done: impl Fn() -> bool) {
++		let deadline = Instant::now() + Duration::from_secs(5);
++		while !done() {
++			assert!(Instant::now() < deadline, "{what}");
++			step(self);
++			let run = async {
++				loop {
++					let _ = self.host.recv().await;
++				}
++			};
++			let _: Result<(), _> = tokio::time::timeout(Duration::from_millis(50), run).await;
++		}
++	}
++}
++
++/// The old connection's reports lowered the bitrate. The new one starts at the launch's: a client
++/// that sends no reports would otherwise keep the low picture until the session ends, silently.
++#[tokio::test]
++async fn a_device_that_replaces_its_connection_starts_at_the_launch_s_bitrate() {
++	use crate::session::client_input::ClientInput;
++	use crate::session::manager::SessionSettings;
++	use crate::session::stream::video::{StatsSender, VideoStream, VideoStreamConfig, VideoStreamContext};
++
++	let stop = ShutdownManager::new();
++	let control = ControlStream::new(
++		ControlStreamConfig {
++			port: 0,
++			..Default::default()
++		},
++		"127.0.0.1".to_string(),
++		CompositorInput::new(1920, 1080),
++		"test".to_string(),
++		&ClientInput::new(&SessionSettings::from(&crate::config::Config::default())),
++		stop.clone(),
++		Vec::new(),
++	)
++	.expect("a control stream");
++	let server = control.host.local_addr().expect("an address");
++
++	let mut keys = SessionKeyData::new(vec![1; 16], 1);
++	keys.ids.binding = Binding::Peer([127, 0, 0, 1].into());
++	let (_keys_tx, keys_rx) = watch::channel(keys.clone());
++	let (hdr_tx, hdr_rx) = watch::channel(HdrModeState::new(false));
++	let config = VideoStreamConfig {
++		port: 0,
++		adaptive_bitrate: true,
++		..Default::default()
++	};
++	let context = VideoStreamContext {
++		width: 1920,
++		height: 1080,
++		fps: 60,
++		fps_millihz: 60_000,
++		packet_size: 1392,
++		bitrate: 15_000_000,
++		launch_bitrate_kbps: LAUNCH_KBPS,
++		max_reference_frames: 1,
++		..Default::default()
++	};
++	let video = VideoStream::new(
++		config.clone(),
++		"127.0.0.1".to_string(),
++		Default::default(),
++		crate::gpu::GpuContext::new(),
++		hdr_tx,
++		stop.clone(),
++		StatsSender::new(1),
++	)
++	.await
++	.expect("a video port");
++	let (video, _port) = (video.start(config, context, keys_rx.clone(), stop.clone())).expect("the client's video");
++	let context = ControlStreamContext {
++		keys_rx,
++		hdr: false,
++		capture_timing: false,
++		launch_curtain: Arc::new(launch_curtain::LaunchCurtain::new(false, Instant::now())),
++		display_luminance: None,
++		sandbox_root: None,
++		usb: None,
++	};
++	tokio::spawn(run_control_loop(
++		u64::MAX,
++		0,
++		control.host,
++		video.clone(),
++		StartSignal::new(),
++		context,
++		control.input_handler,
++		stop.clone(),
++		hdr_rx,
++		KeepAlive::new(),
++		Arc::default(),
++		LinkStats::following(video.key_frame_wait()),
++		GuestLinks::default(),
++		Vec::new(),
++		None,
++		None,
++	));
++	let kbps = || video.http_bitrate().kbps().0;
++
++	let mut old = Device::connect(server, &keys).await;
++	old.until("the launch's bitrate", |_| {}, || kbps() == LAUNCH_KBPS).await;
++	old.until("the bitrate falls", Device::report_loss, || kbps() < LAUNCH_KBPS)
++		.await;
++
++	// The old device falls silent: nobody runs it from here on.
++	let mut new = Device::connect(server, &keys).await;
++	new.until("the old connection's bitrate stays", |_| {}, || kbps() == LAUNCH_KBPS)
++		.await;
++	new.until("the new connection's reports count", Device::report_loss, || {
++		kbps() < LAUNCH_KBPS
++	})
++	.await;
++	drop(old);
++}

@@ -109,7 +109,10 @@ and the `contracts` gate step fails while that file is stale.
 (url, commit, sha256); `vendor/patches/<name>/NNNN-*.patch` changes them.
 `tools/fetch_vendor.sh` fetches into `vendor/src/<name>` and applies the patches,
 one commit per patch, so `git diff` in that tree is the next patch of the
-series. The gate runs the tests of the patched stream library.
+series. The patch of `sdl3` is in the client `tools/build_play.sh` builds alone: a
+workspace build draws with the system's SDL, where SDR content in an HDR stream
+looks washed out. The gate runs the tests of the patched stream library. A compiler
+warning fails it, in these sources as in podstage's own.
 
 ## Building the artifacts
 
@@ -194,4 +197,22 @@ other.
    ```
 
    Put two lines above the section: the AppImage to download and how to
-   check it against its `.sha256`. `release.yml` then attaches the files.
+   check it against its `.sha256`. `release.yml` then attaches the files, the
+   AppImage last; until it is there, podstage shows the release without the
+   update by button.
+
+**What every version keeps**, because the version before an update is its judge
+and the way back:
+
+- `<AppImage> --version` prints `podstage <version>` and `serve` runs the service;
+- the service answers `hello` on the local socket with a `version`;
+- `update-watch --reads` ends with 0 if the version can read the settings and
+  devices that lie there. The version before asks that before an update, and is
+  asked before *Back to*;
+- the rest of `state/` stays readable for the version before: an update copies
+  only the config and the device store, by the older version's list. A format
+  that breaks this raises the `schema` of the config, and *Back to* is refused
+  then.
+
+`crates/cli/tests/update_watch.rs` pins the first three. An update that changes
+the unit's own keys reaches the unit at the next *Setup*, not by the update.

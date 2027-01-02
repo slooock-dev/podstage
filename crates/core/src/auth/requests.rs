@@ -27,26 +27,34 @@
 //! the lock, so a flood of asks and polls cannot hold it from the
 //! writers.
 //!
+//! A podstage that wants the devices of this one asks the same way, with a
+//! request marked `handover` ([`ask_handover`]), under the same guards. It is
+//! allowed by [`hand_over`] and by nothing else: [`allow`] refuses it, so no
+//! path that lets a device in answers another podstage by mistake. Its pickup
+//! answers the device list and mints no token. The mark is written for such a
+//! request only; 0.12 reads a file that holds one as empty.
+//!
 //! The address is the caller's string for the connected peer, never a
 //! header (the service derives it); here it is an opaque key, cut to 64
 //! bytes. At most 64 addresses are kept: a new limit beyond that drops
 //! the other address whose limit ends first. Requests need no bound of
 //! their own: one waits at a time, and an answered one needs the host.
 
-use std::collections::{BTreeMap, HashSet};
+mod store;
+
 use std::fmt;
 
 use podstage_proto::Code;
-use podstage_proto::api::{DeviceRight, limits};
-use serde::{Deserialize, Serialize};
+use podstage_proto::api::{DeviceRight, HandedDevice, limits};
 
 use super::devices::{self, ListChange, in_list};
 use super::rights::{Grant, Sandboxes};
-use super::{Hash, SCHEMA, Secret, Unreadable};
+use super::{Hash, Secret, handover};
 use crate::config;
 use crate::error::{Error, Result};
 use crate::locks::FileGuard;
 use crate::run::Ctx;
+use store::{Record, State, Store, load, load_for_deny, load_raw, save, save_changed};
 
 pub(super) const FILE: &str = "requests.json";
 
@@ -86,11 +94,19 @@ impl fmt::Debug for AccessTicket {
 
 /// The answer of a poll. `Unknown` for a wrong secret, an unknown id and
 /// a request already picked up or removed alike: the id is shown on the
-/// host and proves nothing. `Allowed` carries the new token, once.
+/// host and proves nothing. `Allowed` carries the new token, once;
+/// `HandedOver` the answer to a handover, once: the devices, and what this
+/// host remembers of them until their codes arrive.
 #[derive(Debug)]
 pub enum AccessState {
     Pending,
-    Allowed { token: Secret },
+    Allowed {
+        token: Secret,
+    },
+    HandedOver {
+        devices: Vec<HandedDevice>,
+        giving: handover::Giving,
+    },
     Denied,
     Expired,
     Unknown,
@@ -106,6 +122,8 @@ pub struct AccessRequest {
     /// Unix seconds.
     pub created: u64,
     pub check: u8,
+    /// Another podstage asks for the devices of this one.
+    pub handover: bool,
 }
 
 impl fmt::Debug for AccessRequest {
@@ -116,167 +134,6 @@ impl fmt::Debug for AccessRequest {
             .field("address", &self.address)
             .field("created", &self.created)
             .finish_non_exhaustive()
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum State {
-    Pending,
-    Allowed,
-    Denied,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Record {
-    id: String,
-    name: String,
-    address: String,
-    created: u64,
-    expires: u64,
-    poll: Hash,
-    check: u8,
-    state: State,
-    /// Written with an allow that lets the device manage; None lets it
-    /// play.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    right: Option<DeviceRight>,
-    /// The sandboxes the allow gives it; written for a list only.
-    #[serde(default, skip_serializing_if = "Sandboxes::is_all")]
-    sandboxes: Sandboxes,
-}
-
-/// `requests.json`. `last`: address to the Unix second until which it
-/// may not ask.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Store {
-    schema: u32,
-    requests: Vec<Record>,
-    last: BTreeMap<String, u64>,
-    /// Set by [`Store::live`] when it dropped an entry the file still
-    /// holds, and by [`load_for_deny`] for a file that did not read as a
-    /// store. Every writer then saves, also when it changes nothing else:
-    /// an expired entry left on disk comes back to life after a jump back
-    /// into its lifetime, a pending request included.
-    #[serde(skip)]
-    pruned: bool,
-}
-
-impl Store {
-    fn empty() -> Store {
-        Store {
-            schema: SCHEMA,
-            requests: Vec::new(),
-            last: BTreeMap::new(),
-            pruned: false,
-        }
-    }
-
-    fn valid(&self) -> bool {
-        let mut ids = HashSet::new();
-        self.schema == SCHEMA
-            && self
-                .requests
-                .iter()
-                .all(|r| super::is_id(&r.id) && (10..=99).contains(&r.check) && ids.insert(&r.id))
-    }
-
-    /// What holds at `now`: requests that have not expired and limits
-    /// that have not ended. No limit is longer than [`TTL`]; one that ends
-    /// further ahead was set before the clock went back and is lifted.
-    fn live(mut self, now: u64) -> Store {
-        let before = (self.requests.len(), self.last.len());
-        self.requests.retain(|r| super::live(r.expires, now, TTL));
-        self.last.retain(|_, end| super::live(*end, now, TTL));
-        self.pruned |= before != (self.requests.len(), self.last.len());
-        self
-    }
-
-    /// The refusal of an ask from `address`: its limit first, then the
-    /// one pending slot.
-    fn refusal(&self, address: &str) -> Option<Error> {
-        if self.last.contains_key(address) {
-            Some(Error::new(Code::TooMany, "wait before asking again"))
-        } else if self.requests.iter().any(|r| r.state == State::Pending) {
-            Some(Error::new(
-                Code::RequestPending,
-                "another device is waiting for an answer",
-            ))
-        } else {
-            None
-        }
-    }
-
-    /// The record `id` when `poll` is its secret, expired ones included.
-    fn find(&self, id: &str, poll: &str) -> Option<&Record> {
-        let hit = self.requests.iter().find(|r| r.id == id)?;
-        Hash::of(poll).matches(&hit.poll).then_some(hit)
-    }
-
-    /// `address` may not ask before `until`. Beyond [`ADDRESSES_MAX`] the
-    /// other address whose limit ends first is dropped.
-    fn limit(&mut self, address: &str, until: u64) {
-        let end = self.last.entry(address.to_owned()).or_insert(0);
-        *end = (*end).max(until);
-        while self.last.len() > ADDRESSES_MAX {
-            let first = self
-                .last
-                .iter()
-                .filter(|(a, _)| a.as_str() != address)
-                .min_by_key(|(_, end)| **end)
-                .map(|(a, _)| a.clone());
-            match first {
-                Some(a) => self.last.remove(&a),
-                None => break,
-            };
-        }
-    }
-}
-
-/// The file as stored, expired entries included; empty when it is
-/// missing, unreadable or no store of this schema.
-fn load_raw(ctx: &Ctx) -> Store {
-    super::read::<Store>(ctx, FILE, Store::valid)
-        .ok()
-        .flatten()
-        .unwrap_or_else(Store::empty)
-}
-
-fn load(ctx: &Ctx, now: u64) -> Store {
-    load_raw(ctx).live(now)
-}
-
-/// The store for [`Held::deny_all`], which a switch-on relies on. A file
-/// that cannot be read fails: read as empty, the deny would deny nothing
-/// and succeed, the switch-on would pass, and the records would be back
-/// once the read works again, silently. A file that does not read as a
-/// store is empty and marked for the save, so nothing of it can return.
-fn load_for_deny(ctx: &Ctx) -> Result<Store> {
-    match super::read::<Store>(ctx, FILE, Store::valid) {
-        Ok(Some(store)) => Ok(store),
-        Ok(None) => Ok(Store::empty()),
-        Err(Unreadable::Io(e)) => Err(e),
-        Err(Unreadable::Invalid(_)) => {
-            let mut store = Store::empty();
-            store.pruned = true;
-            Ok(store)
-        }
-    }
-}
-
-fn save(ctx: &Ctx, store: &Store) -> Result<()> {
-    super::write(ctx, FILE, store)
-}
-
-/// Saves `store` when the writer `changed` it or [`Store::live`] dropped
-/// an entry.
-fn save_changed(ctx: &Ctx, store: &Store, changed: bool) -> Result<()> {
-    if changed || store.pruned {
-        save(ctx, store)
-    } else {
-        Ok(())
     }
 }
 
@@ -308,6 +165,16 @@ fn switched_on(ctx: &Ctx) -> Result<bool> {
 /// address's limit holds, `request_pending` while another request waits
 /// for an answer. The name is made unique at the pickup, not here.
 pub fn ask(ctx: &Ctx, device: &str, address: &str) -> Result<AccessTicket> {
+    file(ctx, device, address, false)
+}
+
+/// [`ask`] by a podstage named `host` that wants the devices of this one,
+/// under the same guards. The caller takes it over https only.
+pub fn ask_handover(ctx: &Ctx, host: &str, address: &str) -> Result<AccessTicket> {
+    file(ctx, host, address, true)
+}
+
+fn file(ctx: &Ctx, device: &str, address: &str, handover: bool) -> Result<AccessTicket> {
     if !switched_on(ctx)? {
         return Err(requests_off());
     }
@@ -346,6 +213,7 @@ pub fn ask(ctx: &Ctx, device: &str, address: &str) -> Result<AccessTicket> {
         state: State::Pending,
         right: None,
         sandboxes: Sandboxes::All,
+        handover,
     });
     store.limit(address, now + INTERVAL);
     save(ctx, &store)?;
@@ -356,8 +224,9 @@ pub fn ask(ctx: &Ctx, device: &str, address: &str) -> Result<AccessTicket> {
 /// `Pending` while unanswered, without the lock and without a write.
 /// `Denied` and `Expired` remove the request. `Allowed` removes it,
 /// creates the device (its name made unique now) and carries its new
-/// token: once, as the request is gone before the device is written. A
-/// device store that cannot be read refuses and leaves the allow for the
+/// token: once, as the request is gone before the device is written. For a
+/// handover `HandedOver` stands in its place and creates nothing. A device
+/// store that cannot be read refuses and leaves the allow for the
 /// next poll. Works while access requests are switched off: the host
 /// answered before.
 pub fn poll(ctx: &Ctx, id: &str, poll: &str) -> Result<AccessState> {
@@ -395,6 +264,13 @@ pub fn poll(ctx: &Ctx, id: &str, poll: &str) -> Result<AccessState> {
             save(ctx, &store)?;
             Ok(AccessState::Denied)
         }
+        State::Allowed if hit.handover => {
+            let (devices, giving) =
+                handover::give(ctx, &hit.id, &hit.poll, &hit.name, &hit.address)?;
+            store.requests.retain(|r| r.id != id);
+            save(ctx, &store)?;
+            Ok(AccessState::HandedOver { devices, giving })
+        }
         State::Allowed => {
             // Read before the request is removed: a refusal here keeps it.
             let mut known = devices::load(ctx)?;
@@ -414,16 +290,23 @@ pub fn poll(ctx: &Ctx, id: &str, poll: &str) -> Result<AccessState> {
     }
 }
 
-/// Answers the pending request `id`: allowed with `grant`, denied without.
-fn answer(ctx: &Ctx, id: &str, grant: Option<Grant>) -> Result<()> {
+/// The host's word on a request.
+enum Answer {
+    Deny,
+    Allow(Grant),
+    HandOver,
+}
+
+/// Answers the pending request `id`.
+fn answer(ctx: &Ctx, id: &str, answer: Answer) -> Result<()> {
     let _lock = super::lock(ctx)?;
     // The deciding read of the switch for an allow, under the lock a
     // change of the switch holds: an allow that waited for the lock while
     // the switch went off answers `requests_off`.
-    if grant.is_some() && !switched_on(ctx)? {
+    if !matches!(answer, Answer::Deny) && !switched_on(ctx)? {
         return Err(requests_off());
     }
-    if let Some(grant) = &grant {
+    if let Answer::Allow(grant) = &answer {
         devices::may_grant(ctx, grant.by.as_ref())?;
     }
     let now = ctx.unix_secs();
@@ -440,20 +323,37 @@ fn answer(ctx: &Ctx, id: &str, grant: Option<Grant>) -> Result<()> {
         ));
     };
     let hit = &mut store.requests[i];
-    if let Some(grant) = grant {
-        // Refused here, the request goes on waiting.
-        hit.sandboxes = devices::configured(ctx, grant.sandboxes)?;
-        hit.right = grant.right.manages().then_some(grant.right);
-        hit.state = State::Allowed;
-        hit.expires = hit.expires.max(now + PICKUP_GRACE);
-    } else {
-        hit.state = State::Denied;
-        // A denied device asking again at once would put the same
-        // question back in front of the host.
-        let address = hit.address.clone();
-        store.limit(&address, now + TTL);
+    // Refused here, the request goes on waiting.
+    match answer {
+        Answer::Allow(_) if hit.handover => {
+            return Err(config::field(
+                "handover",
+                "another podstage asks for the devices of this one",
+            ));
+        }
+        Answer::HandOver if !hit.handover => {
+            return Err(config::field("handover", "a device asks for access"));
+        }
+        Answer::Deny => {
+            hit.state = State::Denied;
+            // A denied device asking again at once would put the same
+            // question back in front of the host.
+            let address = hit.address.clone();
+            store.limit(&address, now + TTL);
+        }
+        Answer::Allow(grant) => {
+            hit.sandboxes = devices::configured(ctx, grant.sandboxes)?;
+            hit.right = grant.right.manages().then_some(grant.right);
+            allowed(hit, now);
+        }
+        Answer::HandOver => allowed(hit, now),
     }
     save(ctx, &store)
+}
+
+fn allowed(hit: &mut Record, now: u64) {
+    hit.state = State::Allowed;
+    hit.expires = hit.expires.max(now + PICKUP_GRACE);
 }
 
 /// Allows the pending request `id` with what `grant` gives; its next poll
@@ -464,9 +364,27 @@ fn answer(ctx: &Ctx, id: &str, grant: Option<Grant>) -> Result<()> {
 /// read under the store lock only (no earlier read to short-cut it);
 /// `not_found` when no live request with this id waits. A request filed
 /// before a switch-off is never allowed: the switch-off denies it, and when
-/// that deny failed the switch-on does ([`hold`]).
+/// that deny failed the switch-on does ([`hold`]). `invalid` (field
+/// `handover`) for the request of another podstage.
 pub fn allow(ctx: &Ctx, id: &str, grant: Grant) -> Result<()> {
-    answer(ctx, id, Some(grant))
+    answer(ctx, id, Answer::Allow(grant))
+}
+
+/// Allows the pending request `id` of another podstage: its next poll gets
+/// the devices of this one. Refused like [`allow`], and `invalid` (field
+/// `handover`) for the request of a device. The caller lets nobody but the
+/// host itself do it (`ops::devices`).
+pub fn hand_over(ctx: &Ctx, id: &str) -> Result<()> {
+    answer(ctx, id, Answer::HandOver)
+}
+
+/// Whether the live request `id` is one of another podstage. Takes no lock:
+/// an id keeps its kind.
+pub fn is_handover(ctx: &Ctx, id: &str) -> bool {
+    load(ctx, ctx.unix_secs())
+        .requests
+        .iter()
+        .any(|r| r.id == id && r.handover)
 }
 
 /// Runs `change` on the lists of the allowed requests, under the store lock
@@ -503,7 +421,7 @@ pub(super) fn end_allowed(ctx: &Ctx) -> Result<()> {
 /// Denies the pending request `id`; its address may not ask again for
 /// 300 s. `not_found` when no live request with this id waits.
 pub fn deny(ctx: &Ctx, id: &str) -> Result<()> {
-    answer(ctx, id, None)
+    answer(ctx, id, Answer::Deny)
 }
 
 /// The store lock, held by a change of `[web] access_requests` across
@@ -579,6 +497,7 @@ pub fn pending(ctx: &Ctx) -> Vec<AccessRequest> {
             address: r.address,
             created: r.created,
             check: r.check,
+            handover: r.handover,
         })
         .collect()
 }

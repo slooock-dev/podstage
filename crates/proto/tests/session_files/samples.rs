@@ -4,7 +4,7 @@
 
 use podstage_proto::Code;
 use podstage_proto::api::{GameKind, PrefixMode, Side, Surface};
-use podstage_proto::host::{AppCommand, Codec, Mode, StreamPhase, StreamState};
+use podstage_proto::host::{AppCommand, Codec, Guest, Mode, Sends, StreamPhase, StreamState};
 use podstage_proto::ids::{GameId, Sid};
 use podstage_proto::session_files::{
     AnswerFile, BuildRecordRef, Chroma, DynamicRange, GamesFile, LaunchFile, LaunchState,
@@ -92,6 +92,10 @@ fn share_dir() -> Vec<Sample> {
         fps: 60,
         fps_millihz: None,
     };
+    let guest = Guest {
+        device: "cd".repeat(8),
+        sends: Sends::Pads.into(),
+    };
     let stream = StreamState {
         state: StreamPhase::Grace.into(),
         device: Some("ab".repeat(32)),
@@ -99,6 +103,9 @@ fn share_dir() -> Vec<Sample> {
         since: STAMP,
         mode: Some(mode.clone()),
         codec: Some(Codec::Av1.into()),
+        lets_in: true,
+        hdr: true,
+        beside: Some(guest.clone()),
     };
     let stream_min = StreamState {
         state: StreamPhase::Idle.into(),
@@ -107,6 +114,9 @@ fn share_dir() -> Vec<Sample> {
         since: STAMP,
         mode: None,
         codec: None,
+        lets_in: false,
+        hdr: false,
+        beside: None,
     };
     let info = StreamInfo {
         width: 1920,
@@ -175,6 +185,7 @@ fn share_dir() -> Vec<Sample> {
             },
         ),
         sample("StreamFile", stream, stream_min),
+        sample("Guest", guest.clone(), guest),
         sample(
             "Mode",
             Mode {

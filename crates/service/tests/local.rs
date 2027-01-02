@@ -12,6 +12,7 @@ use hyper::header::HeaderMap;
 use podstage_service::ServeOpts;
 use podstage_service::guards::{Authority, Peer};
 use podstage_service::local::{LOCAL_COOKIE, SESSION_MAX_AGE, Tickets};
+use podstage_testkit::net::free_port;
 use podstage_testkit::{World, covers, lan_ip};
 
 use crate::common;
@@ -33,7 +34,14 @@ fn test_ticket_is_single_use_and_times_out() {
     assert_eq!(url, format!("http://{}/local?t={t}", host_of(&svc)));
 
     let first = trade(&svc, &t);
-    assert_eq!(first.header("Location"), Some("/"));
+    assert_eq!(forward_of(&first).as_deref(), Some("/"));
+    // A page without an icon makes the browser ask for /favicon.ico, a 404.
+    let page = String::from_utf8_lossy(&first.body);
+    assert!(page.contains(r#"<link rel="icon" href="/static/podstage.svg""#));
+    let html = first.header("Content-Type").unwrap();
+    assert!(html.starts_with("text/html"), "{html}");
+    let text = String::from_utf8_lossy(&first.body);
+    assert!(!text.contains(&t), "the page does not repeat the ticket");
     assert_eq!(first.header("Cache-Control"), Some("no-store"));
     assert_eq!(first.header("Referrer-Policy"), Some("no-referrer"));
     let set = first.header("Set-Cookie").unwrap();
@@ -67,7 +75,7 @@ fn test_ticket_is_single_use_and_times_out() {
 
     // The page the ticket names is where the trade sends the browser.
     let (t, _) = ticket(&svc, r#"{"page": "setup"}"#);
-    assert_eq!(trade(&svc, &t).header("Location"), Some("/#setup"));
+    assert_eq!(forward_of(&trade(&svc, &t)).as_deref(), Some("/#setup"));
     let bad = local(
         &svc,
         &Request::post("/api/v1/auth/local-ticket", r#"{"page": "x"}"#),
@@ -301,7 +309,7 @@ fn test_a_config_that_does_not_load_opens_no_lan_listener() {
     let svc = start_with(
         &world,
         ServeOpts {
-            tcp: Some(SocketAddr::from(([0, 0, 0, 0], 0))),
+            tcp: Some(SocketAddr::from(([0, 0, 0, 0], free_port()))),
             lan: Some(true),
             ..ServeOpts::default()
         },

@@ -1,5 +1,5 @@
-//! The folders a sandbox root and a sandbox HOME must never be: one rule
-//! each, used by the config's validation (load and write) and by every
+//! The folders a sandbox root, a sandbox HOME and this host's own Steam
+//! library must never be: one rule each, used by the config's validation (load and write) and by every
 //! operation that takes a folder in. A path counts as written (`..`
 //! folded, [`paths::normalize`]) and resolved ([`paths::resolve`]), the
 //! guarded folders too, so neither a `..` nor a link reaches one.
@@ -170,6 +170,67 @@ pub fn root_problem(paths: &Paths, root: &Path) -> Option<&'static str> {
         }
     }
     None
+}
+
+/// Why `folder` cannot be this host's own Steam library
+/// (`host.steam_library`); None when it can. Refused: `/`, the host home or
+/// a folder above it, a folder that is, lies in or holds the config folder,
+/// the data folder or a folder above it, a folder in the data folder other
+/// than the default one and below, a folder drives mount in, a folder the
+/// system empties, and a system folder or one in it. Each spelling is judged
+/// on its own. A spelling at or below the default folder passes the last
+/// three: the data folder's place is the XDG setting's.
+pub fn library_problem(paths: &Paths, folder: &Path) -> Option<&'static str> {
+    let f = spellings(folder);
+    if f.iter().any(|p| p.parent().is_none()) {
+        return Some("must not be the root folder");
+    }
+    if paths.home.as_deref().is_some_and(|h| holds(&f, h)) {
+        return Some("must not be the home directory or a folder above it");
+    }
+    if holds(&f, &paths.config_dir) || within(&f, &paths.config_dir) {
+        return Some("must not be, lie in or hold podstage's config folder");
+    }
+    if holds(&f, &paths.data_dir) {
+        return Some("must not be podstage's data folder or a folder above it");
+    }
+    let default = spellings(&paths.default_steam_library());
+    for p in &f {
+        if default.iter().any(|d| p.starts_with(d)) {
+            continue;
+        }
+        if in_data(paths, p) != InData::Outside {
+            return Some(
+                "must not lie in podstage's data folder outside its steam-library folder: \
+                 the other folders there are podstage's own stores",
+            );
+        }
+        if mount_base(p) {
+            return Some(
+                "must not be a folder drives mount in (/mnt, /media, /var/mnt, /run/media and \
+                 a user's folder there); a folder on a drive can be one",
+            );
+        }
+        if volatile_spelling(p) {
+            return Some(
+                "must not be or lie in a folder the system empties \
+                 (/tmp, /var/tmp, /dev/shm, /run)",
+            );
+        }
+        if system_spelling(p) {
+            return Some("must not be or lie in a system folder");
+        }
+    }
+    None
+}
+
+/// Why `folder` cannot be this host's own Steam library beside the sandbox
+/// root or HOME `homes`: games and a sandbox's files in one folder, where a
+/// delete of the sandbox or a move of the root takes the games with it.
+pub fn library_over(folder: &Path, homes: &Path) -> Option<&'static str> {
+    let f = spellings(folder);
+    (holds(&f, homes) || within(&f, homes))
+        .then_some("must not be, lie in or hold the folder of the sandboxes or a sandbox's HOME")
 }
 
 /// Why `home` cannot be a sandbox HOME; None when it can. Refused: `/`,

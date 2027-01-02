@@ -3,8 +3,14 @@
 //! it the lists and answers its calls. A head that ends or is refused
 //! starts again after a wait that doubles from the first to the longest
 //! ([`Backoff`]); a head of an image the session image no longer is
-//! starts again at once, or it keeps offering the old image's codecs. At
+//! starts again at once, or it keeps offering the old image's codecs, and
+//! so does one whose GPU probe was dropped ([`host::probe_due`]). At
 //! the service's stop the head stops with it.
+//!
+//! The head's ports are open on the LAN only with a reason ([`host::listen`]):
+//! access from the network, or a paired Moonlight. Each tick compares the
+//! two, and a change starts the head again with the other network; it is
+//! announced over mDNS only while its ports are open.
 //!
 //! No podman call watches the head: its end closes the subscribed
 //! connection, and its image is compared every tick with the facts the
@@ -25,6 +31,7 @@ use std::time::{Duration, Instant};
 use podstage_core::config;
 use podstage_core::error::{Error, Result};
 use podstage_core::ops::host;
+use podstage_core::podman::argv::Listen;
 use podstage_core::podman::image::Facts;
 use podstage_core::session::apps;
 use podstage_core::session::headlink::Head;
@@ -88,6 +95,10 @@ enum End {
     Lost(String),
     /// The session image changed under it.
     Outdated,
+    /// The GPU is to be probed again.
+    Probe,
+    /// Its ports belong elsewhere now.
+    Moved(Listen),
     /// No session image of this version is built: the reason.
     NoImage(String),
 }
@@ -134,6 +145,22 @@ pub(super) async fn run(shared: Arc<Shared>, opts: Arc<CompanionOpts>) {
                 backoff.reset();
                 continue;
             }
+            End::Probe => {
+                log::info!("the head starts again: the GPU is probed anew");
+                backoff.reset();
+                continue;
+            }
+            End::Moved(to) => {
+                log::info!(
+                    "the head starts again: its ports {}",
+                    match to {
+                        Listen::Lan => "open on the LAN",
+                        Listen::Closed => "close, no Moonlight needs them",
+                    }
+                );
+                backoff.reset();
+                continue;
+            }
             End::Lost(why) => {
                 if last.as_deref() != Some(why.as_str()) {
                     log::warn!("the head does not serve, it starts again: {why}");
@@ -166,9 +193,11 @@ async fn keep(
     jobs: &mut watch::Receiver<u64>,
 ) -> End {
     let (ctx, image) = (shared.ctx.clone(), shared.snapshot.image().clone());
+    // A register that does not read names no Moonlight the head could serve.
+    let listen = listen(shared).await.unwrap_or(Listen::Closed);
     // Awaited to its end: a start cut off by the stop would leave a head
     // the stop below does not see.
-    let started = blocking(move || host::start_head(&ctx, &image)).await;
+    let started = blocking(move || host::start_head(&ctx, &image, listen)).await;
     if !matches!(&started, Err(e) if e.code == Code::ImageMissing) {
         set_image_missing(shared, false);
     }
@@ -196,16 +225,8 @@ async fn keep(
     let replier = calls.replier();
     shared.companion.set_up(true);
     log::info!("the head serves");
-    let ctx = shared.ctx.clone();
-    shared.discovery.set_head_addresses(discovery::host_ipv4());
-    let announced = blocking(move || {
-        config::load(&ctx).map(|cfg| (cfg.host.name_in_use(&ctx), cfg.host.port_base))
-    });
-    match announced.await {
-        Ok((name, port)) => shared
-            .discovery
-            .set_head(Some((apps::safe_name(&name), port))),
-        Err(e) => log::warn!("the head is not announced: {e}"),
+    if listen == Listen::Lan {
+        announce(shared).await;
     }
     let (ctx, companion) = (shared.ctx.clone(), shared.companion.clone());
     let _ = blocking(move || {
@@ -250,6 +271,14 @@ async fn keep(
                 if host::head_outdated(&ran, now.as_ref()) {
                     return End::Outdated;
                 }
+                if host::probe_due(&shared.ctx) {
+                    return End::Probe;
+                }
+                // A register that does not read leaves the head where it is.
+                match self::listen(shared).await {
+                    Ok(now) if now != listen => return End::Moved(now),
+                    _ => {}
+                }
             }
             // A job started or ended: a build or a prune may have made
             // another image. One look, shared with the next state build.
@@ -270,6 +299,28 @@ async fn keep(
             }
             _ = discovery::stopped(stop) => return End::Stop,
         }
+    }
+}
+
+/// [`host::listen`] for the LAN access this service runs with
+/// (`serve --bind` included).
+async fn listen(shared: &Arc<Shared>) -> Result<Listen> {
+    let (ctx, lan) = (shared.ctx.clone(), shared.lan_bound());
+    blocking(move || host::listen(&ctx, lan)).await
+}
+
+/// Asks for the Moonlight record of the head that serves now.
+async fn announce(shared: &Arc<Shared>) {
+    let ctx = shared.ctx.clone();
+    shared.discovery.set_head_addresses(discovery::host_ipv4());
+    let named = blocking(move || {
+        config::load(&ctx).map(|cfg| (cfg.host.name_in_use(&ctx), cfg.host.port_base))
+    });
+    match named.await {
+        Ok((name, port)) => shared
+            .discovery
+            .set_head(Some((apps::safe_name(&name), port))),
+        Err(e) => log::warn!("the head is not announced: {e}"),
     }
 }
 

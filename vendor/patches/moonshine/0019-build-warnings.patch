@@ -1,0 +1,200 @@
+Why: podstage builds the library without its control panel, and there the panel's page certificate, its guide setting and `qrcode` were dead code. They belong to the feature `ui` now. rustls deprecates `ServerConfig::builder`, tokio `AsyncFd::new`; the replacement for the latter is in tokio 1.53.3.
+diff --git a/Cargo.lock b/Cargo.lock
+index 91fc2ea..850baad 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -4452,9 +4452,9 @@ checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
+ 
+ [[package]]
+ name = "tokio"
+-version = "1.53.1"
++version = "1.53.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "202caea871b69668250d242070849eb495be178ed697a3e98aebce5bc81a0bed"
++checksum = "ce3335fa71841cda333a58d7615b03901380ecf09d59b3296d21f8bbac0dde4e"
+ dependencies = [
+  "bytes",
+  "libc",
+diff --git a/Cargo.toml b/Cargo.toml
+index 55787cc..addef4a 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -16,7 +16,7 @@ default = ["cli", "ui", "notify"]
+ # moonshine-tools) set `default-features = false` to skip its dependencies.
+ cli = ["dep:clap", "dep:tracing-subscriber"]
+ # The web control panel.
+-ui = ["dep:moonshine-ui", "dep:toml_edit"]
++ui = ["dep:moonshine-ui", "dep:qrcode", "dep:toml_edit"]
+ # A desktop notification for each pairing request, whose action opens the PIN page. A pushed
+ # client register (`ClientManager::pushed`) announces nothing either way.
+ notify = ["dep:notify-rust", "dep:open"]
+@@ -93,7 +93,7 @@ spake2 = "0.4.0"
+ steamlocate = "2.1.0"
+ strum_macros = "0.28.0"
+ tempfile = "3.27.0"
+-tokio = { version = "1.52.3", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "tracing"] }
++tokio = { version = "1.53.3", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "tracing"] }
+ tokio-enet = "0.3.1"
+ tokio-rustls = "0.26.4"
+ toml = "1.1.2"
+@@ -109,7 +109,7 @@ yaml_serde = "0.10"
+ zbus = { version = "5.18.0", features = ["blocking"] }
+ zeroize = "1.8"
+ if-addrs = "0.15"
+-qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
++qrcode = { version = "0.15.0", default-features = false, features = ["svg"], optional = true }
+ pipewire = { version = "0.10", features = ["v1_0_0"] }
+ 
+ [dev-dependencies]
+diff --git a/src/session/stream/video/pacing.rs b/src/session/stream/video/pacing.rs
+index 75dd649..e6fc368 100644
+--- a/src/session/stream/video/pacing.rs
++++ b/src/session/stream/video/pacing.rs
+@@ -109,7 +109,10 @@ impl Timer {
+ 			return Err(std::io::Error::last_os_error());
+ 		}
+ 		// SAFETY: a new descriptor that nothing else owns.
+-		AsyncFd::new(unsafe { OwnedFd::from_raw_fd(fd) }).map(Self)
++		let fd = unsafe { OwnedFd::from_raw_fd(fd) };
++		// SAFETY: the `OwnedFd` keeps this descriptor open as long as the `AsyncFd` holds it, and
++		// nothing takes it out or replaces it.
++		Ok(Self(unsafe { AsyncFd::register(fd) }?))
+ 	}
+ 
+ 	async fn sleep(&self, duration: Duration) {
+diff --git a/src/state.rs b/src/state.rs
+index 545468d..b44f5a6 100644
+--- a/src/state.rs
++++ b/src/state.rs
+@@ -250,6 +250,7 @@ impl PersistentState {
+ 	}
+ 
+ 	/// Whether the control panel opens its guide at start.
++	#[cfg(feature = "ui")]
+ 	pub(crate) fn show_guide(&self) -> Result<bool, ()> {
+ 		let data = self
+ 			.data
+@@ -259,6 +260,7 @@ impl PersistentState {
+ 	}
+ 
+ 	/// Set whether the control panel opens its guide at start, and save when it changed.
++	#[cfg(feature = "ui")]
+ 	pub(crate) fn set_show_guide(&self, show: bool) -> Result<(), ()> {
+ 		let changed = {
+ 			let mut data = self
+diff --git a/src/tls.rs b/src/tls.rs
+index c77f209..8afad95 100644
+--- a/src/tls.rs
++++ b/src/tls.rs
+@@ -1,7 +1,9 @@
+ use std::fmt;
+ use std::fs::File;
+ use std::io::{BufReader, ErrorKind, Write};
+-use std::path::{Path, PathBuf};
++use std::path::Path;
++#[cfg(feature = "ui")]
++use std::path::PathBuf;
+ use std::sync::Arc;
+ use std::time::{Duration, SystemTime};
+ 
+@@ -32,6 +34,13 @@ use aws_lc_rs::signature::{
+ 	RSA_PSS_2048_8192_SHA384, RSA_PSS_2048_8192_SHA512, UnparsedPublicKey,
+ };
+ 
++/// The process's crypto provider, or else that of aws-lc-rs.
++fn crypto_provider() -> Arc<CryptoProvider> {
++	CryptoProvider::get_default()
++		.cloned()
++		.unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
++}
++
+ /// A lenient client certificate verifier that mirrors Sunshine's validation behavior.
+ ///
+ /// This verifier accepts X.509 v1, v2, and v3 certificates, ignoring:
+@@ -50,11 +59,8 @@ struct LenientClientCertVerifier {
+ 
+ impl LenientClientCertVerifier {
+ 	fn new() -> Self {
+-		let provider = CryptoProvider::get_default()
+-			.cloned()
+-			.unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+ 		Self {
+-			supported_algs: provider.signature_verification_algorithms,
++			supported_algs: crypto_provider().signature_verification_algorithms,
+ 		}
+ 	}
+ 
+@@ -309,7 +315,9 @@ fn load_tls_files<P: AsRef<Path>>(certificate: P, private_key: P) -> Result<Serv
+ 	let certs = load_certs(certificate.as_ref())?;
+ 	let key = load_private_key(private_key.as_ref())?;
+ 
+-	let config = ServerConfig::builder()
++	let config = ServerConfig::builder_with_provider(crypto_provider())
++		.with_safe_default_protocol_versions()
++		.map_err(|e| tracing::error!("Failed to create TLS configuration: {}", e))?
+ 		.with_client_cert_verifier(Arc::new(LenientClientCertVerifier::new()))
+ 		.with_single_cert(certs, key)
+ 		.map_err(|e| tracing::error!("Failed to create TLS configuration: {}", e))?;
+@@ -322,6 +330,7 @@ fn load_tls_files<P: AsRef<Path>>(certificate: P, private_key: P) -> Result<Serv
+ /// client certificate.
+ ///
+ /// `names` are the host names the control panel answers to.
++#[cfg(feature = "ui")]
+ pub(crate) fn control_panel_tls_config(config: &Config, names: &[String]) -> Result<ServerConfig, ()> {
+ 	let (certificate, private_key) = match (&config.ui.certificate, &config.ui.private_key) {
+ 		(Some(certificate), Some(private_key)) => (certificate.clone(), private_key.clone()),
+@@ -333,7 +342,9 @@ pub(crate) fn control_panel_tls_config(config: &Config, names: &[String]) -> Res
+ 	};
+ 	let certs = load_certs(&certificate)?;
+ 	let key = load_private_key(&private_key)?;
+-	let mut tls = ServerConfig::builder()
++	let mut tls = ServerConfig::builder_with_provider(crypto_provider())
++		.with_safe_default_protocol_versions()
++		.map_err(|e| tracing::error!("Failed to create the control panel's TLS configuration: {e}"))?
+ 		.with_no_client_auth()
+ 		.with_single_cert(certs, key)
+ 		.map_err(|e| tracing::error!("Failed to create the control panel's TLS configuration: {e}"))?;
+@@ -343,9 +354,11 @@ pub(crate) fn control_panel_tls_config(config: &Config, names: &[String]) -> Res
+ 
+ /// How long the control panel's own certificate is valid. Browsers refuse longer validity for
+ /// web pages, also for a certificate the user accepted.
++#[cfg(feature = "ui")]
+ const PAGE_CERTIFICATE_DAYS: u64 = 397;
+ 
+ /// Make a new page certificate when the current one expires within this many days.
++#[cfg(feature = "ui")]
+ const PAGE_CERTIFICATE_RENEW_DAYS: u64 = 30;
+ 
+ /// The control panel's self-signed certificate, next to the GameStream certificate. It is not the
+@@ -354,6 +367,7 @@ const PAGE_CERTIFICATE_RENEW_DAYS: u64 = 30;
+ ///
+ /// The file stays as long as it is valid and holds all of `names` and this computer's addresses,
+ /// so the browser keeps the user's exception. Returns the certificate and key paths.
++#[cfg(feature = "ui")]
+ fn load_or_create_page_certificate(config: &Config, names: &[String]) -> Result<(PathBuf, PathBuf), ()> {
+ 	let directory = config
+ 		.webserver
+@@ -420,6 +434,7 @@ fn load_or_create_page_certificate(config: &Config, names: &[String]) -> Result<
+ 
+ /// Whether the page certificate exists, has a key, stays valid for a while and names everything in
+ /// `wanted`.
++#[cfg(feature = "ui")]
+ fn page_certificate_is_current(certificate_path: &Path, key_path: &Path, wanted: &[String]) -> bool {
+ 	if !key_path.exists() {
+ 		return false;
+@@ -461,6 +476,7 @@ fn page_certificate_is_current(certificate_path: &Path, key_path: &Path, wanted:
+ 		.all(|name| names.iter().any(|have| have.eq_ignore_ascii_case(name)))
+ }
+ 
++#[cfg(feature = "ui")]
+ fn load_certs_quiet(path: &Path) -> Result<Vec<CertificateDer<'static>>, ()> {
+ 	let mut reader = BufReader::new(File::open(path).map_err(|_| ())?);
+ 	rustls_pemfile::certs(&mut reader)
+@@ -469,6 +485,7 @@ fn load_certs_quiet(path: &Path) -> Result<Vec<CertificateDer<'static>>, ()> {
+ }
+ 
+ /// Write a file that only the user can read.
++#[cfg(feature = "ui")]
+ fn write_private_file(path: &Path, contents: &[u8]) -> Result<(), ()> {
+ 	use std::os::unix::fs::OpenOptionsExt;
+ 	let mut file = std::fs::OpenOptions::new()

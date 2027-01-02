@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use podstage_core::ops::devices::{HEAD_CONNECT, PAIR_WAIT};
+use podstage_core::ops::play::{ASK_WAIT, TICKET_WAIT};
 use podstage_proto::api::ROUTES;
 use podstage_service::jobs::Spec;
 use podstage_service::routes::{Answer, Reply, Req};
@@ -77,7 +78,7 @@ fn test_the_default_handler_limit_outlasts_every_long_call() {
     // A pairing waits up to PAIR_WAIT for the PIN after the connect to the
     // head; the handler limit must not cut it. A session start runs as a
     // job (up to 110 s) and is never bounded by it.
-    covers!("R-HST-05", "F-DEV-10");
+    covers!("R-HST-05", "F-DEV-10", "F-BSD-01");
     let limits = Limits::default();
     assert!(limits.handler >= Duration::from_secs(180), "{limits:?}");
     // The limit the pairing route itself runs under: a per-route value
@@ -86,6 +87,14 @@ fn test_the_default_handler_limit_outlasts_every_long_call() {
     let pair = handler_limit(&limits, route("devices.pair"));
     let worst = PAIR_WAIT + HEAD_CONNECT + limits.socket_timeout;
     assert!(pair.is_none_or(|d| d > worst), "{pair:?} against {worst:?}");
+    // A ticket beside the device that plays waits for the link, its hello and
+    // the player's answer.
+    let ticket = handler_limit(&limits, route("play.stream"));
+    let worst = 2 * TICKET_WAIT + ASK_WAIT + limits.socket_timeout;
+    assert!(
+        ticket.is_none_or(|d| d > worst),
+        "{ticket:?} against {worst:?}"
+    );
     // Every route the limit leaves alone exists and is no job route.
     for id in HANDLER_UNBOUNDED {
         assert!(route(id).lane.is_none(), "{id}");

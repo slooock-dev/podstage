@@ -1,4 +1,5 @@
-//! Steam's binary KeyValues, the format of `shortcuts.vdf`.
+//! Steam's binary KeyValues, the format of `shortcuts.vdf` and of the maps
+//! in Steam's caches ([`map_at`]).
 //!
 //! A map is a sequence of fields `<type byte><key>\0<value>` closed by
 //! 0x08; the file is the top-level map. Keys and strings are bytes, not
@@ -23,6 +24,11 @@ const INT64: u8 = 0x0A;
 /// Steam's `shortcuts.vdf` nests three deep; the bound keeps a crafted
 /// file off the end of the stack.
 const MAX_DEPTH: usize = 32;
+/// The most fields [`map_at`] reads, those of inner maps among them. The
+/// caches are files a game in the container can write; a field takes some
+/// 50 bytes of memory for as few as 3 in the file. The largest app of a
+/// small account has 1,300.
+const MAX_FIELDS: usize = 200_000;
 
 /// A parsed binary KeyValues file: the fields of its top-level map.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,11 +36,12 @@ pub struct BinDoc {
     pub root: Vec<Field>,
 }
 
-/// One field of a map, in file order. Keys may repeat; all are kept.
+/// One field of a map, in file order. Keys may repeat; all are kept. `B`
+/// holds keys and strings: their own bytes, or a slice of the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Field {
-    pub key: Vec<u8>,
-    pub value: Value,
+pub struct Field<B = Vec<u8>> {
+    pub key: B,
+    pub value: Value<B>,
 }
 
 /// A field's value by its wire type. `Int32` is unsigned: a shortcut's
@@ -42,9 +49,9 @@ pub struct Field {
 /// `Float32` holds the IEEE 754 bits, so any value, a NaN included, writes
 /// back as it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Value {
-    Map(Vec<Field>),
-    Str(Vec<u8>),
+pub enum Value<B = Vec<u8>> {
+    Map(Vec<Field<B>>),
+    Str(B),
     Int32(u32),
     Float32(u32),
     UInt64(u64),
@@ -56,12 +63,37 @@ pub enum Value {
 /// after the top-level map are `Code::Invalid` with the offset in the
 /// detail and as the extra `offset`; no type is skipped.
 pub fn parse(bytes: &[u8]) -> Result<BinDoc> {
-    let mut r = Reader { b: bytes, pos: 0 };
+    let mut r = Reader {
+        b: bytes,
+        pos: 0,
+        keys: None,
+        left: usize::MAX,
+    };
     let root = r.map(0)?;
     if r.pos != bytes.len() {
         return Err(invalid(r.pos, "trailing data"));
     }
     Ok(BinDoc { root })
+}
+
+/// The map that begins at offset `at` of a larger file, and the offset
+/// behind it. With `keys` a field's key is a 32 bit number into them
+/// instead of the text itself. Nothing is copied: one long key may be that
+/// of every field. Refused like [`parse`], without its look at what
+/// follows, and beyond 200,000 fields.
+pub(crate) fn map_at<'a>(
+    bytes: &'a [u8],
+    at: usize,
+    keys: Option<&'a [&'a [u8]]>,
+) -> Result<(Vec<Field<&'a [u8]>>, usize)> {
+    let mut r = Reader {
+        b: bytes,
+        pos: at,
+        keys,
+        left: MAX_FIELDS,
+    };
+    let map = r.map(0)?;
+    Ok((map, r.pos))
 }
 
 impl BinDoc {
@@ -82,11 +114,11 @@ impl BinDoc {
 
 /// The value of the last field `key` of `fields`: the one a dict read
 /// from the file keeps.
-pub fn last<'a>(fields: &'a [Field], key: &str) -> Option<&'a Value> {
+pub fn last<'a, B: AsRef<[u8]>>(fields: &'a [Field<B>], key: &str) -> Option<&'a Value<B>> {
     fields
         .iter()
         .rev()
-        .find(|f| f.key == key.as_bytes())
+        .find(|f| f.key.as_ref() == key.as_bytes())
         .map(|f| &f.value)
 }
 
@@ -104,10 +136,13 @@ pub fn set(fields: &mut Vec<Field>, key: &str, value: Value) {
 struct Reader<'a> {
     b: &'a [u8],
     pos: usize,
+    keys: Option<&'a [&'a [u8]]>,
+    /// So many more fields are read.
+    left: usize,
 }
 
-impl Reader<'_> {
-    fn map(&mut self, depth: usize) -> Result<Vec<Field>> {
+impl<'a> Reader<'a> {
+    fn map<B: From<&'a [u8]>>(&mut self, depth: usize) -> Result<Vec<Field<B>>> {
         if depth > MAX_DEPTH {
             return Err(invalid(self.pos, "maps nested deeper than 32"));
         }
@@ -124,11 +159,15 @@ impl Reader<'_> {
             if ![MAP, STR, INT32, FLOAT32, UINT64, INT64].contains(&kind) {
                 return Err(invalid(at, &format!("unknown type 0x{kind:02x}")));
             }
+            let Some(left) = self.left.checked_sub(1) else {
+                return Err(invalid(at, "too many fields"));
+            };
+            self.left = left;
             self.pos += 1;
-            let key = self.cstr()?;
+            let key = self.key()?.into();
             let value = match kind {
                 MAP => Value::Map(self.map(depth + 1)?),
-                STR => Value::Str(self.cstr()?),
+                STR => Value::Str(self.cstr()?.into()),
                 INT32 => Value::Int32(u32::from_le_bytes(self.take()?)),
                 FLOAT32 => Value::Float32(u32::from_le_bytes(self.take()?)),
                 UINT64 => Value::UInt64(u64::from_le_bytes(self.take()?)),
@@ -138,13 +177,27 @@ impl Reader<'_> {
         }
     }
 
+    fn key(&mut self) -> Result<&'a [u8]> {
+        let Some(keys) = self.keys else {
+            return self.cstr();
+        };
+        let at = self.pos;
+        let number = u32::from_le_bytes(self.take()?);
+        usize::try_from(number)
+            .ok()
+            .and_then(|n| keys.get(n))
+            .copied()
+            .ok_or_else(|| invalid(at, "a key without a name"))
+    }
+
     /// The bytes up to the next NUL, which is consumed.
-    fn cstr(&mut self) -> Result<Vec<u8>> {
-        let rest = self.b.get(self.pos..).unwrap_or_default();
+    fn cstr(&mut self) -> Result<&'a [u8]> {
+        let bytes: &'a [u8] = self.b;
+        let rest = bytes.get(self.pos..).unwrap_or_default();
         let Some(len) = rest.iter().position(|&c| c == 0) else {
             return Err(invalid(self.pos, "unterminated string"));
         };
-        let s = rest.get(..len).unwrap_or_default().to_vec();
+        let s = rest.get(..len).unwrap_or_default();
         self.pos += len + 1;
         Ok(s)
     }

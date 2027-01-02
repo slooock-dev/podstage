@@ -41,6 +41,38 @@ fn argv(a: &[String; 7]) -> Vec<&str> {
     a.iter().map(String::as_str).collect()
 }
 
+/// An update the sandbox's Steam loaded goes with the storage. A manifest
+/// that still names its version would pass the host's files off as new.
+#[test]
+fn test_clear_overlay_forgets_the_versions_that_went_with_it() {
+    covers!("F-SBX-05");
+    let w = world();
+    w.sandboxes(&[
+        ("stream-a", 47989, ""),
+        ("stream-b", 48289, "library_rw = true"),
+    ]);
+    for (name, stays) in [("stream-a", false), ("stream-b", true)] {
+        let home = w.homes().join(name);
+        let at = home.join(".local/share/Steam/steamapps");
+        let says = |appid: u32, dir: &str| {
+            let text = format!(
+                "\"AppState\"\n{{\n\t\"appid\"\t\t\"{appid}\"\n\t\"name\"\t\t\"{dir}\"\n\
+                 \t\"StateFlags\"\t\t\"4\"\n\t\"installdir\"\t\t\"{dir}\"\n}}\n"
+            );
+            put(at.join(format!("appmanifest_{appid}.acf")), &text);
+        };
+        says(1001, "Shared");
+        says(1002, "Own");
+        fs::create_dir_all(at.join("common/Own")).unwrap();
+        symlink("/games/common/Shared", at.join("common/Shared")).unwrap();
+        put(overlay::root(&w.ctx, &home).join("slot/upper/f"), "x");
+        w.idle();
+        sandbox::clear_overlay(&w.ctx, &sid(name), &Lines::default()).unwrap();
+        assert_eq!(at.join("appmanifest_1001.acf").exists(), stays, "{name}");
+        assert!(at.join("appmanifest_1002.acf").exists(), "its own stays");
+    }
+}
+
 #[test]
 fn test_clear_overlay_removes_the_storage_and_fails_loudly() {
     covers!("F-SBX-05", "R-SBX-08");

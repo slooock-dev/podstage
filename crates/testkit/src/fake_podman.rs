@@ -20,23 +20,26 @@
 //! | `stop -t <n> -- <name>`                                 | `calls::stop`                             |
 //! | `rm -- <id>`                                            | `prune::remove`                           |
 //! | `rm -f -t 0 -- <name or id>` (the LAN switch only)      | `calls::remove_switch`                    |
-//! | `images --filter dangling=true --filter label=io.podstage.image=<v> --format json` | `prune::superseded` |
-//! | `images --filter label=<key>[=<v>] --format json`       | `doctor::older_images`, `setup::uninstall` |
+//! | `images --filter label=<key>[=<v>] --format json`       | `prune::builds`, `doctor::older_images`, `setup::uninstall` |
 //! | `image exists <tag or id>`                              | `image::labels`, `setup::uninstall`       |
 //! | `image inspect --format json <tag or id>`               | `image::labels`                           |
 //! | `image rm -- <id>` (untagged, or tagged without `io.podstage.image`) | `prune::remove`, the fix `old-images.remove` |
-//! | `image rm -- <tag>`                                     | `setup::uninstall`                        |
+//! | `image rm -- <tag>`                                     | `renew::image`, `prune::remove`, `setup::uninstall` |
+//! | `build -t <tag> [--build-arg <k>=<v> \| --label <k>=<v>]… <folder>` | `renew::image` |
+//! | `tag <tag or id> <new tag>`                             | `renew::image`                            |
+//! | `run --rm --pull=never --entrypoint …/podstage-healthcheck … <tag>` | `renew::image` |
 //!
 //! A container is found by its name or its whole id, an image by its tag
 //! or its whole id, as the callers pass them. podman's own state words are
 //! kept as given, so an unknown word reaches the caller. A listing keeps
-//! the order the table was filled in. An image has at most one tag, and
-//! it is dangling when it has none.
+//! the order the table was filled in. An image may have several tags, a
+//! tag names one image. `image rm` by a tag takes the tag, and the image
+//! with its last one.
 //!
 //! The builders refuse what podman cannot have: a container whose image id
 //! names no added image (compared as the core's `same_image` does: case,
 //! `sha256:`, a prefix of 12 or more characters), a duplicate container
-//! name or id, a duplicate image id, a second tag. `image rm` keeps an
+//! name or id, a duplicate image id, a tag another image has. `image rm` keeps an
 //! image any container still uses by that same comparison. `image rm` by
 //! id of a tagged image that carries `io.podstage.image` fails the test:
 //! only the uninstall removes this version's tagged build, and by its tag.
@@ -57,15 +60,18 @@
 use std::sync::{Arc, Mutex};
 
 use podstage_core::podman::calls::{HEAD_LABEL, LAN_LABEL, OLD_CONTAINER, OLD_NAME, SESSION_NAMES};
-use podstage_core::podman::image::IMAGE_LABEL;
+use podstage_core::podman::image::{CONTRACT_LABEL, HOST_BUILD_LABEL, IMAGE_LABEL, SRC_HASH_LABEL};
 use podstage_core::run::{Cmd, Outcome};
+use podstage_proto::host::CONTRACT;
 use serde_json::{Value, json};
 
 use crate::fake_run::{FakeRun, State};
 use crate::lock;
 
 mod answers;
+mod build;
 use answers::*;
+pub use build::SOUND_REPORT;
 
 /// States from which a container can be removed without force.
 const REMOVABLE: [&str; 6] = [
@@ -103,6 +109,7 @@ struct ImageRow {
 struct Table {
     containers: Vec<ContainerRow>,
     images: Vec<ImageRow>,
+    builds: build::Builds,
 }
 
 /// The table behind [`FakeRun::podman`]; clones share it.
@@ -169,6 +176,11 @@ impl PodmanFake {
         register(&["rm"], rm);
         register(&["images"], images);
         register(&["image"], image);
+        register(&["build"], build::build);
+        register(&["tag"], build::tag);
+        // More words than the throwaway runs a test declares itself.
+        let check = ["run", "--rm", "--pull=never", "--entrypoint"];
+        register(&check, build::check);
         PodmanFake { table }
     }
 
@@ -226,6 +238,29 @@ impl PodmanFake {
 
     pub fn remove_image(&self, id: &str) {
         lock(&self.table).images.retain(|i| i.id != id);
+    }
+
+    /// The id of the image `tag` names.
+    pub fn tagged(&self, tag: &str) -> Option<String> {
+        let t = lock(&self.table);
+        find_image(&t, tag).map(|n| t.images[n].id.clone())
+    }
+
+    /// The ids of all images, in the order they came.
+    pub fn image_ids(&self) -> Vec<String> {
+        let t = lock(&self.table);
+        t.images.iter().map(|i| i.id.clone()).collect()
+    }
+
+    /// Every build from now on ends with `status` and prints `out`.
+    pub fn build_ends(&self, status: i32, out: &str) {
+        lock(&self.table).builds.build = (status, out.into());
+    }
+
+    /// Every check of a build from now on ends with `status` and prints
+    /// `report`; without this it is [`SOUND_REPORT`].
+    pub fn check_ends(&self, status: i32, report: &str) {
+        lock(&self.table).builds.check = (status, report.into());
     }
 
     pub fn has_container(&self, name: &str) -> bool {
@@ -341,14 +376,8 @@ pub struct ImageBuilder<'a> {
 }
 
 impl ImageBuilder<'_> {
-    /// The tag; an image with none is dangling. One tag at most.
+    /// A tag; an image with none is dangling.
     pub fn name(mut self, name: &str) -> Self {
-        if !self.row.names.is_empty() {
-            crate::fail(format!(
-                "podman preset: image {} has a second tag",
-                self.row.id
-            ));
-        }
         self.row.names.push(name.into());
         self
     }
@@ -363,21 +392,23 @@ impl ImageBuilder<'_> {
         self
     }
 
-    /// Fails the test for an image id that is already in the table.
+    /// Fails the test for an image id or a tag that is already in the
+    /// table.
     pub fn add(self) {
         let row = self.row;
         let repeated = {
             let mut t = lock(&self.fake.table);
-            let repeated = t.images.iter().any(|i| i.id == row.id);
-            if !repeated {
-                t.images.push(row.clone());
+            let keys: Vec<&String> = row.names.iter().chain([&row.id]).collect();
+            let repeated = keys.into_iter().find(|key| find_image(&t, key).is_some());
+            let repeated = repeated.cloned();
+            if repeated.is_none() {
+                t.images.push(row);
             }
             repeated
         };
-        if repeated {
+        if let Some(key) = repeated {
             crate::fail(format!(
-                "podman preset: image {} is already in the table",
-                row.id
+                "podman preset: image {key} is already in the table"
             ));
         }
     }

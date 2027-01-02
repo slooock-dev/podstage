@@ -14,7 +14,7 @@ use super::avahi::{Live, Record, alternative, free, publish};
 use super::{SERVER_RUNNING, STATE_COLLISION, STATE_FAILURE, Want, base_name};
 
 pub(super) struct Publisher {
-    conn: Connection,
+    pub(super) conn: Connection,
     /// The node name that names the `_podstage._tcp` record; None reads
     /// the system's.
     node: Option<OsString>,

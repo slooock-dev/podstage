@@ -17,6 +17,8 @@
 //! - A pair's agreed state belongs to its identity `[host_real, session
 //!   path]` and follows only a folder that was really moved (R-SAV-08).
 //! - Every write to a side is preceded by a snapshot of it (R-SAV-05).
+//! - A game that left a process behind syncs ahead only by the rules of
+//!   [`interim`]; its marker stays, and the post still counts.
 //! - A game is alive by its recorded pid (start time and pid namespace),
 //!   by the marker in a process environment, or by a held prefix lock;
 //!   engine runs never count (R-SAV-11 to R-SAV-14).
@@ -24,6 +26,7 @@
 pub mod candidates;
 pub mod engine;
 pub mod host;
+pub mod interim;
 pub mod liveness;
 pub mod mirror;
 pub mod pairs;

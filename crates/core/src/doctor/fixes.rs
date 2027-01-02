@@ -62,6 +62,16 @@ pub const IMAGE_BUILD: Fix = Fix {
     all: false,
     by_hand: false,
 };
+/// Fetches NVIDIA's graphics libraries for a driver that came without them
+/// (`setup::nvidia`). A download of someone else's software under their
+/// licence: only the press on this one fix is the owner's agreement, so
+/// never in fix all.
+pub const NVIDIA_FETCH: Fix = Fix {
+    id: "nvidia.fetch",
+    root: false,
+    all: false,
+    by_hand: false,
+};
 /// Removes the superseded builds of the session image
 /// (`podman::image::prune`; refused while a session runs). Not in fix all.
 pub const IMAGE_PRUNE: Fix = Fix {

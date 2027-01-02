@@ -1,0 +1,131 @@
+Why: podstage's client can open Steam with a button of the user's choice, which it sends as Home. Back held must not open Steam as well in that client's stream, and Moonlight clients of the same session keep it, so home_button.hold_ms cannot be 0. home_button.own_home, no setting of the file, turns the remap off while it is true; the streamer sets it with each launch and resume. A pad reads it with every event.
+diff --git a/src/session/stream/control/input/gamepad.rs b/src/session/stream/control/input/gamepad.rs
+index c0f4919..6b82149 100644
+--- a/src/session/stream/control/input/gamepad.rs
++++ b/src/session/stream/control/input/gamepad.rs
+@@ -1,4 +1,5 @@
+ use std::sync::Arc;
++use std::sync::atomic::AtomicBool;
+ 
+ use serde::{Deserialize, Serialize};
+ use strum_macros::FromRepr;
+@@ -40,6 +41,11 @@ pub struct HomeButtonConfig {
+ 	/// doesn't trigger the host's overlay (Steam, desktop, etc.). The
+ 	/// hold-to-Home remap-generated Home is unaffected.
+ 	pub suppress_home: bool,
++
++	/// The client that streams now has a Home button of its own: no remap while this is true. The
++	/// program that streams for the clients keeps a clone and sets it for each of them.
++	#[serde(skip)]
++	pub own_home: Arc<AtomicBool>,
+ }
+ 
+ impl Default for HomeButtonConfig {
+@@ -49,6 +55,7 @@ impl Default for HomeButtonConfig {
+ 			rumble_duration_ms: 50,
+ 			rumble_intensity: 0.5,
+ 			suppress_home: false,
++			own_home: Arc::default(),
+ 		}
+ 	}
+ }
+diff --git a/src/session/stream/control/input/remap.rs b/src/session/stream/control/input/remap.rs
+index cefe379..7265ccb 100644
+--- a/src/session/stream/control/input/remap.rs
++++ b/src/session/stream/control/input/remap.rs
+@@ -10,6 +10,8 @@
+ //! and `advance()` on a timer when deadlines fire. `source_pressed` is tracked
+ //! internally so `advance()` can resolve transitions without stale flags.
+ 
++use std::sync::Arc;
++use std::sync::atomic::{AtomicBool, Ordering};
+ use std::time::{Duration, Instant};
+ 
+ use super::gamepad::GamepadConfig;
+@@ -55,6 +57,8 @@ pub struct HoldToHome {
+ 	source_pressed: bool,
+ 	/// Whether to drop the physical Home/Guide button from passthrough.
+ 	suppress_home: bool,
++	/// See `HomeButtonConfig::own_home`.
++	own_home: Arc<AtomicBool>,
+ 	/// The last passthrough flags (all buttons except source and optionally Home).
+ 	/// Stored so `advance()` can reuse them when the timer fires, preserving
+ 	/// other button state that might not be re-sent by the client.
+@@ -72,14 +76,25 @@ impl HoldToHome {
+ 			state: State::Inactive,
+ 			source_pressed: false,
+ 			suppress_home: config.home_button.suppress_home,
++			own_home: config.home_button.own_home.clone(),
+ 			last_passthrough: 0,
+ 		}
+ 	}
+ 
++	/// The source button while the remap applies. Without it nothing stays pending: a deadline that
++	/// `advance` never reaches would wake the timer again and again.
++	fn source(&mut self) -> Option<u32> {
++		if self.own_home.load(Ordering::Relaxed) {
++			self.state = State::Inactive;
++			return None;
++		}
++		self.source_mask
++	}
++
+ 	/// Process incoming button flags at time `now`, returning the flags that
+ 	/// should actually be applied to the gamepad and any transition that occurred.
+ 	pub fn apply(&mut self, flags: u32, now: Instant) -> (u32, HoldTransition) {
+-		let source_mask = match self.source_mask {
++		let source_mask = match self.source() {
+ 			Some(mask) => mask,
+ 			// Disabled: pass through untouched.
+ 			None => return (flags, HoldTransition::None),
+@@ -144,9 +159,9 @@ impl HoldToHome {
+ 	/// by the timer task when a deadline fires. Returns the flags to apply and
+ 	/// any transition that occurred.
+ 	pub fn advance(&mut self, now: Instant) -> (u32, HoldTransition) {
+-		let source_mask = match self.source_mask {
++		let source_mask = match self.source() {
+ 			Some(mask) => mask,
+-			None => return (0, HoldTransition::None),
++			None => return (self.last_passthrough, HoldTransition::None),
+ 		};
+ 
+ 		let passthrough = self.last_passthrough;
+@@ -181,3 +196,38 @@ impl HoldToHome {
+ 		}
+ 	}
+ }
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++
++	/// The Back button as a client with its own Home button sends it, a client without one before
++	/// and after it, and one that takes over while Back is held.
++	#[test]
++	fn no_remap_while_the_client_has_its_own_home() {
++		let mut config = GamepadConfig::default();
++		config.home_button.hold_ms = 1000;
++		let own = config.home_button.own_home.clone();
++		let mut remap = HoldToHome::new(&config);
++		let start = Instant::now();
++		let at = |ms: u64| start + Duration::from_millis(ms);
++		let held = (BACK_FLAG, HoldTransition::None);
++
++		own.store(true, Ordering::Relaxed);
++		assert_eq!(remap.apply(BACK_FLAG, at(0)), held);
++		assert_eq!(remap.next_deadline(), None);
++		assert_eq!(remap.apply(BACK_FLAG, at(5000)), held);
++		assert_eq!(remap.apply(SPECIAL_FLAG, at(5100)).0, SPECIAL_FLAG);
++
++		own.store(false, Ordering::Relaxed);
++		assert_eq!(remap.apply(0x1000 | BACK_FLAG, at(6000)).0, 0x1000);
++		assert_eq!(remap.advance(at(7000)), (0x1000 | SPECIAL_FLAG, HoldTransition::HomeActivated));
++		assert_eq!(remap.apply(0, at(7100)).0, 0);
++
++		remap.apply(0x1000 | BACK_FLAG, at(8000));
++		assert!(remap.next_deadline().is_some());
++		own.store(true, Ordering::Relaxed);
++		assert_eq!(remap.advance(at(9000)), (0x1000, HoldTransition::None));
++		assert_eq!(remap.next_deadline(), None);
++	}
++}

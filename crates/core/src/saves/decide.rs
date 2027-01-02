@@ -11,7 +11,7 @@ use crate::fsx::Folder;
 use podstage_proto::Code;
 
 use super::mirror::{self, Mirrored};
-use super::run::Run;
+use super::run::{INTERIM, Run};
 use super::tree::{self, Manifest, newest_mtime, same};
 use super::vault::refused;
 
@@ -70,20 +70,40 @@ pub(crate) fn push(
     seen: &Manifest,
 ) -> Result<Manifest> {
     let (host, sandbox) = owned(run, idx);
-    let (src_path, dst_path) = match to {
-        Side::Sandbox => (host, sandbox),
-        Side::Host => (sandbox, host),
-        Side::Other(_) => return Err(Error::new(Code::Internal, "an unknown side")),
-    };
+    let src_path = if to == Side::Host { sandbox } else { host };
     let src = tree::open_side(&src_path)
         .and_then(|f| f.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound)))
         .map_err(|e| Error::io("open", &src_path, &e))?;
+    push_from(run, idx, to, (&src, &src_path), outside, seen)
+}
+
+/// [`push`] of folder `src`, its path for messages beside it: the other
+/// side, or the copy an interim sync made of it. The snapshot of a host
+/// side this run of the game wrote before is an [`INTERIM`] one.
+pub(crate) fn push_from(
+    run: &mut Run<'_>,
+    idx: usize,
+    to: Side,
+    (src, src_path): (&Folder, &Path),
+    outside: &[String],
+    seen: &Manifest,
+) -> Result<Manifest> {
+    let (host, sandbox) = owned(run, idx);
+    let dst_path = match to {
+        Side::Sandbox => sandbox,
+        Side::Host => host,
+        Side::Other(_) => return Err(Error::new(Code::Internal, "an unknown side")),
+    };
+    let reason = match to == Side::Host && run.synced_since_start(idx) {
+        true => INTERIM,
+        false => "sync",
+    };
     let dst = mirror::open_target(&dst_path)?;
-    run.snapshot(idx, to, "sync", &dst, &dst_path)?;
-    let mirrored = mirror::mirror_into(&src, &dst, &dst_path, outside)?;
+    run.snapshot(idx, to, reason, &dst, &dst_path)?;
+    let mirrored = mirror::mirror_into(src, &dst, &dst_path, outside)?;
     log_mirrored(run, idx, &mirrored);
-    crate::fsx::failpoint::reached("save push", &src_path);
-    let now = scan_folder(&src, &src_path, None).map_err(|u| u.error)?;
+    crate::fsx::failpoint::reached("save push", src_path);
+    let now = scan_folder(src, src_path, None).map_err(|u| u.error)?;
     let mut left: Vec<String> = outside.iter().chain(&now.names.outside).cloned().collect();
     left.extend(mirrored.not_written.into_iter().map(|(rel, _)| rel));
     left.extend(
@@ -406,15 +426,15 @@ fn conflict_open(run: &mut Run<'_>, idx: usize) -> bool {
 
 /// A pair as pre and post compare it: the manifests without the names
 /// outside the sync, the agreed state with them dropped and stored so.
-struct Seen {
-    h: Option<Manifest>,
-    s: Option<Manifest>,
-    agreed: Option<Manifest>,
-    outside: Vec<String>,
+pub(crate) struct Seen {
+    pub h: Option<Manifest>,
+    pub s: Option<Manifest>,
+    pub agreed: Option<Manifest>,
+    pub outside: Vec<String>,
 }
 
 /// None when the pair is in conflict or left out.
-fn seen(run: &mut Run<'_>, idx: usize) -> Result<Option<Seen>> {
+pub(crate) fn seen(run: &mut Run<'_>, idx: usize) -> Result<Option<Seen>> {
     if conflict_open(run, idx) {
         return Ok(None);
     }

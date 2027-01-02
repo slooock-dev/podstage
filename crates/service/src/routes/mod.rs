@@ -20,10 +20,15 @@ pub use reply::{Answer, Body, Refusal, Reply};
 pub use request::{Req, ReqBody, client_sid, decode_body, invalid, parse_query};
 pub use router::{Captures, Found, Router};
 
+use hyper::StatusCode;
+use hyper::header::{CACHE_CONTROL, ETAG, HeaderValue, IF_NONE_MATCH};
 use podstage_core::error::Result;
+use podstage_core::games::art::Served;
+use podstage_proto::Code;
 use podstage_proto::api::ROUTES;
 
 use crate::server::Shared;
+use crate::static_files::matches_etag;
 
 /// A route's handler. Runs on the blocking pool; may call the core.
 pub type Handler = fn(&Shared, Req) -> Answer;
@@ -33,6 +38,7 @@ pub type Handler = fn(&Shared, Req) -> Answer;
 pub mod auth;
 pub mod devices;
 pub mod games;
+mod handover;
 pub mod jobs;
 pub mod open;
 pub mod play;
@@ -40,6 +46,7 @@ pub mod sandboxes;
 pub mod saves;
 pub mod settings;
 pub mod setup;
+pub mod steam;
 
 /// Builds [`AREAS`] from the area names.
 macro_rules! areas {
@@ -61,6 +68,7 @@ areas! {
     saves,
     settings,
     setup,
+    steam,
 }
 
 /// The handlers of every area, by route id. Each area file is the one
@@ -87,4 +95,25 @@ pub fn table_with(stand_ins: &[(&'static str, Handler)]) -> Result<Router> {
     all.retain(|(id, _)| !stand_ins.iter().any(|(s, _)| s == id));
     all.extend_from_slice(stand_ins);
     Router::build(ROUTES, &all)
+}
+
+/// `served` as the answer of a picture route, revalidated by its ETag.
+fn picture(req: &Req, served: Served) -> Answer {
+    let fresh = req
+        .headers
+        .get(IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| matches_etag(v, &served.etag));
+    let reply = if fresh {
+        let mut reply = Reply::bytes(StatusCode::NOT_MODIFIED, served.mime, "");
+        reply.body = Body::Bytes(None);
+        reply
+    } else {
+        Reply::bytes(StatusCode::OK, served.mime, served.data)
+    };
+    let etag = HeaderValue::from_str(&served.etag)
+        .map_err(|_| Refusal::new(Code::Internal, "the ETag is no header value"))?;
+    Ok(reply
+        .header(ETAG, etag)
+        .header(CACHE_CONTROL, HeaderValue::from_static("private, no-cache")))
 }

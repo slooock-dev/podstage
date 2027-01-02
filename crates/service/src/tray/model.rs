@@ -153,6 +153,8 @@ pub struct Extras {
     pub pairing: Vec<PendingPairing>,
     /// The head waits for the session image to be built.
     pub no_image: bool,
+    /// The last build of this version's session image failed.
+    pub image_failed: bool,
     /// Login start is `tray`.
     pub login_tray: bool,
     /// The status lines carry fps and Mbit/s, and a line the host's CPU,
@@ -174,6 +176,8 @@ pub struct PendingDevice {
     pub address: String,
     /// The number the device shows, for the person to compare.
     pub check: u32,
+    /// It is another podstage that asks for the devices of this one.
+    pub handover: bool,
 }
 
 /// A session or a job runs: Quit then opens the quit dialog instead of
@@ -292,29 +296,44 @@ fn status_entries(state: &State, load: bool, lang: &str) -> Vec<Entry> {
     lines
 }
 
+/// The line for a session image whose build failed.
+pub fn image_failed(lang: &str) -> String {
+    tr(lang, "Setup needed: building the session image failed", &[])
+}
+
 pub fn model(state: &State, extras: &Extras, lang: &str) -> TrayModel {
     let problems = tr(
         lang,
         "Setup: {n} problem(s)",
         &[("n", &(extras.fails + extras.warns).to_string())],
     );
-    // A missing image stands for its failed check: the line says what to do.
-    let setup = extras.no_image.then(|| {
-        tr(
-            lang,
-            "Setup needed: the session image is missing or outdated",
-            &[],
-        )
-    });
+    // A missing image and a failed build stand for their failed check: the
+    // line says what to do.
+    let setup = if extras.image_failed {
+        Some(image_failed(lang))
+    } else {
+        extras.no_image.then(|| {
+            tr(
+                lang,
+                "Setup needed: the session image is missing or outdated",
+                &[],
+            )
+        })
+    };
     // Why the icon shows the attention mark, in the order of priority: a
     // device asking, a pairing waiting, the missing image, then failed
     // checks. Warnings only show the Setup entry.
     let attention = if let Some(first) = extras.requests.first() {
-        Some(tr(
-            lang,
-            "Device '{name}' asks for access.",
-            &[("name", &first.name)],
-        ))
+        let name = [("name", first.name.as_str())];
+        Some(if first.handover {
+            tr(
+                lang,
+                "podstage on '{name}' asks for the devices of this PC.",
+                &name,
+            )
+        } else {
+            tr(lang, "Device '{name}' asks for access.", &name)
+        })
     } else if let Some(first) = extras.pairing.first() {
         Some(pairing_line(first, lang))
     } else if setup.is_some() {
@@ -427,9 +446,21 @@ pub fn quit(state: &State) -> Action {
 /// click lets it in to play there, so the label carries the number to
 /// compare; otherwise the sandboxes are a question for the Devices page. The
 /// key names the request, never the device: two may ask under one name, and
-/// a click on an older menu must not let the other one in.
+/// a click on an older menu must not let the other one in. Another podstage
+/// is always a question for the Devices page, which says what it gets.
 fn allow_entry(state: &State, r: &PendingDevice, lang: &str) -> Entry {
     let key = format!("{ALLOW}:{}", r.id);
+    if r.handover {
+        return Entry::item(
+            key,
+            tr(
+                lang,
+                "Hand the devices over to '{name}' …",
+                &[("name", &r.name)],
+            ),
+            Some(Action::Open(Some(WebPage::Devices))),
+        );
+    }
     match state.sandboxes.as_slice() {
         [only] => Entry::item(
             key,

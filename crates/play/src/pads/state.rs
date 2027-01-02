@@ -125,7 +125,7 @@ impl PadState {
 }
 
 /// Select, Start, L1 and R1 together.
-const COMBO: u32 = 0x0020 | 0x0010 | 0x0100 | 0x0200;
+pub(super) const COMBO: u32 = 0x0020 | 0x0010 | 0x0100 | 0x0200;
 const COMBO_MS: u64 = 1000;
 
 /// The overlay combo of one pad: due once per unbroken hold of
@@ -137,8 +137,13 @@ pub struct Combo {
 }
 
 impl Combo {
+    /// All four are down.
+    pub fn held(buttons: u32) -> bool {
+        buttons & COMBO == COMBO
+    }
+
     pub fn update(&mut self, buttons: u32, now_ms: u64) {
-        if buttons & COMBO == COMBO {
+        if Combo::held(buttons) {
             if self.since.is_none() {
                 (self.since, self.fired) = (Some(now_ms), false);
             }

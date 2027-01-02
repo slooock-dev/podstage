@@ -1,21 +1,27 @@
 //! What runs beside the listeners: the watch over the requests of running
-//! sessions, always, and the mDNS record, the tray, the companion and the
-//! hold on automatic sleep, each optional (`ServeOpts.discovery`,
-//! `ServeOpts.tray`, `ServeOpts.companion`, `ServeOpts.awake`) and off by
-//! default. None of them can stop the
+//! sessions, always, and the mDNS record, the tray, the companion, the
+//! hold on automatic sleep and the looks at NVIDIA's fetched graphics part
+//! and at the session image,
+//! each optional (`ServeOpts.discovery`, `ServeOpts.tray`,
+//! `ServeOpts.companion`, `ServeOpts.awake`, `ServeOpts.nvidia_part`,
+//! `ServeOpts.image_build`) and off by default. None of them can stop the
 //! service from serving: a failure is one log line.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use podstage_core::doctor::Host;
 use tokio::task::JoinHandle;
 use zbus::Connection;
 
 use super::Shared;
 use crate::awake;
 use crate::companion::{self, CompanionOpts};
-use crate::discovery::{self, Ended};
+use crate::discovery::{self, Ended, Feed, Own, Responder};
+use crate::image_build;
+use crate::nvidia_part;
 use crate::requests_watch;
+use crate::steam_work;
 use crate::tray::{TrayOpts, bus as tray};
 
 /// How long a call on a bus the service connected to waits for its answer:
@@ -82,15 +88,23 @@ pub struct AwakeOpts {
 /// What `serve` starts beside the listeners.
 pub(crate) struct Beside {
     pub(crate) discovery: Option<DiscoveryOpts>,
+    pub(crate) responder: Option<Responder>,
     pub(crate) tray: Option<TrayOpts>,
     pub(crate) companion: Option<CompanionOpts>,
     pub(crate) awake: Option<AwakeOpts>,
+    pub(crate) nvidia_part: Option<Host>,
+    pub(crate) image_build: Option<Host>,
+    pub(crate) steam_work: bool,
 }
 
 pub(crate) fn spawn(shared: &Arc<Shared>, beside: Beside) -> Vec<JoinHandle<()>> {
     let mut tasks = vec![tokio::spawn(requests_watch::run(shared.clone()))];
     if let Some(opts) = beside.discovery {
-        tasks.push(tokio::spawn(publish(shared.clone(), opts)));
+        tasks.push(tokio::spawn(publish(
+            shared.clone(),
+            opts,
+            beside.responder,
+        )));
     }
     if let Some(opts) = beside.tray {
         tasks.push(tokio::spawn(tray::run(shared.clone(), opts)));
@@ -100,6 +114,15 @@ pub(crate) fn spawn(shared: &Arc<Shared>, beside: Beside) -> Vec<JoinHandle<()>>
     }
     if let Some(opts) = beside.companion {
         tasks.extend(companion::spawn(shared, opts));
+    }
+    if let Some(host) = beside.nvidia_part {
+        tasks.push(tokio::spawn(nvidia_part::run(shared.clone(), host)));
+    }
+    if let Some(host) = beside.image_build {
+        tasks.push(tokio::spawn(image_build::run(shared.clone(), host)));
+    }
+    if beside.steam_work {
+        tasks.push(tokio::spawn(steam_work::run(shared.clone())));
     }
     tasks
 }
@@ -125,6 +148,15 @@ enum Next {
     Again,
 }
 
+/// Keeps the records until the service stops; the own responder, if it runs
+/// then, says goodbye.
+async fn publish(shared: Arc<Shared>, opts: DiscoveryOpts, responder: Option<Responder>) {
+    let mut feed = shared.discovery.feed();
+    let mut own = Own::new(responder, opts.node.clone(), &feed);
+    follow(&shared, &opts, &mut feed, &mut own).await;
+    own.stop().await;
+}
+
 /// Connects when a port is first wanted, not before: a service without LAN
 /// access never touches the bus. An unreachable bus at the first connect
 /// is one line; the next `set` that wants a port tries again. A connection
@@ -132,8 +164,7 @@ enum Next {
 /// every [`RECONNECT_WAIT`], at most [`RECONNECTS`] times per outage; past
 /// that the record stays away until the next `set` that wants a port, with
 /// one warn line.
-async fn publish(shared: Arc<Shared>, opts: DiscoveryOpts) {
-    let mut feed = shared.discovery.feed();
+async fn follow(shared: &Shared, opts: &DiscoveryOpts, feed: &mut Feed, own: &mut Own) {
     let mut stop = shared.stop.subscribe();
     let mut next = Next::Now;
     let mut left = RECONNECTS;
@@ -158,7 +189,7 @@ async fn publish(shared: Arc<Shared>, opts: DiscoveryOpts) {
         let again = match connected {
             Ok(conn) => {
                 let since = tokio::time::Instant::now();
-                match discovery::run(conn, opts.node.clone(), &mut feed, &mut stop).await {
+                match discovery::run(conn, opts.node.clone(), feed, own, &mut stop).await {
                     Ended::Stopped => return,
                     Ended::Lost => {
                         if since.elapsed() >= STEADY {
@@ -181,7 +212,7 @@ async fn publish(shared: Arc<Shared>, opts: DiscoveryOpts) {
             (false, _) => Next::Set,
             (true, 0) => {
                 log::warn!(
-                    "the system bus did not come back, no mDNS record until the LAN listener opens again"
+                    "the system bus did not come back, avahi gets no mDNS record until the LAN listener opens again"
                 );
                 left = RECONNECTS;
                 Next::Set

@@ -5,6 +5,9 @@
 //! none), and the fifth deletes it. An invite file that does not read is
 //! no invite: a redeem answers `no_invite` and removes it, a new invite
 //! replaces it. Nobody is let in by a file that cannot be read.
+//!
+//! The codes of a handover are redeemed here too, by their length; they are
+//! invites of their own (`handover::invites`).
 
 use podstage_proto::api::{DeviceRight, limits};
 use podstage_proto::{Code, DeviceId};
@@ -12,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::devices::{self, ListChange, in_list};
 use super::rights::{Grant, Sandboxes};
-use super::{Hash, SCHEMA, Secret};
+use super::{Hash, SCHEMA, Secret, handover};
 use crate::error::{Error, Result};
 use crate::run::Ctx;
 
@@ -58,7 +61,7 @@ struct Record {
     sandboxes: Sandboxes,
 }
 
-fn no_invite(detail: &str) -> Error {
+pub(super) fn no_invite(detail: &str) -> Error {
     Error::new(Code::NoInvite, detail)
 }
 
@@ -131,10 +134,14 @@ pub fn create(ctx: &Ctx, link: Option<&DeviceId>, grant: Grant) -> Result<Invite
 /// (`bad_code`); a missing, expired or unreadable invite is `no_invite`.
 /// Success deletes the invite, and so does a link invite whose device is
 /// gone or manages (`no_invite`). The token is in the answer and nowhere
-/// else.
+/// else. A code of a handover's length is one of those
+/// ([`handover::invites`]) and never touches the live invite.
 pub fn redeem(ctx: &Ctx, code: &str, device: &str) -> Result<Secret> {
     let name = devices::valid_name(device)?;
     let _lock = super::lock(ctx)?;
+    if handover::invites::is_code(code) {
+        return handover::invites::redeem(ctx, code);
+    }
     let now = ctx.unix_secs();
     let mut store = devices::load(ctx)?;
     let invite = take(ctx, code, now)?;

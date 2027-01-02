@@ -47,6 +47,9 @@ pub(crate) fn hello_no_codec() -> HelloAnswer {
             hdr: false,
             pyrowave: false,
             fps_millihz: false,
+            own_guide: false,
+            sealed: false,
+            beside: false,
         },
         probe: Some(device_failed()),
         ..hello_answer()

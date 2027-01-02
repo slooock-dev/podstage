@@ -1,0 +1,68 @@
+Why: the host lowers the bitrate of a stream by when each video packet arrived (0x5547), which the library does not tell. A new callback videoPacketArrived gets the ID and the time of each. Without it the receive loop is the one of before.
+diff --git a/src/Limelight.h b/src/Limelight.h
+index 48dd437..4ceab0e 100644
+--- a/src/Limelight.h
++++ b/src/Limelight.h
+@@ -529,6 +529,12 @@ typedef void(*ConnListenerSetControllerLED)(uint16_t controllerNumber, uint8_t r
+ // stream, which waits for it.
+ typedef void(*ConnListenerExtensionMessage)(uint16_t type, const void* payload, int length);
+ 
++// This callback is invoked with every video packet that arrived, in the order of arrival: its ID (the low
++// 16 bits of the IV's counter in an encrypted stream, where it is only called for a packet that opened, else
++// the RTP sequence number) and the time on the clock of LiGetMicroseconds(). It runs on the thread that
++// receives video, which waits for it. Unlike the other callbacks it stays NULL when it is not set.
++typedef void(*ConnListenerVideoPacketArrived)(uint16_t id, uint64_t arrivalTimeUs);
++
+ typedef struct _CONNECTION_LISTENER_CALLBACKS {
+     ConnListenerStageStarting stageStarting;
+     ConnListenerStageComplete stageComplete;
+@@ -543,6 +549,7 @@ typedef struct _CONNECTION_LISTENER_CALLBACKS {
+     ConnListenerSetControllerLED setControllerLED;
+     ConnListenerSetAdaptiveTriggers setAdaptiveTriggers;
+     ConnListenerExtensionMessage extensionMessage;
++    ConnListenerVideoPacketArrived videoPacketArrived;
+ } CONNECTION_LISTENER_CALLBACKS, *PCONNECTION_LISTENER_CALLBACKS;
+ 
+ // Use this function to zero the connection callbacks when allocated on the stack or heap
+diff --git a/src/VideoStream.c b/src/VideoStream.c
+index f31116f..8b7cfa1 100644
+--- a/src/VideoStream.c
++++ b/src/VideoStream.c
+@@ -180,6 +180,8 @@ static void VideoReceiveThreadProc(void* context) {
+             continue;
+         }
+ 
++        uint64_t arrivalTimeUs = ListenerCallbacks.videoPacketArrived != NULL ? PltGetMicroseconds() : 0;
++
+         // Decrypt the packet into the buffer if encryption is enabled
+         if (encrypted) {
+             PENC_VIDEO_HEADER encHeader = (PENC_VIDEO_HEADER)encryptedBuffer;
+@@ -205,7 +207,11 @@ static void VideoReceiveThreadProc(void* context) {
+             // couldn't already do. If they're not on-link, we just throw their malicious
+             // traffic away (as mentioned in the paragraph above) and continue accepting
+             // legitmate video traffic.
+-            if (encHeader->frameNumber && LE32(encHeader->frameNumber) < RtpvGetCurrentFrameNumber(&rtpQueue)) {
++            //
++            // A client that is told of each arrival gets this packet too: left out, the parity of every complete
++            // frame would look lost. The RTP queue rejects it below.
++            if (encHeader->frameNumber && LE32(encHeader->frameNumber) < RtpvGetCurrentFrameNumber(&rtpQueue) &&
++                ListenerCallbacks.videoPacketArrived == NULL) {
+                 continue;
+             }
+ 
+@@ -227,6 +233,15 @@ static void VideoReceiveThreadProc(void* context) {
+         packet->timestamp = BE32(packet->timestamp);
+         packet->ssrc = BE32(packet->ssrc);
+ 
++        if (ListenerCallbacks.videoPacketArrived != NULL) {
++            uint16_t id = packet->sequenceNumber;
++            if (encrypted) {
++                PENC_VIDEO_HEADER encHeader = (PENC_VIDEO_HEADER)encryptedBuffer;
++                id = (uint16_t)(encHeader->iv[0] | (encHeader->iv[1] << 8));
++            }
++            ListenerCallbacks.videoPacketArrived(id, arrivalTimeUs);
++        }
++
+         queueStatus = RtpvAddPacket(&rtpQueue, packet, err, (PRTPV_QUEUE_ENTRY)&buffer[decryptedSize]);
+ 
+         if (queueStatus == RTPF_RET_QUEUED) {

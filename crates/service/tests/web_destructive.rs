@@ -118,7 +118,7 @@ fn flows() -> Vec<Flow> {
                 "sandboxes",
                 plain,
                 &[],
-                "[data-key=\"stream-a:overlay\"]",
+                "[data-key=\"discard\"]",
                 ".m-dialog [data-key=\"clear-yes\"]",
             )
         },

@@ -17,6 +17,7 @@ pub fn f_hello() -> Hello {
         lang: Some("de".into()),
         access_requests: true,
         stream_page: Some("https://192.0.2.7:47800/".into()),
+        api_tls: true,
     }
 }
 
@@ -31,6 +32,7 @@ pub fn m_hello() -> Hello {
         lang: None,
         access_requests: true,
         stream_page: None,
+        api_tls: false,
     }
 }
 

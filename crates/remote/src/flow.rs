@@ -10,42 +10,36 @@ use std::sync::atomic::AtomicBool;
 use std::thread;
 use std::time::Duration;
 
+mod begin;
+mod beside;
 mod login;
+mod restart;
+mod running;
 mod ticket;
 
 use podstage_client::{Client, ClientError};
-use podstage_core::i18n::left_to_the_host;
-use podstage_proto::api::{
-    LoginRequest, SessionKind, SessionStatus, SessionStream, StartAnswer, StartRequest, State,
-    StopRequest, StreamMode, Surface,
-};
-use podstage_proto::host::{self, StreamPhase};
-use podstage_proto::{Blocker, Code, Sid};
+use podstage_proto::api::{StopRequest, StreamMode, StreamRequest, Surface};
+use podstage_proto::host::{Sends, StreamPhase};
+use podstage_proto::{Code, Sid};
 
-use crate::play::{End, Event, Player};
-use crate::state::Pointer;
+use crate::play::{End, Event, Hands, Player};
 use crate::stream::{Codec, StreamSettings, no_common_codec};
-use login::{Finished, finish_login, login_session, stream_held, stream_until_signed_in};
-use ticket::{failed_job, refusal, ticket};
+use begin::begin;
+use login::{Finished, finish_login, login_session, stream_until_signed_in};
+use running::{other_game, running_codec, surface_of};
+use ticket::{NoTicket, failed_job, hdr_codecs, ticket};
 
+pub use beside::Note;
 pub use login::{LOGIN_POLL, LOGIN_SETTLE};
+pub use running::{running_stream, runs};
 pub use ticket::{RETRY_PAUSE, STREAM_RETRIES};
 /// How long the line about another codec shows before the stream covers
 /// the screen.
 pub const NOTICE: Duration = Duration::from_secs(2);
 /// `podstage-play`'s detail when the host answers the handshake with 500:
-/// on a resume, the running stream's format is one this client does not ask
-/// (an HDR stream, say).
+/// on a resume, the running stream is one this client does not ask (an HDR
+/// stream, say).
 const RESUME_REFUSED: &str = "stage RTSP handshake failed (500)";
-/// Resolutions offered for a sandbox that asks; the asked mode (the
-/// device's, or the one the stream settings chose) comes first.
-const RESOLUTIONS: [&str; 4] = [
-    "1920x1080@60",
-    "1920x1080@120",
-    "2560x1440@60",
-    "3840x2160@60",
-];
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     Starting,
@@ -69,16 +63,31 @@ pub enum Status {
     NoCodec,
     /// The running stream's codec is used instead of the chosen one.
     OtherCodec(Codec),
+    /// The running session streams SDR, and this device has HDR set.
+    WithoutHdr,
     /// The running stream's codec, which this device cannot decode.
     CodecLocked(Codec),
     /// The host refused the ticket for its dynamic range, or a resume's
     /// handshake ([`RESUME_REFUSED`]): the running stream does not fit.
     ResumeRefused,
+    /// This game runs in the session, and the chosen one is not started.
+    OtherGame(String),
+    /// The running session streams HDR, and this device does not ask for it.
+    OtherRange,
+    /// Of a stream beside the device that plays.
+    Beside(Note),
     /// `podstage-play` ended with an error: exit code and its detail.
     PlayFailed {
         exit: i32,
         detail: String,
     },
+}
+
+impl Status {
+    /// The running session does not fit this device, and runs on.
+    pub fn unfit(&self) -> bool {
+        matches!(self, Status::ResumeRefused | Status::OtherRange)
+    }
 }
 
 /// What a blocker asks the user.
@@ -113,6 +122,11 @@ pub trait Ui {
     /// `ServerCodecModeSupport` mask), for the codec choice of later
     /// streams.
     fn host_codecs(&mut self, _mask: u32) {}
+    /// The running stream does not fit this device for `why`. True ends its
+    /// session, and with it `game`, and starts it anew.
+    fn restart(&mut self, _why: &Status, _game: Option<&str>) -> bool {
+        false
+    }
     /// The user left: stop asking and stream nothing.
     fn cancelled(&self) -> bool;
 }
@@ -122,16 +136,25 @@ pub struct Request {
     pub sandbox: Sid,
     /// Steam's sign-in over the stream instead of a regular session.
     pub login: bool,
+    /// The game a start goes straight into: its id in the host's library,
+    /// which says that it can. A running session gets it unless a game runs
+    /// in it.
+    pub game: Option<String>,
+    /// To stream beside the device that plays the session, sending this.
+    pub beside: Option<Sends>,
     /// The mode asked of the host.
     pub mode: StreamMode,
     /// The exact rate of `mode.fps` in thousandths of a frame per second,
     /// none for a whole one; sent only to a host that takes it.
     pub fps_millihz: Option<u32>,
-    pub pointer: Pointer,
+    /// HDR is set and the window's screen has it on.
+    pub hdr: bool,
+    pub hands: Hands,
     /// The host's stream settings: `podstage-play`'s arguments.
     pub stream: StreamSettings,
     pub retry_pause: Duration,
-    /// How long [`Status::OtherCodec`] shows.
+    /// How long [`Status::OtherCodec`], [`Status::OtherGame`] and
+    /// [`Status::WithoutHdr`] show.
     pub notice_pause: Duration,
     pub login_settle: Duration,
     pub login_poll: Duration,
@@ -149,242 +172,21 @@ pub enum Outcome {
     Cancelled,
     Blocked,
     Failed,
-}
-
-/// Start fields given so far.
-#[derive(Debug, Default, Clone)]
-struct Answers {
-    resolution: Option<String>,
-    force: bool,
-    close_sandbox_steam: bool,
-    confirm_desktop_steam: bool,
-    always_close: bool,
-    leave_out: bool,
-}
-
-impl Answers {
-    fn has(&self, a: StartAnswer) -> bool {
-        match a {
-            StartAnswer::CloseSandboxSteam => self.close_sandbox_steam,
-            StartAnswer::Resolution => self.resolution.is_some(),
-            StartAnswer::Force => self.force,
-            StartAnswer::ConfirmDesktopSteam => self.confirm_desktop_steam,
-            StartAnswer::AlwaysCloseDesktopSteam => self.always_close,
-            StartAnswer::LeaveOutTakenOver => self.leave_out,
-            StartAnswer::Other(_) => false,
-        }
-    }
-
-    fn start(&self, sandbox: &Sid) -> StartRequest {
-        StartRequest {
-            sandbox: sandbox.clone(),
-            resolution: self.resolution.clone(),
-            surface: None,
-            force: self.force,
-            close_sandbox_steam: self.close_sandbox_steam,
-            confirm_desktop_steam: self.confirm_desktop_steam,
-            always_close_desktop_steam: self.always_close,
-            leave_out_taken_over: self.leave_out,
-        }
-    }
-
-    fn login(&self, sandbox: &Sid) -> LoginRequest {
-        LoginRequest {
-            sandbox: sandbox.clone(),
-            resolution: self.resolution.clone(),
-            close_sandbox_steam: self.close_sandbox_steam,
-            confirm_desktop_steam: self.confirm_desktop_steam,
-            always_close_desktop_steam: self.always_close,
-        }
-    }
-}
-
-/// `true` while the session of `sandbox` runs.
-pub fn runs(state: &State, sandbox: &Sid) -> bool {
-    state.sessions.iter().any(|s| {
-        !s.foreign
-            && s.sandbox.as_ref() == Some(sandbox)
-            && s.kind != Some(SessionKind::Runtime)
-            && s.status != SessionStatus::Reserved
-    })
-}
-
-/// What the session of `sandbox` shows, or would.
-fn surface_of(state: &State, sandbox: &Sid) -> Option<Surface> {
-    let session = state
-        .sessions
-        .iter()
-        .filter(|s| !s.foreign && s.sandbox.as_ref() == Some(sandbox))
-        .find_map(|s| s.surface);
-    session.or_else(|| {
-        let own = state.sandboxes.iter().find(|s| s.name == *sandbox);
-        own.map(|s| s.surface)
-    })
-}
-
-/// The stream of `sandbox` a ticket would resume: it keeps its mode and
-/// codec, and a resume asking another codec fails at the RTSP handshake.
-pub fn running_stream<'a>(state: &'a State, sandbox: &Sid) -> Option<&'a SessionStream> {
-    state
-        .sessions
-        .iter()
-        .filter(|s| !s.foreign && s.sandbox.as_ref() == Some(sandbox))
-        .filter_map(|s| s.stream.as_ref())
-        .find(|s| {
-            matches!(
-                s.state.known(),
-                Some(StreamPhase::Grace | StreamPhase::Streaming)
-            )
-        })
-}
-
-fn running_codec(state: &State, sandbox: &Sid) -> Option<Codec> {
-    match running_stream(state, sandbox)?.codec.as_ref()?.known()? {
-        host::Codec::H264 => Some(Codec::H264),
-        host::Codec::Hevc => Some(Codec::Hevc),
-        host::Codec::Av1 => Some(Codec::Av1),
-        host::Codec::Pyrowave => None,
-    }
-}
-
-/// The asked mode first, then the common ones.
-fn resolutions(mode: &StreamMode, offered: Option<&[String]>) -> Vec<String> {
-    if let Some(offered) = offered.filter(|c| !c.is_empty()) {
-        return offered.to_vec();
-    }
-    let own = format!("{}x{}@{}", mode.width, mode.height, mode.fps);
-    let mut all = vec![own.clone()];
-    all.extend(
-        RESOLUTIONS
-            .iter()
-            .filter(|r| **r != own)
-            .map(|r| (*r).to_owned()),
-    );
-    all
-}
-
-/// How a blocker reads that ends the connect.
-fn blocked(b: &Blocker) -> Status {
-    if left_to_the_host(b) {
-        Status::CloseAtHost
-    } else {
-        Status::Blocked(b.code)
-    }
-}
-
-/// Asks for every answer `blockers` take. `Err` is how the connect ends
-/// instead: a blocker without an answer, one answered already (asking again
-/// would loop), or the user's no.
-fn answer(
-    ui: &mut dyn Ui,
-    mode: &StreamMode,
-    blockers: &[Blocker],
-    answers: &mut Answers,
-) -> Result<(), Outcome> {
-    // One answer given of a blocker that still holds: asking again would loop.
-    let stuck = |b: &&Blocker| b.answers.is_empty() || b.answers.iter().any(|a| answers.has(*a));
-    if let Some(b) = blockers.iter().find(stuck) {
-        ui.status(blocked(b));
-        return Err(Outcome::Blocked);
-    }
-    for b in blockers {
-        if b.answers.contains(&StartAnswer::Resolution) {
-            if answers.resolution.is_none() {
-                let choices = resolutions(mode, b.choices.as_deref());
-                let picked = ui.pick_resolution(choices).ok_or(Outcome::Cancelled)?;
-                answers.resolution = Some(picked);
-            }
-            continue;
-        }
-        let question = Question {
-            code: b.code,
-            yes: b.answers.iter().any(|a| {
-                matches!(
-                    a,
-                    StartAnswer::CloseSandboxSteam
-                        | StartAnswer::Force
-                        | StartAnswer::ConfirmDesktopSteam
-                )
-            }),
-            always: b.answers.contains(&StartAnswer::AlwaysCloseDesktopSteam),
-            leave_out: b.answers.contains(&StartAnswer::LeaveOutTakenOver),
-        };
-        let reply = ui.ask(question);
-        if ui.cancelled() {
-            return Err(Outcome::Cancelled);
-        }
-        match reply {
-            Reply::No => return Err(Outcome::Cancelled),
-            Reply::LeaveOut => answers.leave_out = true,
-            Reply::Yes | Reply::Always => {
-                for a in &b.answers {
-                    match a {
-                        StartAnswer::CloseSandboxSteam => answers.close_sandbox_steam = true,
-                        StartAnswer::Force => answers.force = true,
-                        StartAnswer::ConfirmDesktopSteam => answers.confirm_desktop_steam = true,
-                        _ => {}
-                    }
-                }
-                answers.always_close |= reply == Reply::Always;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Starts the session (or the login session) of `req.sandbox` and waits for
-/// the job. `Ok(None)`: it runs; else how the connect ends.
-fn start(client: &Client, req: &Request, ui: &mut dyn Ui) -> Result<Option<Outcome>, ClientError> {
-    let mut answers = Answers::default();
-    // A login has no check route: its gates arrive as the submit's refusal.
-    let mut blockers = if req.login {
-        Vec::new()
-    } else {
-        client.play_check(&answers.start(&req.sandbox))?.blockers
-    };
-    loop {
-        if let Err(end) = answer(ui, &req.mode, &blockers, &mut answers) {
-            return Ok(Some(end));
-        }
-        if ui.cancelled() {
-            return Ok(Some(Outcome::Cancelled));
-        }
-        let submit = if req.login {
-            client.play_login(&answers.login(&req.sandbox))
-        } else {
-            client.play_start(&answers.start(&req.sandbox))
-        };
-        match submit {
-            Ok(job) => {
-                ui.status(if req.login {
-                    Status::LoggingIn
-                } else {
-                    Status::Starting
-                });
-                return match client.wait_job(&job.job, &mut |_| {}) {
-                    Ok(_) => Ok(None),
-                    Err(e) => failed_job(ui, e).map(Some),
-                };
-            }
-            Err(e) => match refusal(&e) {
-                Some(refused) if refused.code == Code::Blocked && refused.blockers.is_some() => {
-                    blockers = refused.blockers.clone().unwrap_or_default();
-                }
-                Some(refused) if refused.code == Code::Busy => {
-                    ui.status(Status::Blocked(Code::Busy));
-                    return Ok(Some(Outcome::Blocked));
-                }
-                _ => return failed_job(ui, e).map(Some),
-            },
-        }
-    }
+    /// A stream beside another device's: over, or it came to none. The
+    /// session is that one's.
+    Beside,
 }
 
 /// Stops the session and waits for the job.
 pub fn stop(client: &Client, sandbox: &Sid) -> Result<(), ClientError> {
+    stop_start(client, sandbox, None)
+}
+
+/// The same for the session started at `since` alone, if that is known.
+fn stop_start(client: &Client, sandbox: &Sid, since: Option<u64>) -> Result<(), ClientError> {
     let job = client.play_stop(&StopRequest {
         sandbox: sandbox.clone(),
-        since: None,
+        since,
     })?;
     client.wait_job(&job.job, &mut |_| {}).map(drop)
 }
@@ -402,9 +204,14 @@ pub fn connect(
         ui.status(Status::NoPlayer);
         return Ok(Outcome::Failed);
     }
-    if let Some(end) = begin(client, req, ui)? {
-        return Ok(end);
+    if let Some(sends) = req.beside {
+        return beside::join(client, player, req, sends, ui, quit);
     }
+    // The session was started here with the game.
+    let mut started = match begin(client, req, ui)? {
+        Ok(started) => started,
+        Err(end) => return Ok(end),
+    };
     loop {
         if ui.cancelled() {
             return Ok(Outcome::Cancelled);
@@ -427,12 +234,33 @@ pub fn connect(
         if let Some(codec) = locked
             && waits
         {
-            ui.status(Status::CodecLocked(codec));
-            return Ok(Outcome::Failed);
+            match restart::offer(client, req, ui, &state, Status::CodecLocked(codec))? {
+                Err(end) => return Ok(end),
+                Ok(anew) => started |= anew,
+            }
+            continue;
         }
-        let ticket = match ticket(client, req, ui, state.host.fps_millihz)? {
+        let codec = running.unwrap_or(req.stream.codec);
+        let runs = running_stream(&state, &req.sandbox);
+        let hdr = hdr_codecs(player, req, &state.host, runs, codec);
+        let game = req.game.as_deref();
+        let game = game.filter(|_| !started && state.host.stream_game);
+        let other = game.and_then(|game| other_game(&state, &req.sandbox, game));
+        let ask = ticket::ask(req, &state.host, None, hdr);
+        let ask = StreamRequest {
+            game: game.filter(|_| other.is_none()).map(str::to_owned),
+            ..ask
+        };
+        let ticket = match ticket(client, req, ui, &ask)? {
             Ok(ticket) => ticket,
-            Err(end) => return Ok(end),
+            Err(NoTicket::End(end)) => return Ok(end),
+            Err(NoTicket::Unfit(why)) => match restart::offer(client, req, ui, &state, why)? {
+                Err(end) => return Ok(end),
+                Ok(anew) => {
+                    started |= anew;
+                    continue;
+                }
+            },
         };
         ui.host_codecs(ticket.codecs);
         if no_common_codec(&decoders, ticket.codecs) {
@@ -441,10 +269,21 @@ pub fn connect(
         }
         // After the ticket: a stream another device holds is refused above.
         if let Some(codec) = locked {
-            ui.status(Status::CodecLocked(codec));
-            return Ok(Outcome::Failed);
+            match restart::offer(client, req, ui, &state, Status::CodecLocked(codec))? {
+                Err(end) => return Ok(end),
+                Ok(anew) => started |= anew,
+            }
+            continue;
         }
-        let resumes = running_stream(&state, &req.sandbox).is_some();
+        let resumes = runs.is_some();
+        if req.hdr && state.host.hdr && runs.is_some_and(|s| !s.hdr) {
+            ui.status(Status::WithoutHdr);
+            thread::sleep(req.notice_pause);
+        }
+        if let Some(name) = other {
+            ui.status(Status::OtherGame(name));
+            thread::sleep(req.notice_pause);
+        }
         let mut stream = req.stream.clone();
         if let Some(codec) = running {
             if stream.codec != Codec::Auto && stream.codec != codec {
@@ -464,58 +303,34 @@ pub fn connect(
         };
         let (end, signed_in) = if signing_in {
             stream_until_signed_in(client, req, quit, &mut |stop| {
-                player.play(&ticket, req.pointer, surface, &stream, stop, on_event)
+                player.play(&ticket, req.hands, surface, &stream, stop, on_event)
             })
         } else {
-            let end = player.play(&ticket, req.pointer, surface, &stream, quit, on_event);
+            let end = player.play(&ticket, req.hands, surface, &stream, quit, on_event);
             (end, false)
         };
         if let End::Failed { exit, detail } = end {
             // Exit 2: no connection came.
             if resumes && exit == 2 && detail == RESUME_REFUSED {
                 log::warn!("the resume was refused: {detail}");
-                ui.status(Status::ResumeRefused);
-            } else {
-                ui.status(Status::PlayFailed { exit, detail });
+                match restart::offer(client, req, ui, &state, Status::ResumeRefused)? {
+                    Err(end) => return Ok(end),
+                    Ok(anew) => started |= anew,
+                }
+                continue;
             }
+            ui.status(Status::PlayFailed { exit, detail });
             return Ok(Outcome::Failed);
+        }
+        // Started for one game on Steam's surface: the host ends the
+        // session with the game, which is no news.
+        let over = started && state.host.stream_game && surface == Some(Surface::Bigpicture);
+        if over && matches!(end, End::Host) {
+            return Ok(Outcome::Stopped);
         }
         if let Some(outcome) = after(client, req, ui, end, signed_in)? {
             return Ok(outcome);
         }
-    }
-}
-
-/// Starts the session when it does not run. A login session whose
-/// sign-in landed is continued without a stream of it first;
-/// a held stream is left alone: the ticket resumes it or names the
-/// holder. The user asked for this continue: a device the host names as
-/// the holder is shown. `Some`: how the connect ends instead.
-fn begin(client: &Client, req: &Request, ui: &mut dyn Ui) -> Result<Option<Outcome>, ClientError> {
-    let state = client.play_state()?;
-    if !runs(&state, &req.sandbox) {
-        return start(client, req, ui);
-    }
-    if !login_session(&state, &req.sandbox) || stream_held(&state, &req.sandbox) {
-        return Ok(None);
-    }
-    Ok(match finish_login(client, req, ui)? {
-        Finished::End(end) => Some(end),
-        Finished::Held(holder) => {
-            ui.status(held_status(holder));
-            Some(Outcome::Blocked)
-        }
-        Finished::Replaced | Finished::NotNeeded | Finished::NotSignedIn => None,
-    })
-}
-
-/// The line of a stream another device holds; the host's name for it,
-/// empty when it does not know one.
-fn held_status(holder: String) -> Status {
-    if holder.is_empty() {
-        Status::Blocked(Code::Busy)
-    } else {
-        Status::InUse(holder)
     }
 }
 

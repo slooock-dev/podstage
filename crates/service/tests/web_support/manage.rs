@@ -7,8 +7,14 @@ use super::web_support::{Site, fixture};
 
 pub const THREE: &str = "three-sandboxes-one-running";
 
+/// Three sandboxes with Steam and nobody signed in there: the Games page
+/// opens on the games beside Steam's.
 pub fn state() -> Value {
-    fixture(THREE, "state")
+    let mut state = fixture(THREE, "state");
+    for sandbox in state["sandboxes"].as_array_mut().into_iter().flatten() {
+        sandbox["steam_login"] = json!(false);
+    }
+    state
 }
 
 pub fn device_state() -> Value {
@@ -32,7 +38,7 @@ pub fn settings() -> Value {
             "preview_keep_last": false, "session_lan": true},
         "web": {"lan": null, "port": 47800, "access_requests": true},
         "app": {"language": "auto", "game_dirs": [], "tray_load": "always", "notifications": true,
-            "login_start": "off",
+            "build_image": true, "login_start": "off",
             "login_start_offered": true, "menu_entry": true, "appimage": "outside"},
         "experimental": {},
         "sandbox_root": "/home/player/podstage/homes",
@@ -47,6 +53,7 @@ pub fn service() -> Value {
 /// A site whose Manage pages find their data.
 pub fn site() -> Site {
     let site = Site::new(THREE);
+    site.answer("GET", "/api/v1/state", 200, state());
     for (name, path) in [
         ("sandboxes", "/api/v1/sandboxes"),
         ("games", "/api/v1/games"),
@@ -74,6 +81,18 @@ pub fn site() -> Site {
         "/api/v1/auth/requests",
         200,
         json!({"enabled": true, "requests": []}),
+    );
+    site.answer(
+        "GET",
+        "/api/v1/auth/handover/hosts",
+        200,
+        json!({"hosts": []}),
+    );
+    site.answer(
+        "GET",
+        "/api/v1/auth/handover",
+        200,
+        json!({"state": "none"}),
     );
     site.script("sessionStorage.setItem('podstage.doctor_shown', '1');");
     site

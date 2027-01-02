@@ -104,6 +104,8 @@ fn test_every_check_has_a_unique_id_and_a_group() {
         "head-ports",
         "stream-encoder",
         "session-lan",
+        "nvidia-graphics",
+        "steam-library",
     ] {
         assert!(ids.contains(id), "no check {id}");
     }
@@ -135,6 +137,7 @@ fn test_fix_ids_exist() {
         "unit.install",
         "linger.enable",
         "desktop.refresh",
+        "nvidia.fetch",
         "old-unit.disable",
         "old-images.remove",
     ];
@@ -157,6 +160,7 @@ fn test_fix_ids_exist() {
         "image.prune",
         "old-unit.disable",
         "ntsync.load",
+        "nvidia.fetch",
     ] {
         assert!(!fix(id).all, "{id} stays a single fix");
     }
@@ -255,6 +259,7 @@ fn test_a_crashing_check_is_a_failure_and_the_report_continues() {
             group: CheckGroup::Host,
             run: boom,
             fix: None,
+            only: None,
         },
         Check {
             id: "fine",
@@ -262,6 +267,7 @@ fn test_a_crashing_check_is_a_failure_and_the_report_continues() {
             group: CheckGroup::Host,
             run: fine,
             fix: None,
+            only: None,
         },
     ];
     let w = World::new();
@@ -356,7 +362,7 @@ fn test_no_check_writes_or_starts_anything() {
         world::ran(1, ""),
     );
     w.sim.on(
-        "podman images --filter dangling=true --filter label=io.podstage.image=localhost/podstage-session:latest --format json",
+        "podman images --filter label=io.podstage.image=localhost/podstage-session:latest --format json",
         world::ran(0, "[]"),
     );
     w.sim.on(
@@ -368,7 +374,9 @@ fn test_no_check_writes_or_starts_anything() {
     );
     let before = snapshot(&w.root());
     let report = w.run_all();
-    assert_eq!(report.rows.len(), CHECKS.len());
+    // Every check but the ones of another kind of host.
+    let everywhere = CHECKS.iter().filter(|c| c.only.is_none()).count();
+    assert_eq!(report.rows.len(), everywhere);
     assert_eq!(snapshot(&w.root()), before, "a check changed the tree");
     assert_eq!(
         w.sim.detached(),

@@ -4,8 +4,9 @@
 use std::ffi::{CString, c_int, c_void};
 use std::ptr::{null, null_mut};
 
-use super::{OpusConfig, PADDING, sys};
+use super::{PADDING, sys};
 use crate::events::Codec;
+use crate::hdr::Color;
 use crate::present::{Decoded, DrmDesc, DrmLayer, DrmObject, DrmPlane, Frame, Layout};
 use crate::video::{Failure, Kind, decoder_name};
 
@@ -301,6 +302,15 @@ impl Picture {
             .map_or(0, |fc| fc as *const sys::AVHWFramesContext as usize)
     }
 
+    /// What the samples mean, as the stream says for this picture.
+    pub fn color(&self) -> Color {
+        let pq = self.frame_ref().color_trc == sys::AVCOL_TRC_SMPTE2084;
+        let ten_bit = self
+            .vulkan_parts()
+            .is_ok_and(|(_, fc, _)| fc.format[0] != sys::VK_FORMAT_G8_B8R8_2PLANE_420_UNORM);
+        Color { ten_bit, pq }
+    }
+
     /// A Vulkan picture's frames context, its Vulkan part and its image.
     pub(super) fn vulkan_parts(
         &self,
@@ -335,6 +345,21 @@ impl Picture {
         match self.frames() {
             Some(fc) => (fc.width.max(0) as u32, fc.height.max(0) as u32),
             None => self.size(),
+        }
+    }
+
+    /// Cuts the picture to `width` x `height` where it is larger by less than
+    /// an AV1 block of 64: some encoders (AMD's) code whole blocks, and AV1
+    /// has no other word for the edge than a render size FFmpeg ignores.
+    pub fn cut(&mut self, width: u32, height: u32) {
+        let (w, h) = self.size();
+        let edge = |coded: u32, shown: u32| shown > 0 && (shown..shown + 64).contains(&coded);
+        if edge(w, width) && edge(h, height) {
+            // SAFETY: a frame this picture owns; the planes hold more than
+            // the smaller size names.
+            unsafe {
+                ((*self.0).width, (*self.0).height) = (width as c_int, height as c_int);
+            }
         }
     }
 
@@ -473,109 +498,6 @@ impl Drop for Drm {
     fn drop(&mut self) {
         // SAFETY: owned, freed once; this unmaps and closes the fds.
         unsafe { sys::av_frame_free(&mut self.0) };
-    }
-}
-
-/// Opus' longest frame: 120 ms at 48 kHz, in samples per channel.
-const OPUS_MAX_FRAME: i32 = 5760;
-
-/// An Opus multistream decoder with the channel count and frame size it was
-/// made for: every decode is bounded by them, never by the caller.
-pub struct Opus {
-    dec: *mut sys::OpusMSDecoder,
-    channels: usize,
-    frame: usize,
-}
-
-// SAFETY: used by one thread at a time (the library's audio thread, behind
-// a lock).
-unsafe impl Send for Opus {}
-
-impl Opus {
-    /// Refuses a configuration with more channels than its mapping holds
-    /// (libopus reads one mapping entry per channel) or a frame Opus does
-    /// not have.
-    pub fn new(c: &OpusConfig) -> Result<Opus, String> {
-        if c.channels < 1 || c.channels as usize > c.mapping.len() {
-            return Err(format!("opus: {} channels", c.channels));
-        }
-        if !(1..=OPUS_MAX_FRAME).contains(&c.samples_per_frame) {
-            return Err(format!("opus: {} samples per frame", c.samples_per_frame));
-        }
-        let mut err = 0;
-        // SAFETY: plain values and the mapping array, of which libopus reads
-        // `channels` entries, checked above.
-        let dec = unsafe {
-            sys::opus_multistream_decoder_create(
-                c.rate,
-                c.channels,
-                c.streams,
-                c.coupled,
-                c.mapping.as_ptr(),
-                &mut err,
-            )
-        };
-        if dec.is_null() {
-            return Err(format!("opus decoder ({err})"));
-        }
-        Ok(Opus {
-            dec,
-            channels: c.channels as usize,
-            frame: c.samples_per_frame as usize,
-        })
-    }
-
-    pub fn channels(&self) -> usize {
-        self.channels
-    }
-
-    /// Samples a decode needs room for: one frame of every channel.
-    pub fn buffer_len(&self) -> usize {
-        self.frame * self.channels
-    }
-
-    /// Decodes a packet, or conceals a lost one (`None`), into `pcm`,
-    /// interleaved; samples per channel. A `pcm` shorter than
-    /// [`buffer_len`](Opus::buffer_len) is refused before libopus sees it.
-    pub fn decode(&mut self, packet: Option<&[u8]>, pcm: &mut [i16]) -> Result<usize, String> {
-        if pcm.len() < self.buffer_len() {
-            return Err(format!(
-                "opus: room for {} samples, {} needed",
-                pcm.len(),
-                self.buffer_len()
-            ));
-        }
-        let (data, len) = match packet {
-            None => (null(), 0),
-            Some(p) => match i32::try_from(p.len()) {
-                Ok(len) => (p.as_ptr(), len),
-                Err(_) => return Err("opus: packet too large".to_owned()),
-            },
-        };
-        // SAFETY: `pcm` holds `frame` samples of each of the decoder's
-        // channels (checked above); `data` holds `len` bytes or is null.
-        let n = unsafe {
-            sys::opus_multistream_decode(
-                self.dec,
-                data,
-                len,
-                pcm.as_mut_ptr(),
-                self.frame as c_int,
-                0,
-            )
-        };
-        if n < 0 {
-            Err(format!("opus decode failed ({n})"))
-        } else {
-            Ok(n as usize)
-        }
-    }
-}
-
-impl Drop for Opus {
-    fn drop(&mut self) {
-        // SAFETY: owned, freed once.
-        unsafe { sys::opus_multistream_decoder_destroy(self.dec) };
     }
 }
 

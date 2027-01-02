@@ -50,7 +50,7 @@ fn client(host: &FakeHost, home: &Home) -> (App, u64) {
     until("the state", || {
         now += 100;
         app.tick(now);
-        app.host_state.is_some()
+        app.host().state.is_some()
     });
     (app, now)
 }
@@ -61,8 +61,8 @@ fn test_the_detail_shows_the_tiles_preview_and_keeps_the_others() {
     let host = FakeHost::start(two_running);
     let home = Home::new("");
     let (mut app, mut now) = client(&host, &home);
-    app.previews.insert(sid("stream-a"), picture());
-    app.previews.insert(sid("stream-b"), picture());
+    app.host_mut().previews.insert(sid("stream-a"), picture());
+    app.host_mut().previews.insert(sid("stream-b"), picture());
     app.act(Action::Confirm);
     let Page::Session(page) = &app.page else {
         panic!("the session page");
@@ -74,8 +74,8 @@ fn test_the_detail_shows_the_tiles_preview_and_keeps_the_others() {
         now += 1000;
         app.tick(now);
     }
-    assert!(app.previews.contains_key(&sid("stream-a")));
-    assert!(app.previews.contains_key(&sid("stream-b")));
+    assert!(app.host().previews.contains_key(&sid("stream-a")));
+    assert!(app.host().previews.contains_key(&sid("stream-b")));
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn test_a_failure_reason_comes_first() {
         failed: true,
         ..Local::default()
     };
-    app.local.insert(sid("stream-a"), local);
+    app.host_mut().local.insert(sid("stream-a"), local);
     let lines = app.session_lines(&sid("stream-a"));
     assert!(
         lines.len() > 2,

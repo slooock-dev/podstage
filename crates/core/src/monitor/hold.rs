@@ -1,12 +1,13 @@
-//! The launch hold of a session (`launch.json`, F-MON-06): the queued game
-//! Steam holds at a confirmation it may not show on the stream, as
-//! `launch-when-ready` writes it into the share dir.
+//! What `launch-when-ready` says of a session's queued game
+//! (`launch.json`, F-MON-06): Steam holds it at a confirmation it may not
+//! show on the stream, or, in a session that ends with it, it is over.
 //!
 //! Code in the session can write the file: it is read with no link
-//! followed and bounded, `app` must be decimal digits, `state` the one
+//! followed and bounded, `app` must be decimal digits, `state` one
 //! this build knows, and `since` no earlier than this start (a file of an
 //! earlier run names a launch of that run). Only a game the sandbox shows
-//! is named, so a planted id names nothing else.
+//! is named, so a planted id names nothing else; a planted end is the end
+//! of this session alone, which a game can have by ending.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -19,7 +20,7 @@ use podstage_proto::session_files::{LaunchFile, LaunchState};
 
 use crate::config::Config;
 use crate::fsx::beneath;
-use crate::games::model::{self, Roots};
+use crate::games::model::{self, Game, Roots};
 use crate::run::Ctx;
 use crate::session::state::Record;
 
@@ -28,6 +29,27 @@ const APP_DIGITS: usize = 20;
 
 /// The hold of the session `record` of `sid`; None without a valid one.
 pub(super) fn read(ctx: &Ctx, cfg: &Config, sid: &Sid, record: &Record) -> Option<LaunchHold> {
+    let (app, file) = said(ctx, sid, record)?;
+    if file.state != LaunchState::Interstitial {
+        return None;
+    }
+    Some(LaunchHold {
+        name: shown(ctx, cfg, sid, |g| g.id64() == app).map(|g| g.name),
+        app: file.app,
+        state: file.state,
+        since: file.since,
+    })
+}
+
+/// Whether the game the session `record` of `sid` was started for is over.
+pub(crate) fn ended(ctx: &Ctx, sid: &Sid, record: &Record) -> bool {
+    said(ctx, sid, record)
+        .is_some_and(|(app, file)| file.state == LaunchState::Ended && record.app == Some(app))
+}
+
+/// `launch.json` of this start, with its app; None for one that is missing
+/// or does not read as such.
+fn said(ctx: &Ctx, sid: &Sid, record: &Record) -> Option<(u64, LaunchFile)> {
     let app = Path::new(sid.as_str()).join(APP_SHARE);
     let share = beneath::find_dir(&ctx.paths.shares_dir(), &app).ok()??;
     let bytes = share
@@ -38,22 +60,18 @@ pub(super) fn read(ctx: &Ctx, cfg: &Config, sid: &Sid, record: &Record) -> Optio
         && file.app.len() <= APP_DIGITS
         && file.app.bytes().all(|b| b.is_ascii_digit());
     let app: u64 = file.app.parse().ok().filter(|_| digits)?;
-    if file.state != LaunchState::Interstitial || file.since < record.started {
-        return None;
-    }
-    Some(LaunchHold {
-        name: name(ctx, cfg, sid, app),
-        app: file.app,
-        state: file.state,
-        since: file.since,
-    })
+    (file.since >= record.started).then_some((app, file))
 }
 
-/// The game of the sandbox's shortcuts with the 64-bit id `app`; None for
-/// a Steam app.
-fn name(ctx: &Ctx, cfg: &Config, sid: &Sid, app: u64) -> Option<String> {
+/// The own game of sandbox `sid` that `is` names.
+pub(super) fn shown(
+    ctx: &Ctx,
+    cfg: &Config,
+    sid: &Sid,
+    is: impl Fn(&Game) -> bool,
+) -> Option<Game> {
     let shown = model::shown(cfg, &Roots::resolve(&ctx.paths), sid)
         .map_err(|e| log::warn!("cannot read the games of {sid}: {}", e.detail))
         .ok()?;
-    shown.into_iter().find(|g| g.id64() == app).map(|g| g.name)
+    shown.into_iter().find(is)
 }

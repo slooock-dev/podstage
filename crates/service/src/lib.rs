@@ -13,17 +13,22 @@ pub mod awake;
 pub mod companion;
 pub mod discovery;
 pub mod guards;
+pub mod handover;
+pub mod image_build;
 pub mod jobs;
 pub mod local;
 pub mod logger;
 pub mod notify;
+pub mod nvidia_part;
 pub mod requests_watch;
 pub mod routes;
 pub mod server;
 pub mod snapshot;
 pub mod static_files;
+pub mod steam_work;
 pub mod tray;
 pub mod unit;
+pub mod wake;
 
 pub use server::{
     HANDLER_UNBOUNDED, Limits, Running, ServeOpts, Shared, handler_limit, run, start,

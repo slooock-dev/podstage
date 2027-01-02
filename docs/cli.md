@@ -14,12 +14,14 @@ podstage doctor                    # validate the machine, name the fixes
 podstage setup                     # write the user unit, print the root commands
 podstage setup --applied           # record firewall commands the doctor cannot verify as done
 podstage setup --fix-all           # run the user fixes, print the root ones as one sudo line
+podstage setup --nvidia-graphics   # fetch missing NVIDIA graphics libraries without a question
 podstage uninstall [--dry-run] [--yes] [--sandboxes [--sandbox-ids a,b]] [--shared]
 podstage experimental list|enable|disable
 podstage config mouse-keyboard|perf-metrics|session-lan [on|off]   # without a value: print it
 podstage config max-sessions [N]
 podstage config same-account [on|off]
 podstage config host-name [NAME]                      # "" goes back to the machine's name
+podstage config steam-library [FOLDER]                # the host's own Steam library; "" goes back to the default
 ```
 
 ## Service, web and devices
@@ -34,6 +36,10 @@ podstage web revoke <id|name>
 podstage web requests                     # devices asking for access, with their check number
 podstage web allow <id> [ACCESS]          # refused while access requests are off
 podstage web deny <id>
+podstage web take-over [ADDRESS] [--sandbox S… | --all-sandboxes] [--manage] [--yes]
+                                          # the devices of another podstage; searches without ADDRESS,
+                                          # asks before it takes them, not with --yes; --manage: those
+                                          # that manage there manage here too
 podstage web fetch-client                 # the release AppImage for clients
 podstage device list
 podstage device pair                      # Moonlights waiting for a PIN
@@ -99,6 +105,28 @@ podstage session pair <name> [PIN] [--request ID]  # same as device pair --sandb
 Steam runs with the same account: a matching game runs without save sync,
 taken-over games are left out. Details: [play.md](play.md).
 
+## Steam games
+
+```
+podstage steam list [--installed]          # the games the account of a signed-in sandbox owns
+podstage steam install <app_id>
+podstage steam update [<app_id>]           # without one: every game it may update
+podstage steam remove <app_id> [--prefix]  # --prefix: the saves in the sandbox's Proton prefix too
+podstage steam status                      # the orders, and why they wait
+podstage steam cancel <app_id>
+```
+
+`list` says `update waits` as of the last start of a signed-in sandbox's Steam;
+`update` without an app id has Steam look after every game podstage installed. A
+game of the desktop's Steam is updated only while its update waits and
+[the sandbox may](games.md#update-games-of-the-desktops-steam-without-a-session).
+
+Each but `status` and `cancel` takes `--sandbox S`, needed once several
+sandboxes are signed in to Steam. The sandbox's own Steam does the work, without
+a window, while no session runs and the desktop Steam is closed, one game after
+the other. With the service running, Ctrl-C leaves the order to it; without one
+the command does the work, and Ctrl-C ends Steam and keeps the order.
+
 ## Non-Steam games
 
 ```
@@ -114,6 +142,7 @@ podstage game detach <game>
 podstage game update-from-source <game> [--apply]
 podstage game backups <game> [delete NR]
 podstage game own [SANDBOX] <game> [list | path NR | reset NR]
+podstage game saves                                # every game that syncs saves
 podstage game saves [SANDBOX] <game> [status | resolve --keep host|sandbox | restore | sync | scan]
 podstage game dirs list|add|remove [DIR]
 podstage game leftover

@@ -16,26 +16,26 @@
 //! explicit unlock, which ends it for all copies; a close alone would keep
 //! it held for that time and refuse an acquire with no wait, silently.
 //!
-//! Order, outermost first ([`Rank`]): jobs, global, sandbox, admission,
-//! auth store (`auth::requests::hold`), prefix, config file, save vault
-//! ([`vault`]). A thread that needs several takes them in this order: a
+//! Order, outermost first ([`Rank`]): jobs, Steam's games, global, sandbox,
+//! admission, auth store (`auth::requests::hold`), prefix, config file, save
+//! vault ([`vault`]). A thread that needs several takes them in this order: a
 //! switch and a prefix delete write the config under their prefix guard.
-//! A prefix lock is only ever tried, never waited for; while a vault lock
-//! is held only a prefix lock probe is made, never a wait. The host login
-//! lease lock (`lease`, a [`file_lock_ranked`] leaf) may be taken under
-//! any of them, and nothing is taken while it is held. With the feature
-//! `failpoints` every wait for a ranked lock checks the order ([`order`]):
-//! a wait under a lock ranked after it panics, so every test that runs a
-//! product path checks it. A wait out of order deadlocks two threads that
-//! nest the same two locks the other way round, each until its timeout,
-//! and both answer busy, silently. Waits are real
-//! time, polled every [`POLL`], and end in `Code::Busy` once the given
-//! duration has passed; a duration too long to represent waits without
-//! end. The vault lock's wait runs on the context's clock and ends in
-//! `Code::LockBusy`. [`jobs_shared`] alone blocks with no bound: the jobs
-//! lock is held exclusive only by a [`jobs_busy`] probe, for microseconds,
-//! and by [`while_no_job`] for one stop or restart of the service, which
-//! ends the process the waiting job runs in.
+//! A prefix lock is only ever tried, never waited for; under a vault lock it is
+//! only probed. The host login lease lock (`lease`, a [`file_lock_ranked`]
+//! leaf) may be taken under any of them, and nothing is taken while it is held.
+//! With the feature `failpoints` every wait for a ranked lock checks the order
+//! ([`order`]): a wait under a lock ranked after it panics, so every test that
+//! runs a product path checks it. A wait out of order deadlocks two threads
+//! that nest the same two locks the other way round, each until its timeout,
+//! and both answer busy, silently. Waits are real time, polled every [`POLL`],
+//! and end in `Code::Busy` once the given duration has passed; a duration too
+//! long to represent waits without end. The vault lock's wait runs on the
+//! context's clock and ends in `Code::LockBusy`. [`jobs_shared`] alone blocks
+//! with no bound: the jobs lock is held exclusive only by a [`jobs_busy`]
+//! probe, for microseconds, by [`while_no_job`] for one stop or restart of the
+//! service, which ends the process the waiting job runs in, and by the watcher
+//! of an update ([`jobs_hold`]) for the minutes until its version stays or is
+//! gone.
 //!
 //! A probe ([`sandbox_busy`], [`jobs_busy`]) that cannot tell reads as
 //! busy: "unknown" read as "free" lets a live reservation look stale and
@@ -54,9 +54,11 @@ use crate::error::{Error, Result};
 use crate::run::Ctx;
 
 mod probe;
+mod steam;
 
 pub use probe::held_sandboxes;
 use probe::probe;
+pub use steam::{steam_run, steam_run_busy, steam_way, steam_way_asked};
 
 /// Poll interval of a waiting acquire.
 pub const POLL: Duration = Duration::from_millis(100);
@@ -83,6 +85,7 @@ pub enum Mode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Rank {
     Jobs,
+    Steam,
     Global,
     Sandbox,
     Admission,
@@ -514,9 +517,9 @@ pub fn sandbox_busy(ctx: &Ctx, sid: &Sid) -> bool {
 }
 
 /// A shared hold on `data_dir/runtime/jobs.lock` for one running job of
-/// the service; jobs do not exclude each other. Blocks only while a
-/// [`jobs_busy`] probe holds it, for microseconds. A lock file that cannot
-/// be opened or locked is skipped with a log line: the job runs unheld.
+/// the service; jobs do not exclude each other. Blocks while it is held
+/// exclusive (module doc). A lock file that cannot be opened or locked is
+/// skipped with a log line: the job runs unheld.
 pub fn jobs_shared(ctx: &Ctx) -> JobsGuard {
     order::check(Rank::Jobs, Duration::MAX);
     let path = jobs_path(ctx);

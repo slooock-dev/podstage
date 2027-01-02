@@ -12,10 +12,12 @@ use std::time::Duration;
 
 use podstage_proto::Code;
 
-use super::{Env, Finding, podman_trouble};
+use super::{Env, Finding, Lan, podman_trouble};
 use crate::auth;
 use crate::config::HEAD_PORTS;
+use crate::ops::host::listen;
 use crate::paths::IDENTITY_CERT as CERT;
+use crate::podman::argv::Listen;
 use crate::podman::calls;
 use crate::podman::ports::{self, Port, Proto};
 use crate::run::Outcome;
@@ -81,12 +83,16 @@ pub(super) fn host_identity(env: &Env) -> Finding {
 
 const NOT_YET: &str = "no host identity yet: the service makes it at its first start";
 
+const CLOSED: &str = "closed: access from the network is off and no Moonlight device is paired. To pair one, switch on 'Access from the network' in Setup";
+
 /// The head's ports ([`HEAD_PORTS`]): none of them `web.port` or a port a
 /// session publishes (the check the head's start makes,
 /// `Config::head_ports`), and both free or held by this instance's head.
 /// A port another program holds fails with its name as `ss` tells it (a
 /// program of another user stays unnamed). No fix: which program goes is
-/// the person's choice.
+/// the person's choice. While the head has no reason to open them
+/// ([`listen`]) nobody's port is in its way, and the row says what opens
+/// them.
 pub(super) fn head_ports(env: &Env) -> Finding {
     let cfg = match env.config() {
         Ok(cfg) => cfg,
@@ -98,6 +104,10 @@ pub(super) fn head_ports(env: &Env) -> Finding {
             e.detail
         ))
         .without_fix();
+    }
+    let lan = matches!(env.lan(), Ok(Lan::On(_)));
+    if listen(env.ctx, lan).is_ok_and(|on| on == Listen::Closed) {
+        return Finding::info(CLOSED);
     }
     let base = i32::from(cfg.host.port_base);
     let wanted: Vec<u16> = HEAD_PORTS

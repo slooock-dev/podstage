@@ -45,6 +45,11 @@ its own, kept on your disk. While it runs, it is a **session**.
  +----------------------------------------+
 ```
 
+podstage carries the idea of an immutable distribution on to your games. The
+system stays as it was shipped, all a session runs comes from one container
+image, and what a player changes stays in their sandbox. It runs on ordinary
+distributions just as well.
+
 | Shared | Separate |
 |---|---|
 | the game library, read-only | screen, sound and controllers |
@@ -53,9 +58,11 @@ its own, kept on your disk. While it runs, it is a **session**.
 | folders you add | network: games reach the internet, your home network reaches only the stream |
 | a LAN between the sessions, so LAN games find each other; you can switch it off | |
 
-- **Games** come from the Steam on your desktop: install and update them there.
-  An update or a mod that a session puts into a game's folder stays in its
-  sandbox and is dropped once the PC updates the game.
+- **Games** come from the Steam on your desktop. podstage can also
+  [install and update Steam games](docs/games.md#install-steam-games-without-a-session)
+  itself, on a server without a desktop too. An update or a mod that a session
+  puts into a game's folder stays in its sandbox and is dropped once the PC
+  updates the game.
 - **Three sessions** run at once by default. They share one GPU, so how many run
   well depends on the card and the games.
 
@@ -64,10 +71,12 @@ software: trust a game here as you would on the desktop.
 
 ## Fits what you have
 
-- **Your PC**: Linux with Podman and Steam, and a recent GPU: NVIDIA RTX, AMD
-  Radeon RX 6000 or newer, or Intel Arc. The stream server and the sessions'
-  Steam come in podstage's own image. Setup adds udev rules, firewall ports and
-  a user service to your system, and the uninstall removes them.
+- **Your PC**: Linux with Podman, and with Steam where it has a desktop. An
+  immutable distribution such as Bazzite does as well as any other. A recent GPU:
+  NVIDIA RTX, AMD Radeon RX 6000 or newer, or Intel Arc. The stream server and
+  the sessions' Steam come in podstage's own image. Setup adds udev rules,
+  firewall ports and a user service to your system, and the uninstall removes
+  them.
   [Requirements per distribution](docs/install.md#check-the-requirements)
 - **Your games**: what Steam on your desktop has installed, plus games from
   Heroic (GOG and sideloaded, not Epic or Amazon), Lutris or a folder. Those
@@ -103,7 +112,8 @@ software: trust a game here as you would on the desktop.
    ```
 
    Allow access from the network, press *Fix all* (one password prompt, for the
-   udev rules and the firewall), then *Build image*, once per version.
+   udev rules and the firewall), then *Build image*. After an update
+   podstage builds it by itself.
 2. **Connect the device.** *Devices* → *Add device* shows an address with a
    one-time code. On a Steam Deck open it in Desktop Mode, press *Install
    client* and start the file: it adds *podstage* to Steam. Every other way is in
@@ -137,18 +147,19 @@ podstage is made for your home network; never forward its ports to the internet.
 
 - No device gets in by itself: it signs in once with a short-lived code, or
   pairs Moonlight with a PIN that you enter. The web UI stays on the PC until
-  you allow access from the network, and speaks plain http.
+  you allow access from the network, and speaks plain http; the podstage client
+  signs in and controls the PC over an encrypted connection.
 - A new device only plays. Managing podstage, including what a game starts, is a
   right you give at the PC. Remove the devices you no longer use.
 
-What is isolated and what is not: [docs/security.md](docs/security.md).
+What is isolated and what is not: [docs/security-guide.md](docs/security-guide.md).
 
 ## Built on
 
 - [moonshine](https://github.com/hgaiser/moonshine): the stream server, with
-  podstage's patches in `vendor/patches/moonshine/`. It brings
+  podstage's patches in `vendor/patches/`. It brings
   [ferriscope](https://github.com/hgaiser/ferriscope), the invisible screen of a
-  session, and [tokio-enet](https://github.com/hgaiser/tokio-enet), the control
+  session and patched as well, and [tokio-enet](https://github.com/hgaiser/tokio-enet), the control
   connection.
 - [Moonlight](https://moonlight-stream.org): its clients connect unchanged, and
   the podstage client speaks its protocol through

@@ -67,6 +67,27 @@ fn test_list_table_and_json_contract() {
     let _: GameList = serde_json::from_str(&s.ok(&["game", "list", "--json"])).unwrap();
 }
 
+/// A game whose start file is gone is left out of a session for that
+/// reason alone: the list says it once, with one sandbox and with two.
+#[test]
+fn test_list_says_a_missing_start_file_once() {
+    covers!("F-GCL-01");
+    for (names, line) in [
+        (&["stream-a"][..], "path missing"),
+        (
+            &["stream-a", "stream-b"][..],
+            "stream-a (path missing), stream-b (path missing)",
+        ),
+    ] {
+        let s = Scratch::new(names);
+        s.add("Example Game", "example");
+        std::fs::remove_file(s.path("games/example/run.sh")).unwrap();
+        let out = s.ok(&["game", "list"]);
+        assert!(out.contains(line), "{out}");
+        assert!(!out.contains("left out"), "{out}");
+    }
+}
+
 #[test]
 fn test_list_two_sandboxes_marks_and_filter() {
     covers!("F-GCL-01", "F-GCL-06");
@@ -393,9 +414,10 @@ fn test_own_copies() {
 
 #[test]
 fn test_saves_status_and_commands() {
-    covers!("F-GCL-08", "F-GCL-10");
+    covers!("F-GCL-08", "F-GCL-10", "F-SAV-13");
     let s = Scratch::new(&["stream-a", "stream-b"]);
     s.add("Example Game", "example");
+    assert_eq!(s.ok(&["game", "saves"]).trim(), "No game syncs saves.");
     let host = s.text("games/example/saves");
     s.put("games/example/saves/a.sav", "1");
     s.ok(&[
@@ -405,6 +427,16 @@ fn test_saves_status_and_commands() {
         "--save",
         &format!("{host}=${{SANDBOX_HOME}}/saves"),
     ]);
+    let out = s.ok(&["game", "saves"]);
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        [
+            "Example Game (example-game) in 'stream-a': waiting, last sync never, snapshots: 0",
+            "Example Game (example-game) in 'stream-b': waiting, last sync never, snapshots: 0",
+        ]
+    );
+    let err = s.fails(&["game", "saves", "--keep", "host"], 2);
+    assert!(err.contains("--keep does not apply to the list"), "{err}");
     let err = s.fails(&["game", "saves", "example-game"], 2);
     assert!(err.contains("keeps its saves per sandbox"), "{err}");
     let out = s.ok(&["game", "saves", "stream-a", "example-game"]);

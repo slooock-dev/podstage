@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use super::scene::{Scene, bare, scene};
 use super::{job_id, post, sample, serve};
 use crate::common::jobs::wait_done;
-use crate::common::{Request, local, send, token};
+use crate::common::{Request, local, opts, send, token};
 
 const IP_ADDR: [&str; 6] = ["-4", "-o", "addr", "show", "scope", "global"];
 
@@ -196,6 +196,14 @@ fn test_connect_route_names_the_arrival_address_first() {
     covers!("F-BKD-03");
     crate::calls!("play.connect");
     let s = scene(18600);
+    // Nothing paired and LAN access off: no address leads to the head.
+    let svc = podstage_service::start(s.ctx.clone(), opts()).unwrap();
+    let closed = local(
+        &svc,
+        &post("/api/v1/session/connect", json!({"sandbox": "stream-a"})),
+    );
+    assert_eq!(sample(&closed, "ConnectInfo")["addresses"], json!([]));
+    svc.stop().unwrap();
     s.w.run()
         .on("ip", IP_ADDR)
         .ok("2: eth0    inet 192.168.1.50/24 brd 192.168.1.255 scope global eth0\n");

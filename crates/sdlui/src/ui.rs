@@ -62,6 +62,14 @@ pub trait Hook {
     /// After SDL's events, before time passes: input from outside SDL.
     fn input(&mut self, _router: &mut Router, _now: u64) {}
 
+    /// A pad's button before it is input of the router. True: it is not.
+    fn pad(&mut self, _pad: u32, _button: SdlButton, _down: bool, _traits: &Traits) -> bool {
+        false
+    }
+
+    /// The pad is gone, whatever was held on it.
+    fn pad_gone(&mut self, _pad: u32) {}
+
     /// Before the frame is drawn. False draws none, for a hidden window.
     fn ticked(&mut self, _router: &mut Router, _window: &mut sdl3::video::Window) -> bool {
         true
@@ -231,7 +239,7 @@ impl Ui {
             self.router.reset();
         }
         while let Some(e) = event {
-            if !self.event(e) {
+            if !self.event(e, hook) {
                 return Ok(false);
             }
             event = self.events.poll_event();
@@ -294,7 +302,23 @@ impl Ui {
         (x / k, y / k)
     }
 
-    fn event(&mut self, event: Event) -> bool {
+    fn pad_button(
+        &mut self,
+        which: u32,
+        button: SdlButton,
+        down: bool,
+        hook: &mut dyn Hook,
+    ) -> Option<Raw> {
+        let pad = self.pads.get(&which);
+        let traits = pad.map(|(_, traits)| *traits).unwrap_or_default();
+        if hook.pad(which, button, down, &traits) {
+            self.router.invalidate();
+            return None;
+        }
+        pad_raw(which, button, down)
+    }
+
+    fn event(&mut self, event: Event, hook: &mut dyn Hook) -> bool {
         let now = sdl3::timer::ticks();
         let raw = match event {
             Event::Quit { .. } => return false,
@@ -331,6 +355,8 @@ impl Ui {
             }
             Event::GamepadRemoved { which, .. } => {
                 self.pads.remove(&u32::from(which));
+                hook.pad_gone(u32::from(which));
+                self.router.invalidate();
                 Some(Raw::PadGone {
                     pad: u32::from(which),
                 })
@@ -343,10 +369,10 @@ impl Ui {
                 None
             }
             Event::GamepadButtonDown { which, button, .. } => {
-                pad_raw(u32::from(which), button, true)
+                self.pad_button(u32::from(which), button, true, hook)
             }
             Event::GamepadButtonUp { which, button, .. } => {
-                pad_raw(u32::from(which), button, false)
+                self.pad_button(u32::from(which), button, false, hook)
             }
             Event::GamepadAxisMotion {
                 which, axis, value, ..
@@ -415,6 +441,9 @@ pub fn pad_raw(pad: u32, button: SdlButton, down: bool) -> Option<Raw> {
         SdlButton::South => PadButton::South,
         SdlButton::East => PadButton::East,
         SdlButton::North => PadButton::North,
+        SdlButton::West => PadButton::West,
+        SdlButton::LeftShoulder => PadButton::LeftShoulder,
+        SdlButton::RightShoulder => PadButton::RightShoulder,
         SdlButton::Start => PadButton::Start,
         SdlButton::DPadUp => PadButton::Up,
         SdlButton::DPadDown => PadButton::Down,
@@ -436,6 +465,9 @@ pub fn key_raw(k: Keycode, down: bool, repeat: bool) -> Option<Raw> {
         Keycode::Down => Key::Down,
         Keycode::Left => Key::Left,
         Keycode::Right => Key::Right,
+        Keycode::PageUp => Key::PageUp,
+        Keycode::PageDown => Key::PageDown,
+        Keycode::X => Key::X,
         Keycode::Y => Key::Y,
         _ => return None,
     };

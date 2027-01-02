@@ -19,6 +19,17 @@ function holderOf(item) {
   return item.lock ? item.lock.sandbox || "" : "";
 }
 
+// The game's start file is not on the host.
+export function isMissing(item) {
+  return (item.appears_in || []).some((a) => a.status === "path_missing");
+}
+
+// Why the start of a sandbox (an appears_in entry) leaves the game out; ""
+// also for a missing start file, which the status says already.
+export function leftOut(a) {
+  return a.status === "path_missing" ? "" : a.left_out;
+}
+
 // [[sandbox, mark]] per sandbox the game appears in; mark "" | "running"
 // (its session holds the prefix lock) | "left_out" (that sandbox's start
 // leaves the game out) | "needs_login". None with one sandbox: one
@@ -28,7 +39,7 @@ export function chips(item, sandboxCount) {
   const holder = holderOf(item);
   return item.appears_in.map((a) => {
     if (holder && a.sandbox === holder) return [a.sandbox, "running"];
-    if (a.left_out) return [a.sandbox, "left_out"];
+    if (leftOut(a)) return [a.sandbox, "left_out"];
     if (a.status === "needs_login") return [a.sandbox, "needs_login"];
     return [a.sandbox, ""];
   });
@@ -38,7 +49,7 @@ export function chips(item, sandboxCount) {
 // only a missing path (the desktop's rule); "" shows nothing.
 export function statusCode(item, sandboxCount) {
   const appears = item.appears_in || [];
-  if (appears.some((a) => a.status === "path_missing")) return "path_missing";
+  if (isMissing(item)) return "path_missing";
   return sandboxCount <= 1 && appears.length ? appears[0].status || "" : "";
 }
 
@@ -47,9 +58,27 @@ export function hasConflict(item) {
   return (item.saves_status || []).some((v) => v.status === "conflict");
 }
 
+// A game with a save folder that syncs: it has a row in the saves view.
+export function syncsSaves(item) {
+  return Boolean(item.save_sync) && (item.saves || []).length > 0;
+}
+
+// The word and the class of a SaveState. One this page does not know shows
+// as it is, never as synced.
+export function saveState(state) {
+  switch (state) {
+    case "conflict": return [[K("● Conflict"), {}], "warn"];
+    case "problem": return [[K("Cannot sync"), {}], "warn"];
+    case "locked": return [[K("Locked: runs on the desktop"), {}], "muted"];
+    case "waiting": return [[K("Waiting for its next sync"), {}], "muted"];
+    case "synced": return [[K("Synced"), {}], "ok"];
+    default: return [raw(state), "warn"];
+  }
+}
+
 // Marks the tile and counts in the page's "need attention" line.
-export function needsAttention(item, sandboxCount) {
-  return statusCode(item, sandboxCount) === "path_missing" || hasConflict(item);
+export function needsAttention(item) {
+  return isMissing(item) || hasConflict(item);
 }
 
 // A chip's label: the sandbox, with its mark named.
@@ -126,6 +155,12 @@ export function sourceLabelKey(name, editor = false) {
   }
 }
 
+// Where a listed game comes from: what was added by hand, from a folder or
+// from a shortcut of the desktop's Steam is the user's own.
+export function originKey(item) {
+  return item.source === "heroic" || item.source === "lutris" ? sourceLabelKey(item.source) : K("Own");
+}
+
 // [[name, labelKey, count]] of the dialog's source list: each name, then
 // By hand. count: the rows listed so far, null before the source was read.
 export function sourceRows(names, counts) {
@@ -151,6 +186,16 @@ export function startKindKey(kind) {
     case "desktop-entry": return K("named by a desktop entry");
     default: return kind || "";
   }
+}
+
+// The scan row `row` with the start file `target` of its start_choices:
+// what the row shows for it, and the ref that names it in the batch.
+export function withStart(row, target) {
+  const choice = (row.start_choices || []).find((c) => c.target === target);
+  if (!choice) return row;
+  const { target: file, prefix, warnings = [], ...shown } = choice;
+  return { ...row, ...shown, warnings, prefix, prefix_choices: prefix ? [prefix] : [],
+    ref: { ...row.ref, target: file } };
 }
 
 // The note of a candidate row, as pieces joined by "; ": why it cannot be
@@ -289,6 +334,7 @@ export function snapshotText(snap, other) {
   if (snap.held) return [K("{side}, kept for the open conflict"), params];
   if (snap.reason === "conflict") return [K("{side}, at a conflict"), params];
   if (snap.reason === "sync") return [K("{side}, before it was overwritten"), params];
+  if (snap.reason === "interim") return [K("{side}, while the game ran"), params];
   if (snap.reason === "restore") return [K("{side}, before a restore"), params];
   return [`{side}, ${snap.reason ?? ""}`, params, true];
 }

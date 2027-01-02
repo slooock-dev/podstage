@@ -20,6 +20,8 @@ use crate::fsx;
 use crate::locks;
 use crate::paths;
 use crate::run::{Cmd, Ctx, Outcome, Progress};
+use crate::steam::installed::Steamapps;
+use crate::steam::shared::Place;
 
 use super::moves::{self, remove_all};
 use super::{adopt, find, folder_problem, overlay, require_stopped, steam_closed};
@@ -99,7 +101,7 @@ fn checks(
         true => crate::saves::pending::refuse(ctx, sid)?,
         false => crate::saves::pending::refuse_recorded(ctx, sid)?,
     }
-    let steam = adopt::desktop_folders(ctx)?;
+    let steam = adopt::steam_folders(ctx, cfg)?;
     if let Some(problem) = folder_problem(&ctx.paths, cfg, sid, &home, &steam) {
         return Err(field("delete_data", problem));
     }
@@ -176,7 +178,8 @@ pub fn delete(ctx: &Ctx, sid: &Sid, data: bool, progress: &dyn Progress) -> Resu
 
 /// Removes the overlay storage of sandbox `sid`: its writes onto the
 /// shared libraries; the host libraries stay untouched and Steam applies
-/// its updates again in the next session. Under the sandbox's session
+/// its updates again in the next session, from the version the host has
+/// ([`Steamapps::forget_shares`]). Under the sandbox's session
 /// lock, after [`require_stopped`] and the Steam check; `progress` hears
 /// of the removal once they passed. `Code::Invalid` while another sandbox
 /// has the same HOME (the storage is theirs too), `Code::DeleteFailed`
@@ -185,7 +188,15 @@ pub fn clear_overlay(ctx: &Ctx, sid: &Sid, progress: &dyn Progress) -> Result<()
     let _lock = locks::sandbox(ctx, sid, locks::SESSION_WAIT)?;
     let key = check_clear_overlay(ctx, sid)?;
     progress.step(&format!("clearing the overlay storage of {sid}"));
-    clear_storage(ctx, &overlay::root_of_key(ctx, &key), &storage_of(sid))
+    clear_storage(ctx, &overlay::root_of_key(ctx, &key), &storage_of(sid))?;
+    let cfg = config::load(ctx)?;
+    let sandbox = find(&cfg, sid)?;
+    if sandbox.library_rw {
+        // It wrote the host's files, and only its manifests name their
+        // version.
+        return Ok(());
+    }
+    Steamapps::of(&Place::Home, &cfg.home_dir(&ctx.paths, sandbox)?).forget_shares()
 }
 
 /// Every refusal of [`clear_overlay`] that changes nothing, for a front

@@ -7,6 +7,7 @@
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
+use podstage_proto::i18n::env_lang;
 use podstage_proto::{Code, Sid};
 
 use crate::error::{Error, Result};
@@ -64,6 +65,9 @@ pub struct Paths {
     /// stop kills every process of its cgroup. A session start then runs
     /// podman in a scope of its own (R-RUN-18).
     pub under_unit: bool,
+    /// The environment's language ([`env_lang`]): the PC's, where the
+    /// config says `auto` and no device is asked.
+    pub lang: &'static str,
 }
 
 /// Longest instance name. It ends up in unit, container and file names.
@@ -72,7 +76,8 @@ const INSTANCE_MAX: usize = 32;
 impl Paths {
     /// Resolves from the process environment: `XDG_CONFIG_HOME`,
     /// `XDG_DATA_HOME`, `XDG_RUNTIME_DIR`, `PODSTAGE_INSTANCE`,
-    /// `PODSTAGE_GPU_VENDOR`, `APPIMAGE`, `INVOCATION_ID`, the home
+    /// `PODSTAGE_GPU_VENDOR`, `APPIMAGE`, `INVOCATION_ID`, the variables of
+    /// the language, the home
     /// directory for the XDG defaults and [`Paths::home`], and the running
     /// executable.
     pub fn from_env() -> Result<Paths> {
@@ -132,11 +137,13 @@ impl Paths {
             exe: None,
             appimage: absolute("APPIMAGE"),
             under_unit: var("INVOCATION_ID").is_some_and(|v| !v.is_empty()),
+            lang: env_lang(|name| var(name).map(|v| v.to_string_lossy().into_owned())),
         })
     }
 
     /// Everything under `root`: `config/`, `data/`, `runtime/`, the home
-    /// `home/`; no instance, no known executable, no AppImage, no unit.
+    /// `home/`; no instance, no known executable, no AppImage, no unit,
+    /// English.
     pub fn under(root: &Path) -> Paths {
         Paths {
             config_dir: root.join("config"),
@@ -148,6 +155,7 @@ impl Paths {
             exe: None,
             appimage: None,
             under_unit: false,
+            lang: "en",
         }
     }
 
@@ -199,6 +207,12 @@ impl Paths {
     /// (`Config::sandbox_root`).
     pub fn default_sandbox_root(&self) -> PathBuf {
         self.data_dir.join("homes")
+    }
+
+    /// The folder of this host's own Steam library while
+    /// `host.steam_library` is not set (`steam::shared::place`).
+    pub fn default_steam_library(&self) -> PathBuf {
+        self.data_dir.join("steam-library")
     }
 
     /// State of this program, apart from everything an older version wrote.
@@ -361,7 +375,22 @@ impl Paths {
     /// The session image this program builds and runs:
     /// `localhost/podstage-session[-<instance>]:latest`.
     pub fn session_image(&self) -> String {
-        format!("localhost/{}:latest", self.suffixed("podstage-session"))
+        self.image_tag("latest")
+    }
+
+    /// The image that was active before: the way back of the AppImage
+    /// before (`podman::image`).
+    pub fn previous_image(&self) -> String {
+        self.image_tag("previous")
+    }
+
+    /// The tag of a build until its check passed. Nothing starts from it.
+    pub fn next_image(&self) -> String {
+        self.image_tag("next")
+    }
+
+    fn image_tag(&self, tag: &str) -> String {
+        format!("localhost/{}:{tag}", self.suffixed("podstage-session"))
     }
 
     /// The head container: `podstage-host<suffix>`, the session image in
@@ -410,6 +439,12 @@ impl Paths {
     /// The transient unit that runs an uninstall the service hands off.
     pub fn uninstall_unit_name(&self) -> String {
         self.suffixed("podstage-uninstall")
+    }
+
+    /// The transient unit that changes the version of podstage and watches
+    /// over the new one (`setup::selfupdate`).
+    pub fn update_unit_name(&self) -> String {
+        self.suffixed("podstage-update")
     }
 
     /// The transient unit that runs the Steam of a host login the service

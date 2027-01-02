@@ -1,216 +1,248 @@
-// Sandboxes page: one row per sandbox with login state and sizes on demand;
-// new (over an existing folder too), edit, rename, delete, clear overlay
-// and, in a local session, the Steam sign-in window on the host.
+// Sandboxes page: left the sandboxes with their state, right the chosen one
+// with one main button (start it, show its session, sign in to Steam) and its
+// settings (sandbox_settings.mjs). With one sandbox there is no list.
 //
 // GET state every POLL_MS; GET sandboxes again when the config revision or
 // the running sessions move, and every LIST_MS for the login state (files
-// in the sandbox, no config change). The list is rebuilt only when what it
-// shows changed, and the focused control is found again by its data-key. A
-// failed read keeps the rows.
+// in the sandbox, no config change). Everything is patched in place: a poll
+// moves no focus and takes nothing that is being typed. A list read that
+// crossed a write of this page is dropped. A failed read keeps what stands.
 //
 // Every rule is the host's: the page sends values and shows the refusals.
-// Delete, clear overlay, size measurement and the sign-in are jobs the page
-// follows. Deleting the data asks for the sandbox name typed out. Names and
-// paths from the host reach the page as text nodes only.
+// What runs as a job is in sandbox_actions.mjs. A measurement holds the lane
+// of every maintenance job (a delete, an image build), so it runs at its
+// button only; the page shows the last one the host knows. Names and paths
+// from the host reach the page as text nodes only.
 
-import { api } from "../api.mjs";
+import { ApiError, api } from "../api.mjs";
 import { el } from "../dom.mjs";
-import { deliberate, focus, focusables } from "../focus.mjs";
+import { focus, focusables } from "../focus.mjs";
 import { t } from "../i18n.mjs";
 import { sessionOf } from "../play_state.mjs";
-import { resolutionLabel } from "../play_view.mjs";
-import { openEditor, openRename } from "./sandbox_editor.mjs";
-import { sentences } from "./startgate.mjs";
-import { ask, closeDialog, every, openDialog, registerPage } from "./shell.mjs";
-import { button, enc, jobRefusal, refusal as hostRefusal, sessionBusy } from "./util.mjs";
+import { drawPreview } from "../preview.mjs";
+import { withQuestions } from "./addgames.mjs";
+import { refusal, sandboxActions } from "./sandbox_actions.mjs";
+import { openDelete, openNew, openRename } from "./sandbox_dialogs.mjs";
+import { lineOf, mainOf, sizesAfter, stateOf } from "./sandbox_model.mjs";
+import { act, settingsView } from "./sandbox_settings.mjs";
+import { openOn } from "./session.mjs";
+import { every, registerPage } from "./shell.mjs";
+import { button, enc, sizeText } from "./util.mjs";
 
 const POLL_MS = 2000;
 const LIST_MS = 10000;
-const ASK = "ask";
+const THUMB_MS = 10000;
+// The colours of the letter tiles (.m-sb-tile in manage.css).
+const TILES = 4;
 
 const ui = {
   content: null,
   ctx: null,
   list: [],
+  // The chosen sandbox; it stays when another page was shown in between.
+  name: "",
   state: null,
   rev: null,
   sessionKey: "",
   listedAt: 0,
-  // name -> {home, overlay}; "measuring" while a job runs.
+  // Counts this page's writes: a list read before one is older than it.
+  writes: 0,
+  saving: Promise.resolve(),
+  library: null,
+  games: null,
+  // name -> the host's last measurement, null without one.
   sizes: new Map(),
-  // name -> job kind this page started and still follows.
+  // name -> when its changes to games were discarded, in host seconds.
+  discarded: new Map(),
+  // name -> kind of the job this page sent and still follows.
   busy: new Map(),
-  message: "",
-  error: false,
+  // Sandboxes whose start or sign-in is asked about or under way.
+  asking: new Set(),
+  note: { name: "", text: "", error: false },
   pollError: "",
-  sig: "",
+  advanced: false,
+  entries: new Map(),
+  view: null,
   f: null,
 };
 
-function maintenanceJob() {
-  return ((ui.state && ui.state.jobs) || []).find((j) => j.lane === "maintenance"
-    && j.state === "running") || null;
-}
+const box = (name = ui.name) => ui.list.find((sb) => sb.name === name) || null;
 
-function sessionJobOf(name) {
-  return ((ui.state && ui.state.jobs) || []).find((j) => j.state === "running"
-    && j.lane === `session:${name}`) || null;
-}
-
-function fmtSize(bytes) {
-  if (bytes === null || bytes === undefined) return "-";
-  const gib = bytes / 2 ** 30;
-  return gib >= 1 ? `${gib.toFixed(1)} GiB` : `${Math.round(bytes / 2 ** 20)} MiB`;
-}
-
-function loginLabel(login) {
-  if (login === "logged_in") return t("✓ logged in");
-  if (login === "bootstrapped") return t("✗ no login");
-  return t("empty");
-}
-
-function jobLabel(kind) {
-  switch (kind) {
-    case "sandboxes.delete": return t("deleting …");
-    case "sandboxes.clear_overlay": return t("clearing overlay …");
-    case "sandboxes.sizes_run": return t("measuring …");
-    case "sandboxes.host_login_run": return t("Steam open on the host …");
-    default: return kind;
-  }
-}
-
-function say(text, error) {
-  ui.message = text;
-  ui.error = Boolean(error);
+// A line under the head. One about another sandbox than the one shown says
+// which.
+function say(name, text, error) {
+  ui.note = { name, text, error: Boolean(error) };
   update();
 }
 
-// The sentence for a refused request or a host that does not answer.
-function refusal(err) {
-  if (err && err.status === 0) return t("The host does not answer.");
-  if (err && err.code === "session_running") return t("Stop the running session first.");
-  if (err && err.code === "sandbox_steam_open") return t("This sandbox's Steam is open on the host. Close it first.");
-  if (err && err.code === "busy" && !sessionBusy(err)) {
-    return t("Another maintenance job is running on the host. Try again when it ends.");
+// -- the list ------------------------------------------------------------------
+
+// An entry of the list. The chosen one is where Back leads from the settings.
+function entry(name) {
+  const letter = el("span", {}, name.slice(0, 1).toUpperCase());
+  const canvas = el("canvas", { width: "1280", height: "800", hidden: true });
+  const state = el("span", { class: "m-sb-state" });
+  const node = el("button", { type: "button", class: "m-sb-item", "data-focus": true,
+    "data-action": "sandboxes.pick", "data-key": `box:${name}`, onclick: () => {
+      choose(name);
+      focus(node);
+    } },
+  el("span", { class: `m-sb-tile m-sb-tile-${ui.entries.size % TILES}`, "aria-hidden": "true" }, letter, canvas),
+  el("span", { class: "m-sb-text" }, el("span", { class: "m-sb-title" }, name), state));
+  return { node, letter, canvas, state, cache: { etag: "" } };
+}
+
+function drawList() {
+  const f = ui.f;
+  f.side.hidden = ui.list.length < 2;
+  for (const name of Array.from(ui.entries.keys())) {
+    if (!box(name)) ui.entries.delete(name);
   }
-  return hostRefusal(err);
+  for (const sb of ui.list) {
+    if (!ui.entries.has(sb.name)) ui.entries.set(sb.name, entry(sb.name));
+    const e = ui.entries.get(sb.name);
+    const [label, tone] = stateOf(sb, ui.state, ui.busy.get(sb.name));
+    e.state.textContent = label;
+    e.state.className = `m-sb-state ${tone}`;
+    const chosen = sb.name === ui.name;
+    if (chosen) e.node.setAttribute("aria-current", "true");
+    else e.node.removeAttribute("aria-current");
+    e.node.toggleAttribute("data-back", chosen);
+    if (!previewOf(sb.name)) showFrame(e, false);
+  }
+  const nodes = [...ui.list.map((sb) => ui.entries.get(sb.name).node), f.add];
+  const shown = Array.from(f.side.children);
+  if (nodes.length !== shown.length || nodes.some((n, i) => n !== shown[i])) f.side.replaceChildren(...nodes);
 }
 
-function fact(caption, value, cls) {
-  return el("div", { class: "m-field" }, el("span", { class: "m-caption" }, caption),
-    el("span", { class: cls || null }, value));
+const previewOf = (name) => {
+  const s = sessionOf(ui.state, name);
+  return Boolean(s && s.preview === "ready");
+};
+
+function showFrame(e, on) {
+  if (!on) e.cache.etag = "";
+  e.canvas.hidden = !on;
+  e.letter.hidden = on;
 }
 
-// -- list ----------------------------------------------------------------------
-
-function row(sb) {
-  const name = sb.name;
-  const job = maintenanceJob();
-  const lane = sessionJobOf(name);
-  const working = ui.busy.get(name) || (job && job.sandbox === name ? job.kind : "")
-    || (lane && lane.kind === "sandboxes.host_login_run" ? lane.kind : "");
-  const laneBusy = Boolean(job) || ui.busy.size > 0;
-  const sizes = ui.sizes.get(name);
-  const measured = sizes && sizes !== "measuring" ? sizes : null;
-  const running = sb.running || Boolean(sessionOf(ui.state, name));
-  // A name holds no ":" (validate_client_name).
-  const key = (action) => `${name}:${action}`;
-
-  const head = el("div", { class: "m-row" },
-    el("h2", { class: "m-sb-name" }, name),
-    running ? el("span", { class: "ok" }, t("● running")) : null,
-    working ? el("span", { class: "warn" }, jobLabel(working)) : null);
-  const facts = el("div", { class: "m-sb-facts" },
-    fact(t("Resolution"), resolutionLabel(sb), "mono"),
-    fact(t("Port"), String(sb.port_base), "mono"),
-    fact(t("Login"), sb.steam ? loginLabel(sb.login) : t("without Steam")),
-    fact(t("Folder"), sb.home_dir, "mono m-wrap"),
-    fact(t("Games"), sb.apps.length ? String(sb.apps.length) : t("all"), "mono"),
-    fact(t("Extra mounts"), sb.extra_mounts.length ? sb.extra_mounts.join(", ") : "-", "mono m-wrap"),
-    fact(t("Keyboard"), [sb.keyboard_layout, sb.keyboard_variant].filter(Boolean).join(" ") || "-"),
-    fact(t("Host library"), sb.library_rw ? t("written") : t("read only")),
-    fact(t("Size"), sizes === "measuring" ? t("measuring …") : fmtSize(measured && measured.home), "mono"),
-    fact(t("Overlay"), sizes === "measuring" ? "" : fmtSize(measured && measured.overlay), "mono"));
-
-  const edit = button(t("Edit …"), "", () => editor(sb),
-    { "data-action": "sandboxes.edit", "data-key": key("edit") });
-  const rename = button(t("Rename …"), "", () => openRename({ sb, done }),
-    { "data-action": "sandboxes.rename", "data-key": key("rename") });
-  const hostLogin = ui.ctx.local && sb.steam ? button(t("Steam login (opens on the host's screen)"), "",
-    () => login(sb), { "data-action": "sandboxes.host_login", "data-key": key("host-login") }) : null;
-  const measureButton = button(t("Measure"), "", () => measure(name),
-    { "data-action": "sandboxes.measure", "data-key": key("sizes") });
-  const overlay = button(t("Clear overlay …"), "", () => clearOverlay(sb),
-    { "data-action": "sandboxes.clear_overlay", "data-key": key("overlay") });
-  const del = button(t("Delete …"), "danger", () => openDelete(sb),
-    { "data-action": "sandboxes.delete", "data-key": key("delete") });
-  const busyHere = Boolean(working);
-  edit.disabled = busyHere;
-  rename.disabled = busyHere || running;
-  if (hostLogin) hostLogin.disabled = running || busyHere || Boolean(lane);
-  measureButton.disabled = laneBusy;
-  overlay.disabled = laneBusy || running || busyHere;
-  del.disabled = laneBusy || running || busyHere;
-  return el("section", { class: "card m-card m-sb" }, head, facts,
-    el("div", { class: "m-actions" }, edit, rename, hostLogin, measureButton, overlay, del));
+// The pictures of the running sessions. missing: only those without one yet.
+async function thumbs(missing) {
+  if (!ui.f || ui.f.side.hidden) return;
+  for (const [name, e] of ui.entries) {
+    if (!previewOf(name) || (missing && !e.canvas.hidden)) continue;
+    const got = await drawPreview(e.cache, name, e.canvas, () => e.node.isConnected && previewOf(name));
+    if (got !== "kept") showFrame(e, got === "drawn");
+  }
 }
 
-// Rebuilds the rows when what they show changed; the focused control is
-// found again by its key, else the next control after the removed row.
-function renderList() {
+// -- the chosen sandbox --------------------------------------------------------
+
+function choose(name) {
+  if (name === ui.name || !box(name)) return;
+  // A change the host refused goes with the settings that show it.
+  const refused = ui.view ? ui.view.refused() : "";
+  if (refused) ui.note = { name: ui.name, text: refused, error: true };
+  else if (ui.note.name !== name) ui.note = { name: "", text: "", error: false };
+  ui.name = name;
+  update();
+  ui.f.head.scrollIntoView({ block: "nearest" });
+}
+
+// Where the focus goes when what held it is gone.
+function focusChosen() {
+  const e = ui.entries.get(ui.name);
+  const items = focusables(ui.content);
+  focus(e && items.includes(e.node) ? e.node : items.includes(ui.f.main) ? ui.f.main : items[0]);
+}
+
+// The main buttons by what they do (mainOf), one of them shown at a time.
+// Only the page of a local session has the sign-in on the host's screen.
+function mainButtons(local) {
+  const one = (text, run, attrs) => act(text, "primary", () => run(ui.name), { "data-key": "main", ...attrs });
+  return new Map([
+    ["show", one(t("Show session"), show, { "data-action": "sandboxes.show_session" })],
+    ["start", one(t("Start"), actions.start, { "data-action": "session.start" })],
+    local ? ["host_login", one(t("Sign in to Steam"), actions.hostLogin, { "data-action": "sandboxes.host_login" })]
+      : ["login", one(t("Sign in to Steam"), actions.login, { "data-action": "session.login" })],
+  ]);
+}
+
+function show(name) {
+  openOn(name);
+  ui.ctx.show("session");
+}
+
+function drawChosen(sb) {
   const f = ui.f;
-  const sig = JSON.stringify([ui.list, Array.from(ui.sizes), Array.from(ui.busy),
-    ui.state && ui.state.jobs, ui.state && ui.state.sessions]);
-  if (sig === ui.sig) return;
-  ui.sig = sig;
-  const active = document.activeElement;
-  const hadFocus = f.rows.contains(active);
-  const key = hadFocus ? active.dataset.key : null;
-  f.rows.replaceChildren(...ui.list.map(row));
-  f.empty.hidden = ui.list.length > 0 || !ui.state;
-  if (!hadFocus) return;
-  const again = focusables(f.rows).find((n) => n.dataset.key === key);
-  focus(again || focusables(f.rows)[0] || f.add);
+  f.title.textContent = sb.name;
+  const [label, tone] = stateOf(sb, ui.state, ui.busy.get(sb.name));
+  f.tag.textContent = label;
+  f.tag.className = `m-tag m-tag-${tone}`;
+  f.line.textContent = lineOf(sb, ui.state);
+  const kind = mainOf(sb, ui.state, ui.ctx.local);
+  for (const [name, node] of f.mains) node.hidden = name !== kind;
+  f.main = f.mains.get(kind);
+  if (!ui.view || ui.view.name !== sb.name) {
+    ui.view = { name: sb.name, ...settingsView(viewOf(sb.name)) };
+    f.settings.replaceChildren(ui.view.node);
+    loadSizes(sb.name);
+  }
+  ui.view.update();
 }
 
-// The key of the focused control, so a dialog gives the focus back to it
-// after the list was rebuilt underneath.
-function opener() {
-  const node = document.activeElement;
-  return (node && node.dataset && node.dataset.key) || null;
+function draw() {
+  const f = ui.f;
+  if (!box()) ui.name = ui.list.length ? ui.list[0].name : "";
+  const sb = box();
+  drawList();
+  f.addAlone.hidden = ui.list.length !== 1;
+  f.head.hidden = f.settings.hidden = !sb;
+  f.none.hidden = Boolean(sb) || ui.rev === null;
+  const { name, text, error } = ui.note;
+  const said = name && name !== ui.name && text ? `${name}: ${text}` : text;
+  f.status.textContent = ui.pollError || said;
+  f.status.className = `m-sb-said ${ui.pollError || error ? "error" : "muted"}`;
+  if (sb) drawChosen(sb);
 }
 
-function refocus(key) {
-  const active = document.activeElement;
-  if (!ui.f || (active && active !== document.body)) return;
-  const items = focusables(ui.f.rows);
-  focus(items.find((n) => n.dataset.key === key) || items[0] || ui.f.add);
-}
-
+// Draws what the page knows. A control that left with the focus hands it to
+// the one of the same key; when its sandbox is gone, to the one chosen now.
 function update() {
-  const f = ui.f;
-  if (!f) return;
-  f.status.textContent = ui.pollError || ui.message;
-  f.status.className = `m-detail ${ui.pollError || ui.error ? "error" : "muted"}`;
-  renderList();
+  if (!ui.f || !ui.content.isConnected) return;
+  const active = document.activeElement;
+  const key = ui.content.contains(active) ? active.dataset.key : undefined;
+  const gone = !box();
+  draw();
+  if (key === undefined) return;
+  const items = focusables(ui.content);
+  if (items.includes(document.activeElement)) return;
+  const again = gone ? null : items.find((n) => n.dataset.key === key);
+  if (again) focus(again);
+  else focusChosen();
 }
+
+// -- reading -------------------------------------------------------------------
 
 async function loadList() {
-  ui.list = (await api.get("sandboxes")).sandboxes;
+  const { writes } = ui;
+  const list = (await api.get("sandboxes")).sandboxes;
+  if (writes !== ui.writes) return false;
+  const names = new Set(list.map((sb) => sb.name));
+  ui.list = list;
   ui.listedAt = Date.now();
-  const names = new Set(ui.list.map((sb) => sb.name));
   for (const name of Array.from(ui.sizes.keys())) {
     if (!names.has(name)) ui.sizes.delete(name);
   }
+  return true;
 }
 
 async function refresh() {
   try {
     ui.state = await api.get("state");
     const sessionKey = ui.state.sessions.map((s) => s.sandbox).join(",");
-    if (ui.state.config_rev !== ui.rev || sessionKey !== ui.sessionKey
-        || Date.now() - ui.listedAt >= LIST_MS) {
-      await loadList();
+    const moved = ui.state.config_rev !== ui.rev || sessionKey !== ui.sessionKey;
+    if ((moved || Date.now() - ui.listedAt >= LIST_MS) && await loadList()) {
       ui.rev = ui.state.config_rev;
       ui.sessionKey = sessionKey;
     }
@@ -219,172 +251,163 @@ async function refresh() {
     ui.pollError = err.status === 503 ? "" : refusal(err);
   }
   update();
+  thumbs(true);
 }
 
-async function done(text, error) {
-  say(text, error);
-  await refresh();
-}
-
-function editor(sb) {
-  const from = opener() || "new";
-  openEditor({ sb, local: ui.ctx.local, running: Boolean(sb && sessionOf(ui.state, sb.name)), done,
-    onClose: () => setTimeout(() => refocus(from), 0) });
-}
-
-// -- jobs ----------------------------------------------------------------------
-
-// Submits a job of a sandbox and follows it. Resolves with the final job,
-// null when the request was refused (the refusal is said).
-async function runJob(name, kind, request, onText) {
-  let res;
-  ui.busy.set(name, kind);
+// The installed games and the own ones, once per visit: the names of what can
+// start with a session, and how many there are. Without them the rows show
+// what the sandbox holds.
+async function loadGames() {
+  const [library, games] = await Promise.allSettled([api.get("steam/library"), api.get("games")]);
+  if (library.value) ui.library = library.value.apps;
+  if (games.value) ui.games = games.value.games;
   update();
+}
+
+async function readLibrary() {
   try {
-    res = await request();
-    return await api.job(res.job, (job) => {
-      if (onText && job.progress && job.progress.text) onText(job.progress.text);
-    });
+    ui.library = (await api.get("steam/library")).apps;
+    return ui.library;
   } catch (err) {
-    say(refusal(err), true);
+    say(ui.name, refusal(err), true);
     return null;
-  } finally {
-    ui.busy.delete(name);
-    if (ui.content && ui.content.isConnected) await refresh();
   }
 }
 
-function failed(job) {
-  if (job.state === "blocked" && job.blockers.length) return say(sentences(job.blockers), true);
-  return say(t("Error: {msg}", { msg: jobRefusal(job) }), true);
-}
-
-async function measure(name) {
-  ui.sizes.set(name, "measuring");
-  const job = await runJob(name, "sandboxes.sizes_run", () => api.post(`sandboxes/${enc(name)}/sizes`));
-  if (job && job.state === "done") ui.sizes.set(name, job.result);
-  else ui.sizes.delete(name);
-  if (job && job.state !== "done") failed(job);
+async function loadSizes(name) {
+  if (ui.sizes.has(name)) return;
+  ui.sizes.set(name, null);
+  let sizes = null;
+  try {
+    sizes = await api.get(`sandboxes/${enc(name)}/sizes`);
+  } catch {
+    // Not measured since the service started.
+    return;
+  }
+  ui.sizes.set(name, sizes);
   update();
 }
 
-async function clearOverlay(sb) {
-  const name = sb.name;
-  const from = opener();
-  const sizes = ui.sizes.get(name);
-  const size = sizes && sizes !== "measuring" ? sizes.overlay : null;
-  const choice = await ask(t("Clear overlay?"), [
-    t("Discard '{name}'s overlay ({size})? Session game updates are lost and re-apply. Host libraries and HOME stay.",
-      { name, size: fmtSize(size) }),
-  ], [[t("Clear"), "clear", true, { "data-key": "clear-yes" }]]);
-  refocus(from);
-  if (choice !== "clear") return;
-  const job = await runJob(name, "sandboxes.clear_overlay",
-    () => api.post(`sandboxes/${enc(name)}/clear-overlay`));
-  if (!job) return;
-  ui.sizes.delete(name);
-  if (job.state === "done") say(t("Overlay of '{name}' cleared.", { name }));
-  else failed(job);
+const sizesOf = (name) => sizesAfter(ui.sizes.get(name) || null, ui.discarded.get(name));
+
+// -- writing -------------------------------------------------------------------
+
+// Puts the host's row of a sandbox in the place of the one called `old`.
+function took(row, old = row.name) {
+  ui.writes += 1;
+  ui.list = box(old) ? ui.list.map((sb) => (sb.name === old ? row : sb)) : [...ui.list, row];
 }
 
-async function login(sb) {
-  const name = sb.name;
-  const from = opener();
-  const go = await ask(t("Steam login on the host"), [
-    t("Steam opens on the host's screen ({home}). Log in, confirm Steam Guard, quit Steam.",
-      { home: sb.home_dir }),
-  ], [[t("Open Steam"), "yes", true, { "data-key": "host-login-yes" }]]);
-  refocus(from);
-  if (go !== "yes") return;
-  const hint = t("Steam is open on the host: close Steam when you are signed in.");
-  say(hint);
-  const job = await runJob(name, "sandboxes.host_login_run",
-    () => api.post(`sandboxes/${enc(name)}/host-login/run`),
-    (text) => say(`${hint} ${text}`));
-  if (!job) return;
-  if (job.state !== "done") {
-    failed(job);
-    return;
+// One change of a sandbox, after the ones before it: two answers could else
+// arrive the other way round.
+function save(name, change) {
+  const sent = ui.saving.then(async () => {
+    ui.writes += 1;
+    if (change.patch) {
+      took(await api.patch(`sandboxes/${enc(name)}`, change.patch));
+      return;
+    }
+    // The list shows what started before: that it goes is no question.
+    const done = await withQuestions((confirm) => api.patch(`sandboxes/${enc(name)}/games/${enc(change.game)}`,
+      { autostart: change.autostart, confirm }), change.game, change.autostart ? ["autostart_moves"] : []);
+    if (!done) throw new ApiError(409, { code: "declined", detail: t("Not changed.") });
+    took({ ...box(name), autostart_game: change.autostart ? change.game : null, autostart_app: undefined });
+  });
+  ui.saving = sent.catch(() => {});
+  return sent;
+}
+
+// What the settings of one sandbox need of the page. A save that is still out
+// when the sandbox goes finds it as it was.
+function viewOf(name) {
+  let known = box(name);
+  return {
+    local: ui.ctx.local,
+    box: () => {
+      known = box(name) || known;
+      return known;
+    },
+    state: () => ui.state,
+    library: () => ui.library,
+    games: () => ui.games,
+    sizes: () => sizesOf(name),
+    sent: () => ui.busy.get(name) || "",
+    advanced: (open) => {
+      if (open !== undefined) ui.advanced = open;
+      return ui.advanced;
+    },
+    readLibrary,
+    save: (change) => save(name, change),
+    redraw: update,
+    say: (text) => say(name, text, true),
+    finish: () => actions.finish(name),
+    measure: () => actions.measure(name),
+    discard: () => actions.discard(name),
+    hostLogin: () => actions.hostLogin(name),
+    rename: () => openRename({ sb: box(name), renamed: (row) => renamed(name, row) }),
+    remove: () => openDelete({ sb: box(name), size: sizeOf(name, "home"),
+      remove: (withData) => actions.remove(name, withData) }),
+  };
+}
+
+function sizeOf(name, what) {
+  const sizes = sizesOf(name);
+  return sizes && sizes[what] !== null ? sizeText(sizes[what]) : t("not measured");
+}
+
+function created(row) {
+  took(row);
+  ui.name = row.name;
+  say(row.name, t("Sandbox {name} created.", { name: row.name }));
+  focusChosen();
+  refresh();
+}
+
+function renamed(old, row) {
+  for (const map of [ui.sizes, ui.discarded]) {
+    if (map.has(old)) map.set(row.name, map.get(old));
+    map.delete(old);
   }
-  const ok = job.result.login === "logged_in";
-  say(ok ? t("'{name}' is set up. Start the session on the 'Sessions' page.", { name })
-    : t("Steam closed, but no login was found."), !ok);
+  took(row, old);
+  ui.name = row.name;
+  say(row.name, t("'{old}' is now '{name}'.", { old, name: row.name }));
+  refresh();
 }
 
-// -- delete --------------------------------------------------------------------
-
-function openDelete(sb) {
-  const name = sb.name;
-  const from = opener();
-  const sizes = ui.sizes.get(name);
-  const size = sizes && sizes !== "measuring" ? sizes.home : null;
-  const radio = (value, checked, text) => el("label", { class: "m-check" },
-    el("input", { type: "radio", name: "delete-kind", value, checked, "data-focus": true,
-      onchange: () => sync() }), text);
-  const keep = radio("keep", true, t("Remove only the profile (keep sandbox data)"));
-  const data = radio("data", false,
-    t("Delete profile AND sandbox data: {home} ({size})", { home: sb.home_dir, size: fmtSize(size) }));
-  const typed = el("input", { type: "text", autocomplete: "off", spellcheck: "false",
-    "data-focus": true, placeholder: t("Type '{name}' to confirm", { name }),
-    "aria-label": t("Type '{name}' to confirm", { name }), oninput: () => sync(), hidden: true });
-  const warn = el("p", { class: "muted", hidden: true }, t("Deletes the Steam login, settings and saves."));
-  const go = deliberate(el("button", { type: "submit", class: "danger", "data-focus": true,
-    "data-action": "sandboxes.delete" }, t("Delete")));
-  let layer = null;
-  const withData = () => data.querySelector("input").checked;
-
-  function sync() {
-    typed.hidden = !withData();
-    warn.hidden = !withData();
-    go.disabled = withData() && typed.value !== name;
-  }
-
-  const form = el("form", { class: "m-form", onsubmit: (event) => {
-    event.preventDefault();
-    if (go.disabled) return;
-    const deleteData = withData();
-    closeDialog(layer);
-    remove(name, deleteData, sb.home_dir);
-  } },
-  keep, data, typed, warn,
-  el("div", { class: "m-actions" }, go,
-    button(t("Cancel"), "", () => closeDialog(layer), { "data-back": true })));
-  layer = openDialog([el("h2", {}, t("Delete '{name}'", { name })), form]);
-  layer.cleanup.push(() => setTimeout(() => refocus(from), 0));
-  sync();
-}
-
-async function remove(name, deleteData, home) {
-  if (deleteData) say(t("Deleting {home} …", { home }));
-  const job = await runJob(name, "sandboxes.delete",
-    () => api.del(`sandboxes/${enc(name)}`, { delete_data: deleteData }));
-  if (!job) return;
-  if (job.state !== "done") {
-    failed(job);
-    return;
-  }
-  ui.sizes.delete(name);
-  const result = job.result || {};
-  say(result.data_deleted ? t("Deleted profile and sandbox data of '{name}'.", { name })
-    : t("Profile '{name}' removed (sandbox data kept at {home}).", { name, home: result.home || "" }));
-}
+const actions = sandboxActions({ ui, box, say, update, refresh, sizeOf });
 
 // -- mount ---------------------------------------------------------------------
 
 function mount(content, ctx) {
   Object.assign(ui, { content, ctx, state: null, rev: null, sessionKey: "", listedAt: 0, list: [],
-    message: "", error: false, pollError: "", sig: "" });
+    library: null, games: null, sizes: new Map(), note: { name: "", text: "", error: false },
+    pollError: "", advanced: false, entries: new Map(), view: null });
+  const openAdd = () => openNew({ local: ctx.local, created });
+  const add = (text, cls) => button(text, cls, openAdd, { "data-action": "sandboxes.add", "data-key": "new" });
   const f = {};
-  f.add = button(t("New …"), "primary", () => editor(null),
-    { "data-action": "sandboxes.add", "data-key": "new" });
-  f.status = el("p", { class: "m-detail muted", role: "status" });
-  f.empty = el("p", { class: "placeholder", hidden: true }, t("No sandbox yet."));
-  f.rows = el("div", { class: "m-cards" });
+  f.add = add([el("span", { "aria-hidden": "true" }, "+ "), t("New sandbox")], "m-sb-new");
+  f.addAlone = add(t("New sandbox"), "");
+  f.side = el("nav", { class: "m-sb-list", "aria-label": t("Sandboxes"), hidden: true });
+  f.title = el("h1", { class: "m-wrap" });
+  f.tag = el("span");
+  f.line = el("p", { class: "m-sb-line" });
+  f.status = el("p", { class: "m-sb-said", role: "status" });
+  f.mains = mainButtons(ctx.local);
+  f.main = null;
+  f.head = el("div", { class: "m-sb-head" },
+    el("div", { class: "m-sb-who" }, el("div", { class: "m-row" }, f.title, f.tag), f.line),
+    el("div", { class: "m-actions" }, f.addAlone, Array.from(f.mains.values())));
+  f.settings = el("div");
+  f.none = el("div", { class: "m-panel", hidden: true }, el("h1", {}, t("Sandboxes")),
+    el("p", { class: "placeholder" }, t("No sandbox yet.")),
+    el("div", { class: "m-actions" }, add(t("New sandbox"), "primary")));
   ui.f = f;
-  content.append(
-    el("div", { class: "m-row" }, el("h1", { class: "m-grow" }, t("Sandboxes")), f.add),
-    f.status, f.empty, f.rows);
+  f.head.hidden = true;
+  content.append(el("div", { class: "m-sb" }, f.side,
+    el("div", { class: "m-sb-main", "data-focus-column": true }, f.head, f.none, f.status, f.settings)));
   every(content, POLL_MS, refresh);
+  every(content, THUMB_MS, () => thumbs(false));
+  loadGames();
 }
 
 registerPage("sandboxes", mount);

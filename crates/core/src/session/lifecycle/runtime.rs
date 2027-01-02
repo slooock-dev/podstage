@@ -35,7 +35,7 @@ use crate::run::{Attached, Caller, Cmd, Ctx, Outcome, Progress, Stream};
 use crate::session::files;
 
 use super::super::state::{self, Record};
-use super::super::{Kind, gates};
+use super::super::{Kind, gates, way};
 use super::{begin, listed, new_owner};
 
 /// How long an attached start holds the session lock at most while its
@@ -111,6 +111,7 @@ pub fn runtime_on(
         ));
     }
     let sid = &Sid::RUNTIME;
+    let _way = way::first(ctx, progress)?;
     let owner = new_owner()?;
     let guard = locks::sandbox(ctx, sid, locks::SESSION_WAIT)?;
     let cfg = config::load(ctx)?;
@@ -123,6 +124,7 @@ pub fn runtime_on(
         confirm_desktop_steam: false,
         always_close_desktop_steam: false,
         leave_out_taken_over: false,
+        game: None,
     };
     let facts = gates::facts(ctx, &cfg, sid, &req, caller)?;
     let since = ctx.unix_secs();
@@ -140,6 +142,7 @@ pub fn runtime_on(
         prefixes: Vec::new(),
         kept: Vec::new(),
         app: None,
+        ends_with_app: false,
         // No PS_MOUSE_KEYBOARD: the streamer passes them.
         mouse_keyboard: true,
         lan: None,

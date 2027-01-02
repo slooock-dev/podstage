@@ -73,14 +73,14 @@ const GRID: [(&str, &str); 4] = [
     ("logo", "_logo"),
 ];
 
-const NO_TOOL: &str = crate::tr_key!("no compat tool is set for it on the host");
-const TOOL_MISSING: &str = crate::tr_key!("compat tool {tool} is not installed on the host");
+const NO_TOOL: &str = crate::tr_key!("no Proton version is set for it on the host");
+const TOOL_MISSING: &str = crate::tr_key!("Proton version {tool} is not installed on the host");
 const FOLDER_SYSTEM: &str =
     crate::tr_key!("game folder {path} is a system path, the session cannot mount it");
 const FOLDER_HOME: &str = crate::tr_key!(
     "game folder {path} is the home or a folder above it, the session cannot mount it"
 );
-const COLON: &str = crate::tr_key!("{path} contains ':', which a podman mount cannot carry");
+const COLON: &str = crate::tr_key!("{path} contains ':', which the session cannot mount");
 const LINKED: &str =
     crate::tr_key!("{path} goes through a symlink, the session serves the resolved path only");
 const START_SYSTEM: &str = crate::tr_key!("start folder {path} is a system path, not taken over");
@@ -88,9 +88,9 @@ const START_HOME: &str =
     crate::tr_key!("start folder {path} is the home or a folder above it, not taken over");
 const START_MISSING: &str = crate::tr_key!("start folder {path} does not exist, not taken over");
 const MOUNT_SYSTEM: &str =
-    crate::tr_key!("STEAM_COMPAT_MOUNTS folder {path} is a system path, not taken over");
+    crate::tr_key!("folder {path} from the launch options is a system path, not taken over");
 const MOUNT_HOME: &str = crate::tr_key!(
-    "STEAM_COMPAT_MOUNTS folder {path} is the home or a folder above it, not taken over"
+    "folder {path} from the launch options is the home or a folder above it, not taken over"
 );
 const WRAPPERS: &str = crate::tr_key!("not taken over: {words} (wrapper before %command%)");
 

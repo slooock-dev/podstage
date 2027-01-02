@@ -138,6 +138,13 @@ pub(crate) struct ImageRow {
 }
 
 impl ImageRow {
+    /// The tags; podman names an image without one `<none>:<none>` or not
+    /// at all.
+    pub fn tags(&self) -> impl Iterator<Item = &str> {
+        let names = self.names.iter().flatten().map(String::as_str);
+        names.filter(|n| !n.starts_with("<none>"))
+    }
+
     /// The size podman lists: the virtual size, else the size, else 0.
     pub fn bytes(&self) -> u64 {
         u64::try_from(self.virtual_size.or(self.size).unwrap_or(0)).unwrap_or(0)

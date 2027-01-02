@@ -1,8 +1,8 @@
-//! One accepted connection: which of the two things on the web port it
-//! gets, and the http/1.1 exchange itself.
+//! One accepted connection: which side of the web port it gets, and the
+//! http/1.1 exchange itself.
 //!
 //! The first byte decides, looked at and left in the stream: a TLS client
-//! starts with a handshake record and gets the stream page ([`page`]),
+//! starts with a handshake record and gets the https side ([`secure`]),
 //! every other one the web UI and the API ([`pipeline`]). A client that
 //! sends nothing, or a TLS hello that never ends, holds its slot no longer
 //! than a slow request head does: all of it falls under one
@@ -24,7 +24,7 @@ use tokio::net::{TcpStream, UnixStream};
 use tokio::time::{Instant, timeout_at};
 
 use super::deadline::WriteDeadline;
-use super::{STOP_GRACE, Shared, Transport, page, pipeline};
+use super::{STOP_GRACE, Shared, Transport, page, pipeline, secure};
 use crate::guards::Peer;
 use crate::local;
 use crate::routes::Body;
@@ -44,7 +44,7 @@ pub(super) async fn unix(shared: Arc<Shared>, stream: UnixStream) {
     api(shared, io, Transport::Socket, limit).await;
 }
 
-/// Serves one TCP connection from `peer`: the stream page to a TLS client,
+/// Serves one TCP connection from `peer`: the https side to a TLS client,
 /// the web UI and the API to any other.
 pub(super) async fn tcp(shared: Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
     let limit = shared.limits.socket_timeout;
@@ -77,13 +77,12 @@ pub(super) async fn tcp(shared: Arc<Shared>, stream: TcpStream, peer: SocketAddr
         Ok(Ok(tls)) => {
             let left = until.saturating_duration_since(Instant::now());
             let serving = shared.clone();
-            let arrived = peer.local.map(|a| a.ip());
             http(&shared, tls, left, move |req| {
-                page::answer(serving.clone(), arrived, req)
+                secure::answer(serving.clone(), peer, req)
             })
             .await;
         }
-        // A browser that does not know the certificate ends here, too.
+        // A client that does not take the certificate ends here, too.
         Ok(Err(e)) => log::debug!("TLS connection ended: {e}"),
         Err(_) => log::debug!("TLS connection ended: no handshake in time"),
     }

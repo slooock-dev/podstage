@@ -4,7 +4,7 @@
 //! Steam login, the prefix journals and the paths of the pictures; never a
 //! prefix lock, a vault or a backup list (design 6.13).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use podstage_proto::api::{self, ArtSlot, EntryStatus, GameAppearance, GameSource, SavePair};
@@ -37,6 +37,8 @@ const SHARED_BLOCKED: &str = "save folder outside the prefix";
 pub(super) struct View {
     roots: Roots,
     games: BTreeMap<GameId, Game>,
+    /// The games whose start file is not on the host.
+    gone: BTreeSet<GameId>,
     seats: Vec<Seat>,
     reach: Reach,
 }
@@ -88,6 +90,10 @@ impl View {
         }
         Ok(View {
             reach: host_fs::listing_reach(ctx, cfg),
+            gone: facts
+                .into_iter()
+                .filter_map(|(id, f)| f.gone.then_some(id))
+                .collect(),
             games: parsed.into_iter().map(|g| (g.id.clone(), g)).collect(),
             roots,
             seats,
@@ -98,9 +104,7 @@ impl View {
     /// sandbox.
     pub(super) fn item(&self, ctx: &Ctx, raw: &RawGame) -> api::Game {
         let parsed = self.games.get(&raw.id);
-        let missing = parsed
-            .and_then(Game::host_target)
-            .is_some_and(|p| !p.exists());
+        let gone = self.gone.contains(&raw.id);
         let mut appears_in = Vec::new();
         let mut hidden_in = Vec::new();
         for seat in &self.seats {
@@ -112,7 +116,7 @@ impl View {
             appears_in.push(GameAppearance {
                 sandbox: seat.sid.clone(),
                 autostart,
-                status: entry_status(model::status(missing, seat.logged_in, autostart)),
+                status: entry_status(model::status(gone, seat.logged_in, autostart)),
                 left_out: seat.left_out.get(&raw.id).cloned().unwrap_or_default(),
             });
         }
@@ -151,10 +155,7 @@ impl View {
                 .collect(),
             own_files: raw.own_files.clone(),
             desktop_appid: raw.desktop_appid,
-            source: GameSource::ALL
-                .iter()
-                .copied()
-                .find(|s| s.as_str() == raw.source),
+            source: model::source_of(&raw.source),
             source_ref: raw.source_ref.clone(),
             proton_drift_ok: raw.proton_drift_ok,
             save_sync: raw.save_sync,
@@ -189,15 +190,17 @@ impl View {
     }
 }
 
-/// What a listing knows of `game` for the leave-out: the desktop prefix
-/// resolved (a desktop game without it is left out), a prefix change that
-/// stopped half way, the first own file without an own copy. What a start
+/// What a listing knows of `game` for the leave-out: the start file, the
+/// desktop prefix resolved (a desktop game without it is left out), a
+/// prefix change that stopped half way, the first own file without an own
+/// copy. What a start
 /// alone knows (a desktop process, desktop Steam's account, a missing
 /// `pfx/`), the save pairs per sandbox and a link out of the game folders
 /// (`games::outward`, walked by the start and the doctor) are not looked
 /// at.
 fn facts(ctx: &Ctx, game: &Game) -> GameFacts {
     GameFacts {
+        gone: game.gone(),
         prefix: game
             .prefix()
             .host_folder()

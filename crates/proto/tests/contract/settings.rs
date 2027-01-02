@@ -83,6 +83,7 @@ pub fn f_app_settings() -> AppSettings {
         game_dirs: vec!["/srv/games".into()],
         tray_load: TrayLoad::Always,
         notifications: true,
+        build_image: true,
         login_start: LoginStart::Off,
         login_start_offered: true,
         menu_entry: true,
@@ -96,6 +97,7 @@ pub fn m_app_settings() -> AppSettings {
         game_dirs: vec![],
         tray_load: TrayLoad::Always,
         notifications: true,
+        build_image: true,
         login_start: LoginStart::Off,
         login_start_offered: true,
         menu_entry: false,
@@ -175,6 +177,7 @@ pub fn f_app_settings_patch() -> AppSettingsPatch {
         game_dirs: Some(vec!["/srv/games".into()]),
         tray_load: Some(TrayLoad::Always),
         notifications: Some(true),
+        build_image: Some(true),
         login_start: Some(LoginStart::Off),
         login_start_offered: Some(true),
         menu_entry: Some(true),
@@ -187,6 +190,7 @@ pub fn m_app_settings_patch() -> AppSettingsPatch {
         game_dirs: None,
         tray_load: None,
         notifications: None,
+        build_image: None,
         login_start: None,
         login_start_offered: None,
         menu_entry: None,
@@ -203,6 +207,7 @@ pub fn f_service_status() -> ServiceStatus {
         port: 47900,
         addresses: vec!["192.168.1.50".into()],
         discovery: true,
+        update: Some(f_update_state()),
     }
 }
 
@@ -216,7 +221,31 @@ pub fn m_service_status() -> ServiceStatus {
         port: 47900,
         addresses: vec![],
         discovery: true,
+        update: None,
     }
+}
+
+pub fn f_update_state() -> UpdateState {
+    UpdateState {
+        running: Some("0.10.6".into()),
+        previous: Some("0.10.4".into()),
+        failed: Some(f_update_failed()),
+    }
+}
+
+pub fn m_update_state() -> UpdateState {
+    UpdateState::default()
+}
+
+pub fn f_update_failed() -> UpdateFailed {
+    UpdateFailed {
+        version: "0.10.6".into(),
+        why: "The change was interrupted. The version before runs.".into(),
+    }
+}
+
+pub fn m_update_failed() -> UpdateFailed {
+    f_update_failed()
 }
 
 pub fn f_service_quit() -> ServiceQuit {
@@ -280,6 +309,8 @@ pub fn samples(out: &mut Vec<Sample>) {
         f_service_status(),
         m_service_status()
     ));
+    out.push(sample!(UpdateState, f_update_state(), m_update_state()));
+    out.push(sample!(UpdateFailed, f_update_failed(), m_update_failed()));
     out.push(sample!(ServiceQuit, f_service_quit(), m_service_quit()));
     out.push(sample!(
         AppImagePlaced,

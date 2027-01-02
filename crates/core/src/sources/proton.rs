@@ -528,8 +528,9 @@ pub(crate) fn read_build(base: &Path, rel: &Path) -> String {
 
 /// The `version` line of `tool` as the sandbox `sc` (HOME `home`) runs
 /// it, empty when unknown. Official: the sandbox's own install, else its
-/// overlay upper of the host library holding it (without `library_rw`),
-/// else that host library. Custom: the host's `compatibilitytools.d`.
+/// overlay upper of the host library holding it (without `library_rw`, or
+/// in this host's own library), else that host library. Custom: the
+/// host's `compatibilitytools.d`.
 pub(crate) fn tool_build(
     ctx: &Ctx,
     sc: &crate::config::SandboxConfig,
@@ -557,7 +558,7 @@ pub(crate) fn tool_build(
     let Some((app, common)) = host.official(tool) else {
         return Ok(String::new());
     };
-    if !sc.library_rw
+    if (!sc.library_rw || host.libs.is_shared(&common))
         && let Some(steamapps) = common.parent().and_then(Path::parent)
     {
         let upper = crate::sandbox::overlay::dirs(ctx, home, steamapps).upper;

@@ -15,7 +15,8 @@
 //! or rate opens nothing for everyone. A `user.rules` that cannot be read
 //! (root-owned on most distributions) falls back to the record podstage
 //! keeps of what its own fix opened (`data_dir/ufw-fix.json`), which must
-//! cover every current port.
+//! cover every current port. So does a firewalld that answers only root:
+//! over ssh there is no polkit agent, and it refuses every question.
 //!
 //! A `firewall-cmd` that gives no answer, a `ufw.conf` that cannot be read:
 //! "could not look", never "no firewall".
@@ -33,12 +34,13 @@ use crate::run::{Ctx, Outcome};
 
 mod state;
 
+use state::Firewalld;
 pub(crate) use state::{
     Read, firewalld_mdns, firewalld_ports, own_ports, running, ufw_on, ufw_single_ports,
 };
 
 /// mDNS.
-const MDNS_PORT: u16 = 5353;
+pub(super) const MDNS_PORT: u16 = 5353;
 
 /// The ufw rule of [`MDNS_PORT`], as setup opens it and the uninstall
 /// removes it.
@@ -63,6 +65,9 @@ pub enum Tool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gaps {
     pub tool: Tool,
+    /// The firewall did not say what is open: everything the check wants,
+    /// and what a fix opened is recorded.
+    pub unread: bool,
     pub tcp: Vec<u16>,
     pub udp: Vec<u16>,
     pub mdns: bool,
@@ -73,8 +78,8 @@ pub struct Gaps {
 /// config is not usable; `Code::NothingToFix` when
 /// nothing is, `Code::NoAnswer` when the firewall cannot be read,
 /// `Code::NotFound` for another id. Where the firewall cannot be read (a
-/// root-only ufw rule list, unrecorded), everything the check wants is
-/// returned: it cannot be told apart from closed.
+/// root-only ufw rule list or firewalld, unrecorded), everything the check
+/// wants is returned: it cannot be told apart from closed.
 pub fn gaps_on(ctx: &Ctx, host: &Host, id: &str) -> Result<Gaps> {
     let scope = match id {
         "stream-firewall" => Scope::Stream,
@@ -224,14 +229,16 @@ fn evaluate(env: &Env, scope: Scope) -> Eval {
         },
     };
     let words = Words::of(scope, &wanted, &bases(cfg));
-    match env.ask("firewall-cmd", &["--state"]) {
-        Outcome::NoAnswer => {
+    match Firewalld::of(&env.ask("firewall-cmd", &["--state"])) {
+        Firewalld::NoAnswer => {
             return Eval::unknown(Finding::unknown("firewall-cmd gave no answer"));
         }
-        Outcome::Ran { status: 0, out, .. } if out.contains("running") => {
-            return firewalld(env, scope, &wanted, &words);
+        Firewalld::Runs => return firewalld(env, scope, &wanted, &words),
+        Firewalld::RootOnly => {
+            let why = "firewalld is active and answers only root here";
+            return unread(env, Tool::Firewalld, scope, &wanted, &words, why);
         }
-        _ => {}
+        Firewalld::Off => {}
     }
     match ufw_enabled(env.host) {
         Err(()) => Eval::unknown(Finding::unknown("the ufw configuration cannot be read")),
@@ -294,6 +301,7 @@ impl Words {
 fn gaps(tool: Tool, scope: Scope, wanted: &Wanted) -> Gaps {
     Gaps {
         tool,
+        unread: false,
         tcp: wanted.tcp.iter().copied().collect(),
         udp: wanted.udp.iter().copied().collect(),
         mdns: scope == Scope::Mdns,
@@ -321,6 +329,20 @@ fn closed_eval(tool: Tool, scope: Scope, words: &Words, missing: &Wanted) -> Eva
         ),
     };
     Eval::closed(Finding::warn(detail), gaps(tool, scope, missing))
+}
+
+/// The verdict where the firewall runs and does not say what is open: what
+/// the own fix recorded stands in, when it covers everything wanted.
+fn unread(env: &Env, tool: Tool, scope: Scope, wanted: &Wanted, words: &Words, why: &str) -> Eval {
+    if recorded(env, scope, wanted) {
+        return Eval::fine(Finding::ok(words.applied.clone()));
+    }
+    let detail = format!("{why}, so {} cannot be verified", words.unverifiable);
+    let gaps = Gaps {
+        unread: true,
+        ..gaps(tool, scope, wanted)
+    };
+    Eval::closed(Finding::warn(detail), gaps)
 }
 
 fn firewalld(env: &Env, scope: Scope, wanted: &Wanted, words: &Words) -> Eval {
@@ -493,7 +515,7 @@ fn ufw_open(rules: &[UfwRule], proto: &str, port: u16) -> bool {
         .is_some_and(|r| r.accept)
 }
 
-/// What podstage's own ufw fixes recorded, `data_dir/ufw-fix.json`: per
+/// What podstage's own firewall fixes recorded, `data_dir/ufw-fix.json`: per
 /// check name a list of `port/proto`, `true` for mDNS. Anything else reads
 /// as no record.
 fn recorded(env: &Env, scope: Scope, wanted: &Wanted) -> bool {
@@ -521,17 +543,10 @@ fn recorded(env: &Env, scope: Scope, wanted: &Wanted) -> bool {
 fn ufw(env: &Env, scope: Scope, wanted: &Wanted, words: &Words) -> Eval {
     let text = match fs::read_to_string(env.host.path(UFW_RULES)) {
         Ok(text) => text,
+        // Root-owned on most distributions.
         Err(_) => {
-            // Root-owned on most distributions. What the own fix recorded
-            // stands in, when it covers everything wanted.
-            if recorded(env, scope, wanted) {
-                return Eval::fine(Finding::ok(words.applied.clone()));
-            }
-            let detail = format!(
-                "ufw is active and its rule list is not readable, so {} cannot be verified",
-                words.unverifiable
-            );
-            return Eval::closed(Finding::warn(detail), gaps(Tool::Ufw, scope, wanted));
+            let why = "ufw is active and its rule list is not readable";
+            return unread(env, Tool::Ufw, scope, wanted, words, why);
         }
     };
     let rules = parse_ufw(&text);

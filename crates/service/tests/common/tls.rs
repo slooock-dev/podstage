@@ -112,3 +112,15 @@ pub fn exchange(addr: SocketAddr, req: &Request) -> (Answer, Vec<u8>) {
 pub fn tls(addr: SocketAddr, req: &Request) -> Answer {
     exchange(addr, req).0
 }
+
+/// [`tls`] from the local address `from`.
+pub fn tls_from(from: SocketAddr, to: SocketAddr, req: &Request) -> Answer {
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+    socket.bind(&from.into()).unwrap();
+    socket.connect(&to.into()).expect("connect");
+    let mut stream = over(socket.into());
+    stream.write_all(&req.bytes()).expect("send");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).expect("read the answer");
+    Answer::parse(&raw)
+}

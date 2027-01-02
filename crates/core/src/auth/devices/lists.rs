@@ -1,4 +1,4 @@
-//! The lists of the register, and those an invite and the allowed requests
+//! The lists of the register, and those the invites and the allowed requests
 //! hold for a device to come, following the sandboxes they name: a rename,
 //! a delete and an add of a sandbox. Each runs after (rename, delete) or
 //! before (add) its config write, outside the config lock (the store lock
@@ -18,7 +18,7 @@ use std::io;
 use podstage_proto::{Code, Sid};
 
 use super::super::rights::Sandboxes;
-use super::super::{invite, requests};
+use super::super::{handover, invite, requests};
 use super::{FILE, load, save};
 use crate::config;
 use crate::error::{Error, Result};
@@ -94,6 +94,7 @@ fn follow(ctx: &Ctx, change: &ListChange) -> Result<()> {
     let mut store = load(ctx)?;
     invite::follow(ctx, change)?;
     requests::follow(ctx, change)?;
+    handover::invites::follow(ctx, change)?;
     let mut any = false;
     for record in &mut store.devices {
         any |= in_list(&mut record.sandboxes, change);
@@ -114,7 +115,8 @@ pub(in crate::auth) fn in_list(sandboxes: &mut Sandboxes, change: &ListChange) -
 /// One of the stores exists. Only a missing file is none: a file that
 /// cannot be looked at is the lock's or the read's error, never "no store".
 fn stored(ctx: &Ctx) -> Result<bool> {
-    for name in [FILE, invite::FILE, requests::FILE] {
+    let files = [FILE, invite::FILE, requests::FILE, handover::invites::FILE];
+    for name in files {
         match fs::symlink_metadata(super::super::file(ctx, name)) {
             Ok(_) => return Ok(true),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}

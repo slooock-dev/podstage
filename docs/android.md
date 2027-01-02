@@ -89,4 +89,4 @@ reachable* dialog.
 
 - [devices.md](devices.md)
 - [play.md](play.md)
-- [security.md](security.md)
+- [security-guide.md](security-guide.md)

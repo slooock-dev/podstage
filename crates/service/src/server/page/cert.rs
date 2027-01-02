@@ -4,8 +4,9 @@
 //! No certificate authority names a host of a home network, so a browser
 //! warns once and keeps the exception a person gives by this very
 //! certificate: Chrome and Edge for a week per host name, Firefox without an
-//! end per host name and port. A new certificate asks every browser again,
-//! hence the long life ([`VALID`]). A browser that already warns about an
+//! end per host name and port. The podstage client keeps its fingerprint as
+//! this host's identity. A new certificate makes all of them ask again, hence
+//! the long life ([`VALID`]). A browser that already warns about an
 //! unknown issuer does not look at the names any more; they are there for
 //! the person who opens the details, and no LAN address is among them, which
 //! DHCP may change.
@@ -19,6 +20,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use podstage_client::Fingerprint;
 use podstage_core::error::{Error, Result};
 use podstage_core::fsx;
 use podstage_proto::Code;
@@ -59,15 +61,17 @@ struct Stored {
 /// A certificate in use.
 pub(super) struct Held {
     pub(super) acceptor: TlsAcceptor,
+    /// What a podstage client pins.
+    pub(super) fingerprint: Fingerprint,
     ends: SystemTime,
 }
 
 impl Held {
-    /// The end is near or past, or further away than any certificate of this
-    /// version ends: made while the clock was wrong, and a browser may find
-    /// it not valid yet.
+    /// The end is near or past. A certificate that starts after `now` stays:
+    /// a clock that is behind at one boot would give this host a new identity,
+    /// and every podstage client would ask about it.
     pub(super) fn due(&self, now: SystemTime) -> bool {
-        self.ends <= now + RENEW || self.ends > now + VALID + DAY
+        self.ends <= now + RENEW
     }
 }
 
@@ -154,6 +158,10 @@ fn held(stored: &Stored) -> Result<Held> {
         CertificateDer::pem_slice_iter(stored.cert.as_bytes())
             .collect::<std::result::Result<_, _>>()
             .map_err(|e| failed("the certificate does not read", &e))?;
+    let leaf = certs
+        .first()
+        .ok_or_else(|| Error::new(Code::Internal, "the file holds no certificate"))?;
+    let fingerprint = Fingerprint::of(leaf);
     let key = PrivateKeyDer::from_pem_slice(stored.key.as_bytes())
         .map_err(|_| Error::new(Code::Internal, "the key does not read"))?;
     // Named here: with two providers in the build rustls has no default.
@@ -165,6 +173,7 @@ fn held(stored: &Stored) -> Result<Held> {
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Held {
         acceptor: TlsAcceptor::from(Arc::new(config)),
+        fingerprint,
         ends: UNIX_EPOCH + Duration::from_secs(stored.ends),
     })
 }
@@ -256,8 +265,9 @@ mod tests {
         assert!(!held.due(at(3619)));
         assert!(held.due(at(3620)));
         assert!(held.due(at(4000)));
-        // Made while the clock was years ahead.
-        assert!(open(&file, "desk", at(0)).unwrap().due(at(0) - 2 * DAY));
+        // A clock that is years behind for a while, as after a dead battery:
+        // the clients know this host by its certificate.
+        assert!(!held.due(at(0) - 2000 * DAY));
         let first = stored(&file).cert;
         open(&file, "desk", at(3620)).unwrap();
         let next = stored(&file);

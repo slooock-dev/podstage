@@ -9,6 +9,7 @@ use sdl3::sys as sdl;
 use sdl3::video::{Window, WindowContext};
 
 use super::Picture;
+use crate::hdr::{self, Color};
 use crate::present::{Decoded, Frame, Layout};
 
 /// The renderer `name` (SDL's own choice for `None`, which follows
@@ -49,27 +50,42 @@ pub fn video_texture(
     } else {
         SDL_TEXTUREACCESS_STATIC
     };
-    texture_with(creator, format, access, width, height, None)
+    texture_with(
+        creator,
+        format,
+        access,
+        (width, height),
+        Color::SDR,
+        0,
+        None,
+    )
 }
 
-/// A texture of the Vulkan renderer that samples `image`, an NV12 VkImage
-/// of `width` by `height` on the renderer's device, in the stream's colour
-/// space. The image stays its owner's; it must be in shader-read layout
-/// whenever the texture is drawn.
+/// A texture of the Vulkan renderer that samples `image`, an NV12 or P010
+/// VkImage of `width` by `height` on the renderer's device, in the
+/// picture's `color`, its PQ values up to `peak` cd/m². The image stays its
+/// owner's; it must be in shader-read layout whenever the texture is drawn.
 pub fn vulkan_texture(
     creator: &TextureCreator<WindowContext>,
     image: u64,
     width: u32,
     height: u32,
+    color: Color,
+    peak: u32,
 ) -> Result<Texture<'_>, String> {
     // SDL reads the number back as the handle's bits.
     let image = i64::from_ne_bytes(image.to_ne_bytes());
     texture_with(
         creator,
-        sdl::pixels::SDL_PIXELFORMAT_NV12,
+        if color.ten_bit {
+            sdl::pixels::SDL_PIXELFORMAT_P010
+        } else {
+            sdl::pixels::SDL_PIXELFORMAT_NV12
+        },
         sdl::render::SDL_TEXTUREACCESS_STATIC,
-        width,
-        height,
+        (width, height),
+        color,
+        peak,
         Some(image),
     )
 }
@@ -103,8 +119,9 @@ fn texture_with(
     creator: &TextureCreator<WindowContext>,
     format: sdl::pixels::SDL_PixelFormat,
     access: sdl::render::SDL_TextureAccess,
-    width: u32,
-    height: u32,
+    (width, height): (u32, u32),
+    color: Color,
+    peak: u32,
     vulkan_image: Option<i64>,
 ) -> Result<Texture<'_>, String> {
     use sdl::render::*;
@@ -115,7 +132,11 @@ fn texture_with(
         (SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, i64::from(height)),
         (
             SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER,
-            i64::from(sdl::pixels::SDL_COLORSPACE_BT709_LIMITED.0),
+            i64::from(if color.pq {
+                sdl::pixels::SDL_COLORSPACE_BT2020_LIMITED.0
+            } else {
+                sdl::pixels::SDL_COLORSPACE_BT709_LIMITED.0
+            }),
         ),
     ];
     if let Some(image) = vulkan_image {
@@ -131,6 +152,13 @@ fn texture_with(
         }
         for (name, value) in props {
             sdl::properties::SDL_SetNumberProperty(set, name, value);
+        }
+        if color.pq {
+            sdl::properties::SDL_SetFloatProperty(
+                set,
+                SDL_PROP_TEXTURE_CREATE_HDR_HEADROOM_FLOAT,
+                hdr::headroom(peak),
+            );
         }
         let raw = SDL_CreateTextureWithProperties(creator.raw(), set);
         sdl::properties::SDL_DestroyProperties(set);

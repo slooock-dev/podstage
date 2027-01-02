@@ -11,7 +11,7 @@
 //! failed, is copied into a streaming texture; the decoding thread reads a
 //! hardware one back to system memory first ([`Route`]). The first failed
 //! import ends the zero-copy path for the stream: it is logged once, the
-//! copy carries on.
+//! copy carries on. An HDR stream has no copy and ends ([`Plan::Hdr`]).
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -22,7 +22,7 @@ use podstage_sdlui::Rect;
 
 mod sdl;
 
-pub use sdl::{Import, Opened, SdlScreen, open, prepare, vulkan_device};
+pub use sdl::{Import, Opened, SdlScreen, named, open, prepare, vulkan_device};
 
 /// A renderer to set up, tried in order until one runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +32,9 @@ pub enum Plan {
     /// SDL's Vulkan renderer on FFmpeg's Vulkan device, for Vulkan
     /// pictures.
     Vulkan,
+    /// The same with an extended-range output, for an HDR stream
+    /// ([`crate::hdr`]): tried alone, no other plan shows its colours.
+    Hdr,
     /// SDL's own choice, or the renderer `SDL_RENDER_DRIVER` names: every
     /// picture is copied.
     Sdl,
@@ -42,7 +45,7 @@ impl Plan {
     pub fn zero_copy(self) -> Option<Path> {
         match self {
             Plan::Egl => Some(Path::Egl),
-            Plan::Vulkan => Some(Path::Vulkan),
+            Plan::Vulkan | Plan::Hdr => Some(Path::Vulkan),
             Plan::Sdl => None,
         }
     }
@@ -151,6 +154,12 @@ impl Route {
     /// An import failed: every picture is copied from now on.
     pub fn fail(&self) {
         self.failed.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether an import failed: an HDR stream ends here, its pictures go
+    /// by no copy.
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
     }
 }
 

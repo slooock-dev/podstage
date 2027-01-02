@@ -176,6 +176,12 @@ impl Grid {
 #[derive(Debug, Clone)]
 pub struct List(Grid);
 
+impl Default for List {
+    fn default() -> List {
+        List::new(0)
+    }
+}
+
 impl List {
     pub fn new(len: usize) -> List {
         List(Grid::new(len, 1))

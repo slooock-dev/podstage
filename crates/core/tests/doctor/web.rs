@@ -199,26 +199,25 @@ fn test_linger_keeps_the_service_after_logout() {
 }
 
 #[test]
-fn test_discovery_needs_avahi_while_lan_access_is_on() {
+fn test_discovery_works_with_and_without_avahi() {
     covers!("F-DOC-08");
     let w = World::new();
     lan(&w, 47800);
-    // No avahi unit: nothing is published, and no fix of ours installs it.
+    // No avahi unit: the service answers itself, nothing is to be done.
     w.sim
         .on(AVAHI, ran(0, "LoadState=not-found\nActiveState=inactive\n"));
     let row = w.row("discovery");
-    assert_eq!(row.status, Warn);
-    assert!(
-        row.detail.contains("avahi is not installed"),
-        "{}",
-        row.detail
+    assert_eq!(row.status, Ok);
+    assert_eq!(
+        row.detail,
+        "avahi is not installed, the podstage service answers mDNS queries itself"
     );
     assert!(row.fix.is_none());
-    // Installed but stopped.
+    // Installed but stopped: the same, and it can be switched on.
     w.sim
         .on(AVAHI, ran(0, "LoadState=loaded\nActiveState=inactive\n"));
     let row = w.row("discovery");
-    assert_eq!(row.status, Warn);
+    assert_eq!(row.status, Info);
     assert!(row.detail.contains("not running"), "{}", row.detail);
     let fix = row.fix.unwrap();
     assert_eq!((fix.id, fix.root), ("avahi.enable", true));

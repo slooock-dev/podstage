@@ -7,6 +7,8 @@ use crate::scale::BASE_HEIGHT;
 use crate::theme::{FADE_MS, SCRIM_ALPHA, color, ease};
 use crate::widgets::{Frame, GAP, Id, Motion, ROW, Target};
 
+/// From this far on the pointer moves, after a reset.
+const WAKE: f32 = 8.0;
 /// Frames are no closer together than this.
 pub(crate) const FRAME_MS: u64 = 33;
 /// A touch or a held button that moved this far up or down scrolls a row.
@@ -69,6 +71,10 @@ pub struct Router {
     drag: Option<f32>,
     /// The widget under the free pointer.
     hover: Option<Id>,
+    /// The free pointer has not moved since the last reset.
+    rests: bool,
+    /// Where it was seen first since then.
+    seen: Option<(f32, f32)>,
     /// Wheel travel short of a notch.
     wheel: f32,
     dirty: bool,
@@ -93,6 +99,8 @@ impl Router {
             down: false,
             drag: None,
             hover: None,
+            rests: false,
+            seen: None,
             wheel: 0.0,
             dirty: true,
             animated: false,
@@ -241,8 +249,17 @@ impl Router {
     }
 
     /// The focus follows the free pointer. A hold that runs was begun on
-    /// what had the focus before, so it ends.
+    /// what had the focus before, so it ends. After a reset the pointer has
+    /// to move first: the desktop names its place when a menu frees it, and
+    /// the focus would leave the entry the menu opens on.
     fn hover(&mut self, x: f32, y: f32) {
+        if self.rests {
+            let (from_x, from_y) = *self.seen.get_or_insert((x, y));
+            if (x - from_x).hypot(y - from_y) < WAKE {
+                return;
+            }
+            self.rests = false;
+        }
         let under = match self.hit(x, y) {
             Some((_, Target::Focus(id))) => Some(id),
             _ => None,
@@ -326,7 +343,8 @@ impl Router {
         }
     }
 
-    /// Forgets held buttons and presses: the window lost the focus.
+    /// Forgets held buttons, presses and the pointer: the window lost the
+    /// focus, or a menu opened over a stream.
     pub fn reset(&mut self) {
         self.dirty |= self.mapper.holding();
         self.mapper.reset();
@@ -334,6 +352,8 @@ impl Router {
         self.down = false;
         self.drag = None;
         self.hover = None;
+        self.rests = true;
+        self.seen = None;
         self.wheel = 0.0;
     }
 

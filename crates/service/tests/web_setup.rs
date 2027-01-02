@@ -377,6 +377,11 @@ fn every_setup_control_patches_its_field() {
             json!({"app": {"notifications": false}}),
         ),
         (
+            "build_image",
+            json!(false),
+            json!({"app": {"build_image": false}}),
+        ),
+        (
             "close_desktop_steam",
             json!(false),
             json!({"host": {"close_desktop_steam": false}}),

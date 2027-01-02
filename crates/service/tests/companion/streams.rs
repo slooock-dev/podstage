@@ -33,6 +33,7 @@ fn running_session(ctx: &Ctx) -> Sid {
         prefixes: Vec::new(),
         kept: Vec::new(),
         app: None,
+        ends_with_app: false,
         mouse_keyboard: true,
         lan: None,
     };
@@ -54,6 +55,9 @@ fn write(ctx: &Ctx, a: &Sid, phase: StreamPhase) {
         since: 100,
         mode: None,
         codec: None,
+        lets_in: false,
+        hdr: false,
+        beside: None,
     };
     let path = stream_file(ctx, a);
     let next = path.with_extension("next");

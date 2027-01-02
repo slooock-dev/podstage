@@ -8,17 +8,19 @@ pub mod client;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use podstage_client::{Client, Transport};
 use podstage_core::run::{Cmd, Outcome, Runner, Stream, SystemRunner};
+use podstage_proto::Mac;
 use podstage_proto::api::{API_LEVEL, StreamMode};
 use podstage_remote::paths::Dirs;
 use podstage_remote::play::Player;
 use podstage_remote::screens::Env;
 use podstage_testkit::contract::answer_off;
+use podstage_testkit::tls::{Conn, Identity};
 use serde_json::{Value, json};
 
 /// The bound of every wait of a test.
@@ -31,8 +33,12 @@ const TICKET: &str = include_str!("../../../play/tests/fixtures/ticket.json");
 pub struct Req {
     pub method: String,
     pub path: String,
+    /// Behind the "?", empty without one.
+    pub query: String,
     pub auth: Option<String>,
     pub body: Value,
+    /// It came over TLS.
+    pub tls: bool,
 }
 
 pub struct Answer {
@@ -61,8 +67,14 @@ pub fn refuse(status: u16, code: &str, extra: Value) -> Answer {
     reply(status, json!({ "error": error }))
 }
 
+/// What a TLS client meets: none is a host that speaks http alone.
+type Shown = Arc<Mutex<Option<Arc<Identity>>>>;
+
 pub struct FakeHost {
     pub base: String,
+    identity: Shown,
+    /// TLS clients a host without an identity met.
+    turned_away: Arc<AtomicUsize>,
     log: Arc<Mutex<Vec<Req>>>,
     /// Success answers off the contract; reported when the host goes, as a
     /// panic of its server thread would be lost.
@@ -86,13 +98,41 @@ impl FakeHost {
         let off: Arc<Mutex<Vec<String>>> = Arc::default();
         let (seen, found) = (log.clone(), off.clone());
         let answer = Arc::new(answer);
+        let (identity, turned_away) = (Shown::default(), Arc::new(AtomicUsize::new(0)));
+        let (shown, away) = (identity.clone(), turned_away.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let (seen, found, answer) = (seen.clone(), found.clone(), answer.clone());
-                std::thread::spawn(move || serve(stream, &seen, &found, answer.as_ref()));
+                let (shown, away) = (shown.clone(), away.clone());
+                std::thread::spawn(move || {
+                    let shown = shown.lock().expect("identity").clone();
+                    if let Some(conn) = accept(stream, shown.as_deref(), &away) {
+                        serve(conn, &seen, &found, answer.as_ref());
+                    }
+                });
             }
         });
-        FakeHost { base, log, off }
+        FakeHost {
+            base,
+            identity,
+            turned_away,
+            log,
+            off,
+        }
+    }
+
+    /// TLS clients meet `identity` from now on.
+    pub fn show(&self, identity: Option<&Arc<Identity>>) {
+        *self.identity.lock().expect("identity") = identity.cloned();
+    }
+
+    pub fn turned_away(&self) -> usize {
+        self.turned_away.load(Ordering::SeqCst)
+    }
+
+    /// The requests that came in plain http.
+    pub fn plain(&self) -> Vec<Req> {
+        self.requests().into_iter().filter(|r| !r.tls).collect()
     }
 
     pub fn requests(&self) -> Vec<Req> {
@@ -117,14 +157,32 @@ impl FakeHost {
     }
 }
 
+/// The connection as the web port takes it; a TLS client of a host that
+/// speaks http alone gets that one's bare 400.
+fn accept(stream: TcpStream, identity: Option<&Identity>, away: &AtomicUsize) -> Option<Conn> {
+    let _ = stream.set_read_timeout(Some(WAIT));
+    let mut first = [0u8; 1];
+    let tls = stream
+        .peek(&mut first)
+        .is_ok_and(|n| n == 1 && first[0] == 0x16);
+    if tls && identity.is_none() {
+        away.fetch_add(1, Ordering::SeqCst);
+        let mut stream = stream;
+        let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+        let _ = stream.read_to_end(&mut Vec::new());
+        return None;
+    }
+    Conn::accept(stream, identity).ok()
+}
+
 fn serve(
-    stream: TcpStream,
+    mut conn: Conn,
     log: &Mutex<Vec<Req>>,
     off: &Mutex<Vec<String>>,
     answer: &dyn Fn(&Req) -> Answer,
 ) {
-    let _ = stream.set_read_timeout(Some(WAIT));
-    let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+    let tls = conn.is_tls();
+    let mut reader = BufReader::new(&mut conn);
     let mut line = String::new();
     if reader.read_line(&mut line).is_err() {
         return;
@@ -152,11 +210,14 @@ fn serve(
     if reader.read_exact(&mut body).is_err() {
         return;
     }
+    let (path, query) = path.split_once('?').unwrap_or((&path, ""));
     let request = Req {
         method,
-        path: path.split('?').next().unwrap_or_default().to_owned(),
+        path: path.to_owned(),
+        query: query.to_owned(),
         auth,
         body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+        tls,
     };
     log.lock().expect("log").push(request.clone());
     let a = answer(&request);
@@ -176,16 +237,16 @@ fn serve(
         a.body.len(),
         a.headers
     );
-    let mut stream = stream;
-    let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(&a.body);
+    let _ = conn.write_all(head.as_bytes());
+    let _ = conn.write_all(&a.body);
+    conn.finish();
 }
 
 pub fn sandbox(name: &str, allowed: bool, blockers: Value) -> Value {
     json!({
         "name": name, "steam": true, "surface": "bigpicture",
         "resolution": "1280x800@60", "dynamic_resolution": false,
-        "status": "ready", "blockers": blockers, "allowed": allowed,
+        "status": "ready", "blockers": blockers, "allowed": allowed, "steam_login": false,
     })
 }
 
@@ -206,7 +267,9 @@ pub fn state(sessions: Vec<Value>, sandboxes: Vec<Value>) -> Value {
         "sessions": sessions, "sandboxes": sandboxes, "jobs": [], "config_rev": 1,
         "limits": {"max_sessions": 2, "running": 0},
         "host": {"name": "podstage", "load": null, "up": true, "port": 47800,
-                 "mouse_keyboard": true, "fps_millihz": false},
+                 "mouse_keyboard": true, "fps_millihz": false, "library": false,
+                 "own_guide": false, "sealed": false, "beside": false,
+                 "steam_orders": false, "hdr": false, "stream_game": false},
         "old_config_present": false, "hint": false, "caller": "device",
         "right": "manage",
     })
@@ -317,6 +380,8 @@ impl Runner for NoPrograms {
 /// The client's folders and its `podstage-play`, in a temporary directory.
 pub struct Home {
     dir: tempfile::TempDir,
+    /// The magic packets its clients sent, by the address each is for.
+    pub woken: Arc<Mutex<Vec<Mac>>>,
 }
 
 impl Home {
@@ -329,7 +394,10 @@ impl Home {
         std::fs::write(dir.path().join("run/play.sh"), script).expect("script");
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/podstage-play");
         std::os::unix::fs::symlink(fixture, dir.path().join("bin/podstage-play")).expect("link");
-        Home { dir }
+        Home {
+            dir,
+            woken: Arc::default(),
+        }
     }
 
     /// The folder the script is in.
@@ -355,6 +423,7 @@ impl Home {
     }
 
     pub fn env(&self) -> Env {
+        let woken = self.woken.clone();
         Env {
             dirs: self.dirs(),
             runner: Arc::new(NoPrograms),
@@ -365,6 +434,7 @@ impl Home {
                 fps: 60,
             },
             fps_millihz: None,
+            hdr: false,
             lang: "en".to_owned(),
             device_name: "tablet".to_owned(),
             pause: PAUSE,
@@ -374,6 +444,7 @@ impl Home {
             steams_pad: false,
             by_steam: false,
             mdns: None,
+            wake: Box::new(move |mac| woken.lock().expect("woken").push(mac)),
         }
     }
 }

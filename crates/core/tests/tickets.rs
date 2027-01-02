@@ -4,18 +4,30 @@
 //! (`tickets/queued.rs`), the browser ticket (`tickets/browser.rs`). The
 //! streamer is the testkit's fake on a real socket, podman the fake table.
 
+#[path = "tickets/beside.rs"]
+mod beside;
 #[path = "tickets/browser.rs"]
 mod browser;
+#[path = "tickets/game.rs"]
+mod game;
+#[path = "tickets/guide.rs"]
+mod guide;
+#[path = "tickets/hdr.rs"]
+mod hdr;
 #[path = "tickets/input.rs"]
 mod input;
 #[path = "tickets/login.rs"]
 mod login;
 #[path = "tickets/no_codec.rs"]
 mod no_codec;
+#[path = "tickets/no_head.rs"]
+mod no_head;
 #[path = "tickets/queued.rs"]
 mod queued;
 #[path = "tickets/rate.rs"]
 mod rate;
+#[path = "tickets/sealed.rs"]
+mod sealed;
 #[path = "tickets/shared.rs"]
 mod shared;
 
@@ -72,11 +84,17 @@ pub fn ask(name: &str) -> StreamRequest {
         sandbox: sid(name),
         kind: StreamKind::Native,
         fps_millihz: None,
+        own_guide: false,
+        sealed: false,
+        beside: None,
         mode: StreamMode {
             width: 1280,
             height: 800,
             fps: 60,
         },
+        lets_in: false,
+        hdr: Vec::new(),
+        game: None,
     }
 }
 

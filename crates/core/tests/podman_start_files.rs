@@ -310,13 +310,13 @@ fn test_cdi_failure_removes_the_old_spec() {
     for failure in failures {
         s.fake
             .expect_with(CDI, ran(0, ""), generates("cdiVersion: 0.5.0\n"));
-        assert_eq!(cdi::spec(&s.ctx).unwrap(), Some(dir.clone()));
+        assert_eq!(cdi::spec(&s.ctx, None).unwrap(), Some(dir.clone()));
         assert_eq!(fs::read_to_string(&spec).unwrap(), "cdiVersion: 0.5.0\n");
         assert_eq!(s.fake.calls()[0].timeout, Duration::from_secs(60));
         s.fake.finish();
 
         s.fake.expect(CDI, failure.clone());
-        assert_eq!(cdi::spec(&s.ctx).unwrap(), None, "{failure:?}");
+        assert_eq!(cdi::spec(&s.ctx, None).unwrap(), None, "{failure:?}");
         assert!(!spec.exists(), "{failure:?}: the old spec is gone");
         s.fake.finish();
     }
@@ -369,17 +369,17 @@ fn test_temp_sibling_and_rename_for_shared_start_files() {
     // never holds anything but the spec.
     s.fake
         .expect_with(CDI, ran(0, ""), generates("driver: 1\n"));
-    let dir = cdi::spec(&s.ctx).unwrap().unwrap();
+    let dir = cdi::spec(&s.ctx, None).unwrap().unwrap();
     let spec = dir.join("nvidia.yaml");
     let reader = fs::File::open(&spec).unwrap();
     let first_ino = ino(&spec);
     s.fake
         .expect_with(CDI, ran(0, ""), generates("driver: 1\n"));
-    cdi::spec(&s.ctx).unwrap();
+    cdi::spec(&s.ctx, None).unwrap();
     assert_eq!(ino(&spec), first_ino, "unchanged content is not rewritten");
     s.fake
         .expect_with(CDI, ran(0, ""), generates("driver: 2\n"));
-    cdi::spec(&s.ctx).unwrap();
+    cdi::spec(&s.ctx, None).unwrap();
     assert_ne!(ino(&spec), first_ino, "replaced by a rename");
     assert_eq!(fs::read_to_string(&spec).unwrap(), "driver: 2\n");
     let mut seen = String::new();

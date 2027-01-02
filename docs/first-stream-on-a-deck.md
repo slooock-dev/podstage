@@ -113,7 +113,7 @@ client shows a tile per sandbox.
 </p>
 
 Open `sandbox-steam` and press *Steam login*. A start that needs a decision
-asks first, for example before it closes the desktop Steam on the host
+asks first, for example when its Steam is open on the host's screen
 ([play.md](play.md#answer-the-questions-before-a-start)). The stream shows Big
 Picture's sign-in: scan the QR code with the Steam Mobile App or type the
 account. Steam updates itself first in a new sandbox, which takes minutes. Once
@@ -124,16 +124,18 @@ regular session with your library.
 
 Big Picture starts with the first connection, in the Deck's display mode. Pick
 a game as on any Steam machine. Hold Select for two seconds to press the Steam
-(Guide) button of the session.
+(Guide) button of the session, or choose
+[another button](play.md#choose-the-steam-button) for it.
 
 On later visits open the tile: the session screen shows *Start*, or *Connect*
 while the session still runs. Details: [play.md](play.md#start-a-session).
 
 ### 11. Adjust the stream
 
-Menu (≡) → *Stream* on the tile screen: resolution, frame rate, bitrate, codec,
-audio and V-Sync, kept per host and applied from the next connection. All
-*Automatic* is the Deck's own mode with Moonlight's default bitrate. Details:
+Menu (≡) → *Stream* on the tile screen: resolution, frame rate, bitrate and
+whether it drops on a bad network, codec, audio and V-Sync, kept per host and
+applied from the next connection. All *Automatic* is the Deck's own mode at
+22 Mbit/s (27 at 90 Hz). Details:
 [play.md](play.md#change-the-stream-settings).
 
 ### 12. Leave the stream and stop

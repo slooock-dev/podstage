@@ -35,6 +35,7 @@ pub fn f_sandbox() -> Sandbox {
         keyboard_variant: "intl".into(),
         disconnect_grace_min: 10,
         autostart_game: Some(gid("example-game")),
+        autostart_app: Some(480),
         hidden_games: vec![gid("example-game")],
         login: LoginState::None,
         running: true,
@@ -60,6 +61,7 @@ pub fn m_sandbox() -> Sandbox {
         keyboard_variant: "intl".into(),
         disconnect_grace_min: 10,
         autostart_game: None,
+        autostart_app: None,
         hidden_games: vec![],
         login: LoginState::None,
         running: true,
@@ -121,6 +123,7 @@ pub fn f_sandbox_patch() -> SandboxPatch {
         keyboard_layout: Some("us".into()),
         keyboard_variant: Some("intl".into()),
         disconnect_grace_min: Some(10),
+        autostart_app: Some(Some(480)),
     }
 }
 
@@ -139,6 +142,7 @@ pub fn m_sandbox_patch() -> SandboxPatch {
         keyboard_layout: None,
         keyboard_variant: None,
         disconnect_grace_min: None,
+        autostart_app: None,
     }
 }
 

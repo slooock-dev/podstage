@@ -6,8 +6,8 @@
 //! (`app.game_dirs[1]`), another entry by its key (`sandbox[0]`).
 //!
 //! Every rule here depends on the file alone but the folder rules of the
-//! sandbox root and the sandbox HOMEs ([`Config::validate_for`]), which
-//! need the host home and podstage's folders and read their links. A refused
+//! sandbox root, the sandbox HOMEs and the Steam library
+//! ([`Config::validate_for`]), which need the host home and podstage's folders and read their links. A refused
 //! config stops every part of the program, so nothing else here reads a
 //! folder or the machine: a target that is missing, a prefix that
 //! resolves into a sandbox HOME, a tool that is not installed are facts of
@@ -26,7 +26,7 @@ use crate::paths::Paths;
 
 use super::folders;
 use super::game_rules::duplicate_ids;
-use super::schema::{Config, EXPERIMENTAL, RawGame};
+use super::schema::{Config, EXPERIMENTAL, RawGame, SandboxConfig};
 
 /// A sandbox's stream ports as offsets from its base: TCP -5, 0, 21 and
 /// UDP 9, 10, 11, 111, 211. Two blocks are compared port by port without
@@ -64,8 +64,8 @@ impl Config {
     }
 
     /// [`Config::validate`] plus the rules that need this machine: the
-    /// folder rules of the sandbox root and of every sandbox HOME
-    /// ([`super::folders`]). `config::load` and `config::update` run this
+    /// folder rules of the sandbox root, of every sandbox HOME and of
+    /// `host.steam_library` ([`super::folders`]). `config::load` and `config::update` run this
     /// one.
     pub fn validate_for(&self, paths: &Paths) -> Result<()> {
         let mut bad = self.problems();
@@ -85,9 +85,11 @@ impl Config {
     /// [`folders::home_problem`]): the sandbox root under
     /// `app.sandbox_root`; a HOME under the keys that decide it
     /// ([`Config::home_keys`]): `sandbox[i].home` when the entry sets one,
-    /// else `sandbox[i].name` and `app.sandbox_root`. A `~` form while no
-    /// home is known is skipped here: the store has a home, and a config
-    /// without one refuses at [`Config::home_dir`].
+    /// else `sandbox[i].name` and `app.sandbox_root`; the Steam library
+    /// ([`folders::library_problem`], [`folders::library_over`]) under
+    /// `host.steam_library`. A `~` form while no home is known is skipped
+    /// here: the store has a home, and a config without one refuses at
+    /// [`Config::home_dir`].
     fn check_folders(&self, paths: &Paths, bad: &mut Problems) {
         if let Ok(root) = self.sandbox_root(paths)
             && let Some(problem) = folders::root_problem(paths, &root)
@@ -103,6 +105,27 @@ impl Config {
                     bad.add(key, problem);
                 }
             }
+        }
+        self.check_library(paths, bad);
+    }
+
+    fn check_library(&self, paths: &Paths, bad: &mut Problems) {
+        let Ok(Some(folder)) = self.steam_library(paths) else {
+            return;
+        };
+        // A relative path is refused by its form.
+        if !folder.is_absolute() {
+            return;
+        }
+        let homes = self.sandboxes.iter().map(|s| self.home_path(paths, s));
+        let problem = folders::library_problem(paths, &folder).or_else(|| {
+            std::iter::once(self.sandbox_root(paths))
+                .chain(homes)
+                .flatten()
+                .find_map(|dir| folders::library_over(&folder, &dir))
+        });
+        if let Some(problem) = problem {
+            bad.add("host.steam_library", problem);
         }
     }
 
@@ -131,6 +154,10 @@ impl Config {
         }
         if self.host.guide_hold_ms > GUIDE_HOLD_MAX {
             bad.add("host.guide_hold_ms", "must be 0 to 10000");
+        }
+        let library = self.host.steam_library.as_deref();
+        if let Some(problem) = library.and_then(folder_problem) {
+            bad.add("host.steam_library", problem);
         }
         if self.web.port < WEB_PORT_MIN {
             bad.add("web.port", "must be 1024 to 65535");
@@ -196,7 +223,19 @@ impl Config {
             {
                 bad.add(key("autostart_game"), NO_GAME);
             }
+            if let Some(problem) = autostart_app_problem(s) {
+                bad.add(key("autostart_app"), problem);
+            }
         }
+    }
+}
+
+/// A session starts one game: the list entry or the Steam app.
+fn autostart_app_problem(s: &SandboxConfig) -> Option<&'static str> {
+    match s.autostart_app? {
+        0 => Some("must be a Steam app id above 0"),
+        _ if s.autostart_game.is_some() => Some("only one of autostart_game and autostart_app"),
+        _ => None,
     }
 }
 

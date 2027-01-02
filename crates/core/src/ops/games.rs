@@ -31,8 +31,10 @@ use crate::error::{Error, Result};
 use crate::games::places::KeptLibraries;
 use crate::games::{carry, own};
 use crate::prefix;
-use crate::run::{Caller, Ctx};
+use crate::run::{Caller, Ctx, Silent};
+use crate::session::way;
 
+use sources::linked;
 use write::Origin;
 
 pub use backups::{backups, delete_backup};
@@ -74,16 +76,23 @@ pub fn get(ctx: &Ctx, _caller: Caller, game: &GameId) -> Result<Game> {
 /// derived from the name past every id of the list and every id with kept
 /// data ([`leftover`]); an explicit id with kept data is `IdHasData` unless
 /// `req.adopt_data` takes that data over. Shown in `req.appears_in`
-/// (default every sandbox); source `manual` when none is named; a new
-/// shared Proton or umu game without a tool is pinned. Otherwise as
-/// [`save`].
+/// (default every sandbox); source `manual` when none is named; the folders
+/// behind the links its start needs join its mounts ([`linked`]), as on a
+/// save that changes the start file; a new shared Proton or umu game without
+/// a tool is pinned. Otherwise as [`save`].
 pub fn add(ctx: &Ctx, caller: Caller, req: GameNew) -> Result<GameSaved> {
     add_with(ctx, caller, req, Origin::REQUEST)
 }
 
 /// [`add`] of an entry that came about as `origin` says (a batch row).
-fn add_with(ctx: &Ctx, caller: Caller, req: GameNew, origin: Origin) -> Result<GameSaved> {
+fn add_with(ctx: &Ctx, caller: Caller, mut req: GameNew, origin: Origin) -> Result<GameSaved> {
     let confirm = confirm_codes(req.confirm.as_deref().unwrap_or_default())?;
+    if !origin.host_made {
+        let mounts = req.mounts.as_deref().unwrap_or_default();
+        if let Some(all) = linked::typed(ctx, &caller, &req.target, mounts) {
+            req.mounts = Some(all);
+        }
+    }
     let patch = write::patch_of(&req);
     write::text_problems(&patch).into_result()?;
     if req.adopt_data && req.id.is_none() {
@@ -129,10 +138,22 @@ fn save_with(
     ctx: &Ctx,
     caller: Caller,
     game: &GameId,
-    req: GamePatch,
+    mut req: GamePatch,
     origin: Origin,
 ) -> Result<GameSaved> {
     let confirm = confirm_codes(req.confirm.as_deref().unwrap_or_default())?;
+    if !origin.host_made
+        && let Some(target) = &req.target
+    {
+        let cfg = config::load(ctx)?;
+        let stored = global(&cfg, game)?;
+        let mounts = req.mounts.as_ref().unwrap_or(&stored.mounts);
+        if *target != stored.target
+            && let Some(all) = linked::typed(ctx, &caller, target, mounts)
+        {
+            req.mounts = Some(all);
+        }
+    }
     write::text_problems(&req).into_result()?;
     let w = write::Write {
         base: Some(game),
@@ -223,6 +244,7 @@ fn membership(
                 from = other.to_string();
             }
             sc.autostart_game = Some(game.clone());
+            sc.autostart_app = None;
         }
         Some(false) if sc.autostart_game.as_ref() == Some(game) => sc.autostart_game = None,
         _ => {}
@@ -245,7 +267,7 @@ fn membership(
 pub fn delete(ctx: &Ctx, _caller: Caller, game: &GameId, req: GameDelete) -> Result<GameDeleted> {
     let write = || remove(ctx, game);
     let (removed, prefix_deleted, prefix_error) = if req.delete_prefix {
-        let (removed, gone) = prefix::delete_after(ctx, game, write)?;
+        let (removed, gone) = way::aside(ctx, &Silent, || prefix::delete_after(ctx, game, write))?;
         match gone {
             Ok(d) => (removed, d.prefix || d.vault, String::new()),
             Err(e) => (removed, false, e.detail),

@@ -172,7 +172,7 @@ fn test_fetch_stores_the_release_and_its_checksum() {
     let dir = clientpkg::fetch_dir(&world.paths());
     put(dir.join("podstage-0.0.1-x86_64.AppImage"), b"old");
     put(dir.join(".podstage-9-x86_64.AppImage.1.part"), b"half");
-    curl(&world, format!("{}  x\n", sha(b"release")), b"release");
+    curl(&world, format!("{}\n", sha(b"release")), b"release");
     let done = clientpkg::fetch(&world.ctx(), VERSION).unwrap();
     assert_eq!(done, dir.join(asset()));
     let found = Packages::default().locate(&world.paths()).unwrap();
@@ -197,7 +197,7 @@ fn test_fetch_leaves_nothing_behind_on_a_failure() {
         let dir = clientpkg::fetch_dir(&world.paths());
         curl(&world, sum, b"release");
         let err = clientpkg::fetch(&world.ctx(), VERSION).unwrap_err();
-        assert_eq!(err.code, Code::Internal, "{err}");
+        assert_eq!(err.code, Code::UpdateFailed, "{err}");
         assert!(empty(&dir), "{err}");
     }
     world.run().on("curl", [] as [&str; 0]).no_answer();
@@ -212,6 +212,7 @@ fn test_fetch_without_curl_names_it() {
     let world = World::new();
     world.run().on("curl", [] as [&str; 0]).not_found();
     let err = clientpkg::fetch(&world.ctx(), VERSION).unwrap_err();
+    assert_eq!(err.code, Code::UpdateFailed, "{err}");
     assert!(err.detail.contains("curl is not installed"), "{err}");
 }
 

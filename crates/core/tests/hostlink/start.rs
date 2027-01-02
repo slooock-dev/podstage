@@ -426,6 +426,10 @@ fn prepare_request() -> PrepareRequest {
         hdr: false,
         bitrate_kbps: None,
         app: None,
+        own_guide: false,
+        sealed: false,
+        lets_in: false,
+        beside: None,
         peer: Peer::Loopback,
     }
 }

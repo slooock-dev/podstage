@@ -13,12 +13,18 @@ path = "src/bin/fake-streamer.rs"
 name = "enet-probe"
 path = "src/bin/enet-probe.rs"
 
+[features]
+# A TLS server for the tests of a client (`tls`).
+tls = ["dep:rcgen", "dep:rustls"]
+
 # The core and proto take this crate only as a dev-dependency, so a normal
 # build of either never compiles it.
 [dependencies]
 log.workspace = true
 podstage-core.workspace = true
 podstage-proto.workspace = true
+rcgen = { version = "0.14.8", default-features = false, features = ["aws_lc_rs"], optional = true }
+rustls = { version = "0.23.42", default-features = false, features = ["aws_lc_rs", "std"], optional = true }
 serde_json.workspace = true
 signal-hook.workspace = true
 tempfile.workspace = true

@@ -387,8 +387,10 @@ fn test_paths_resolve_from_the_xdg_variables() {
         ("XDG_RUNTIME_DIR", "/run/user/1000"),
         ("PODSTAGE_INSTANCE", "dev"),
         ("PODSTAGE_GPU_VENDOR", " NVIDIA "),
+        ("LANG", "de_DE.UTF-8"),
     ]))
     .unwrap();
+    assert_eq!(p.lang, "de");
     assert_eq!(p.config_dir, PathBuf::from("/cfg/podstage"));
     assert_eq!(p.data_dir, PathBuf::from("/data/podstage"));
     assert_eq!(p.runtime_dir, Some(PathBuf::from("/run/user/1000")));

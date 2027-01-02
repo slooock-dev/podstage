@@ -83,9 +83,12 @@ pub struct SyncResult {
 /// Shortcuts without the tag stay as they are, in their order, first;
 /// tagged ones are replaced by `kept`, which follow them, Steam's own
 /// fields of an entry kept. Art and compat mappings of a dropped shortcut
-/// go with it. Without a Steam login there is no user to write for, and a
-/// `shortcuts.vdf` that does not parse stays as it is: nothing is written
-/// (`skipped`). An unpinned proton game maps to [`proton::default_tool`],
+/// go with it, except the mapping of one in `away`, the appids of the shown
+/// games this start leaves out: a Proton picked for it in the sandbox Steam
+/// would be lost, and the game would run its prefix on another one once it
+/// is back, silently. Without a Steam login there is no user to write for,
+/// and a `shortcuts.vdf` that does not parse stays as it is: nothing is
+/// written (`skipped`). An unpinned proton game maps to [`proton::default_tool`],
 /// the tool a start without Steam runs, when its shortcut has no mapping,
 /// one naming a tool the sandbox cannot run, or the one the last sync
 /// wrote (without a record: the default itself): any other was picked in the sandbox Steam and stays. Steam maps tool names only: a
@@ -94,7 +97,7 @@ pub struct SyncResult {
 /// `art::copy` within the fence of the stored config (its sandbox HOMEs):
 /// a config that cannot be loaded refuses the sync before anything is
 /// written.
-pub fn sync(ctx: &Ctx, home: &Path, kept: &[&Game]) -> Result<SyncResult> {
+pub fn sync(ctx: &Ctx, home: &Path, kept: &[&Game], away: &BTreeSet<u32>) -> Result<SyncResult> {
     if procs::sandbox_steam_open(ctx, home).possible() {
         return Err(Error::new(
             Code::SandboxSteamOpen,
@@ -219,17 +222,18 @@ pub fn sync(ctx: &Ctx, home: &Path, kept: &[&Game]) -> Result<SyncResult> {
             .map_err(|e| Error::io("write", &path, &e))?;
     }
 
-    map_tools(ctx, home, kept, &old, &new, &mut res)?;
+    map_tools(ctx, home, kept, away, &old, &new, &mut res)?;
     Ok(res)
 }
 
 /// The compat tool mappings of `kept`, the mappings of every other
-/// shortcut of this program dropped, and a line per tool the sandbox
-/// lacks.
+/// shortcut of this program dropped but those of `away`, and a line per
+/// tool the sandbox lacks.
 fn map_tools(
     ctx: &Ctx,
     home: &Path,
     kept: &[&Game],
+    away: &BTreeSet<u32>,
     old: &[(Option<u32>, Vec<Field>)],
     new: &[(Option<u32>, Vec<Field>)],
     res: &mut SyncResult,
@@ -280,13 +284,19 @@ fn map_tools(
         .iter()
         .chain(new)
         .filter_map(|(k, _)| *k)
-        .filter(|k| !wanted.contains_key(k) && !chosen.contains(k))
+        .filter(|k| !wanted.contains_key(k) && !chosen.contains(k) && !away.contains(k))
         .collect();
     compat::set_mappings(home, &wanted, &drop)?;
+    let mut record = wanted.clone();
+    for (appid, tool) in written.iter().flatten() {
+        if away.contains(appid) && !wanted.contains_key(appid) {
+            record.insert(*appid, tool.clone());
+        }
+    }
     // After the mapping: a record of a write that failed would read the
     // older mapping as picked. A picked one leaves the record, so it stays
     // picked whatever the default becomes.
-    written::write(home, written.as_ref(), &wanted)?;
+    written::write(home, written.as_ref(), &record)?;
     for g in kept {
         if let Some(tool) = wanted.get(&g.appid())
             && !tool.is_empty()

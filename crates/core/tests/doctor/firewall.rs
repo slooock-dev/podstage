@@ -5,7 +5,8 @@ use std::fs;
 use std::path::Path;
 
 use podstage_core::doctor::{self, Row};
-use podstage_proto::api::CheckStatus;
+use podstage_core::setup::fix;
+use podstage_proto::api::{AppliedRequest, CheckStatus};
 use podstage_testkit::{covers, golden};
 use serde_json::Value;
 
@@ -340,6 +341,50 @@ fn test_a_silent_firewall_program_is_not_no_firewall() {
             "{id} offers a fix for what it could not see"
         );
     }
+}
+
+/// Over ssh there is no polkit agent, and firewalld refuses every question
+/// (exit 253): it runs. Only 252 says that it does not.
+#[test]
+fn test_a_firewalld_that_may_not_be_asked_runs() {
+    covers!("F-DOC-05", "F-SET-11");
+    let w = World::new();
+    w.bases(&[47989]);
+    w.config(|c| c.web.lan = Some(true));
+    let refused = failed(
+        253,
+        "Authorization failed.\n    Make sure polkit agent is running.\n",
+    );
+    w.sim.on("firewall-cmd --state", refused);
+    for (id, what) in [
+        ("mdns-firewall", "mDNS"),
+        ("stream-firewall", "the Moonlight ports"),
+        ("web-firewall", "47800/tcp"),
+    ] {
+        let row: Row = w.row(id);
+        assert_eq!(row.status, CheckStatus::Warn, "{id}: {}", row.detail);
+        assert_eq!(
+            row.detail,
+            format!("firewalld is active and answers only root here, so {what} cannot be verified")
+        );
+        assert_eq!(row.fix.map(|f| f.id), Some(FIREWALL_FIX), "{id}");
+        // Run by hand and recorded, the doctor stops asking.
+        let applied = AppliedRequest {
+            check: Some(id.to_owned()),
+            output: None,
+        };
+        fix::applied(&w.ctx, &w.host, &applied).unwrap();
+        let row = w.row(id);
+        assert_eq!(row.status, CheckStatus::Ok, "{id}: {}", row.detail);
+        assert!(row.detail.contains("not verifiable without root"), "{id}");
+    }
+    // A second sandbox has ports the record does not name.
+    w.bases(&[47989, 48289]);
+    assert_eq!(w.row("stream-firewall").status, CheckStatus::Warn);
+
+    w.sim
+        .on("firewall-cmd --state", failed(252, "not running\n"));
+    assert_eq!(w.row("stream-firewall").status, CheckStatus::Ok);
 }
 
 #[test]

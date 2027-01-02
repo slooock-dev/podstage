@@ -8,8 +8,10 @@ use std::process::{Command as Process, Stdio};
 use podstage_play::args::{self, Command};
 use podstage_play::conn::{StreamConfig, StreamOptions};
 use podstage_play::events::Codec;
+use podstage_play::pointer::Mode;
 use podstage_play::ticket;
 use podstage_proto::api::Surface;
+use podstage_sdlui::controller::Controller;
 use podstage_testkit::covers;
 
 const FIXTURE: &str = include_str!("fixtures/ticket.json");
@@ -46,12 +48,72 @@ fn test_play_options_default_to_the_ticket_stream() {
     let a = stream(&["--ticket", "t.json", "--fullscreen"]);
     assert_eq!(a.options, StreamOptions::default());
     assert!(!a.vsync, "no V-Sync without --vsync");
+    assert!(!a.options.adaptive_bitrate, "the bitrate holds without");
+    assert!(!a.beside, "the session is this device's without --beside");
     let t = fixture();
     let c = StreamConfig::from_ticket_with(&t, &a.options, &ALL);
     assert_eq!(c, StreamConfig::from_ticket(&t));
-    assert_eq!(c.bitrate_kbps, 11_000, "Moonlight's default at 1280x800@60");
+    assert_eq!(c.bitrate_kbps, 22_000, "the default at 1280x800@60");
     assert_eq!(c.audio_config, audio(2, 0x3));
     assert_eq!(c.video_formats, H264 | H265);
+}
+
+#[test]
+fn test_the_mouse_goes_as_the_flag_says_and_as_movement_without() {
+    covers!("F-PLY-10", "F-PLY-13");
+    let of = |words: &[&str]| stream(&[&["--ticket", "t.json"], words].concat()).pointer;
+    assert_eq!(of(&[]), Mode::Games);
+    assert_eq!(of(&["--absolute-mouse"]), Mode::Desktop);
+    assert_eq!(of(&["--auto-mouse"]), Mode::Automatic);
+}
+
+#[test]
+fn test_the_steam_button_is_one_the_client_can_set_or_none() {
+    covers!("F-PLY-10", "F-PLY-14");
+    let of = |words: &[&str]| parse(&[&["--ticket", "t.json"], words].concat());
+    assert_eq!(stream(&["--ticket", "t.json"]).steam_button, None);
+    let set = stream(&[
+        "--ticket",
+        "t.json",
+        "--steam-button",
+        "select+l4:hold=1500",
+    ]);
+    let set = set.steam_button.expect("a choice");
+    assert_eq!(set.to_string(), "select+l4:hold=1500");
+    for bad in [
+        "",
+        "l4",
+        "l4:hold",
+        "guide:press",
+        "select+start+l1+r1:press",
+    ] {
+        let e = of(&["--steam-button", bad]).unwrap_err();
+        assert!(e.contains("--steam-button"), "{bad:?}: {e}");
+    }
+    assert!(of(&["--steam-button"]).is_err());
+}
+
+#[test]
+fn test_the_controller_is_one_of_three_and_automatic_without() {
+    covers!("F-PLY-10", "F-PLY-19");
+    let of = |words: &[&str]| parse(&[&["--ticket", "t.json"], words].concat());
+    assert_eq!(
+        stream(&["--ticket", "t.json"]).controller,
+        Controller::Automatic
+    );
+    for (name, controller) in [
+        ("automatic", Controller::Automatic),
+        ("xbox", Controller::Xbox),
+        ("playstation", Controller::PlayStation),
+    ] {
+        let set = stream(&["--ticket", "t.json", "--controller", name]);
+        assert_eq!(set.controller, controller);
+    }
+    for bad in ["", "Xbox", "steam"] {
+        let e = of(&["--controller", bad]).unwrap_err();
+        assert!(e.contains("--controller"), "{bad:?}: {e}");
+    }
+    assert!(of(&["--controller"]).is_err());
 }
 
 #[test]
@@ -81,22 +143,25 @@ fn test_play_options_shape_the_stream() {
         "t.json",
         "--bitrate",
         "50000",
+        "--adaptive-bitrate",
         "--codec",
         "hevc",
         "--audio",
         "5.1",
         "--vsync",
+        "--beside",
     ]);
     let expected = StreamOptions {
         bitrate_kbps: Some(50_000),
+        adaptive_bitrate: true,
         codec: Some(Codec::Hevc),
         audio_channels: Some(6),
     };
     assert_eq!(a.options, expected);
-    assert!(a.vsync);
+    assert!(a.vsync && a.beside);
     let t = fixture();
     let c = StreamConfig::from_ticket_with(&t, &a.options, &ALL);
-    assert_eq!(c.bitrate_kbps, 50_000);
+    assert_eq!((c.bitrate_kbps, c.adaptive_bitrate), (50_000, true));
     assert_eq!(c.video_formats, H265, "HEVC alone");
     assert_eq!(c.audio_config, audio(6, 0x3F));
     let surround = stream(&["--ticket", "t.json", "--audio", "7.1", "--codec", "h264"]);
@@ -154,6 +219,7 @@ fn test_play_options_out_of_range_are_refused() {
         &["--codec", "vp9"],
         &["--audio", "4.0"],
         &["--vsync", "on"],
+        &["--adaptive-bitrate", "on"],
     ] {
         let mut words = vec!["--ticket", "t.json"];
         words.extend_from_slice(bad);

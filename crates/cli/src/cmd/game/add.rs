@@ -120,8 +120,10 @@ fn by_hand(ctx: &Ctx, args: &AddArgs, name: &str, target: &str) -> Done {
         }
     };
     let new = entry_of(args, name, target, appears)?;
+    let mounts = new.mounts.clone().unwrap_or_default();
     let saved = games::add(ctx, Caller::Local, new)?;
     print_saved(&saved);
+    print_linked(&mounts, &saved);
     let shown: Vec<&str> = saved
         .game
         .appears_in
@@ -249,6 +251,16 @@ pub fn print_saved(saved: &GameSaved) {
     }
     if !saved.unpinned.is_empty() {
         println!("Not pinned: {}.", saved.unpinned);
+    }
+}
+
+/// The folders behind links the start needs, which joined `mounts`.
+pub fn print_linked(mounts: &[String], saved: &GameSaved) {
+    for folder in saved.game.mounts.iter().filter(|m| !mounts.contains(m)) {
+        println!(
+            "Sessions get {folder} as well, read-only: the start needs it through a link \
+             (--unmount takes it away)."
+        );
     }
 }
 

@@ -23,5 +23,6 @@ signal-hook.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+rustix = { workspace = true, features = ["pty"] }
 podstage-testkit.workspace = true
 tempfile.workspace = true

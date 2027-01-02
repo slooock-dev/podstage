@@ -117,6 +117,14 @@ pub trait Procs: Send + Sync {
         let _ = port;
         Ok(false)
     }
+
+    /// Whether only outgoing connections are on `port`, those of TCP closed
+    /// ones: nobody listens there, and it comes free by itself soon. False
+    /// when that is not known.
+    fn port_outgoing(&self, port: Port) -> bool {
+        let _ = port;
+        false
+    }
 }
 
 /// Makes this process a child subreaper (`PR_SET_CHILD_SUBREAPER`): an
@@ -441,5 +449,9 @@ impl Procs for SystemProcs {
     /// A real bind, whatever `/proc` root the table reads.
     fn port_held(&self, port: Port) -> Result<bool> {
         ports::held(port)
+    }
+
+    fn port_outgoing(&self, port: Port) -> bool {
+        ports::outgoing(&self.root.join("net"), port)
     }
 }

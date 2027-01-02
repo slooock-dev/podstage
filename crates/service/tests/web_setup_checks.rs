@@ -266,3 +266,139 @@ fn a_note_without_a_fix_folds_with_the_passed_checks() {
     page.wait_until("document.querySelector('[data-check=\"podman\"]') === null");
     assert_eq!(page.text(FOLD), "0 checks passed \u{b7} 2 notes");
 }
+
+/// The row of a host whose NVIDIA driver came without its graphics part.
+fn nvidia(status: &str) -> Value {
+    let detail = match status {
+        "ok" => {
+            "driver 620.85.02 without graphics libraries of its own, podstage's fetched ones \
+                 are used (659 MB)"
+        }
+        _ => {
+            "driver 620.85.02 came without its graphics libraries (OpenGL, EGL, Vulkan): no \
+              session starts"
+        }
+    };
+    let mut row = check("nvidia-graphics", "host", status, detail);
+    row["name"] = json!("nvidia graphics");
+    if status != "ok" {
+        row["fix"] = json!("nvidia.fetch");
+    }
+    row
+}
+
+fn with_nvidia(status: &str) -> Vec<Value> {
+    let mut checks = mixed_checks();
+    checks.insert(1, nvidia(status));
+    checks
+}
+
+/// The download starts with one press, and what it is, how large and under
+/// whose licence stands above that press.
+#[test]
+fn nvidias_part_is_fetched_after_its_terms_were_shown() {
+    let Some(browser) = browser::open() else {
+        return;
+    };
+    covers!("F-SET-14", "F-WEB-10");
+    let s = report(with_nvidia("fail"));
+    s.answer("POST", "/api/v1/doctor/fix", 202, started());
+    let mut running = job(json!(null));
+    running["state"] = json!("running");
+    running["progress"] = json!({"text": "Unpacking NVIDIA's installer …", "index": 0,
+        "total": 0, "fraction": null});
+    let fixed = json!({"check": "nvidia-graphics", "done": true, "output": "there",
+        "root_shell": null});
+    s.answer_queue(
+        "GET",
+        "/api/v1/jobs/j1",
+        vec![(200, running), (200, job(fixed))],
+    );
+    s.answer("POST", "/api/v1/doctor", 202, json!({"job": "j2"}));
+    let after = json!({"checks": with_nvidia("ok"), "finished": 1800000001});
+    s.answer("GET", "/api/v1/jobs/j2", 200, job(after));
+    let page = browser.page();
+    page.goto(&s.url("/#setup"));
+    page.wait_for(FOLD);
+    let row = "[data-check=\"nvidia-graphics\"]";
+    let step = format!("{row} [aria-labelledby=\"nvidia-step\"]");
+    let text = page.text(&step);
+    for word in [
+        "NVIDIA graphics part",
+        "from NVIDIA (about 550 MB)",
+        "Nothing is installed on the system",
+        "After a driver update",
+        "NVIDIA's driver licence applies",
+    ] {
+        assert!(text.contains(word), "{word}: {text}");
+    }
+    let licence = page.eval(&format!("document.querySelector('{step} a').href"));
+    assert_eq!(licence, json!(podstage_core::setup::nvidia::LICENCE_URL));
+    let buttons = page.eval(&format!(
+        "[...document.querySelectorAll('{row} [data-action]')].map((n) => n.textContent)"
+    ));
+    assert_eq!(buttons, json!(["Agree and download"]));
+    let sent = || s.sent("POST", "/api/v1/doctor/fix");
+    assert!(sent().is_empty(), "nothing without the press");
+
+    page.click_on(&format!("{row} [data-action=\"setup.fix\"]"));
+    page.wait_until("document.body.textContent.includes('Unpacking NVIDIA')");
+    page.wait_until("document.body.textContent.includes('libraries are in place')");
+    page.wait_until("!document.querySelector('#nvidia-step')");
+    // The line alone: a fix without a root command says nothing below it.
+    let said = page.eval("document.querySelector('.m-card > [role=\"status\"]').innerText");
+    assert_eq!(said, json!("NVIDIA's graphics libraries are in place."));
+    assert_eq!(sent(), [json!({"check": "nvidia-graphics"})]);
+}
+
+/// A download that did not match: said, the page keeps its width, and the
+/// step stays for another try.
+#[test]
+fn a_failed_fetch_of_nvidias_part_is_said_and_can_be_tried_again() {
+    let Some(browser) = browser::open() else {
+        return;
+    };
+    covers!("F-SET-14", "F-UI-09");
+    let s = report(with_nvidia("fail"));
+    s.answer("POST", "/api/v1/doctor/fix", 202, started());
+    let mut failed = job(json!(null));
+    failed["state"] = json!("failed");
+    failed["code"] = json!("fix_failed");
+    failed["error"] = json!(format!(
+        "no answer in time from https://{}",
+        "a".repeat(120)
+    ));
+    s.answer("GET", "/api/v1/jobs/j1", 200, failed);
+    let page = browser.page();
+    page.resize(412, 915);
+    page.goto(&s.url("/#setup"));
+    page.wait_for(FOLD);
+    page.click_on("[data-check=\"nvidia-graphics\"] [data-action=\"setup.fix\"]");
+    page.wait_until("document.body.textContent.includes('were not fetched: no answer in time')");
+    page.wait_until("!document.querySelector('#nvidia-step ~ div button').disabled");
+    let wide = page.eval("document.documentElement.scrollWidth > window.innerWidth");
+    assert_eq!(wide, json!(false));
+}
+
+/// First rule: a host with its own libraries has no such row and sees
+/// nothing of the step; with the part fetched it is one passed check.
+#[test]
+fn a_host_with_nvidias_part_has_no_step() {
+    let Some(browser) = browser::open() else {
+        return;
+    };
+    covers!("F-SET-14", "F-DOC-15");
+    for checks in [mixed_checks(), with_nvidia("ok")] {
+        let s = report(checks);
+        let page = browser.page();
+        page.goto(&s.url("/#setup"));
+        page.wait_for(FOLD);
+        assert_eq!(page.eval(ROWS), json!(["udev", "image", "ntsync"]));
+        assert_eq!(
+            page.eval("Boolean(document.querySelector('#nvidia-step'))"),
+            json!(false)
+        );
+        let html = page.eval("document.body.innerHTML");
+        assert!(!html.as_str().unwrap().contains("Agree and download"));
+    }
+}

@@ -122,6 +122,9 @@ settings_table! {
         pub max_sessions: u32 = 3,
         /// Two sessions may run Steam logged into the same account.
         pub same_account: bool = false,
+        /// A start of a session with Steam closes the desktop Steam. The
+        /// default is what a file without the key means; a new install's
+        /// file has it off (`store::fresh`).
         pub close_desktop_steam: bool = true,
         pub close_desktop_steam_remote: bool = false,
         /// The clients' mouse and keyboard reach a session. Off, the
@@ -136,6 +139,10 @@ settings_table! {
         /// How long Select is held to press the guide button; 0 to 10000.
         pub guide_hold_ms: u32 = 2000,
         pub preview_keep_last: bool = true,
+        /// The folder of this host's own Steam library, absolute or
+        /// `~/...`; None for the default place where that one is used
+        /// (`steam::shared::place`). Set on the host only.
+        pub steam_library: Option<String> = None,
     }
 }
 
@@ -175,6 +182,9 @@ settings_table! {
         /// The tray tells what happens (a device asking, a stream, a
         /// failed check) on its own.
         pub notifications: bool = true,
+        /// The service builds the session image by itself after an update
+        /// (`podman::renew::due`).
+        pub build_image: bool = true,
         /// The one-time question about starting at login was answered.
         pub login_start_offered: bool = false,
     }
@@ -188,6 +198,18 @@ pub enum Language {
     Auto,
     En,
     De,
+}
+
+impl Language {
+    /// The language of what this PC itself shows, its surface in the stream
+    /// included: `auto` is `pc`, the environment's.
+    pub fn on(self, pc: &str) -> &str {
+        match self {
+            Language::Auto => pc,
+            Language::En => "en",
+            Language::De => "de",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,6 +264,10 @@ pub struct SandboxConfig {
     /// `""` in the file for none.
     #[serde(default, with = "forms::optional_game")]
     pub autostart_game: Option<GameId>,
+    /// The Steam app that starts with the session, in place of
+    /// `autostart_game`; not in the file without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autostart_app: Option<u32>,
     #[serde(default)]
     pub hidden_games: Vec<GameId>,
     /// -1 leaves the stream's own default.
@@ -272,6 +298,7 @@ impl SandboxConfig {
             steam: yes(),
             surface: Surface::default(),
             autostart_game: None,
+            autostart_app: None,
             hidden_games: Vec::new(),
             fec_percent: minus_one(),
             keyboard_layout: String::new(),
@@ -444,6 +471,13 @@ impl Config {
             .iter()
             .map(|dir| paths.expand_home(dir))
             .collect()
+    }
+
+    /// `host.steam_library` with its `~` form expanded, None while it is
+    /// not set. `Code::Invalid` for a `~` form while no home is known.
+    pub fn steam_library(&self, paths: &Paths) -> error::Result<Option<PathBuf>> {
+        let set = self.host.steam_library.as_deref();
+        set.map(|dir| paths.expand_home(dir)).transpose()
     }
 
     /// The HOME of `sandbox`: an absolute `home` as it is, a `~` form

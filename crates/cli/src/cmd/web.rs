@@ -18,7 +18,7 @@ use podstage_proto::api::DeviceRight;
 use podstage_service::guards::{host_name, lan_addresses};
 
 use super::device::{Gets, sandboxes};
-use super::{Env, run as body, stamp, usage};
+use super::{Env, run as body, stamp, take_over, usage};
 
 const SYSTEMCTL_WAIT: Duration = Duration::from_secs(10);
 /// What the question to the running service may take.
@@ -94,8 +94,24 @@ enum Command {
     },
     /// Turn a device that asks away.
     Deny { id: String },
+    /// Take the signed-in devices of another podstage over, once someone
+    /// there allowed it. Without an address it searches the network. Lists the
+    /// devices and asks before it takes them.
+    TakeOver {
+        /// Name or address of the other PC, with its port unless it is 47800.
+        address: Option<String>,
+        /// Take them without the question; needs the address.
+        #[arg(long)]
+        yes: bool,
+        /// Let those that manage the other PC manage this one too; without it
+        /// they only play here.
+        #[arg(long)]
+        manage: bool,
+        #[command(flatten)]
+        gets: Gets,
+    },
     /// Download this version's release AppImage for the clients and verify
-    /// its checksum.
+    /// it.
     FetchClient,
 }
 
@@ -115,6 +131,15 @@ pub fn run(env: &Env, args: Args) -> ExitCode {
                 println!("Revoked {device}.");
             }
             Command::Requests => requests(env)?,
+            Command::Allow { id, may } if hands_over(env, &id)? => {
+                if may.manage || may.gets != Gets::default() {
+                    return Ok(usage(
+                        "another podstage gets the list of the devices and no right here",
+                    ));
+                }
+                ops::handover::hand_over(&env.ctx, &Caller::Local, &id)?;
+                println!("Allowed {id}: it gets the names of the devices and what each may do.");
+            }
             Command::Allow { id, may } => match may.ask(env)? {
                 Ok(ask) => {
                     let told = granted(&ask);
@@ -127,6 +152,12 @@ pub fn run(env: &Env, args: Args) -> ExitCode {
                 ops::devices::deny(&env.ctx, Caller::Local, &id)?;
                 println!("Denied {id}.");
             }
+            Command::TakeOver {
+                address,
+                yes,
+                manage,
+                gets,
+            } => return take_over::run(env, address, yes, manage, gets),
             Command::FetchClient => {
                 let file = clientpkg::fetch(&env.ctx, env!("CARGO_PKG_VERSION"))?;
                 println!("Client package: {}", file.display());
@@ -275,6 +306,12 @@ fn devices(env: &Env) -> Result<()> {
     Ok(())
 }
 
+/// Whether request `id` is another podstage's.
+fn hands_over(env: &Env, id: &str) -> Result<bool> {
+    let list = ops::devices::requests(&env.ctx, Caller::Local)?;
+    Ok(list.requests.iter().any(|r| r.id == id && r.handover))
+}
+
 fn requests(env: &Env) -> Result<()> {
     let list = ops::devices::requests(&env.ctx, Caller::Local)?;
     if list.requests.is_empty() {
@@ -290,6 +327,12 @@ fn requests(env: &Env) -> Result<()> {
             r.check,
             r.name
         );
+        if r.handover {
+            println!(
+                "    another podstage: it gets the names of the devices here and what each may \
+                 do, and they sign in there by themselves"
+            );
+        }
     }
     println!("Compare the check number with the device, then: podstage web allow <id>");
     Ok(())

@@ -9,6 +9,7 @@ use podstage_play::pads::{
 };
 use podstage_play::trackpad::{CLICK_DOWN, LEFT, RIGHT, RightTrackpad};
 use podstage_proto::api::Surface;
+use podstage_sdlui::controller::Controller;
 use podstage_sdlui::sdl3::gamepad::{Axis, Button};
 use podstage_sdlui::steam::{Focus, Traits};
 use podstage_testkit::covers;
@@ -71,11 +72,16 @@ const DUALSENSE: Traits = Traits {
 
 /// Gaming Mode with a session on `surface`.
 fn on(surface: Surface) -> Rules {
+    sent_as(surface, Controller::Automatic)
+}
+
+fn sent_as(surface: Surface, controller: Controller) -> Rules {
     Rules {
         gaming: true,
         raw: false,
-        right: RightTrackpad::of(Some(surface), false),
+        right: RightTrackpad::of(Some(surface), false, controller),
         mouse: true,
+        controller,
     }
 }
 
@@ -244,6 +250,47 @@ fn the_right_trackpad_is_the_mouse_on_the_launcher_surface() {
         };
         let got = sent(&mut running(DECK, rules), stroke);
         assert!(got.is_empty(), "{rules:?}: {got:?}");
+    }
+}
+
+/// A Deck sent as another controller: that one's kind and no more than it
+/// has, the right trackpad the mouse on Big Picture too, the left one
+/// nothing.
+#[test]
+fn a_deck_can_be_sent_as_another_controller() {
+    covers!("F-PLY-19", "F-PLY-05");
+    const MOTION: u16 = CAP_ACCEL | CAP_GYRO;
+    for (controller, kind, more) in [
+        (Controller::Xbox, PAD_XBOX, 0),
+        (Controller::PlayStation, PAD_PS, MOTION),
+    ] {
+        let rules = sent_as(Surface::Bigpicture, controller);
+        let deck = PadInfo::of(&seen(DECK, PAD_UNKNOWN), &rules, true);
+        assert_eq!((deck.kind, deck.caps), (kind, CAP_TRIGGERS_RUMBLE | more));
+        assert_eq!(deck.buttons & (LEFT_TRACKPAD_CLICK | RIGHT_CLICK), 0);
+        assert_eq!(deck.buttons & STEAMS, 0, "Steam and Quick Access");
+
+        let mut pads = running(DECK, rules);
+        let got = sent(&mut pads, stroke);
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert!(got[0].starts_with("mouse ") && got[0].ends_with(" 0"));
+        assert_eq!(got[1..], ["click true", "click false"]);
+        let got = sent(&mut pads, |p| {
+            p.touch(7, &touch(LEFT, Phase::Down, (0.25, 0.5)), 0, true);
+            p.button(7, Button::Touchpad, true, 0, true);
+            p.button(7, Button::Touchpad, false, 0, true);
+            p.touch(7, &touch(LEFT, Phase::Up, (0.25, 0.5)), 0, true);
+        });
+        assert!(got.is_empty(), "{controller:?}: {got:?}");
+        let asks = pads.motion_asked(0, MOTION_GYRO, 100);
+        assert_eq!(asks, more != 0, "{controller:?}");
+
+        // Every other pad as well: Steam's own of the Deck, a DualSense.
+        let steams = PadInfo::of(&seen(VIRTUAL, PAD_XBOX), &rules, true);
+        assert_eq!((steams.kind, steams.caps), (kind, CAP_TRIGGERS_RUMBLE));
+        let ps = PadInfo::of(&seen(DUALSENSE, PAD_PS), &rules, true);
+        let whole = if more == 0 { 0 } else { more | CAP_TOUCHPAD };
+        assert_eq!((ps.kind, ps.caps), (kind, CAP_TRIGGERS_RUMBLE | whole));
     }
 }
 

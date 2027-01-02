@@ -36,6 +36,9 @@ fn stream(s: &Scene, name: &str, phase: StreamPhase, device: Option<&str>) {
         since: 1,
         mode: None,
         codec: None,
+        lets_in: false,
+        hdr: false,
+        beside: None,
     };
     let path = s.ctx.paths.share_dir(&sid(name)).join("stream.json");
     fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();
@@ -120,6 +123,7 @@ fn test_launch_of_a_forbidden_sandbox_is_refused_without_a_start() {
         app_id: apps::app_id(&sid("stream-a")),
         keys: launch_of("stream-a").keys,
         audio: launch_of("stream-a").audio,
+        hdr: false,
         peer: MOONLIGHT,
     };
     let device = devices::find(&s.ctx, &device.id).unwrap().unwrap();
@@ -267,6 +271,7 @@ fn test_refusals_a_device_can_meet_carry_their_sentence() {
         app_id: apps::app_id(&sid("stream-a")),
         keys: launch_of("stream-a").keys,
         audio: launch_of("stream-a").audio,
+        hdr: false,
         peer: MOONLIGHT,
     };
     let e = play::device_resume(&s.ctx, &device, resume).unwrap_err();
@@ -309,6 +314,7 @@ fn test_resume_prepares_without_an_app() {
         app_id: apps::app_id(&sid("stream-a")),
         keys: launch_of("stream-a").keys,
         audio: launch_of("stream-a").audio,
+        hdr: false,
         peer: MOONLIGHT,
     };
     let answer = play::device_resume(&s.ctx, &device, resume).unwrap();
@@ -413,6 +419,7 @@ fn test_a_listener_failing_its_proof_fails_the_start_not_the_rights() {
         app_id: apps::app_id(&sid("stream-a")),
         keys: launch_of("stream-a").keys,
         audio: launch_of("stream-a").audio,
+        hdr: false,
         peer: MOONLIGHT,
     };
     let e = play::device_resume(&s.ctx, &device, resume).unwrap_err();

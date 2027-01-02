@@ -63,6 +63,9 @@ fn stream(s: &Scene, name: &str, phase: StreamPhase, since: u64) {
         since,
         mode: None,
         codec: None,
+        lets_in: false,
+        hdr: false,
+        beside: None,
     };
     fs::write(
         share.join("stream.json"),
@@ -89,6 +92,9 @@ fn prepared(s: &Scene, name: &str, since: u64) {
             fps_millihz: None,
         }),
         codec: None,
+        lets_in: false,
+        hdr: false,
+        beside: None,
     };
     fs::write(
         share.join("stream.json"),
@@ -191,6 +197,62 @@ fn test_surface_origin_session_is_never_stopped() {
     s.w.advance(Duration::from_secs(3600));
     assert!(w.look(&s.ctx, &none).is_empty());
     assert!(s.record("stream-a").is_some());
+}
+
+/// The end of the game a device started the session for stops it, whoever's
+/// session it is; of another session nobody reads `launch.json`.
+#[test]
+fn test_a_session_started_for_a_game_ends_with_it() {
+    covers!("F-SES-13");
+    let s = scene(47200);
+    let t = now(&s);
+    session(&s, "stream-a", 1, t, Origin::Surface);
+    stream(&s, "stream-a", StreamPhase::Streaming, t);
+    let app = s.ctx.paths.share_dir(&sid("stream-a")).join("app");
+    fs::create_dir_all(&app).unwrap();
+    let says = |app_id: &str, state: &str, since: u64| {
+        let text = format!(r#"{{"app": "{app_id}", "state": "{state}", "since": {since}}}"#);
+        fs::write(app.join("launch.json"), text).unwrap();
+    };
+    let mut w = IdleWatch::default();
+    let due = |w: &mut IdleWatch| w.look(&s.ctx, &none);
+    says("1234", "ended", t + 5);
+    let mut record = s.record("stream-a").unwrap();
+    record.app = Some(1234);
+    state::save(&s.ctx, &sid("stream-a"), &record).unwrap();
+    assert!(due(&mut w).is_empty(), "it does not end with its game");
+    record.ends_with_app = true;
+    state::save(&s.ctx, &sid("stream-a"), &record).unwrap();
+    for (app_id, state, since) in [
+        ("999", "ended", t + 5),
+        ("1234", "interstitial", t + 5),
+        ("1234", "ended", t - 1),
+        ("1234", "over", t + 5),
+    ] {
+        says(app_id, state, since);
+        assert!(due(&mut w).is_empty(), "{app_id} {state}");
+    }
+    fs::remove_file(app.join("launch.json")).unwrap();
+    assert!(due(&mut w).is_empty());
+    says("1234", "ended", t);
+    let want = Due {
+        sid: sid("stream-a"),
+        started: t,
+        why: Why::GameEnded,
+    };
+    assert_eq!(due(&mut w), std::slice::from_ref(&want));
+    // Another game went into the session since the look.
+    let ends = |with_app: bool| {
+        let mut record = s.record("stream-a").unwrap();
+        record.ends_with_app = with_app;
+        state::save(&s.ctx, &sid("stream-a"), &record).unwrap();
+    };
+    ends(false);
+    podstage_core::ops::idle::act(&s.ctx, &want).unwrap();
+    assert!(s.record("stream-a").is_some(), "it ends with no game now");
+    ends(true);
+    podstage_core::ops::idle::act(&s.ctx, &want).unwrap();
+    assert!(s.record("stream-a").is_none());
 }
 
 #[test]

@@ -4,14 +4,13 @@
 
 use podstage_proto::Sid;
 use podstage_proto::api::Surface;
-use podstage_sdlui::chrome::wrapped_height;
+use podstage_sdlui::chrome::{clipped, wrapped_height};
 use podstage_sdlui::theme::{BODY, CAPTION, RADIUS, ROW, S8, S12, S16, S24, S32, SIDE, TOP};
 use podstage_sdlui::widgets::{Button, Text, color};
 use podstage_sdlui::{Bind, Frame, Hints, Rect, line_height, tr};
 
 use super::{Do, Row};
 use crate::screens::{App, SECONDARY_H, Session, bottom};
-use crate::state::Pointer;
 
 /// The preview's share of the width between the side margins.
 const PREVIEW_SHARE: f32 = 0.54;
@@ -21,13 +20,6 @@ impl App {
         let lang = self.lang();
         match row {
             Row::Back => tr(lang, "Back", &[]),
-            Row::Pointer => {
-                let mode = match self.state.pointer_of(sid.as_str()) {
-                    Pointer::Desktop => tr(lang, "Desktop", &[]),
-                    Pointer::Game => tr(lang, "Games", &[]),
-                };
-                tr(lang, "Pointer: {mode}", &[("mode", &mode)])
-            }
             Row::Surface => {
                 let current = self
                     .entry_of(sid)
@@ -39,9 +31,10 @@ impl App {
                 };
                 tr(lang, "Surface: {name}", &[("name", &name)])
             }
+            Row::Beside(sends) => super::beside::label(lang, *sends),
             Row::Main(Do::Start) => tr(lang, "Start", &[]),
             Row::Main(Do::Connect) => {
-                if self.local.get(sid).is_some_and(|l| l.returned) {
+                if self.host().local.get(sid).is_some_and(|l| l.returned) {
                     tr(lang, "Continue playing", &[])
                 } else {
                     tr(lang, "Connect", &[])
@@ -86,10 +79,16 @@ impl App {
         let mut y = TOP;
         f.text(Rect::new(x, y, width, line_height(title.size)), &title);
         y += line_height(title.size) + S8;
-        let pill = self.host_state.as_ref().and_then(|_| {
-            let sandbox = self.sandbox(sid)?;
-            self.tile_pill(sandbox).0
-        });
+        if self.several() {
+            // Another PC may have a sandbox of this name.
+            let name = clipped(&self.pc_name(self.host()), CAPTION, width);
+            let row = Rect::new(x, y, width, line_height(CAPTION));
+            f.text(row, &Text::caption(name));
+            y += row.h + S8;
+        }
+        let pill = self
+            .sandbox(sid)
+            .and_then(|sandbox| self.tile_pill(self.host(), sandbox).0);
         if let Some(pill) = pill {
             f.pill(Rect::new(x, y, width, 28.0), &pill);
             y += 28.0 + S16;

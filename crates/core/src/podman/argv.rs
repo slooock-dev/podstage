@@ -52,7 +52,7 @@ pub use crate::games::places::{home_link, home_link_problem};
 pub use gather::{Host, gather, gather_at, reach};
 pub(crate) use head::private_folder;
 pub use head::{CAPS_TARGET, HEAD_LABEL, HEAD_TARGET, IDENTITY_TARGET, SOCKET_TARGET};
-pub use head::{caps, head, identity_new};
+pub use head::{Listen, caps, caps_at, check, head, identity_new, unpack};
 pub use host::{nvidia_files, nvidia_wine_dir};
 pub(crate) use links::outward_link;
 
@@ -178,6 +178,10 @@ pub struct Parts {
     vaults: Vaults,
     /// Set by [`Parts::shared_prefixes`] only.
     shared_prefixes: Vec<GameId>,
+    /// Set by [`Parts::installs_to`] only.
+    steamapps: Option<PathBuf>,
+    /// Set by [`Parts::updating`] only.
+    updates: Option<Vec<PathBuf>>,
 }
 
 /// The save vaults a sandbox session syncs, by game. `gather` builds their
@@ -231,6 +235,28 @@ impl Parts {
             ..self
         }
     }
+
+    /// These parts for a session whose Steam installs into `steamapps`, a
+    /// folder of this host: bound writable over the HOME's own, which the
+    /// session then does not see, and no host library beside it: one of
+    /// them would be the lower layer of an overlay while it is written.
+    pub fn installs_to(self, steamapps: PathBuf) -> Parts {
+        Parts {
+            steamapps: Some(steamapps),
+            ..self
+        }
+    }
+
+    /// These parts for Steam at work on orders in the HOME: where the
+    /// sandbox writes the host libraries, they are read-only but for
+    /// `games`, the folders of the games it is to update. Steam would
+    /// update others beside them, and the end of the run cut those off.
+    pub fn updating(self, games: Vec<PathBuf>) -> Parts {
+        Parts {
+            updates: Some(games),
+            ..self
+        }
+    }
 }
 
 /// How a folder reaches the container at its host path.
@@ -241,6 +267,8 @@ pub enum Storage {
     Overlay(OverlayDirs),
     /// A plain writable bind: writes reach the host folder.
     Plain,
+    /// A plain bind that refuses every write.
+    ReadOnly,
 }
 
 /// A host library or a game or extra folder, folded (no `..`).
@@ -347,7 +375,8 @@ pub struct RunSpec {
     /// runs can change it.
     pub session_bin: PathBuf,
     /// The host libraries' `steamapps` and the Steam root's
-    /// `compatibilitytools.d`: overlays, plain with `library_rw`.
+    /// `compatibilitytools.d`: overlays, plain with `library_rw`, and then
+    /// for orders as [`Parts::updating`] says.
     pub libraries: Vec<Folder>,
     /// The game folders and the sandbox's extra mounts, merged.
     pub folders: Vec<Folder>,
@@ -455,6 +484,7 @@ pub fn args(spec: &RunSpec) -> Vec<String> {
     for folder in spec.libraries.iter().chain(&spec.folders) {
         match &folder.storage {
             Storage::Plain => a.volume(&folder.path, &folder.path, ""),
+            Storage::ReadOnly => a.volume(&folder.path, &folder.path, ":ro"),
             Storage::Overlay(d) => {
                 let opts = format!(":O,upperdir={},workdir={}", text(&d.upper), text(&d.work));
                 a.volume(&folder.path, &folder.path, &opts);

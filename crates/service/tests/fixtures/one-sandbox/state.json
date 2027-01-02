@@ -9,7 +9,8 @@
       "dynamic_resolution": false,
       "status": "ready",
       "blockers": [],
-      "allowed": true
+      "allowed": true,
+      "steam_login": true
     }
   ],
   "jobs": [],
@@ -24,7 +25,14 @@
     "up": false,
     "port": 47989,
     "mouse_keyboard": true,
-    "fps_millihz": true
+    "fps_millihz": true,
+    "own_guide": true,
+    "sealed": true,
+    "beside": true,
+    "steam_orders": true,
+    "stream_game": true,
+    "hdr": false,
+    "library": true
   },
   "old_config_present": false,
   "hint": false,

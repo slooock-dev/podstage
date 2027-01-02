@@ -53,6 +53,11 @@ impl Scene {
 
     /// `name`'s session since 100, with its container.
     fn plant(&self, name: &str, container: &str) {
+        self.plant_kept(name, container, Vec::new());
+    }
+
+    /// [`Scene::plant`] with the games the session kept.
+    fn plant_kept(&self, name: &str, container: &str, kept: Vec<String>) {
         let ctx = self.w.ctx();
         self.w
             .run()
@@ -75,8 +80,9 @@ impl Scene {
             library_rw: false,
             writes: Some(vec![self.home(name)]),
             prefixes: Vec::new(),
-            kept: Vec::new(),
+            kept,
             app: None,
+            ends_with_app: false,
             mouse_keyboard: true,
             lan: None,
         };
@@ -271,5 +277,49 @@ fn test_stop_from_inside_is_not_told_as_an_end() {
     sleep(Duration::from_millis(200));
     assert!(observe(now).is_empty());
     assert!(observe(now + Duration::from_secs(60)).is_empty());
+    service.stop().unwrap();
+}
+
+const GAME: &str = "\n[[game]]\nid = \"example-game\"\nname = \"Example Game\"\n\
+    kind = \"native\"\ntarget = \"/srv/games/example/start.sh\"\nprefix_mode = \"none\"\n\
+    [[game.saves]]\nhost = \"~/.local/share/example-game\"\n";
+
+/// The service asks the session of a game that left a process behind for an
+/// interim save sync, and no other session.
+#[test]
+fn test_a_game_that_left_a_process_behind_gets_its_interim_sync() {
+    covers!("R-SAV-34");
+    let s = Scene::new();
+    s.w.config(&format!("{CONFIG}{GAME}"));
+    s.w.run()
+        .on("podman", ["exec"])
+        .ok("2027-01-15T08:00:00Z interim pair 0: sandbox -> host\n");
+    let execs = || -> Vec<String> {
+        let calls = s.w.run().calls();
+        let podman = calls.iter().map(|c| c.display());
+        podman.filter(|c| c.contains(" saves ")).collect()
+    };
+    let game = || vec!["example-game".to_owned()];
+    for (name, n, tree) in [
+        ("stream-a", 1, r#", "tree": [{"pid": 95, "start": "9"}]"#),
+        ("stream-b", 2, ""),
+    ] {
+        let dir = s.w.paths().saves_dir().join(name).join("example-game");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("lock"), "").unwrap();
+        fs::write(dir.join("pairs.json"), "[]\n").unwrap();
+        let marker = format!(r#"{{"game": "example-game", "pid": 90, "since": 1.0{tree}}}"#);
+        let state = format!(r#"{{"pairs": {{}}, "running": {marker}}}"#);
+        fs::write(dir.join("state.json"), state).unwrap();
+        s.plant_kept(name, &id(n), game());
+    }
+    let service = s.start();
+    within_periods("interim sync", || !execs().is_empty());
+    // Not at every look: the next one is half a minute away.
+    sleep(Duration::from_secs(3));
+    let execs = execs();
+    assert_eq!(execs.len(), 1, "{execs:#?}");
+    assert!(execs[0].contains(&id(1)), "{execs:#?}");
+    assert!(execs[0].contains(" saves interim "), "{execs:#?}");
     service.stop().unwrap();
 }

@@ -3,7 +3,6 @@
 //! and encodes; the rules live in the core.
 
 use hyper::StatusCode;
-use hyper::header::{CACHE_CONTROL, ETAG, HeaderValue, IF_NONE_MATCH};
 use podstage_core::ops::{fs, game_files, games};
 use podstage_proto::api::{
     ArtQuery, BackupDelete, BackupQuery, BatchAdd, Empty, FsQuery, GameDelete, GameMembership,
@@ -11,10 +10,9 @@ use podstage_proto::api::{
 };
 use podstage_proto::{Code, Sid};
 
-use super::{Answer, Body, Handler, Refusal, Reply, Req, client_sid, invalid};
+use super::{Answer, Handler, Refusal, Reply, Req, client_sid, invalid};
 use crate::jobs::Spec;
 use crate::server::Shared;
-use crate::static_files::matches_etag;
 
 pub static HANDLERS: &[(&str, Handler)] = &[
     ("games.list", list),
@@ -239,23 +237,7 @@ fn art(shared: &Shared, req: Req) -> Answer {
     let slot = req.capture("slot").unwrap_or_default();
     let ask: ArtQuery = req.query_as(&["v"], &[], &[])?;
     let served = game_files::art(&shared.ctx, req.caller()?, &game, slot, ask)?;
-    let fresh = req
-        .headers
-        .get(IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| matches_etag(v, &served.etag));
-    let reply = if fresh {
-        let mut reply = Reply::bytes(StatusCode::NOT_MODIFIED, served.mime, "");
-        reply.body = Body::Bytes(None);
-        reply
-    } else {
-        Reply::bytes(StatusCode::OK, served.mime, served.data)
-    };
-    let etag = HeaderValue::from_str(&served.etag)
-        .map_err(|_| Refusal::new(Code::Internal, "the ETag is no header value"))?;
-    Ok(reply
-        .header(ETAG, etag)
-        .header(CACHE_CONTROL, HeaderValue::from_static("private, no-cache")))
+    super::picture(&req, served)
 }
 
 fn art_store(shared: &Shared, req: Req) -> Answer {

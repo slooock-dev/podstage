@@ -80,6 +80,14 @@ export function streamValues(s) {
   };
 }
 
+// The device beside the one that plays, "" without one.
+export function besideLine(s) {
+  const guest = s && s.stream && s.stream.beside;
+  if (!guest) return "";
+  const name = guest.device || t("Unnamed device");
+  return guest.sends === "pads" ? t("{name} plays along", { name }) : t("{name} watches", { name });
+}
+
 // The streamer's figures of the last second, "" without any. A null loss
 // is one the client does not report (the browser stream): not measured,
 // which is not 0 %.

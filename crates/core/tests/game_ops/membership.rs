@@ -1,5 +1,6 @@
 //! games.membership and the list's view per sandbox.
 
+use podstage_core::config;
 use podstage_core::ops::games;
 use podstage_proto::Code;
 use podstage_proto::api::EntryStatus;
@@ -113,9 +114,29 @@ fn test_hiding_clears_autostart() {
 }
 
 #[test]
+fn test_a_game_takes_the_start_from_a_steam_game() {
+    covers!("F-GAC-04", "F-STM-02");
+    let f = both();
+    let a = sid("stream-a");
+    config::update(&f.ctx(), |c| {
+        c.sandboxes[0].autostart_app = Some(1001);
+        Ok(())
+    })
+    .unwrap();
+    let on = member(json!({"autostart": true}));
+    games::set_membership(&f.ctx(), local(), &a, &gid("example-game"), on).unwrap();
+    let sc = cfg(&f).sandboxes.into_iter().next().unwrap();
+    assert_eq!(sc.autostart_app, None);
+    assert_eq!(sc.autostart_game, Some(gid("example-game")));
+}
+
+#[test]
 fn test_list_shows_each_sandbox_and_the_derived_fields() {
     covers!("F-GAC-01");
-    let f = fix(&format!("{EXAMPLE}{TAKEOVER}"));
+    let takeover = TAKEOVER.replace("/srv/games", "~/Games");
+    let f = fix(&format!("{EXAMPLE}{takeover}"));
+    let home = f.ctx().paths.home.unwrap();
+    podstage_testkit::put(home.join("Games/racer/Racer.exe"), b"MZ");
     let list = games::list(&f.ctx(), local()).unwrap().games;
     let ids: Vec<&str> = list.iter().map(|g| g.id.as_str()).collect();
     assert_eq!(ids, ["example-game", "demo-racer"]);
@@ -123,6 +144,10 @@ fn test_list_shows_each_sandbox_and_the_derived_fields() {
     assert_eq!(example.sandbox_count, 2);
     // No Steam login in either HOME, and the start file is missing.
     assert_eq!(example.appears_in[0].status, EntryStatus::PathMissing);
+    assert!(
+        example.appears_in[0].left_out.starts_with("not installed"),
+        "{example:?}"
+    );
     assert!(!example.takes_over);
     assert!(!example.has_source);
     let racer = &list[1];

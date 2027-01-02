@@ -1,10 +1,14 @@
 //! The host does not answer (F-CLT-08): retries after 2, 4, 8, 8 ... s,
-//! "Try now" at once, "Other host" leaves for the sign-in.
+//! "Try now" at once, "Other host" leaves for the sign-in, and "Wake up" is
+//! there for a PC this device knows how to wake. With several hosts it
+//! covers the pages of this one only, and "Back" leaves for the page of
+//! all. A host that answers, but not as the one whose certificate is known,
+//! waits here too, with a line that says so.
 
 use podstage_sdlui::widgets::color;
-use podstage_sdlui::{Action, Dir, Frame, Id, tr};
+use podstage_sdlui::{Action, Frame, Id, tr};
 
-use super::{App, Overlay, dialog};
+use super::{App, Overlay, dialog, step};
 
 const RETRY_S: [u64; 4] = [2, 4, 8, 8];
 
@@ -15,8 +19,16 @@ pub enum Step {
     Waiting,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pick {
+    Try,
+    Wake,
+    Leave,
+}
+
 pub struct Unreachable {
     pub focus: usize,
+    picks: Vec<Pick>,
     attempt: usize,
     /// When the next try is due; none while one runs.
     due_ms: Option<u64>,
@@ -24,19 +36,29 @@ pub struct Unreachable {
 }
 
 impl Unreachable {
-    pub(super) fn new(now_ms: u64) -> Unreachable {
+    /// `wakes`: the host can be woken.
+    pub(super) fn new(now_ms: u64, wakes: bool) -> Unreachable {
         let mut all = Unreachable {
             focus: 0,
+            picks: Vec::new(),
             attempt: 0,
             due_ms: None,
             shown_s: 0,
         };
-        all.failed(now_ms);
+        all.failed(now_ms, wakes);
         all
     }
 
-    /// The last try got no answer: count down to the next.
-    pub(super) fn failed(&mut self, now_ms: u64) {
+    /// The last try got no answer: count down to the next. The focus stays
+    /// on its button.
+    pub(super) fn failed(&mut self, now_ms: u64, wakes: bool) {
+        let on = self.picks.get(self.focus).copied();
+        self.picks = vec![Pick::Try, Pick::Leave];
+        if wakes {
+            self.picks.insert(1, Pick::Wake);
+        }
+        let at = self.picks.iter().position(|p| Some(*p) == on);
+        self.focus = at.unwrap_or(0);
         let wait = RETRY_S[self.attempt.min(RETRY_S.len() - 1)];
         self.attempt += 1;
         self.due_ms = Some(now_ms + wait * 1000);
@@ -65,7 +87,7 @@ impl Unreachable {
     }
 
     pub(super) fn point(&mut self, id: Id) {
-        self.focus = id.min(1);
+        self.focus = id.min(self.picks.len() - 1);
     }
 }
 
@@ -74,22 +96,32 @@ impl App {
         let Some(Overlay::Unreachable(page)) = &mut self.overlay else {
             return;
         };
-        match a {
-            Action::Move(Dir::Up) => page.focus = 0,
-            Action::Move(Dir::Down) => page.focus = 1,
-            Action::Confirm if page.focus == 1 => self.other_host(),
+        step(&mut page.focus, page.picks.len(), a);
+        if *a != Action::Confirm {
+            return;
+        }
+        let pick = page.picks[page.focus];
+        match pick {
             // "Try now" while a try runs does nothing.
-            Action::Confirm if page.due_ms.take().is_some() => self.ask_retry(),
-            _ => {}
+            Pick::Try => {
+                if page.due_ms.take().is_some() {
+                    // Another certificate is asked about again.
+                    self.host_mut().asked = None;
+                    self.ask_hello(self.host().key);
+                }
+            }
+            Pick::Wake => self.wake(self.host().key),
+            Pick::Leave if self.several() => self.leave_session(),
+            Pick::Leave => self.other_host(true),
         }
     }
 
     pub(super) fn view_unreachable(&self, page: &Unreachable, f: &mut Frame) {
         let lang = self.lang();
-        let host = self
-            .hello
-            .as_ref()
-            .map_or(self.state.host.as_str(), |h| h.host.as_str());
+        let pc = self.host();
+        let host = pc.hello.as_ref().map_or(pc.shown_base(), |h| &h.host);
+        let why = pc.why_silent(lang).or_else(|| self.unwoken_line(pc));
+        let why = why.unwrap_or_default();
         let text = match page.seconds() {
             Some(s) => tr(
                 lang,
@@ -98,8 +130,23 @@ impl App {
             ),
             None => tr(lang, "Trying ...", &[]),
         };
-        let labels = [tr(lang, "Try now", &[]), tr(lang, "Other host", &[])];
+        let leave = || {
+            if self.several() {
+                tr(lang, "Back", &[])
+            } else if pc.plain {
+                tr(lang, "Sign in", &[])
+            } else {
+                tr(lang, "Other host", &[])
+            }
+        };
+        let label = |pick: &Pick| match pick {
+            Pick::Try => tr(lang, "Try now", &[]),
+            Pick::Wake => tr(lang, "Wake up", &[]),
+            Pick::Leave => leave(),
+        };
+        let labels: Vec<String> = page.picks.iter().map(label).collect();
         let title = tr(lang, "Host unreachable", &[]);
-        dialog(f, &title, &[(text, color::TEXT)], &labels, page.focus, true);
+        let lines = [(why, color::WARNING), (text, color::TEXT)];
+        dialog(f, &title, &lines, &labels, page.focus, true);
     }
 }

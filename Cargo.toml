@@ -19,7 +19,7 @@ members = [
 exclude = ["vendor/src"]
 
 [workspace.package]
-version = "0.12.0"
+version = "0.14.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
@@ -53,3 +53,8 @@ unicode-properties = { version = "0.1.5", default-features = false, features = [
 podstage-core = { path = "crates/core" }
 podstage-proto = { path = "crates/proto" }
 podstage-testkit = { path = "crates/testkit" }
+
+# The compositor the stream library links, with vendor/patches/ferriscope.
+# Without this entry it takes the unpatched one of crates.io.
+[patch.crates-io]
+ferriscope = { path = "vendor/src/ferriscope" }

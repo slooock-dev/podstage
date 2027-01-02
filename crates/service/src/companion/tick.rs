@@ -53,6 +53,7 @@ pub(super) async fn run(shared: Arc<Shared>, opts: Arc<CompanionOpts>) {
                 // No answer is no news: the last look stands.
                 Err(e) => log::debug!("the sessions' streams are not read: {}", e.detail),
             }
+            sh.handovers.sweep(&sh.ctx);
             sh.discovery.set_head_addresses(discovery::host_ipv4());
             (w, due)
         })
@@ -84,6 +85,7 @@ pub(super) async fn run(shared: Arc<Shared>, opts: Arc<CompanionOpts>) {
 fn act(shared: &Shared, due: &Due) {
     let what = match &due.why {
         Why::Ended => "a device's session stops, its stream ended",
+        Why::GameEnded => "a session stops, the game a device started it for is over",
         Why::Unused => "a device's session stops, no device streamed it",
         Why::Revoked(_) => "the stream of a device that may no longer open it ends",
     };

@@ -22,9 +22,10 @@ use podstage_proto::{Blocker, Code, Sid};
 use crate::config::{self, Config, SandboxConfig};
 use crate::error::{Error, Result};
 use crate::podman::calls;
-use crate::run::{Caller, Ctx, Progress};
+use crate::run::{Caller, Ctx, Progress, Silent};
 use crate::sandbox::{self, adopt, hostlogin, hostlogin_run, provision as prov, sizes};
-use crate::steam::libraries;
+use crate::session::way;
+use crate::steam::{libraries, orders};
 
 /// Every sandbox as a complete row: its settings, its folder, its Steam
 /// login and whether its session runs. Reads only; nothing is created.
@@ -87,7 +88,7 @@ pub fn patch(ctx: &Ctx, caller: Caller, sid: &Sid, req: SandboxPatch) -> Result<
     if req.library_rw.is_some() {
         library_local(&caller)?;
     }
-    let entry = sandbox::patch(ctx, sid, &req)?;
+    let entry = way::aside(ctx, &Silent, || sandbox::patch(ctx, sid, &req))?;
     let cfg = config::load(ctx)?;
     row(ctx, &cfg, &entry, &live(ctx))
 }
@@ -98,7 +99,15 @@ pub fn rename(ctx: &Ctx, _caller: Caller, sid: &Sid, req: SandboxRename) -> Resu
     let Ok(new) = Sid::parse(&req.name) else {
         return Err(config::field("name", sandbox::NAME_RULE));
     };
-    let entry = sandbox::rename(ctx, sid, &new)?;
+    // Until the orders have the new name nobody works on them: under the old
+    // one their sandbox is gone.
+    let _way = orders::any(ctx)
+        .then(|| way::first(ctx, &Silent))
+        .transpose()?;
+    let entry = way::aside(ctx, &Silent, || sandbox::rename(ctx, sid, &new))?;
+    if let Err(e) = orders::rename(ctx, sid, &new) {
+        log::warn!("the orders for Steam's games of {sid} are lost: {e}");
+    }
     let cfg = config::load(ctx)?;
     row(ctx, &cfg, &entry, &[])
 }
@@ -106,7 +115,9 @@ pub fn rename(ctx: &Ctx, _caller: Caller, sid: &Sid, req: SandboxRename) -> Resu
 /// The refusals of [`delete`] that change nothing, for a front end to ask
 /// before its confirmation (`sandbox::check_delete`).
 pub fn check_delete(ctx: &Ctx, _caller: Caller, sid: &Sid, req: &SandboxDelete) -> Result<()> {
-    sandbox::check_delete(ctx, sid, req.delete_data).map(drop)
+    way::overlook(ctx, || {
+        sandbox::check_delete(ctx, sid, req.delete_data).map(drop)
+    })
 }
 
 /// Removes a sandbox, with `delete_data` its folder and overlay storage
@@ -118,7 +129,9 @@ pub fn delete(
     req: SandboxDelete,
     progress: &dyn Progress,
 ) -> Result<SandboxDeleted> {
-    sandbox::delete(ctx, sid, req.delete_data, progress)
+    way::aside(ctx, progress, || {
+        sandbox::delete(ctx, sid, req.delete_data, progress)
+    })
 }
 
 /// Removes the sandbox's overlay storage (`sandbox::clear_overlay`).
@@ -128,13 +141,13 @@ pub fn clear_overlay(
     sid: &Sid,
     progress: &dyn Progress,
 ) -> Result<Empty> {
-    sandbox::clear_overlay(ctx, sid, progress).map(|()| Empty {})
+    way::aside(ctx, progress, || sandbox::clear_overlay(ctx, sid, progress)).map(|()| Empty {})
 }
 
 /// The refusals of [`clear_overlay`] that change nothing
 /// (`sandbox::check_clear_overlay`).
 pub fn check_clear_overlay(ctx: &Ctx, _caller: Caller, sid: &Sid) -> Result<()> {
-    sandbox::check_clear_overlay(ctx, sid).map(drop)
+    way::overlook(ctx, || sandbox::check_clear_overlay(ctx, sid).map(drop))
 }
 
 /// `Code::NotFound` unless `sid` is a sandbox, for a front end to ask
@@ -160,7 +173,7 @@ pub fn move_root(
 ) -> Result<HomeRoot> {
     root_local(&caller)?;
     let target = root_path(ctx, &req.path)?;
-    let moved = sandbox::move_root(ctx, &target, progress)?;
+    let moved = way::aside(ctx, progress, || sandbox::move_root(ctx, &target, progress))?;
     Ok(HomeRoot {
         path: moved.to_string_lossy().into_owned(),
     })
@@ -170,7 +183,8 @@ pub fn move_root(
 /// (`sandbox::check_move_root`). Local only.
 pub fn check_move_root(ctx: &Ctx, caller: Caller, req: &HomeRootMove) -> Result<()> {
     root_local(&caller)?;
-    sandbox::check_move_root(ctx, &root_path(ctx, &req.path)?)
+    let target = root_path(ctx, &req.path)?;
+    way::overlook(ctx, || sandbox::check_move_root(ctx, &target))
 }
 
 /// The installed games of the desktop Steam, tools left out, by name.
@@ -195,7 +209,7 @@ pub fn steam_library(ctx: &Ctx, _caller: Caller) -> Result<SteamLibrary> {
 /// Makes Steam app `appid` of the desktop Steam available in sandbox
 /// `sid` (`sandbox::provision::app`), for the CLI's `provision`.
 pub fn provision(ctx: &Ctx, _caller: Caller, sid: &Sid, appid: u32) -> Result<prov::Shared> {
-    prov::app(ctx, sid, appid)
+    way::aside(ctx, &Silent, || prov::app(ctx, sid, appid))
 }
 
 /// The host login's gates without a lock (`sandbox::hostlogin::check`),
@@ -208,7 +222,7 @@ pub fn host_login_check(
     req: &HostLoginPrepare,
 ) -> Result<Vec<Blocker>> {
     local_only(&caller)?;
-    hostlogin::check(ctx, sid, &caller, req)
+    way::overlook(ctx, || hostlogin::check(ctx, sid, &caller, req))
 }
 
 /// What refuses the prepare job before it starts: the refusals of
@@ -253,7 +267,9 @@ pub fn host_login_prepare(
     progress: &dyn Progress,
 ) -> Result<HostLoginLaunch> {
     local_only(&caller)?;
-    hostlogin::prepare(ctx, sid, &caller, &req, progress)
+    way::aside(ctx, progress, || {
+        hostlogin::prepare(ctx, sid, &caller, &req, progress)
+    })
 }
 
 /// After the host login's Steam exited (`sandbox::hostlogin::finish`).
@@ -273,7 +289,7 @@ pub fn host_login_finish(
 /// the job (`sandbox::hostlogin_run::check`). Local only.
 pub fn host_login_run_check(ctx: &Ctx, caller: Caller, sid: &Sid) -> Result<Vec<Blocker>> {
     local_only(&caller)?;
-    hostlogin_run::check(ctx, sid)
+    way::overlook(ctx, || hostlogin_run::check(ctx, sid))
 }
 
 /// The host login as one job: prepare, the sandbox's Steam as a unit of the
@@ -286,7 +302,7 @@ pub fn host_login_run(
     progress: &dyn Progress,
 ) -> Result<HostLoginDone> {
     local_only(&caller)?;
-    hostlogin_run::run(ctx, sid, progress)
+    way::aside(ctx, progress, || hostlogin_run::run(ctx, sid, progress))
 }
 
 fn local_only(caller: &Caller) -> Result<()> {
@@ -344,7 +360,7 @@ fn device_reach(ctx: &Ctx, caller: &Caller, path: &str) -> Result<()> {
 /// not answer, logged.
 fn live(ctx: &Ctx) -> Vec<Sid> {
     match calls::running(ctx) {
-        Ok(now) => now.sids(),
+        Ok(now) => way::played(ctx, now).sids(),
         Err(e) => {
             log::warn!("sandbox rows read as not running: {e}");
             Vec::new()
@@ -373,6 +389,7 @@ fn row(ctx: &Ctx, cfg: &Config, sc: &SandboxConfig, live: &[Sid]) -> Result<Sand
         keyboard_variant: sc.keyboard_variant.clone(),
         disconnect_grace_min: sc.disconnect_grace_min,
         autostart_game: sc.autostart_game.clone(),
+        autostart_app: sc.autostart_app,
         hidden_games: sc.hidden_games.clone(),
         login: sandbox::login_state(&home),
         running: live.contains(&sc.name),

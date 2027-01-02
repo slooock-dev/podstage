@@ -1,6 +1,8 @@
 //! The stream settings: what they store per host, what they offer, and how
 //! they reach the host's stream request and podstage-play's arguments.
 
+#[path = "stream/hdr.rs"]
+mod hdr;
 mod support;
 
 use std::sync::{Arc, Mutex};
@@ -47,11 +49,15 @@ fn client_with(host: &FakeHost, home: &Home, settings: StreamSettings) -> Client
 fn connect_once(c: &mut Client) {
     c.open_first_tile();
     c.until("the running session", |a| {
-        a.rows(&sid("stream-a")).len() > 3
+        a.rows(&sid("stream-a")).len() > 2
     });
     c.app.act(Action::Confirm);
     c.until("the end of the stream", |a| {
-        !a.streaming() && a.local.get(&sid("stream-a")).is_some_and(|l| l.returned)
+        !a.streaming()
+            && a.host()
+                .local
+                .get(&sid("stream-a"))
+                .is_some_and(|l| l.returned)
     });
 }
 
@@ -70,7 +76,8 @@ fn focus(c: &mut Client, field: Field) {
     for _ in 0..Field::ALL.len() {
         c.app.act(Action::Move(Dir::Up));
     }
-    let at = Field::ALL
+    let hdr = matches!(&c.app.page, Page::Stream(page) if page.hdr);
+    let at = Field::shown(hdr)
         .iter()
         .position(|f| *f == field)
         .expect("a field");
@@ -80,22 +87,22 @@ fn focus(c: &mut Client, field: Field) {
 }
 
 #[test]
-fn test_stream_settings_default_to_todays_behaviour() {
+fn test_stream_settings_default_to_the_device_and_a_bitrate_that_gives_way() {
     covers!("F-RMT-09");
     let s = StreamSettings::default();
     assert_eq!(s.mode(&device()), device());
-    assert_eq!(s.bitrate_mbps_for(&s.mode(&device())), 11);
-    assert!(s.play_args().is_empty(), "{:?}", s.play_args());
+    assert_eq!(s.bitrate_mbps_for(&s.mode(&device())), 22);
+    assert_eq!(s.play_args(), ["--adaptive-bitrate"]);
     // The client.json of an older client has no settings.
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("client.json");
-    let old = json!({"host": HOST_A, "token": "t", "device": "tablet", "pointer": {}});
+    let old = json!({"host": HOST_A, "token": "t", "device": "tablet"});
     std::fs::write(&file, old.to_string()).expect("write");
     let loaded = ClientState::load(&file);
     assert_eq!(loaded.token, "t");
     assert_eq!(loaded.stream_of(HOST_A), StreamSettings::default());
-    // A client whose screen was never opened streams as before: the
-    // device's mode and no argument beyond the ticket's and the surface.
+    // A client whose screen was never opened: the device's mode, and no
+    // setting beyond the bitrate that gives way and the default Steam button.
     let host = FakeHost::start(plain(true));
     let home = Home::new(&format!("echo \"$@\" > \"$dir/args\"\n{}", ends("user")));
     let mut c = Client::new(&host, &home);
@@ -103,7 +110,18 @@ fn test_stream_settings_default_to_todays_behaviour() {
     let args = home.read("args");
     let words: Vec<&str> = args.split_whitespace().collect();
     assert_eq!(words[0], "--ticket", "{args}");
-    assert_eq!(words[2..], ["--surface", "bigpicture", "--fullscreen"]);
+    assert_eq!(
+        words[2..],
+        [
+            "--surface",
+            "bigpicture",
+            "--fullscreen",
+            "--adaptive-bitrate",
+            "--auto-mouse",
+            "--steam-button",
+            "select:hold=2000"
+        ]
+    );
     let stream = host.last("/api/v1/session/stream");
     assert_eq!(
         stream.body["mode"],
@@ -166,28 +184,28 @@ fn test_stream_settings_are_kept_per_host() {
 fn test_auto_bitrate_follows_resolution_and_rate() {
     covers!("F-RMT-09");
     let mut s = StreamSettings::default();
-    assert_eq!(s.bitrate_mbps_for(&s.mode(&device())), 11);
-    assert_eq!(s.bitrate_mbps_for(&s.mode(&mode(1920, 1080, 60))), 20);
+    assert_eq!(s.bitrate_mbps_for(&s.mode(&device())), 22);
+    assert_eq!(s.bitrate_mbps_for(&s.mode(&mode(1920, 1080, 60))), 40);
     s.resolution = Resolution::P1080;
-    assert_eq!(s.bitrate_mbps_for(&s.mode(&device())), 20);
+    assert_eq!(s.bitrate_mbps_for(&s.mode(&device())), 40);
     s.fps = FrameRate::F30;
-    assert_eq!(s.bitrate_mbps_for(&s.mode(&device())), 10);
+    assert_eq!(s.bitrate_mbps_for(&s.mode(&device())), 20);
     s.resolution = Resolution::P720;
     s.fps = FrameRate::F60;
-    assert_eq!(s.bitrate_mbps_for(&s.mode(&device())), 10);
+    assert_eq!(s.bitrate_mbps_for(&s.mode(&device())), 20);
     s.resolution = Resolution::P2160;
     assert_eq!(s.bitrate_mbps_for(&s.mode(&device())), 80);
     // Above 60 fps the rate grows with the square root.
     s.resolution = Resolution::Auto;
     s.fps = FrameRate::F120;
-    assert_eq!(s.bitrate_mbps_for(&s.mode(&device())), 15);
+    assert_eq!(s.bitrate_mbps_for(&s.mode(&device())), 31);
     // Automatic adds no argument: podstage-play asks the same default for
     // the mode the ticket names.
     assert!(!s.play_args().contains(&"--bitrate".to_owned()));
     // A chosen bitrate holds at every mode.
     s.bitrate_mbps = Some(50);
     assert_eq!(s.bitrate_mbps_for(&s.mode(&mode(3840, 2160, 120))), 50);
-    assert_eq!(s.play_args(), ["--bitrate", "50000"]);
+    assert_eq!(s.play_args(), ["--bitrate", "50000", "--adaptive-bitrate"]);
 }
 
 #[test]
@@ -201,8 +219,10 @@ fn test_bitrate_steps_by_one_below_ten_and_by_five_above() {
     };
     assert_eq!(shift(&mut s, Shift::Back), None, "nothing below Automatic");
     // Out of Automatic at its value: the stream does not change yet.
-    assert_eq!(shift(&mut s, Shift::On), Some(11));
-    assert_eq!(shift(&mut s, Shift::On), Some(15));
+    assert_eq!(shift(&mut s, Shift::On), Some(22));
+    assert_eq!(shift(&mut s, Shift::On), Some(25));
+    assert_eq!(shift(&mut s, Shift::Back), Some(20));
+    assert_eq!(shift(&mut s, Shift::Back), Some(15));
     assert_eq!(shift(&mut s, Shift::Back), Some(10));
     assert_eq!(shift(&mut s, Shift::Back), Some(9));
     assert_eq!(shift(&mut s, Shift::On), Some(10));
@@ -278,9 +298,11 @@ fn test_chosen_settings_reach_podstage_play() {
         resolution: Resolution::P1080,
         fps: FrameRate::F120,
         bitrate_mbps: Some(50),
+        adaptive_bitrate: true,
         codec: Codec::Hevc,
         audio: Audio::Surround51,
         vsync: true,
+        hdr: false,
         host_codecs: 0,
     };
     let mut c = client_with(&host, &home, chosen);
@@ -301,11 +323,15 @@ fn test_chosen_settings_reach_podstage_play() {
             "--fullscreen",
             "--bitrate",
             "50000",
+            "--adaptive-bitrate",
             "--codec",
             "hevc",
             "--audio",
             "5.1",
-            "--vsync"
+            "--vsync",
+            "--auto-mouse",
+            "--steam-button",
+            "select:hold=2000"
         ]
     );
     // The ticket named the host's codecs: kept for the codec choice.
@@ -330,10 +356,37 @@ fn test_stream_screen_keeps_a_moved_bitrate() {
         matches!(c.app.page, Page::Tiles(_)),
         "Back leaves for the tiles"
     );
-    assert_eq!(c.app.state.stream_of(&host.base).bitrate_mbps, Some(10));
+    assert_eq!(c.app.state.stream_of(&host.base).bitrate_mbps, Some(20));
     let saved = ClientState::load(&home.dirs().state_file());
-    assert_eq!(saved.stream_of(&host.base).bitrate_mbps, Some(10));
+    assert_eq!(saved.stream_of(&host.base).bitrate_mbps, Some(20));
     assert_eq!(saved.stream_of(&host.base).resolution, Resolution::Auto);
+}
+
+/// The switch beside the bitrate: on until it is moved, kept for its host,
+/// and the bitrate stays what it is.
+#[test]
+fn test_the_switch_for_a_bad_network_is_on_until_it_is_moved() {
+    covers!("F-RMT-09", "F-CLT-07");
+    let host = FakeHost::start(plain(false));
+    let home = Home::new("");
+    let mut c = Client::new(&host, &home);
+    open_stream(&mut c);
+    let shown = |c: &Client| c.app.stream_value(Field::AdaptiveBitrate);
+    assert_eq!(shown(&c).as_deref(), Some("On"));
+    let at = |field| Field::ALL.iter().position(|f| *f == field);
+    assert_eq!(
+        at(Field::AdaptiveBitrate),
+        at(Field::Bitrate).map(|n| n + 1),
+        "beside the bitrate"
+    );
+    focus(&mut c, Field::AdaptiveBitrate);
+    c.app.act(Action::Confirm);
+    assert_eq!(shown(&c).as_deref(), Some("Off"));
+    c.app.act(Action::Back);
+    let saved = ClientState::load(&home.dirs().state_file());
+    assert!(!saved.stream_of(&host.base).adaptive_bitrate);
+    assert_eq!(saved.stream_of(&host.base).bitrate_mbps, None);
+    assert!(saved.stream_of(HOST_B).adaptive_bitrate);
 }
 
 /// A home whose podstage-play decodes `codecs` (a JSON list) and records
@@ -418,11 +471,11 @@ fn test_no_common_codec_starts_no_stream() {
     let mut c = Client::new(&host, &home);
     c.open_first_tile();
     c.until("the running session", |a| {
-        a.rows(&sid("stream-a")).len() > 3
+        a.rows(&sid("stream-a")).len() > 2
     });
     c.app.act(Action::Confirm);
     c.until("the end of the connect", |a| {
-        a.local.get(&sid("stream-a")).is_some_and(|l| {
+        a.host().local.get(&sid("stream-a")).is_some_and(|l| {
             l.status
                 .as_ref()
                 .is_some_and(|s| !matches!(s, Status::Connecting | Status::Streaming))
@@ -498,11 +551,11 @@ fn test_auto_bitrate_shows_the_mode_of_a_resumed_stream() {
         Some("Automatic (from the device)")
     );
     let rate = |c: &Client| c.app.stream_value(Field::Bitrate);
-    assert_eq!(rate(&c).as_deref(), Some("Automatic (11 Mbit/s)"));
+    assert_eq!(rate(&c).as_deref(), Some("Automatic (22 Mbit/s)"));
     // Out of Automatic at the figure shown.
     focus(&mut c, Field::Bitrate);
     c.app.act(Action::Move(Dir::Right));
-    assert_eq!(c.app.state.stream_of(&host.base).bitrate_mbps, Some(11));
+    assert_eq!(c.app.state.stream_of(&host.base).bitrate_mbps, Some(22));
 }
 
 #[test]
@@ -512,15 +565,17 @@ fn test_unknown_setting_value_drops_only_its_field() {
     let file = dir.path().join("client.json");
     let whole = json!({
         "resolution": "1080p", "fps": "120", "codec": "hevc", "audio": "5.1",
-        "bitrate_mbps": 50, "vsync": true,
+        "bitrate_mbps": 50, "adaptive_bitrate": true, "vsync": true, "hdr": true,
     });
     let kept = StreamSettings {
         resolution: Resolution::P1080,
         fps: FrameRate::F120,
         bitrate_mbps: Some(50),
+        adaptive_bitrate: true,
         codec: Codec::Hevc,
         audio: Audio::Surround51,
         vsync: true,
+        hdr: true,
         host_codecs: 0,
     };
     for field in ["resolution", "fps", "codec", "audio"] {
@@ -537,38 +592,4 @@ fn test_unknown_setting_value_drops_only_its_field() {
         }
         assert_eq!(ClientState::load(&file).stream_of(HOST_A), want, "{field}");
     }
-}
-
-#[test]
-fn test_the_display_rate_is_taken_from_sdls_fraction() {
-    covers!("F-RMT-07");
-    let rate = podstage_remote::stream::display_rate;
-    assert_eq!(rate(60_000, 1001, 59.94), (60, Some(59_940)));
-    assert_eq!(rate(120_000, 1001, 119.88), (120, Some(119_880)));
-    assert_eq!(rate(24_000, 1001, 23.98), (24, Some(23_976)));
-    assert_eq!(rate(60, 1, 60.0), (60, None));
-    assert_eq!(rate(144_000, 1000, 144.0), (144, None));
-    // No fraction: SDL's rounded value.
-    assert_eq!(rate(0, 0, 59.94), (60, Some(59_940)));
-    // No rate, or nonsense: the caller's default.
-    for (n, d, r) in [
-        (0, 0, 0.0),
-        (-60, 1, -60.0),
-        (1, 0, f32::NAN),
-        (2_000, 1, 2000.0),
-        (1, 2, 0.5),
-    ] {
-        assert_eq!(rate(n, d, r), (0, None), "{n}/{d} {r}");
-    }
-}
-
-#[test]
-fn test_the_exact_rate_goes_with_the_automatic_frame_rate_alone() {
-    covers!("F-RMT-07");
-    let mut settings = StreamSettings::default();
-    assert_eq!(settings.fps_millihz(Some(59_940)), Some(59_940));
-    assert_eq!(settings.fps_millihz(None), None);
-    settings.shift(Field::FrameRate, Shift::On, &device(), &[]);
-    assert!(settings.fps.fps().is_some(), "a chosen rate");
-    assert_eq!(settings.fps_millihz(Some(59_940)), None);
 }

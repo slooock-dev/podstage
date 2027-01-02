@@ -13,7 +13,7 @@ use podstage_core::auth::rights::Sandboxes;
 use podstage_core::config;
 use podstage_core::ops::host;
 use podstage_core::ops::idle::IdleWatch;
-use podstage_core::podman::argv;
+use podstage_core::podman::argv::{self, Listen};
 use podstage_core::podman::image::{self, FACTS_AGE};
 use podstage_core::run::{Cmd, Outcome};
 use podstage_core::session::CONTRACT_LABEL;
@@ -199,6 +199,9 @@ fn test_payload_names_devices_apps_and_who_streams() {
         since: 1,
         mode: None,
         codec: None,
+        lets_in: false,
+        hdr: false,
+        beside: None,
     };
     fs::write(
         share.join("stream.json"),
@@ -263,7 +266,7 @@ fn start_caps(s: &Scene) -> podstage_core::error::Result<Capabilities> {
     let dir = s.ctx.paths.identity_dir();
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("cert.pem"), "made").unwrap();
-    host::start_head(&s.ctx, &image::Cache::new(FACTS_AGE))?;
+    host::start_head(&s.ctx, &image::Cache::new(FACTS_AGE), Listen::Lan)?;
     let file = fs::read_to_string(s.ctx.paths.caps_file()).unwrap();
     Ok(serde_json::from_str(&file).unwrap())
 }
@@ -360,14 +363,14 @@ fn test_head_start_refuses_a_port_base_in_a_sandbox_block() {
     ] {
         s.config_with("", "", &tail);
         let cfg = config::load(&s.ctx).unwrap();
-        let e = argv::head(&s.ctx, &cfg, true).unwrap_err();
+        let e = argv::head(&s.ctx, &cfg, true, Listen::Lan).unwrap_err();
         assert_eq!(e.code, Code::Invalid, "{e}");
         assert!(e.extra["fields"]["host.port_base"].is_string(), "{e:?}");
     }
     // Clear of every block: the arguments, the name as Moonlight lists it.
     s.config_with("", "", "[host]\nname = \"podstage\"\nport_base = 47989\n");
     let cfg = config::load(&s.ctx).unwrap();
-    let a = argv::head(&s.ctx, &cfg, true).unwrap();
+    let a = argv::head(&s.ctx, &cfg, true, Listen::Lan).unwrap();
     let at = a.iter().position(|w| w == "--name").unwrap();
     assert_eq!(a[at + 1], s.ctx.paths.head_container());
     let at = a.iter().rposition(|w| w == "--name").unwrap();
@@ -379,7 +382,7 @@ fn test_head_start_refuses_a_port_base_in_a_sandbox_block() {
     s.config("", "");
     let cfg = config::load(&s.ctx).unwrap();
     assert_eq!(cfg.host.port_base, 47989);
-    argv::head(&s.ctx, &cfg, true).unwrap();
+    argv::head(&s.ctx, &cfg, true, Listen::Lan).unwrap();
 }
 
 #[test]
@@ -453,7 +456,7 @@ fn test_a_head_start_names_the_slice_only_under_the_systemd_cgroup_manager() {
                 ran("head-id\n")
             }
         });
-        host::start_head(&s.ctx, &image::Cache::new(FACTS_AGE)).unwrap();
+        host::start_head(&s.ctx, &image::Cache::new(FACTS_AGE), Listen::Lan).unwrap();
         let head = s
             .podman_calls()
             .into_iter()
@@ -484,7 +487,7 @@ fn test_start_head_refuses_without_a_fitting_image_and_runs_no_podman() {
                 .label(CONTRACT_LABEL, contract)
                 .add();
         }
-        let e = host::start_head(&s.ctx, &image::Cache::new(FACTS_AGE)).unwrap_err();
+        let e = host::start_head(&s.ctx, &image::Cache::new(FACTS_AGE), Listen::Lan).unwrap_err();
         assert_eq!(e.code, Code::ImageMissing, "{contract:?}: {e}");
         assert!(e.detail.contains("podstage runtime build"), "{e}");
         // Only the look at the image: nothing runs, stops or removes.

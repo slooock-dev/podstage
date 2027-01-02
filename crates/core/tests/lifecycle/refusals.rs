@@ -10,9 +10,11 @@ use std::time::Duration;
 
 use podstage_core::config;
 use podstage_core::locks;
+use podstage_core::podman::nvidia;
 use podstage_core::podman::ports::Proto;
 use podstage_core::run::Outcome;
 use podstage_core::session::files;
+use podstage_core::session::hostlink::no_codec;
 use podstage_core::session::state::{self, Record};
 use podstage_proto::Code;
 use podstage_proto::api::Origin;
@@ -55,6 +57,7 @@ fn other_record(s: &Scene) -> Record {
         prefixes: Vec::new(),
         kept: Vec::new(),
         app: None,
+        ends_with_app: false,
         mouse_keyboard: true,
         lan: None,
     }
@@ -115,6 +118,67 @@ fn test_failed_start_clears_only_its_own_state() {
     assert_eq!(s.record("stream-a").unwrap().owner, "other-start");
 }
 
+/// A driver without graphics libraries, and none fetched: a session would
+/// show nothing. The start says so before it does anything, and where they
+/// come from.
+#[test]
+fn test_a_start_without_nvidias_graphics_libraries_is_refused() {
+    covers!("F-SET-16");
+    let mut s = scene(56250);
+    s.runs();
+    s.ctx.paths.gpu_vendor_override = Some("nvidia".to_owned());
+    put(s.host.root.join("sys/module/nvidia/version"), b"625.10\n");
+    let e = s.start("stream-a").unwrap_err();
+    assert_eq!(e.code, Code::GpuUnknown);
+    let problem = no_codec::problem_of(&e).unwrap();
+    let why =
+        "NVIDIA's graphics libraries for driver 625.10 are missing, Setup offers to fetch them";
+    assert_eq!(problem.detail, why);
+    assert!(s.record("stream-a").is_none());
+    assert!(s.podman_calls().iter().all(|c| c[0] == "image"));
+    // Only the 32-bit side is missing: 32-bit games lose the GPU, no more.
+    for name in ["libGLX_nvidia.so.625.10", "libEGL_nvidia.so.625.10"] {
+        put(
+            s.host.root.join("usr/lib64").join(name),
+            b"\x7fELF\x02\x01\x01",
+        );
+    }
+    assert_eq!(nvidia::no_picture(&s.ctx, &s.host.root), None);
+}
+
+/// After a driver update the graphics libraries podstage fetched do not
+/// fit: a session would show nothing. The start says so before it does
+/// anything, in the words every surface shows.
+#[test]
+fn test_a_start_waits_for_the_nvidia_part_of_the_running_driver() {
+    covers!("F-SET-16");
+    let mut s = scene(56250);
+    s.runs();
+    s.ctx.paths.gpu_vendor_override = Some("nvidia".to_owned());
+    put(s.host.root.join("sys/module/nvidia/version"), b"625.10\n");
+    let folder = s.ctx.paths.data_dir.join("nvidia");
+    for file in [
+        "LICENSE",
+        "lib64/libGLX_nvidia.so.0",
+        "lib32/libGLX_nvidia.so.0",
+    ] {
+        put(folder.join("620.85.02").join(file), b"");
+    }
+    let e = s.start("stream-a").unwrap_err();
+    assert_eq!(e.code, Code::GpuUnknown);
+    assert!(job_codes().contains(&e.code.as_str().to_owned()));
+    let why = "NVIDIA's graphics libraries for driver 625.10 are still being fetched, see Setup";
+    assert!(e.detail.contains(why), "{e}");
+    let problem = no_codec::problem_of(&e).unwrap();
+    assert_eq!(problem.detail, why);
+    assert!(s.record("stream-a").is_none());
+    assert!(s.podman_calls().iter().all(|c| c[0] == "image"));
+    // The fetch failed: said, and where the reason is.
+    put(folder.join("failed"), b"625.10\nno network\n");
+    let e = s.start("stream-a").unwrap_err();
+    assert!(e.detail.contains("could not be fetched"), "{e}");
+}
+
 #[test]
 fn test_refusal_past_the_gates_carries_a_code() {
     covers!("T-GAM-18", "R-RUN-09");
@@ -139,17 +203,31 @@ fn test_refusal_past_the_gates_carries_a_code() {
     s.procs.hold_port(port);
     refused(&s, Code::PortBusy);
     s.procs.release_port(port);
+    // By a connection of some program, which ends: the start goes on.
+    s.procs.connect_from(port);
+    let procs = Arc::clone(&s.procs);
+    let ends = thread::spawn(move || {
+        thread::sleep(Duration::from_secs(7));
+        procs.release_port(port);
+    });
+    s.start("stream-a").unwrap();
+    ends.join().unwrap();
 
     // The carry cannot write its record: the start stops before the
     // container (T-GAM-18).
     let s = scene(56200);
     s.runs();
+    let target = s.root().join("games/quest/Quest.exe");
+    put(&target, b"MZ");
     s.config_with(
         "",
         "",
-        "\n[[game]]\nid = \"sample-quest\"\nname = \"Sample Quest\"\nkind = \"proton\"\n\
-         target = \"/srv/games/quest/Quest.exe\"\ncompat_tool = \"proton_experimental\"\n\
-         prefix_mode = \"parallel\"\n",
+        &format!(
+            "\n[[game]]\nid = \"sample-quest\"\nname = \"Sample Quest\"\nkind = \"proton\"\n\
+             target = \"{}\"\ncompat_tool = \"proton_experimental\"\n\
+             prefix_mode = \"parallel\"\n",
+            target.display()
+        ),
     );
     let state = s.home("stream-a").join(".local/share/podstage");
     fs::create_dir_all(&state).unwrap();

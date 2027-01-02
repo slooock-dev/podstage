@@ -14,6 +14,9 @@ use podstage_core::runner::launch::{self, Queued};
 use podstage_core::sys::Clock;
 use podstage_testkit::{FakeProcs, FakeRun, FixedClock, World, covers};
 
+#[path = "launch/end.rs"]
+mod end;
+
 const UI: &str = "steamui_html.txt";
 const CONSOLE: &str = "console_log.txt";
 /// The sandbox's first process, whose end ends a watch.
@@ -213,16 +216,24 @@ fn scene_with(
 }
 
 /// Steam's two browsers come up `at` seconds after the role's start.
-fn ready_at(at: u64) -> Vec<(Due, &'static str, String)> {
+fn browsers_at(at: u64) -> Vec<(Due, &'static str, String)> {
     vec![
         (Due::At(at), UI, fixture(UI, 2)),
         (Due::At(at), UI, fixture(UI, 4)),
     ]
 }
 
+/// Steam names its startup time `at` seconds after the role's start, its
+/// browsers up 9 s before.
+fn ready_at(at: u64) -> Vec<(Due, &'static str, String)> {
+    let mut lines = browsers_at(at.saturating_sub(9));
+    lines.push((Due::At(at), CONSOLE, fixture(CONSOLE, 0)));
+    lines
+}
+
 impl Scene {
     fn launch(&self) -> i32 {
-        launch::run(&self.ctx, &self.at, "1234")
+        launch::run(&self.ctx, &self.at, "1234", false)
     }
 
     fn launches(&self) -> Vec<Duration> {
@@ -236,42 +247,62 @@ impl Scene {
 }
 
 #[test]
-fn launch_when_ready_launches_at_most_twice_within_180_s() {
+fn launch_when_ready_launches_at_most_twice_within_300_s() {
     covers!("F-IMG-04", "T-IMG-02");
     // Steam never takes the launch: two launches, the second after the
-    // first's 30 s, then the role gives up. The fixture's BrowserReady
-    // lines of the run before do not count.
+    // first's 30 s, then the role gives up. The lines of the run before in
+    // the fixture do not count, nor do the browsers 9 s earlier.
     let s = scene(ready_at(20));
     assert_eq!(s.launch(), 0);
     let launches = s.launches();
     assert_eq!(launches.len(), 2, "{launches:?}");
-    assert_eq!(launches[0], Duration::from_secs(23), "ready plus 3 s");
+    assert_eq!(launches[0], Duration::from_secs(25), "ready plus 5 s");
     assert_eq!(launches[1] - launches[0], Duration::from_secs(30));
-    assert!(s.clock.elapsed() <= Duration::from_secs(180));
+    assert!(s.clock.elapsed() <= Duration::from_secs(300));
 
     // A LaunchApp after the first launch: Steam took it, no second one.
     let mut lines = ready_at(5);
-    lines.push((Due::AfterLaunch(1, 2), CONSOLE, fixture(CONSOLE, 2)));
+    lines.push((Due::AfterLaunch(1, 2), CONSOLE, fixture(CONSOLE, 3)));
     let s = scene(lines);
     assert_eq!(s.launch(), 0);
     assert_eq!(s.launches().len(), 1);
 
-    // Steam's UI comes up late: the first launch's 30 s pass 180 s.
-    let s = scene(ready_at(160));
+    // Steam's UI comes up late: the first launch's 30 s pass 300 s.
+    let s = scene(ready_at(280));
     assert_eq!(s.launch(), 0);
     assert_eq!(s.launches().len(), 1);
-    assert!(s.clock.elapsed() <= Duration::from_secs(181));
+    assert!(s.clock.elapsed() <= Duration::from_secs(301));
 
-    // Never ready: no launch at all, and the role ends at 180 s.
+    // Never ready: no launch at all, and the role ends at 300 s.
     let s = scene(Vec::new());
     assert_eq!(s.launch(), 0);
     assert!(s.launches().is_empty());
-    assert!(s.clock.elapsed() <= Duration::from_secs(181));
+    assert!(s.clock.elapsed() <= Duration::from_secs(301));
 
     // An id that is no Steam id runs nothing.
     let s = scene(ready_at(1));
-    assert_eq!(launch::run(&s.ctx, &s.at, "12a4"), 2);
-    assert_eq!(launch::run(&s.ctx, &s.at, "123456789012345678901"), 2);
+    assert_eq!(launch::run(&s.ctx, &s.at, "12a4", false), 2);
+    assert_eq!(
+        launch::run(&s.ctx, &s.at, "123456789012345678901", false),
+        2
+    );
+    assert!(s.launches().is_empty());
+}
+
+/// A Steam that no longer writes its startup time still gets the game: the
+/// browsers' lines count once the startup line is 30 s overdue.
+#[test]
+fn launch_when_ready_falls_back_to_the_browsers() {
+    covers!("F-IMG-04", "T-IMG-02");
+    let mut lines = browsers_at(20);
+    lines.push((Due::AfterLaunch(1, 1), CONSOLE, fixture(CONSOLE, 7)));
+    let s = scene(lines);
+    assert_eq!(s.launch(), 0);
+    assert_eq!(s.launches(), [Duration::from_secs(50)]);
+
+    // One browser alone is no sign.
+    let s = scene(vec![(Due::At(20), UI, fixture(UI, 2))]);
+    assert_eq!(s.launch(), 0);
     assert!(s.launches().is_empty());
 }
 
@@ -280,11 +311,11 @@ fn launch_when_ready_clears_the_hold_at_creating_process() {
     covers!("F-IMG-04", "T-IMG-02");
     let mut lines = ready_at(5);
     lines.extend([
-        (Due::AfterLaunch(1, 1), CONSOLE, fixture(CONSOLE, 2)),
-        (Due::AfterLaunch(1, 3), CONSOLE, fixture(CONSOLE, 4)),
+        (Due::AfterLaunch(1, 1), CONSOLE, fixture(CONSOLE, 3)),
+        (Due::AfterLaunch(1, 3), CONSOLE, fixture(CONSOLE, 5)),
         // Another game starting leaves the hold.
-        (Due::AfterLaunch(1, 50), CONSOLE, fixture(CONSOLE, 5)),
-        (Due::AfterLaunch(1, 300), CONSOLE, fixture(CONSOLE, 6)),
+        (Due::AfterLaunch(1, 50), CONSOLE, fixture(CONSOLE, 6)),
+        (Due::AfterLaunch(1, 300), CONSOLE, fixture(CONSOLE, 7)),
     ]);
     let s = scene(lines);
     assert_eq!(s.launch(), 0);
@@ -303,7 +334,7 @@ fn launch_when_ready_writes_the_hold_and_keeps_a_replaced_one() {
     covers!("F-IMG-04");
     // The hold as the service reads it, written while Steam holds.
     let mut lines = ready_at(5);
-    lines.push((Due::AfterLaunch(1, 3), CONSOLE, fixture(CONSOLE, 4)));
+    lines.push((Due::AfterLaunch(1, 3), CONSOLE, fixture(CONSOLE, 5)));
     let replaced = r#"{"app": "999", "state": "interstitial", "since": 1}"#;
     let s = scene_with(lines, |share| {
         vec![(
@@ -341,7 +372,7 @@ fn launch_when_ready_writes_the_hold_and_keeps_a_replaced_one() {
 
     // The session ends: the watch ends and leaves the hold.
     let mut lines = ready_at(5);
-    lines.push((Due::AfterLaunch(1, 3), CONSOLE, fixture(CONSOLE, 4)));
+    lines.push((Due::AfterLaunch(1, 3), CONSOLE, fixture(CONSOLE, 5)));
     let s = scene(lines);
     assert_eq!(s.launch(), 0);
     assert!(s.hold().is_some());

@@ -13,9 +13,13 @@ use podstage_play::overlay::Hud;
 use podstage_play::pads::{Combo, PadState, button_flag};
 use podstage_play::stats::Counters;
 use podstage_play::ticket;
+use podstage_proto::host::Over;
 use podstage_sdlui::sdl3::gamepad::{Axis, Button};
 use podstage_sdlui::{Action, Router};
 use podstage_testkit::covers;
+
+#[path = "model/beside.rs"]
+mod beside;
 
 const FIXTURE: &str = include_str!("fixtures/ticket.json");
 
@@ -40,6 +44,7 @@ fn events_are_one_object_per_line() {
         Event::Menu {
             choice: Choice::EndSession,
         },
+        Event::Over { why: Over::Player },
         End::connect("stage RTSP handshake failed\nsecond line \"quoted\"").event(),
     ];
     for e in &events {
@@ -65,10 +70,14 @@ fn events_are_one_object_per_line() {
         lines[3],
         serde_json::json!({"event": "menu", "choice": "end_session"})
     );
-    assert_eq!(lines[4]["event"], "ended");
-    assert_eq!(lines[4]["reason"], "error");
     assert_eq!(
-        lines[4]["detail"],
+        lines[4],
+        serde_json::json!({"event": "over", "why": "player"})
+    );
+    assert_eq!(lines[5]["event"], "ended");
+    assert_eq!(lines[5]["reason"], "error");
+    assert_eq!(
+        lines[5]["detail"],
         "stage RTSP handshake failed\nsecond line \"quoted\""
     );
 }
@@ -87,6 +96,7 @@ fn ends_carry_their_exit_code() {
         (End::connect("no answer"), Reason::Error, Exit::Connect, 2),
         (End::decode("no decoder"), Reason::Error, Exit::Decode, 3),
         (End::ticket("not valid"), Reason::Error, Exit::Ticket, 4),
+        (End::unsealed(), Reason::Error, Exit::Unsealed, 5),
     ];
     for (end, reason, exit, code) in cases {
         assert_eq!(
@@ -144,15 +154,16 @@ fn stream_settings_follow_the_ticket() {
 }
 
 #[test]
-fn bitrate_follows_moonlight_default() {
+fn the_automatic_bitrate_follows_size_and_rate() {
     covers!("F-PLY-03");
-    assert_eq!(default_bitrate_kbps(1280, 720, 60), 10_000);
-    assert_eq!(default_bitrate_kbps(1920, 1080, 60), 20_000);
-    assert_eq!(default_bitrate_kbps(1280, 800, 60), 11_000);
-    assert_eq!(default_bitrate_kbps(1280, 720, 30), 5_000);
+    assert_eq!(default_bitrate_kbps(1280, 720, 60), 20_000);
+    assert_eq!(default_bitrate_kbps(1280, 800, 60), 22_000);
+    assert_eq!(default_bitrate_kbps(1920, 1080, 60), 40_000);
+    assert_eq!(default_bitrate_kbps(2560, 1440, 60), 60_000);
     assert_eq!(default_bitrate_kbps(3840, 2160, 60), 80_000);
+    assert_eq!(default_bitrate_kbps(1280, 720, 30), 10_000);
     // Above 60 fps the rate grows with the square root.
-    assert_eq!(default_bitrate_kbps(1280, 800, 90), 13_000);
+    assert_eq!(default_bitrate_kbps(1280, 800, 90), 27_000);
 }
 
 #[test]
@@ -225,7 +236,12 @@ fn the_combo_opens_the_overlay_after_one_second() {
 }
 
 fn hud() -> (Hud, Router) {
-    let hud = Hud::new("en", "stream-a", false);
+    hud_of(false)
+}
+
+/// Of a device that plays, or of one beside it (`guest`).
+fn hud_of(guest: bool) -> (Hud, Router) {
+    let hud = Hud::new("en", "stream-a", false).beside(guest);
     let router = Router::new(hud.screen());
     (hud, router)
 }
@@ -309,6 +325,16 @@ fn the_way_back_shows_over_the_first_pictures() {
         assert!(!drawn(&mut r, 7_000).contains(says));
         assert!(!hud.visible() && !hud.moves());
         assert!(!hud.pictured(pad, 9_000), "once a stream");
+    }
+    // The Steam button of this device's own beside it, for a pad only.
+    for (pad, named) in [(true, true), (false, false)] {
+        let steam = "l4:hold=1500".parse().ok();
+        let hud = Hud::new("en", "stream-a", false).with_steam(steam);
+        let mut r = Router::new(hud.screen());
+        hud.pictured(pad, 1_000);
+        let drawn = format!("{:?}", r.frame(1280.0, 3_000));
+        assert_eq!(drawn.contains("Steam: hold L4 for 1.5 s"), named);
+        assert!(drawn.contains("Back to the client"));
     }
     // Who opens the menu knows the way.
     let (hud, mut r) = hud();

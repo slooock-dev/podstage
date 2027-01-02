@@ -3,6 +3,7 @@
 
 use super::*;
 use moonshine::session::stream::control::GuestJoin;
+use podstage_testkit::FakeProcs;
 use serde_json::{Value, json};
 
 fn file(extra: serde_json::Value) -> SessionFile {
@@ -91,6 +92,43 @@ fn the_log_says_how_the_app_starts() {
     );
 }
 
+/// Each Steam start leaves about 50 MB in `/dev/shm`; full, the next Steam
+/// dies silently. Only the start of a Steam removes them.
+#[test]
+fn a_steam_start_removes_the_memory_of_the_steam_before() {
+    podstage_testkit::covers!("F-IMG-03");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let procs = FakeProcs::of(|t| {
+        t.add_complete(1, "podstage-host");
+    });
+    let segment = dir
+        .path()
+        .join(format!("u{}-Shm_8e7d7b40", procs.own_uid()));
+    std::fs::write(&segment, b"x").expect("segment");
+
+    let launcher = AppCommand {
+        steam_integration: false,
+        ..steam_app()
+    };
+    assert_eq!(free_shm(&launcher, &procs, dir.path()), None);
+    assert!(segment.exists());
+
+    procs.add_complete(50, "steam");
+    let said = free_shm(&steam_app(), &procs, dir.path()).expect("a line");
+    assert!(said.contains("may still run"), "{said}");
+    assert!(segment.exists());
+
+    procs.remove(50);
+    let said = free_shm(&steam_app(), &procs, dir.path()).expect("a line");
+    assert!(said.contains("removed 1 "), "{said}");
+    assert!(!segment.exists());
+    assert_eq!(free_shm(&steam_app(), &procs, dir.path()), None);
+
+    // A start goes on without the folder.
+    let gone = dir.path().join("none");
+    assert!(free_shm(&steam_app(), &procs, &gone).is_some());
+}
+
 /// The streamer runs with a HOME of the image; the app gets the sandbox
 /// HOME as its HOME and its working directory, over the streamer's own
 /// environment the library hands it.
@@ -136,6 +174,11 @@ fn the_library_gets_the_session_ports_and_no_timeout_of_its_own() {
     assert_eq!(cfg.stream.port, 48110);
     assert_eq!(cfg.stream.timeout, u64::MAX);
     assert_eq!(cfg.stream.video.port, 48108);
+    assert!(cfg.stream.video.encrypt, "the picture's cipher is offered");
+    assert!(
+        cfg.stream.video.adaptive_bitrate,
+        "a client that reports its packets is steered"
+    );
     assert_eq!(cfg.stream.control.port, 48109);
     assert_eq!(cfg.stream.audio.port, 48111);
     assert!(cfg.compositor.hdr);
@@ -266,7 +309,7 @@ fn built() -> Config {
 fn the_switches_podstage_keeps_off_are_off() {
     podstage_testkit::covers!("F-IMG-03");
     type Switch = (&'static [&'static str], fn(&Config) -> bool);
-    let switches: [Switch; 8] = [
+    let switches: [Switch; 7] = [
         // The DVR: no replay buffer of the game, no clip in the sandbox
         // HOME, no DVR message in the DESCRIBE answer.
         (&["dvr", "enabled"], |c| c.dvr.enabled),
@@ -280,11 +323,6 @@ fn the_switches_podstage_keeps_off_are_off() {
         (&["allow_sleep"], |c| c.allow_sleep),
         // No paired device restarts or shuts down the machine.
         (&["allow_restart_shutdown"], |c| c.allow_restart_shutdown),
-        // The stream keeps the bitrate the client asked for, as Moonlight
-        // expects; the DESCRIBE answer offers no link notices.
-        (&["stream", "video", "adaptive_bitrate"], |c| {
-            c.stream.video.adaptive_bitrate
-        }),
         // No HDR10+ or Dolby Vision metadata: HDR is plain HDR10.
         (&["stream", "video", "dynamic_hdr"], |c| {
             c.stream.video.dynamic_hdr
@@ -447,4 +485,41 @@ fn the_apps_get_a_microphone() {
     assert_eq!(named(&path), Some(json!(true)));
     assert!(built().stream.audio.microphone);
     assert!(!with(&path, json!(false)).stream.audio.microphone);
+}
+
+/// The library reads the arrival reports podstage-play writes: the file is
+/// what `podstage-play`'s own test expects of its client, byte for byte.
+#[test]
+fn the_library_reads_the_client_s_arrival_reports() {
+    podstage_testkit::covers!("F-PLY-17");
+    use moonshine::session::stream::video::congestion::ArrivalReport;
+    let bytes = |line: &str| -> Vec<u8> {
+        let hex = |at| u8::from_str_radix(&line[at..at + 2], 16).expect("hex");
+        (0..line.len()).step_by(2).map(hex).collect()
+    };
+    // Read at run time: the session image builds this crate without the client.
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../play/tests/fixtures/arrivals.txt"
+    );
+    let text = std::fs::read_to_string(file).expect("the client's reports");
+    let read: Vec<_> = text
+        .lines()
+        .map(|line| ArrivalReport::parse(&bytes(line)).expect("a report"))
+        .collect();
+    let report = |base, sequence, base_arrival, late, offsets: &[u16]| ArrivalReport {
+        flags: 0,
+        base,
+        stride: 1,
+        sequence,
+        base_arrival,
+        late,
+        offsets: offsets.to_vec(),
+    };
+    // The third packet is lost, the ids wrap, one came after its report.
+    let want = [
+        report(0xFFFE, 0, 1_000_000, 0, &[0, 200, 0xFFFF, 100, 12_500]),
+        report(3, 1, 1_060_000, 1, &[0, 10_250]),
+    ];
+    assert_eq!(read, want);
 }

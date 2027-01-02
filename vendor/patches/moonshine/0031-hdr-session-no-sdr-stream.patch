@@ -1,0 +1,44 @@
+Why: a client can launch a session in HDR and then ask for an 8 bit stream of it, for want of a common 10 bit codec. The SDR encoder then reads the session's PQ pictures as sRGB: wrong colours, without an error. Such an ANNOUNCE is refused with the reason. To check when moonshine is updated: that an SDR stream's encoder still takes its pictures as sRGB, and an_hdr_session_has_no_sdr_stream.
+diff --git a/src/rtsp/announce.rs b/src/rtsp/announce.rs
+index a7186b2..0b5d25f 100644
+--- a/src/rtsp/announce.rs
++++ b/src/rtsp/announce.rs
+@@ -160,6 +160,7 @@ impl Announce {
+ 			return Err(Refusal::Invalid);
+ 		};
+ 		let (dynamic_range, hdr_format) = self.hdr(config, launch);
++		takes_range(launch.is_some_and(|launch| launch.hdr), dynamic_range)?;
+ 		let packed_444 = self.packed_444(hdr_format)?;
+ 		let extensions = launch.map(|launch| &launch.extensions);
+ 		let hdr10_plus = config.dynamic_hdr
+@@ -445,10 +446,30 @@ fn reference_frames(requested: u32, fps: u32) -> u32 {
+ 	}
+ }
+ 
++/// A session launched in HDR draws PQ, which an SDR stream's encoder reads as sRGB: wrong colours
++/// without an error. An HDR stream of an SDR session names each picture's colours.
++fn takes_range(launched_hdr: bool, asked: VideoDynamicRange) -> Result<(), Refusal> {
++	if launched_hdr && asked == VideoDynamicRange::Sdr {
++		tracing::warn!("The session was launched in HDR, and the client asks for an SDR stream of it.");
++		return Err(Refusal::Reason("the session is HDR, the stream asked for is not"));
++	}
++	Ok(())
++}
++
+ #[cfg(test)]
+ mod tests {
+ 	use super::*;
+ 
++	/// An SDR stream of an HDR session would have wrong colours.
++	#[test]
++	fn an_hdr_session_has_no_sdr_stream() {
++		use VideoDynamicRange::{Hdr, Sdr};
++		assert!(matches!(takes_range(true, Sdr), Err(Refusal::Reason(_))));
++		for (launched, asked) in [(true, Hdr), (false, Sdr), (false, Hdr)] {
++			assert_eq!(takes_range(launched, asked), Ok(()), "{launched} {asked:?}");
++		}
++	}
++
+ 	/// A Moonlight client's ANNOUNCE, with `changes` to it; an empty value leaves the line out.
+ 	fn announce(changes: &[(&str, &str)]) -> Result<Announce, Refusal> {
+ 		let mut lines = vec![

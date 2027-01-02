@@ -24,7 +24,7 @@ fn test_unpinned_maps_to_the_default_and_native_drops_its_mapping() {
     let mut wanted = std::collections::BTreeMap::new();
     wanted.insert(racer, "GE-Proton9-20".to_owned());
     compat::set_mappings(&s.home(), &wanted, &Default::default()).unwrap();
-    let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games)).unwrap();
+    let got = shortcuts::sync(&s.ctx(), &s.home(), &refs(&games), &Default::default()).unwrap();
     assert!(got.problems.is_empty(), "{:?}", got.problems);
     let cfg = String::from_utf8(fs::read(s.at(SANDBOX_CFG)).unwrap()).unwrap();
     assert!(!cfg.contains(&format!("\"{racer}\"")), "{cfg}");
@@ -40,7 +40,7 @@ fn test_unpinned_maps_to_the_default_and_native_drops_its_mapping() {
     }));
     pinned.proton_drift_ok = false;
     let pinned = Game::parse(&pinned, &Roots::resolve(&s.paths)).unwrap();
-    let got = shortcuts::sync(&s.ctx(), &s.home(), &[&pinned]).unwrap();
+    let got = shortcuts::sync(&s.ctx(), &s.home(), &[&pinned], &Default::default()).unwrap();
     assert_eq!(
         got.problems,
         [
@@ -83,7 +83,7 @@ fn game(s: &Scene, tool: &str) -> Game {
 }
 
 fn sync(s: &Scene, g: &Game) {
-    shortcuts::sync(&s.ctx(), &s.home(), &[g]).unwrap();
+    shortcuts::sync(&s.ctx(), &s.home(), &[g], &Default::default()).unwrap();
 }
 
 #[test]
@@ -134,6 +134,34 @@ fn test_a_tool_picked_in_the_sandbox_steam_stays() {
     assert_eq!(mapped(&s, g.appid()), "proton_9");
 }
 
+/// A game left out of a start keeps its mapping, a tool picked in the
+/// sandbox Steam and podstage's own alike: the second still follows the
+/// default once the game is back. A removed game's goes.
+#[test]
+fn test_a_game_left_out_keeps_its_mapping() {
+    covers!("T-GAM-09", "R-GAM-20");
+    let s = world();
+    let g = game(&s, "");
+    let away = BTreeSet::from([g.appid()]);
+    let without = |away: &BTreeSet<u32>| {
+        shortcuts::sync(&s.ctx(), &s.home(), &[], away).unwrap();
+    };
+    sync(&s, &g);
+    without(&away);
+    assert_eq!(mapped(&s, g.appid()), "proton_experimental");
+    pick(&s, 0, "proton_9");
+    sync(&s, &g);
+    assert_eq!(mapped(&s, g.appid()), "proton_9");
+    pick(&s, g.appid(), "GE-Proton9-20");
+    without(&away);
+    without(&away);
+    sync(&s, &g);
+    assert_eq!(mapped(&s, g.appid()), "GE-Proton9-20");
+    without(&BTreeSet::new());
+    let left = compat::mapped_tools(&s.home()).unwrap();
+    assert_eq!(left.get(&g.appid()), None);
+}
+
 #[test]
 fn test_without_a_record_a_mapping_equal_to_the_default_is_podstages() {
     covers!("T-GAM-09", "R-GAM-20");
@@ -152,9 +180,9 @@ fn test_without_a_record_a_mapping_equal_to_the_default_is_podstages() {
     pick(&s, ours.appid(), "proton_experimental");
     pick(&s, picked.appid(), "GE-Proton9-20");
     let both = [&ours, &picked];
-    shortcuts::sync(&s.ctx(), &s.home(), &both).unwrap();
+    shortcuts::sync(&s.ctx(), &s.home(), &both, &Default::default()).unwrap();
     pick(&s, 0, "proton_9");
-    shortcuts::sync(&s.ctx(), &s.home(), &both).unwrap();
+    shortcuts::sync(&s.ctx(), &s.home(), &both, &Default::default()).unwrap();
     assert_eq!(mapped(&s, ours.appid()), "proton_9");
     assert_eq!(mapped(&s, picked.appid()), "GE-Proton9-20");
     // A sync that wrote nothing keeps a record too: the pick stays one
@@ -209,7 +237,7 @@ fn test_a_tool_maps_by_the_name_in_its_compatibilitytool_vdf() {
     }
     // Pinned by its vdf name: mapped, no problem named.
     let pinned = game(&s, "GE-Custom-10");
-    let got = shortcuts::sync(&s.ctx(), &s.home(), &[&pinned]).unwrap();
+    let got = shortcuts::sync(&s.ctx(), &s.home(), &[&pinned], &Default::default()).unwrap();
     assert!(got.problems.is_empty(), "{:?}", got.problems);
     assert_eq!(mapped(&s, pinned.appid()), "GE-Custom-10");
     // A choice in the sandbox Steam's picker of the other tool stays.

@@ -9,18 +9,20 @@ use std::time::Duration;
 use podstage_proto::Code;
 
 use super::pending::Opened;
-use super::{Install, desktop, install_unit, refresh_entries, systemctl, udev, unit, words};
+use super::{
+    Install, desktop, install_unit, nvidia, refresh_entries, systemctl, udev, unit, words,
+};
 use crate::doctor::firewall::{self, Gaps, Tool};
 use crate::doctor::{
     self, AVAHI_ENABLE, DESKTOP_REFRESH, FIREWALL_OPEN, Fix, Host, IMAGE_BUILD, IMAGE_PRUNE,
-    LINGER_ENABLE, NTSYNC_LOAD, OLD_IMAGES_REMOVE, OLD_UNIT, OLD_UNIT_DISABLE, UDEV_INSTALL,
-    UNIT_INSTALL,
+    LINGER_ENABLE, NTSYNC_LOAD, NVIDIA_FETCH, OLD_IMAGES_REMOVE, OLD_UNIT, OLD_UNIT_DISABLE,
+    UDEV_INSTALL, UNIT_INSTALL,
 };
 use crate::error::{Error, Result};
 use crate::fsx;
 use crate::podman::calls;
-use crate::podman::image;
 use crate::podman::prune::{self, KeptWhy, Pruned};
+use crate::podman::renew::{self, Done};
 use crate::run::{Caller, Cmd, Ctx, Outcome, Progress};
 
 const NTSYNC_FILE: &str = "/etc/modules-load.d/ntsync.conf";
@@ -143,9 +145,11 @@ pub(crate) fn user_commands(ctx: &Ctx, fix: Fix) -> Vec<String> {
             .iter()
             .map(|i| format!("podman image rm -- {}", i.id))
             .collect(),
-        id if id == IMAGE_BUILD.id => vec![image::planned(ctx)],
-        id if id == IMAGE_PRUNE.id => prune::superseded_builds(ctx)
+        id if id == IMAGE_BUILD.id => vec![renew::planned(ctx)],
+        id if id == NVIDIA_FETCH.id => vec!["podstage setup --nvidia-graphics".to_owned()],
+        id if id == IMAGE_PRUNE.id => prune::beside(ctx)
             .unwrap_or_default()
+            .superseded
             .iter()
             .map(|(id, _)| format!("podman image rm -- {id}"))
             .collect(),
@@ -171,6 +175,7 @@ pub(crate) fn user_commands(ctx: &Ctx, fix: Fix) -> Vec<String> {
 /// image build; a busy lock stays `Code::Busy`.
 pub(crate) fn run_user(
     ctx: &Ctx,
+    host: &Host,
     caller: &Caller,
     fix: Fix,
     progress: &dyn Progress,
@@ -198,11 +203,18 @@ pub(crate) fn run_user(
             .map(|()| format!("{OLD_UNIT} disabled and stopped"))
             .map_err(|e| Error::new(Code::FixFailed, e)),
         id if id == OLD_IMAGES_REMOVE.id => remove_old_images(ctx),
-        id if id == IMAGE_BUILD.id => match image::build(ctx, progress) {
-            Ok(()) => Ok(format!("{} built", ctx.paths.session_image())),
+        id if id == IMAGE_BUILD.id => match renew::image(ctx, progress) {
+            Ok(Done::Built) => Ok(format!("{} built", ctx.paths.session_image())),
+            Ok(Done::Swapped) => Ok(format!(
+                "{} is the image before again, nothing was built",
+                ctx.paths.session_image()
+            )),
             Err(e) if e.code == Code::Busy => Err(e),
             Err(e) => Err(Error::new(Code::BuildFailed, e.detail)),
         },
+        id if id == NVIDIA_FETCH.id => {
+            nvidia::fetch(ctx, host.root(), &crate::fsx::free, progress).map_err(failed)
+        }
         id if id == IMAGE_PRUNE.id => {
             let pruned = prune::prune(ctx).map_err(failed)?;
             Ok(pruned_text(&pruned, caller))

@@ -300,12 +300,10 @@ fn test_builders_refuse_what_podman_cannot_have() {
     let msg = refused_by_builder(|p| p.image(IMG_A).add());
     assert!(msg.contains("already in the table"), "{msg}");
     let msg = refused_by_builder(|p| {
-        p.image(IMG_B)
-            .name("localhost/a:1")
-            .name("localhost/a:2")
-            .add();
+        p.image(IMG_B).name("localhost/a:1").add();
+        p.image("cccccccccccc3333").name("localhost/a:1").add();
     });
-    assert!(msg.contains("second tag"), "{msg}");
+    assert!(msg.contains("already in the table"), "{msg}");
 }
 
 #[test]

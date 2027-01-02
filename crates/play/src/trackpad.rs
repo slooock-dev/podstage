@@ -3,6 +3,7 @@
 //! the speed and the slack of the mouse, the force of a click.
 
 use podstage_proto::api::Surface;
+use podstage_sdlui::controller::Controller;
 
 /// The mouse's travel for a stroke across the whole trackpad, in pixels of
 /// the stream.
@@ -34,11 +35,18 @@ pub enum RightTrackpad {
 
 impl RightTrackpad {
     /// Steam's where Steam shows, unless the pointer is set to *Desktop*,
-    /// whose trackpad clicks are to hit windows. Without a known surface
-    /// the mouse, which works on each.
-    pub fn of(surface: Option<Surface>, desktop_pointer: bool) -> RightTrackpad {
+    /// whose trackpad clicks are to hit windows, or the pad is sent as one
+    /// without trackpads. Without a known surface the mouse, which works on
+    /// each.
+    pub fn of(
+        surface: Option<Surface>,
+        desktop_pointer: bool,
+        controller: Controller,
+    ) -> RightTrackpad {
         match surface {
-            Some(Surface::Bigpicture) if !desktop_pointer => RightTrackpad::Steam,
+            Some(Surface::Bigpicture) if !desktop_pointer && controller.is_automatic() => {
+                RightTrackpad::Steam
+            }
             _ => RightTrackpad::Mouse,
         }
     }
@@ -115,7 +123,7 @@ mod tests {
 
     #[test]
     fn the_pointer_setting_and_the_surface_place_the_right_trackpad() {
-        covers!("F-PLY-05", "F-RMT-07");
+        covers!("F-PLY-05", "F-PLY-19", "F-RMT-07");
         use RightTrackpad::{Mouse, Steam};
         for (surface, desktop, who) in [
             (Some(Surface::Bigpicture), false, Steam),
@@ -124,7 +132,11 @@ mod tests {
             (Some(Surface::Podstage), true, Mouse),
             (None, false, Mouse),
         ] {
-            assert_eq!(RightTrackpad::of(surface, desktop), who, "{surface:?}");
+            let of = |controller| RightTrackpad::of(surface, desktop, controller);
+            assert_eq!(of(Controller::Automatic), who, "{surface:?}");
+            // Sent as a pad without trackpads, it is the mouse everywhere.
+            assert_eq!(of(Controller::Xbox), Mouse, "{surface:?}");
+            assert_eq!(of(Controller::PlayStation), Mouse, "{surface:?}");
         }
     }
 

@@ -356,19 +356,22 @@ pub fn serve(
     let Ok(Opened::Regular(file, meta)) = dir.open_regular(name) else {
         return Err(none());
     };
+    picture(file, &meta).ok_or_else(none)
+}
+
+/// The open `file` as an answer: a PNG or JPEG of at most
+/// `body_image_bytes` by its first bytes, else None.
+pub(crate) fn picture(file: std::fs::File, meta: &std::fs::Metadata) -> Option<Served> {
     if meta.len() > BODY_IMAGE_BYTES {
-        return Err(none());
+        return None;
     }
-    let data = fsx::read_capped(file, BODY_IMAGE_BYTES)
-        .map_err(|_| none())?
-        .ok_or_else(none)?;
-    let mime = match image_ext(&data) {
-        Some("png") => "image/png",
-        Some(_) => "image/jpeg",
-        None => return Err(none()),
+    let data = fsx::read_capped(file, BODY_IMAGE_BYTES).ok()??;
+    let mime = match image_ext(&data)? {
+        "png" => "image/png",
+        _ => "image/jpeg",
     };
-    let etag = format!("\"{:x}-{:x}\"", mtime_ns(&meta), meta.len());
-    Ok(Served { data, mime, etag })
+    let etag = format!("\"{:x}-{:x}\"", mtime_ns(meta), meta.len());
+    Some(Served { data, mime, etag })
 }
 
 /// [`serve`] would answer `art[slot]` by its path, kind and name; the

@@ -12,6 +12,7 @@ use podstage_core::error::Error;
 use podstage_core::ops::settings::{self, AppSettings, SettingsPatch};
 use podstage_core::paths::Paths;
 use podstage_core::run::{Caller, Ctx};
+use podstage_core::steam::shared::{self, Place};
 use podstage_core::sys::Clock;
 use podstage_proto::Code;
 use podstage_proto::api::{AppImageState, LoginStart};
@@ -60,7 +61,12 @@ fn test_get_lists_every_setting() {
     let dir = plain_dir();
     let ctx = ctx(dir.path());
     let now = settings::get(&ctx, Caller::Local).unwrap();
-    assert_eq!(now.host, HostConfig::default());
+    // Without a file this is a new install.
+    let new = HostConfig {
+        close_desktop_steam: false,
+        ..HostConfig::default()
+    };
+    assert_eq!(now.host, new);
     assert!(
         now.host.mouse_keyboard,
         "mouse and keyboard pass by default"
@@ -73,6 +79,7 @@ fn test_get_lists_every_setting() {
             game_dirs: Vec::new(),
             tray_load: TrayLoad::Always,
             notifications: true,
+            build_image: true,
             login_start_offered: false,
             login_start: LoginStart::Off,
             menu_entry: false,
@@ -275,4 +282,54 @@ fn test_game_dir_add_and_remove() {
     assert_eq!(e.detail, "/srv/none is not in the list");
     settings::remove_game_dir(&ctx, Caller::Local, &link).unwrap();
     assert!(dirs().is_empty());
+}
+
+/// The folder of the host's own Steam library: set on the host only, made
+/// a library, and nothing made of one that is refused.
+#[test]
+fn test_the_steam_library_folder_is_set_and_made() {
+    covers!("F-PRV-12");
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let ctx = ctx(&root);
+    let home = ctx.paths.home.clone().unwrap();
+    let desktop = home.join(".local/share/Steam");
+    fs::create_dir_all(desktop.join("steamapps")).unwrap();
+    let text = || fs::read_to_string(ctx.paths.config_file()).unwrap_or_default();
+    let set = |dir: &str| settings::set_steam_library(&ctx, Caller::Local, dir);
+
+    let device = podstage_testkit::device();
+    let e = settings::set_steam_library(&ctx, device, "~/steam").unwrap_err();
+    assert_eq!(e.code, Code::LocalOnly);
+    fs::write(root.join("file"), "").unwrap();
+    for bad in [
+        "steam",
+        "/usr/share/steam",
+        "~/.local/share/Steam",
+        "~/.local/share/Steam/below",
+        root.join("none/steam").to_str().unwrap(),
+        root.join("file").to_str().unwrap(),
+        ctx.paths.data_dir.join("homes").to_str().unwrap(),
+    ] {
+        let e = set(bad).unwrap_err();
+        assert_eq!(e.code, Code::Invalid, "{bad}: {e}");
+        let keys: Vec<String> = fields(&e).into_keys().collect();
+        assert!(keys[0].ends_with("steam_library"), "{bad}: {e}");
+    }
+    assert!(!home.join("steam").exists() && !desktop.join("below").exists());
+    assert_eq!(text(), "");
+
+    // Stored resolved, `~/...` inside the home.
+    fs::create_dir_all(home.join("disk")).unwrap();
+    symlink(home.join("disk"), root.join("link")).unwrap();
+    let now = set(root.join("link/steam").to_str().unwrap()).unwrap();
+    assert_eq!(now, Place::Shared(home.join("disk/steam")));
+    assert!(text().contains("steam_library = \"~/disk/steam\""));
+    assert!(home.join("disk/steam/steamapps").is_dir());
+    shared::ready(&ctx, &home.join("disk/steam")).unwrap();
+
+    // Back to the default: the folder stays, the key goes.
+    assert_eq!(set("").unwrap(), Place::Home);
+    assert!(!text().contains("steam_library"), "{}", text());
+    assert!(home.join("disk/steam/steamapps").is_dir());
 }

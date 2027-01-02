@@ -131,6 +131,7 @@ impl Shared {
             route: *route,
             caller: Some(Caller::Local),
             peer: None,
+            tls: false,
             token: None,
             captures,
             query: BTreeMap::new(),

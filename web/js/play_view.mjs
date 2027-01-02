@@ -102,8 +102,13 @@ export function tilesView(model, on) {
   ];
 }
 
-// What a Moonlight adds and opens.
+// What a Moonlight adds and opens; no address while its ports are closed.
 export function connectView(info) {
+  if (!info.addresses.length) {
+    return el("div", { class: "connect" },
+      el("p", { class: "muted" }, "Moonlight"),
+      el("p", {}, t("Moonlight cannot reach podstage: access from the network is off. Switch it on in Setup first.")));
+  }
   return el("div", { class: "connect" },
     el("p", { class: "muted" }, "Moonlight"),
     el("p", {}, t("Add the host {name} in Moonlight and open {app}.", { name: info.name, app: info.app })),

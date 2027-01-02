@@ -4,15 +4,18 @@
 //! what runs and streams, and asks the streamer's gate about every RTSP
 //! request. [`Moonshine`] is the real engine; the tests drive a fake one.
 
+mod beside;
 mod browser;
 mod library;
 mod preview;
 pub mod probe;
 
+use std::fmt;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_shutdown::ShutdownManager;
@@ -36,8 +39,9 @@ use tokio::sync::broadcast;
 
 use crate::session::gate::RtspGate;
 
+pub use beside::{Join, Joined};
 pub use library::{APP_HOME, AppEnv, MOUSE_KEYBOARD, SESSION_BUS, input_limit};
-use library::{WSI_LAYER, application, library_config, manager_settings, start_line};
+use library::{WSI_LAYER, library_config, manager_settings, own_guide, start_line, starting};
 
 /// Where the engine is with its stream session; none at all is `None` in
 /// [`Engine::status`].
@@ -101,10 +105,20 @@ pub enum Event {
 }
 
 /// The input stream's AES key and its id, checked by the streamer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Keys {
     pub key: [u8; 16],
     pub key_id: i64,
+}
+
+/// Without the key, so that no log of a [`Launch`] or [`Resume`] can hold it.
+impl fmt::Debug for Keys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Keys")
+            .field("key", &"<redacted>")
+            .field("key_id", &self.key_id)
+            .finish()
+    }
 }
 
 /// A launch: the app, the client's mode, keys and audio.
@@ -118,6 +132,10 @@ pub struct Launch {
     pub hdr: bool,
     /// The client's identity, as the service named it.
     pub device: Option<String>,
+    /// The client sends Guide itself, Select held stays Select.
+    pub own_guide: bool,
+    /// The client takes picture and sound encrypted alone.
+    pub sealed: bool,
 }
 
 /// New keys for the running stream session.
@@ -127,6 +145,8 @@ pub struct Resume {
     pub audio: Audio,
     pub hdr: bool,
     pub device: Option<String>,
+    pub own_guide: bool,
+    pub sealed: bool,
 }
 
 /// A browser stream to start or join: the page's request, with the
@@ -171,6 +191,19 @@ pub trait Engine: Send + Sync + 'static {
     fn launch(&self, launch: Launch) -> impl Future<Output = Result<(), Failed>> + Send;
     /// Hands new keys to the running stream session.
     fn resume(&self, resume: Resume) -> impl Future<Output = Result<(), Failed>> + Send;
+    /// Tells the client that plays `body`; false while it is not there.
+    fn tell(&self, body: Vec<u8>) -> impl Future<Output = bool> + Send;
+    /// Every body the client that plays tells from now on. Nobody else is
+    /// heard here: not a device beside it, not a game.
+    fn heard(&self) -> broadcast::Receiver<Vec<u8>>;
+    /// Lets a device stream beside the one that plays, with an encoder of
+    /// its own; its RTSP handshake follows. Why not otherwise.
+    fn join(&self, join: Join) -> impl Future<Output = Result<(), String>> + Send;
+    /// The devices beside the one that plays, one in its handshake included.
+    fn joined(&self) -> impl Future<Output = Vec<Joined>> + Send;
+    /// Ends the stream of `device` beside the one that plays, `farewell`
+    /// the last it is told; done also when it has none.
+    fn part(&self, device: &str, farewell: Vec<u8>) -> impl Future<Output = ()> + Send;
     /// Ends the stream session and its app; done also when none ran.
     fn cancel(&self) -> impl Future<Output = Result<(), String>> + Send;
     /// Streams to a browser: starts compositor and app without a stream
@@ -202,11 +235,16 @@ pub struct Moonshine {
     no_codec: Option<ProbeProblem>,
     /// Parity shards per 100 data shards of the video.
     fec: u8,
+    /// True while the client that streams sends Guide itself: every pad of
+    /// the session reads it ([`library_config`]'s copy of the same switch).
+    own_guide: Arc<AtomicBool>,
     /// The session D-Bus address and the sandbox HOME every app gets
-    /// ([`application`]).
+    /// ([`starting`]).
     app: AppEnv,
     events: broadcast::Sender<Event>,
     shutdown: ShutdownManager<ShutdownReason>,
+    /// What the client that plays tells ([`Engine::heard`]).
+    says: broadcast::Sender<Vec<u8>>,
     _rtsp: RtspServer,
     _gpu: GpuContext,
 }
@@ -251,6 +289,9 @@ impl Moonshine {
             hdr: probed.hdr_supported && config.compositor.hdr,
             pyrowave: probed.pyrowave_supported,
             fps_millihz: true,
+            own_guide: true,
+            sealed: config.stream.video.encrypt,
+            beside: true,
         };
         tracing::info!(?capabilities, gpu = probed.gpu_name, "capabilities probed");
         if let Some(problem) = &no_codec {
@@ -268,6 +309,8 @@ impl Moonshine {
         }
 
         let mut settings = manager_settings(&config, input);
+        let (says, _) = broadcast::channel(16);
+        settings.client_says = Some(says.clone());
         let home = app.home.as_ref().map(PathBuf::from);
         if let (Some((thumbnails, pictures)), Some(home)) = (preview::pictures(file), home) {
             tracing::info!(
@@ -295,9 +338,11 @@ impl Moonshine {
             capabilities,
             no_codec,
             fec: config.stream.video.fec_percentage,
+            own_guide: own_guide(&config),
             app,
             events,
             shutdown,
+            says,
             _rtsp: rtsp,
             _gpu: gpu,
         })
@@ -394,9 +439,13 @@ fn stream_info(info: &moonshine::session::stream::video::StreamInfo) -> StreamIn
 
 /// The library's keys of a launch or resume, with stream IDs of their own:
 /// the head's are never used. A gated manager binds them to no address
-/// until the client's RTSP SETUP.
-fn library_keys(keys: &Keys) -> SessionKeyData {
-    SessionKeyData::new(keys.key.to_vec(), keys.key_id)
+/// until the client's RTSP SETUP. With `sealed` the library refuses an
+/// ANNOUNCE of this client without the ciphers of picture and sound.
+fn library_keys(keys: &Keys, sealed: bool) -> SessionKeyData {
+    SessionKeyData {
+        sealed,
+        ..SessionKeyData::new(keys.key.to_vec(), keys.key_id)
+    }
 }
 
 fn channels(audio: &Audio) -> AudioChannels {
@@ -420,13 +469,13 @@ impl Engine for Moonshine {
             launch.mode.millihz()
         );
         let request = LaunchRequest {
-            application: application(launch.app, &self.app),
+            application: starting(launch.app, &self.app).await,
             application_id: launch.app_id,
             width: launch.mode.width,
             height: launch.mode.height,
             refresh_rate: launch.mode.fps,
             refresh_rate_millihz: launch.mode.millihz(),
-            keys: library_keys(&launch.keys),
+            keys: library_keys(&launch.keys, launch.sealed),
             audio_channels: channels(&launch.audio),
             audio_channel_mask: launch.audio.mask,
             hdr: launch.hdr,
@@ -436,13 +485,13 @@ impl Engine for Moonshine {
         };
         SessionBackend::launch(&self.manager, request)
             .await
-            .map(|_| ())
+            .map(|_| self.own_guide.store(launch.own_guide, Ordering::Relaxed))
             .map_err(|(status, text)| Failed { status, text })
     }
 
     async fn resume(&self, resume: Resume) -> Result<(), Failed> {
         let request = ResumeRequest {
-            keys: library_keys(&resume.keys),
+            keys: library_keys(&resume.keys, resume.sealed),
             audio_channels: Some(channels(&resume.audio)),
             hdr: Some(resume.hdr),
             client: resume.device,
@@ -450,8 +499,28 @@ impl Engine for Moonshine {
         };
         SessionBackend::resume(&self.manager, request)
             .await
-            .map(|_| ())
+            .map(|_| self.own_guide.store(resume.own_guide, Ordering::Relaxed))
             .map_err(|(status, text)| Failed { status, text })
+    }
+
+    async fn tell(&self, body: Vec<u8>) -> bool {
+        self.manager.tell_client(body).await
+    }
+
+    fn heard(&self) -> broadcast::Receiver<Vec<u8>> {
+        self.says.subscribe()
+    }
+
+    async fn join(&self, join: Join) -> Result<(), String> {
+        beside::join(&self.manager, join).await
+    }
+
+    async fn joined(&self) -> Vec<Joined> {
+        beside::joined(&self.manager).await
+    }
+
+    async fn part(&self, device: &str, farewell: Vec<u8>) {
+        self.manager.end_beside(device, farewell).await;
     }
 
     async fn cancel(&self) -> Result<(), String> {
@@ -459,8 +528,10 @@ impl Engine for Moonshine {
     }
 
     async fn browser(&self, start: BrowserStart) -> Result<StreamLink, String> {
-        let app = application(start.app.clone(), &self.app);
-        browser::stream(&self.manager, self.capabilities, self.fec, app, start).await
+        let app = starting(start.app.clone(), &self.app).await;
+        let link = browser::stream(&self.manager, self.capabilities, self.fec, app, start).await?;
+        self.own_guide.store(false, Ordering::Relaxed);
+        Ok(link)
     }
 
     async fn status(&self) -> Option<Status> {
@@ -526,73 +597,4 @@ pub fn canonical(peer: SocketAddr) -> IpAddr {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::session::gate::Sources;
-    use moonshine::rtsp::{RtspGate as _, RtspStep as Lib};
-
-    /// The streamer's manager binds every client's streams to the address
-    /// of its admitted RTSP SETUP: it is built only through the gated RTSP
-    /// server. An ungated manager streams to any address that pings, and
-    /// a browser stream on it is not refused, silently.
-    #[tokio::test]
-    async fn the_streamer_s_manager_is_gated() {
-        podstage_testkit::covers!("F-HST-09");
-        let file: SessionFile = serde_json::from_value(serde_json::json!({
-            "session": "stream-b",
-            "started": 1_700_000_000u64,
-            "address": "127.0.0.1",
-            "ports": { "rtsp": 0, "video": 48108, "control": 48109, "audio": 48111 },
-            "hdr": false,
-            "surface": "bigpicture",
-            "app": { "title": "Steam Big Picture", "command": ["/usr/local/bin/podstage-session-app"], "steam_integration": true },
-            "share_dir": "/run/podstage",
-        }))
-        .expect("session file");
-        let config = library_config(&file).expect("config");
-        let shutdown = ShutdownManager::<ShutdownReason>::new();
-        let gate = Arc::new(RtspGate::new());
-        let (manager, _rtsp) = library(
-            &config,
-            manager_settings(&config, input_limit(None)),
-            file.session.as_str(),
-            0,
-            &GpuContext::new(),
-            &shutdown,
-            gate,
-        )
-        .await
-        .expect("library");
-        assert!(manager.gated());
-        let _ = shutdown.trigger_shutdown(ShutdownReason::AppQuit);
-    }
-
-    /// The library's RTSP hook asks the streamer's gate about each step
-    /// as the step it is: a step mapped to another would refuse the
-    /// client's handshake, or admit one the gate refuses.
-    #[test]
-    fn the_library_hook_asks_the_gate_about_each_step_as_it_is() {
-        podstage_testkit::covers!("F-HST-09");
-        let gate = Arc::new(RtspGate::new());
-        let client = IpAddr::from([192, 0, 2, 60]);
-        gate.arm(Sources::Client(client));
-        let keeper = Gatekeeper(gate);
-        let from = |text: &str| -> SocketAddr { text.parse().expect("address") };
-        let (at, mapped) = (from("192.0.2.60:40000"), from("[::ffff:192.0.2.60]:40001"));
-        assert!(!keeper.admit(from("192.0.2.61:40000"), &Lib::Options));
-        assert!(keeper.admit(at, &Lib::Options));
-        assert!(keeper.admit(at, &Lib::Describe));
-        assert!(!keeper.admit(at, &Lib::Other));
-        // An IPv4-mapped peer is the same client.
-        assert!(keeper.admit(mapped, &Lib::Setup("video".into())));
-        assert!(
-            !keeper.admit(at, &Lib::Setup("video".into())),
-            "set up twice"
-        );
-        assert!(keeper.admit(at, &Lib::Setup("audio".into())));
-        assert!(keeper.admit(at, &Lib::Announce));
-        assert!(!keeper.admit(at, &Lib::Other));
-        assert!(keeper.admit(at, &Lib::Play));
-        assert!(!keeper.admit(at, &Lib::Options), "one handshake per arm");
-    }
-}
+mod tests;

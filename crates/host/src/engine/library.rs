@@ -1,9 +1,15 @@
 //! What the engine hands the stream library from the session: its
 //! configuration from `session.json` and the app's config.
 
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
 use moonshine::clients::Permissions;
 use moonshine::config::{ApplicationConfig, Config};
 use moonshine::session::manager::SessionSettings;
+use podstage_core::steam::shm;
+use podstage_core::sys::{Procs, SystemProcs};
 use podstage_proto::api::Surface;
 use podstage_proto::host::AppCommand;
 use podstage_proto::session_files::SessionFile;
@@ -56,6 +62,36 @@ pub(super) fn start_line(app: &AppCommand, layer: bool) -> String {
     )
 }
 
+/// The library's config of `app` for its start now ([`application`]), with
+/// room in `/dev/shm` for a Steam ([`free_shm`]).
+pub(super) async fn starting(app: AppCommand, env: &AppEnv) -> ApplicationConfig {
+    let config = application(app.clone(), env);
+    let said = tokio::task::spawn_blocking(move || {
+        free_shm(&app, &SystemProcs::new(), Path::new(shm::SHM))
+    });
+    if let Ok(Some(said)) = said.await {
+        tracing::info!("{said}");
+    }
+    config
+}
+
+/// Makes room in `dir` (`/dev/shm`) before `app` starts, when that is a
+/// Steam: removes what an ended one left there ([`shm::clear`]), and says
+/// what became of it, for the log. Every Steam of a session starts as its
+/// app and ends with it, so this one place meets them all but a Steam that
+/// restarts itself, which leaves one more set until the next start.
+fn free_shm(app: &AppCommand, procs: &dyn Procs, dir: &Path) -> Option<String> {
+    if !app.steam_integration {
+        return None;
+    }
+    match shm::clear(procs, dir) {
+        Ok(Some(0)) => None,
+        Ok(Some(n)) => Some(format!("removed {n} memory segments of an ended Steam")),
+        Ok(None) => Some("a Steam may still run: its memory segments stay".to_owned()),
+        Err(e) => Some(format!("the memory segments of an ended Steam stay: {e}")),
+    }
+}
+
 /// What the app gets from the streamer's environment beyond the library's
 /// own variables, read once by `main`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -90,7 +126,7 @@ impl AppEnv {
 /// start in the container, its cgroup is read-only) and the sandbox HOME
 /// as `HOME` and working directory, in place of the streamer's. Steam
 /// controls the compositor only where the app says so.
-pub(super) fn application(app: AppCommand, env: &AppEnv) -> ApplicationConfig {
+fn application(app: AppCommand, env: &AppEnv) -> ApplicationConfig {
     let mut vars = std::collections::BTreeMap::new();
     if let Some(bus) = &env.bus {
         vars.insert(SESSION_BUS.to_owned(), bus.clone());
@@ -121,6 +157,12 @@ pub(super) fn manager_settings(config: &Config, input: u32) -> SessionSettings {
         input_limit: input,
         ..SessionSettings::from(config)
     }
+}
+
+/// The switch every pad of a session with `config` reads: true turns the
+/// Select rule (`host.guide_hold_ms`) off.
+pub(super) fn own_guide(config: &Config) -> Arc<AtomicBool> {
+    config.stream.control.gamepad.home_button.own_home.clone()
 }
 
 /// The library's configuration from `session.json`: its own defaults for
@@ -162,8 +204,13 @@ fn settings(file: &SessionFile) -> Result<serde_json::Value, String> {
             "timeout": u64::MAX,
             "video": {
                 "port": file.ports.video,
-                // The client's bitrate holds, as with plain GameStream.
-                "adaptive_bitrate": false,
+                // Offered, not forced: a client that does not ask for the
+                // picture's cipher gets it plain.
+                "encrypt": true,
+                // Steers only a stream whose client reports the arrival of
+                // its packets (0x5547), never above the client's bitrate. A
+                // Moonlight sends no report: its bitrate holds.
+                "adaptive_bitrate": true,
                 "dynamic_hdr": false,
             },
             "control": {

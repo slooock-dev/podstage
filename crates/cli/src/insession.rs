@@ -61,6 +61,9 @@ pub enum Saves {
         #[arg(long)]
         skip: Option<String>,
     },
+    /// The sync ahead of the game end for the vaults `roots` (`:`-joined)
+    /// of games that left a process behind.
+    Interim { roots: String },
 }
 
 /// `podstage game-run <id> [-- <chain>... | <argument>...]`: `args` are the
@@ -104,8 +107,8 @@ pub fn game_run(paths: Result<Paths>, inside: &Inside, args: &[OsString]) -> Exi
     }
 }
 
-/// `podstage saves <pre|post|resolve|restore|watch|reconcile> ...`. The
-/// watcher's vaults and the reconcile's anchor are `inside.vaults`, which
+/// `podstage saves <pre|post|resolve|restore|watch|reconcile|interim> ...`. The
+/// watcher's vaults and the anchor of the other two are `inside.vaults`, which
 /// the host set; never a file the session can write.
 pub fn saves(paths: Result<Paths>, inside: &Inside, cmd: Saves) -> ExitCode {
     let paths = match paths {
@@ -125,22 +128,17 @@ pub fn saves(paths: Result<Paths>, inside: &Inside, cmd: Saves) -> ExitCode {
                 .filter(|p| !p.is_empty())
                 .map(PathBuf::from)
                 .collect();
-            return match reconcile::inside(&ctx, &inside.vaults, &watch::roots(&roots), &skip, last)
-            {
-                Ok(lines) => {
-                    let mut out = std::io::stdout().lock();
-                    for line in lines {
-                        // The log lines are in the vault's log.txt too; a
-                        // final pass's first line is its vault results.
-                        let _ = writeln!(out, "{line}");
-                    }
-                    ExitCode::SUCCESS
-                }
-                Err(e) => {
-                    eprintln!("podstage saves reconcile: {}", e.detail);
-                    status(runner::FAILED)
-                }
-            };
+            let roots = watch::roots(&roots);
+            return said(
+                "reconcile",
+                reconcile::inside(&ctx, &inside.vaults, &roots, &skip, last),
+            );
+        }
+        Saves::Interim { roots } => {
+            return said(
+                "interim",
+                runner::interim(&ctx, inside, &watch::roots(&roots)),
+            );
         }
         Saves::Pre { vault, pid, game } => SavesRun::Pre { vault, pid, game },
         Saves::Post { vault } => SavesRun::Post { vault },
@@ -148,6 +146,24 @@ pub fn saves(paths: Result<Paths>, inside: &Inside, cmd: Saves) -> ExitCode {
         Saves::Restore { vault, snapshot } => SavesRun::Restore { vault, snapshot },
     };
     status(runner::saves(&ctx, &run))
+}
+
+/// Prints the lines of a `saves <role>` the host runs. The log lines are in
+/// the vault's `log.txt` too; a final pass's first line is its vault results.
+fn said(role: &str, ran: Result<Vec<String>>) -> ExitCode {
+    match ran {
+        Ok(lines) => {
+            let mut out = std::io::stdout().lock();
+            for line in lines {
+                let _ = writeln!(out, "{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("podstage saves {role}: {}", e.detail);
+            status(runner::FAILED)
+        }
+    }
 }
 
 /// `podstage healthcheck`.
@@ -173,9 +189,14 @@ pub fn perf_probe(paths: Result<Paths>, share: &Path) -> ExitCode {
 }
 
 /// `podstage launch-when-ready <id>`.
-pub fn launch_when_ready(paths: Result<Paths>, at: &Queued, id: &str) -> ExitCode {
+pub fn launch_when_ready(
+    paths: Result<Paths>,
+    at: &Queued,
+    id: &str,
+    report_end: bool,
+) -> ExitCode {
     match paths {
-        Ok(paths) => status(launch::run(&Ctx::system(paths), at, id)),
+        Ok(paths) => status(launch::run(&Ctx::system(paths), at, id, report_end)),
         Err(e) => {
             eprintln!("podstage: {}", e.detail);
             status(runner::FAILED)

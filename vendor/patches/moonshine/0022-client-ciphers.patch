@@ -1,0 +1,1253 @@
+Why: the picture's and the sound's encryption was fixed by the client that started the stream, so a device that asks for other ciphers could not take a running stream over and was refused with RTSP 500: a browser's stream by podstage's client, a podstage client's by a Moonlight that encrypts sound only. Whether packets are encrypted now belongs to the client's keys and changes with them in one step. Each waiting packet names the client it was made for, and the sender drops those of the client before. To check when moonshine is updated: every place that makes picture or sound packets takes the cipher and `MadeFor` from one reading of the keys, and every sender or repeat of them asks `ClientAddress::takes` right before it sends, or packets of one client reach the next without an error; the parity of a sound block is sent only when all its packets were made for one client, or it gives away those of the client before; `SessionCiphers::video` and `audio` are set in rtsp/announce.rs alone; `ResumeState::mismatch` compares no encryption.
+diff --git a/src/rtsp/announce.rs b/src/rtsp/announce.rs
+index 6c3162d..a7186b2 100644
+--- a/src/rtsp/announce.rs
++++ b/src/rtsp/announce.rs
+@@ -130,6 +130,7 @@ impl Announce {
+ 			ciphers: SessionCiphers {
+ 				cipher,
+ 				audio_aead: cipher::audio_aead_requested(text(sdp, cipher::AUDIO_AEAD_ATTRIBUTE)),
++				..Default::default()
+ 			},
+ 			audio_packet_ms: required(sdp, "x-nv-aqos.packetDuration")?,
+ 			audio_qos: required::<String>(sdp, "x-nv-aqos.qosTrafficType")? != "0",
+@@ -214,7 +215,6 @@ impl Announce {
+ 			max_reference_frames: reference_frames(self.reference_frames, fps),
+ 			full_range: self.full_range(hdr_format),
+ 			rec601: self.rec601(),
+-			encrypt_video: config.encrypt && self.encryption_flags & EncryptionFlags::Video as u8 != 0,
+ 			launch_bitrate_kbps: bitrate_kbps as u32,
+ 			audio_bitrate: Some(audio_bitrate),
+ 			audio_repeat_bps: audio.redundancy.then(|| audio.data_wire_bps()),
+@@ -225,11 +225,12 @@ impl Announce {
+ 				.map(|calibration| calibration.display_luminance()),
+ 			dvr: None,
+ 		};
+-		let streams = Streams {
+-			video,
+-			audio,
+-			ciphers: self.ciphers,
++		let ciphers = SessionCiphers {
++			video: config.encrypt && self.encryption_flags & EncryptionFlags::Video as u8 != 0,
++			audio: audio.encrypt_audio,
++			..self.ciphers
+ 		};
++		let streams = Streams { video, audio, ciphers };
+ 		self.log(&streams);
+ 		Ok(streams)
+ 	}
+@@ -475,6 +476,33 @@ mod tests {
+ 		announce(changes)?.negotiate(&VideoStreamConfig::default(), NetworkLink::default(), None)
+ 	}
+ 
++	/// A host that offers the picture's cipher gives it to the client that asks for it alone, and the
++	/// sound's likewise.
++	#[test]
++	fn a_client_gets_the_encryption_it_asks_for() {
++		let config = |encrypt| VideoStreamConfig {
++			encrypt,
++			..VideoStreamConfig::default()
++		};
++		for (offered, asked, video, audio) in [
++			(true, "7", true, true),
++			(true, "5", false, true),
++			(true, "3", true, false),
++			(true, "", false, false),
++			(false, "7", false, true),
++		] {
++			let announce = announce(&[("x-ss-general.encryptionEnabled", asked)]).unwrap();
++			let streams = announce
++				.negotiate(&config(offered), NetworkLink::default(), None)
++				.unwrap();
++			assert_eq!(
++				(streams.ciphers.video, streams.ciphers.audio),
++				(video, audio),
++				"{asked:?}"
++			);
++		}
++	}
++
+ 	#[test]
+ 	fn a_moonlight_client_gets_what_it_asks_for() {
+ 		let Streams { video, audio, .. } = streams(&[]).unwrap();
+diff --git a/src/session/browser.rs b/src/session/browser.rs
+index 477943c..6753289 100644
+--- a/src/session/browser.rs
++++ b/src/session/browser.rs
+@@ -127,9 +127,6 @@ impl BrowserStreamRequest {
+ 				channel_mask(self.audio_channels),
+ 				self.audio_channels == AudioChannels::Stereo,
+ 			),
+-			// A browser gets plain Opus either way; a Moonlight client that takes over asks for
+-			// encrypted audio (Moonlight does on a LAN), and the running encoder must match.
+-			encrypt_audio: true,
+ 			..Default::default()
+ 		};
+ 		Ok((video, audio))
+diff --git a/src/session/handshake.rs b/src/session/handshake.rs
+index 6036c19..699577f 100644
+--- a/src/session/handshake.rs
++++ b/src/session/handshake.rs
+@@ -202,9 +202,9 @@ impl ResumeState {
+ 	}
+ 
+ 	/// Why a resuming Moonlight client cannot use the running streams, if it cannot. The encoders
+-	/// and packetizers keep the settings they started with, and another client (or a browser)
+-	/// may have started them. Only the size of the video packets can change, as a client's network
+-	/// does, but not from or to jumbo packets: those need a link that carries them.
++	/// keep the settings they started with, and another client (or a browser) may have started
++	/// them. What is encrypted follows the client, and so does the size of the video packets, but
++	/// not from or to jumbo packets: those need a link that carries them.
+ 	fn mismatch(&self, video: &VideoStreamContext, audio: &AudioStreamContext) -> Option<String> {
+ 		let (running, running_audio) = (&self.video, &self.audio);
+ 		let differences = [
+@@ -231,18 +231,6 @@ impl ResumeState {
+ 			(running.packet_size != video.packet_size
+ 				&& (is_jumbo(running.packet_size) || is_jumbo(video.packet_size)))
+ 			.then(|| format!("packet size {} (asked: {})", running.packet_size, video.packet_size)),
+-			(running.encrypt_video != video.encrypt_video).then(|| {
+-				format!(
+-					"video encryption {} (asked: {})",
+-					running.encrypt_video, video.encrypt_video
+-				)
+-			}),
+-			(running_audio.encrypt_audio != audio.encrypt_audio).then(|| {
+-				format!(
+-					"audio encryption {} (asked: {})",
+-					running_audio.encrypt_audio, audio.encrypt_audio
+-				)
+-			}),
+ 			(running_audio.codec != audio.codec)
+ 				.then(|| format!("audio codec {} (asked: {})", running_audio.codec, audio.codec)),
+ 			(running_audio.audio_config.channels != audio.audio_config.channels
+@@ -460,7 +448,6 @@ mod tests {
+ 				minimum_fec_packets: 2,
+ 				video_format,
+ 				max_reference_frames: 1,
+-				encrypt_video: true,
+ 				..Default::default()
+ 			},
+ 			AudioStreamContext {
+@@ -638,6 +625,28 @@ mod tests {
+ 		Ok(())
+ 	}
+ 
++	/// What is encrypted follows the client that takes over, and never keeps it out.
++	#[test]
++	fn a_client_takes_over_whatever_it_encrypts() {
++		let (video, audio) = stream_contexts(VideoFormat::Hevc);
++		for (before, after) in [(true, false), (false, true)] {
++			let context = |encrypt_audio| AudioStreamContext {
++				encrypt_audio,
++				..audio.clone()
++			};
++			let ciphers = SessionCiphers {
++				video: after,
++				audio: after,
++				..Default::default()
++			};
++			let mut resume = ResumeState::new(video.clone(), context(before));
++			resume.stage(keys(1));
++			assert_eq!(resume.announce(&video, &context(after)), Ok(()), "to {after}");
++			resume.set_ciphers(ciphers);
++			assert_eq!(resume.take_announced().map(|keys| keys.ciphers), Some(ciphers));
++		}
++	}
++
+ 	#[test]
+ 	fn a_resume_can_change_the_packet_size() {
+ 		let (video, audio) = stream_contexts(VideoFormat::Hevc);
+diff --git a/src/session/mod.rs b/src/session/mod.rs
+index a90dee2..80e85f9 100644
+--- a/src/session/mod.rs
++++ b/src/session/mod.rs
+@@ -633,7 +633,7 @@ impl ActiveSession {
+ 			.map_err(|()| tracing::error!("Failed to start a guest's video"))?;
+ 		let audio_start = self
+ 			.audio_port
+-			.start_guest(&audio, keys_rx.clone(), id, guest_stop.clone())
++			.start_guest(keys_rx.clone(), id, guest_stop.clone())
+ 			.map_err(|()| tracing::error!("Failed to start a guest's audio"))?;
+ 		// A second screen plays no sound and takes no microphone: they stay with the first.
+ 		let microphone = if second_screen {
+diff --git a/src/session/stream/audio/encoder.rs b/src/session/stream/audio/encoder.rs
+index 2eac18d..a12962d 100644
+--- a/src/session/stream/audio/encoder.rs
++++ b/src/session/stream/audio/encoder.rs
+@@ -12,8 +12,8 @@ use crate::session::stream::RtpHeader;
+ use crate::session::stream::StartWaiter;
+ use crate::session::stream::cipher::{Aead, AeadCache, TAG_SIZE, stream_nonce};
+ 
+-use crate::session::stream::audio::OpusStreamConfig;
+ use crate::session::stream::audio::night::NightMode;
++use crate::session::stream::audio::{AudioPacket, OpusStreamConfig};
+ 
+ /// What a client's sound gets before it is encoded: night mode and headphone surround.
+ pub(crate) struct ClientMix {
+@@ -206,9 +206,8 @@ impl AudioEncoder {
+ 		frame_rx: crossbeam_channel::Receiver<AudioFrame>,
+ 		frame_recycle_tx: crossbeam_channel::Sender<AudioFrame>,
+ 		keys_rx: SessionKeysReceiver,
+-		encrypt: bool,
+ 		plain: Arc<AtomicBool>,
+-		packet_tx: mpsc::Sender<Vec<u8>>,
++		packet_tx: mpsc::Sender<AudioPacket>,
+ 		stop: ShutdownManager<SessionShutdownReason>,
+ 		start: StartWaiter,
+ 		mix: ClientMix,
+@@ -242,7 +241,6 @@ impl AudioEncoder {
+ 				fec_encoder,
+ 				source,
+ 				keys_rx,
+-				encrypt,
+ 				plain,
+ 				packet_tx,
+ 				stop,
+@@ -282,7 +280,6 @@ impl AudioEncoder {
+ 			fec_encoder,
+ 			PayloadSource::Opus(encoder),
+ 			keys_rx,
+-			encrypt,
+ 			plain,
+ 			packet_tx,
+ 			stop,
+@@ -299,9 +296,8 @@ impl AudioEncoder {
+ 		fec_encoder: ReedSolomon,
+ 		source: PayloadSource,
+ 		keys_rx: SessionKeysReceiver,
+-		encrypt: bool,
+ 		plain: Arc<AtomicBool>,
+-		packet_tx: mpsc::Sender<Vec<u8>>,
++		packet_tx: mpsc::Sender<AudioPacket>,
+ 		stop: ShutdownManager<SessionShutdownReason>,
+ 		start: StartWaiter,
+ 		processing: Processing,
+@@ -317,7 +313,6 @@ impl AudioEncoder {
+ 					fec_encoder,
+ 					source,
+ 					keys_rx,
+-					encrypt,
+ 					plain,
+ 					packet_tx,
+ 					stop,
+@@ -378,9 +373,8 @@ impl AudioEncoderInner {
+ 		mut fec_encoder: ReedSolomon,
+ 		mut source: PayloadSource,
+ 		keys_rx: SessionKeysReceiver,
+-		encrypt: bool,
+ 		plain: Arc<AtomicBool>,
+-		packet_tx: mpsc::Sender<Vec<u8>>,
++		packet_tx: mpsc::Sender<AudioPacket>,
+ 		stop: ShutdownManager<SessionShutdownReason>,
+ 		mut start: StartWaiter,
+ 	) {
+@@ -418,6 +412,9 @@ impl AudioEncoderInner {
+ 		let mut base_sequence_number = 0u16;
+ 		let mut base_timestamp = 0u32;
+ 		let mut base_ssrc = 0u32;
++		// Whom the block's first data packet was made for, and whether a later one was for another
++		// client.
++		let (mut block_for, mut mixed) = (None, false);
+ 
+ 		// How often the sequence number wrapped: with it, the 64-bit counter of AEAD packets.
+ 		let mut rollover = 0u32;
+@@ -443,7 +440,8 @@ impl AudioEncoderInner {
+ 			// Read current keys from watch channel.
+ 			let keys = keys_rx.borrow().clone();
+ 			// A browser gets plain Opus, over a connection that is encrypted already.
+-			let encrypt = encrypt && !plain.load(Ordering::Relaxed);
++			let made_for = (!plain.load(Ordering::Relaxed)).then_some(keys.ids.video_ping);
++			let encrypt = keys.ciphers.audio && made_for.is_some();
+ 			// A client that asked for AEAD audio (`x-rl-audio.aead:1`) gets it when audio is encrypted.
+ 			let sealed = encrypt && keys.ciphers.audio_aead;
+ 			let limit = if sealed {
+@@ -528,7 +526,9 @@ impl AudioEncoderInner {
+ 					// A client of AEAD audio rebuilds a lost packet's header, which it authenticates,
+ 					// with the block's SSRC.
+ 					base_ssrc = rtp_header.ssrc;
++					(block_for, mixed) = (made_for, false);
+ 				}
++				mixed |= made_for != block_for;
+ 			}
+ 
+ 			sequence_number = sequence_number.wrapping_add(1);
+@@ -549,7 +549,7 @@ impl AudioEncoderInner {
+ 			let data_shard_size = std::mem::size_of::<RtpHeader>() + payload.len();
+ 			let data_shard = shard[..data_shard_size].to_vec();
+ 
+-			if packet_tx.blocking_send(data_shard).is_err() {
++			if packet_tx.blocking_send((made_for, data_shard)).is_err() {
+ 				tracing::debug!("Failed to send packet over channel, channel is likely closed.");
+ 				break;
+ 			}
+@@ -569,6 +569,11 @@ impl AudioEncoderInner {
+ 					fec_encoder.reset_force();
+ 					continue;
+ 				}
++				// Parity holds all four packets: with the two it has, the next client's, or anybody who
++				// listens, could rebuild those of the client before.
++				if mixed {
++					continue;
++				}
+ 
+ 				for (shard_index, shard) in shards[NR_DATA_SHARDS..].iter_mut().enumerate() {
+ 					{
+@@ -605,7 +610,7 @@ impl AudioEncoderInner {
+ 						std::mem::size_of::<RtpHeader>() + std::mem::size_of::<AudioFecHeader>() + payload.len();
+ 					let parity_shard = shard[..parity_shard_size].to_vec();
+ 
+-					if packet_tx.blocking_send(parity_shard).is_err() {
++					if packet_tx.blocking_send((made_for, parity_shard)).is_err() {
+ 						tracing::debug!("Failed to send packet over channel, channel is likely closed.");
+ 						break;
+ 					}
+@@ -650,12 +655,14 @@ mod tests {
+ 	fn aead_packets_carry_the_rollover_and_authenticate_the_header() {
+ 		for cipher in [Cipher::Aes128Gcm, Cipher::ChaCha20Poly1305] {
+ 			let keys = SessionKeyData {
++				sealed: false,
+ 				remote_input_key: vec![3; 16],
+ 				remote_input_key_id: 9,
+ 				ids: crate::session::stream::client_ids::ClientIds::generate(),
+ 				ciphers: SessionCiphers {
+ 					cipher,
+ 					audio_aead: true,
++					..Default::default()
+ 				},
+ 			};
+ 			let aead = Aead::audio(cipher, &keys).unwrap();
+@@ -681,6 +688,119 @@ mod tests {
+ 		}
+ 	}
+ 
++	/// The sound of a stream that another client takes over is encrypted as each of them asks.
++	#[test]
++	fn packets_follow_the_client_that_has_the_stream() {
++		let keys = |key: u8, encrypted: bool, audio_aead: bool| {
++			let mut keys = SessionKeyData::new(vec![key; 16], 7);
++			keys.ciphers.audio = encrypted;
++			keys.ciphers.audio_aead = audio_aead;
++			keys
++		};
++		// The sound of every packet: 5 ms of stereo PCM.
++		let pcm = 8192i16.to_le_bytes().repeat(480);
++		let expected = |keys: &SessionKeyData, header: &[u8; 12]| match keys.ciphers {
++			SessionCiphers { audio: false, .. } => pcm.clone(),
++			SessionCiphers { audio_aead: true, .. } => {
++				seal_audio(&Aead::audio(keys.ciphers.cipher, keys).unwrap(), 7, header, &pcm).unwrap()
++			},
++			_ => {
++				let mut iv = [0; 16];
++				iv[..4].copy_from_slice(&(7 + u32::from(u16::from_be_bytes([header[2], header[3]]))).to_be_bytes());
++				encrypt_cbc(&pcm, &keys.remote_input_key, &iv).unwrap()
++			},
++		};
++		let (plain, sealed, aead) = ((false, false), (true, false), (true, true));
++		let mut failed = Vec::new();
++		for (from, to) in [
++			(sealed, plain),
++			(plain, sealed),
++			(aead, plain),
++			(plain, aead),
++			(sealed, aead),
++		] {
++			let clients = [keys(1, from.0, from.1), keys(2, to.0, to.1)];
++			let (keys_tx, keys_rx) = tokio::sync::watch::channel(clients[0].clone());
++			let (frame_tx, frame_rx) = crate::session::stream::audio::frame_queue();
++			let (recycle_tx, recycle_rx) = crate::session::stream::audio::frame_queue();
++			let (packet_tx, mut packet_rx) = mpsc::channel(64);
++			let start = crate::session::stream::StartSignal::new();
++			let night = Arc::new(crate::session::stream::audio::StreamAudio::stereo(false));
++			AudioEncoder::spawn(
++				48_000,
++				5,
++				AudioCodec::Pcm(PcmFraming::Milliseconds),
++				&crate::session::stream::audio::AudioConfig::from_channels(AudioChannels::Stereo, 3, true)
++					.stream_config,
++				frame_rx,
++				recycle_tx,
++				keys_rx,
++				Arc::new(AtomicBool::new(false)),
++				packet_tx,
++				ShutdownManager::new(),
++				start.waiter(),
++				ClientMix { night, dvr: None },
++			)
++			.unwrap();
++			start.trigger();
++
++			// The clients take turns after five packets each, so most turns fall into a FEC block.
++			let (mut made, mut parity) = (Vec::new(), Vec::new());
++			while made.len() < 40 {
++				let _ = frame_tx.try_send(AudioFrame {
++					buf: vec![0.25; 480],
++					capture_ts_ms: 0,
++				});
++				recycle_rx.try_iter().for_each(drop);
++				let (made_for, packet) = match packet_rx.try_recv() {
++					Ok(packet) => packet,
++					Err(mpsc::error::TryRecvError::Empty) => {
++						std::thread::sleep(std::time::Duration::from_millis(1));
++						continue;
++					},
++					Err(e) => panic!("the encoder ended: {e}"),
++				};
++				let client = clients
++					.iter()
++					.position(|keys| made_for == Some(keys.ids.video_ping))
++					.expect("a client's packet");
++				let (header, payload) = packet.split_first_chunk::<12>().unwrap();
++				if header[1] & 0x7f != 97 {
++					parity.push((
++						usize::from(u16::from_be_bytes([payload[2], payload[3]])) / NR_DATA_SHARDS,
++						client,
++					));
++					continue;
++				}
++				if payload != expected(&clients[client], header) {
++					failed.push(format!("{from:?} to {to:?}: packet {} of client {client}", made.len()));
++				}
++				made.push(client);
++				if made.len() % 5 == 0 {
++					keys_tx.send_replace(clients[made.len() / 5 % 2].clone());
++				}
++			}
++			// A block's parity goes to the client of all its packets, and to nobody when two share it.
++			let blocks: Vec<&[usize]> = made.chunks(NR_DATA_SHARDS).collect();
++			assert!(
++				blocks.iter().any(|of| of[0] != of[3]),
++				"no turn within a block: {made:?}"
++			);
++			for (block, of) in blocks[..blocks.len() - 1].iter().enumerate() {
++				let sent: Vec<usize> = parity
++					.iter()
++					.filter(|(at, _)| *at == block)
++					.map(|(_, client)| *client)
++					.collect();
++				let whole = of.iter().all(|client| *client == of[0]);
++				if sent != if whole { vec![of[0]; 2] } else { vec![] } {
++					failed.push(format!("{from:?} to {to:?}: parity of {of:?} for {sent:?}"));
++				}
++			}
++		}
++		assert!(failed.is_empty(), "{failed:#?}");
++	}
++
+ 	#[test]
+ 	fn pcm_timestamps_step_by_the_framing() {
+ 		let cases = [
+diff --git a/src/session/stream/audio/microphone_stream.rs b/src/session/stream/audio/microphone_stream.rs
+index 2567e63..cbed302 100644
+--- a/src/session/stream/audio/microphone_stream.rs
++++ b/src/session/stream/audio/microphone_stream.rs
+@@ -428,6 +428,7 @@ mod tests {
+ 				ciphers: SessionCiphers {
+ 					cipher,
+ 					audio_aead: true,
++					..Default::default()
+ 				},
+ 			};
+ 			let aead = Aead::microphone(cipher, &keys).unwrap();
+diff --git a/src/session/stream/audio/mod.rs b/src/session/stream/audio/mod.rs
+index 567f554..19d44b0 100644
+--- a/src/session/stream/audio/mod.rs
++++ b/src/session/stream/audio/mod.rs
+@@ -12,6 +12,7 @@ use tokio::sync::{mpsc, watch};
+ use crate::rtsp::client_microphone_offered;
+ use crate::session::SessionKeysReceiver;
+ use crate::session::manager::SessionShutdownReason;
++use crate::session::stream::client_ids::MadeFor;
+ use crate::session::stream::ping_routes::{ClientAddress, PingRoutes, Port, Routed};
+ use crate::session::stream::{StartSignal, StartWaiter};
+ use tee::AudioTee;
+@@ -56,6 +57,9 @@ impl AudioHandle {
+ 	}
+ }
+ 
++/// An audio packet, and whom it was made for.
++pub(crate) type AudioPacket = (MadeFor, Vec<u8>);
++
+ /// Size of the RTP header in front of each audio packet.
+ const RTP_HEADER_SIZE: usize = 12;
+ 
+@@ -473,7 +477,8 @@ pub struct AudioStreamContext {
+ 	pub qos: bool,
+ 	/// Negotiated audio configuration for the stream.
+ 	pub audio_config: AudioConfig,
+-	/// Whether the client has enabled audio encryption.
++	/// Whether the client that the stream starts for has enabled audio encryption. Each client's
++	/// packets follow its own ciphers.
+ 	pub encrypt_audio: bool,
+ 	/// Whether the client's microphone packets use single PKCS#7 framing (`x-rl-mic.framing:1`).
+ 	pub microphone_single_framing: bool,
+@@ -636,7 +641,7 @@ impl AudioStream {
+ 
+ 		// Create packet channel and spawn handler — gated behind start. PCM in 1 ms packets makes
+ 		// about eight datagrams for each 5 ms of audio.
+-		let (packet_tx, packet_rx) = mpsc::channel::<Vec<u8>>(64);
++		let (packet_tx, packet_rx) = mpsc::channel::<AudioPacket>(64);
+ 		let (sink_tx, sink_rx) = watch::channel(AudioSink::GameStream);
+ 		let (microphone, microphone_handle) = if self.microphone {
+ 			let (microphone, handle) = Microphone::new();
+@@ -734,7 +739,6 @@ impl AudioStream {
+ 			frame_rx,
+ 			frame_recycle_tx,
+ 			keys_rx,
+-			context.encrypt_audio,
+ 			handle.plain.clone(),
+ 			packet_tx,
+ 			self.stop.clone(),
+@@ -881,14 +885,13 @@ impl AudioPort {
+ 	/// wait for the returned start signal.
+ 	pub fn start_guest(
+ 		&self,
+-		context: &AudioStreamContext,
+ 		keys_rx: SessionKeysReceiver,
+ 		slot: u32,
+ 		stop: ShutdownManager<SessionShutdownReason>,
+ 	) -> Result<StartSignal, ()> {
+ 		let owner = &self.owner_context;
+ 		let start = StartSignal::new();
+-		let (packet_tx, packet_rx) = mpsc::channel::<Vec<u8>>(64);
++		let (packet_tx, packet_rx) = mpsc::channel::<AudioPacket>(64);
+ 		let address = self.routes.add(keys_rx.clone(), false);
+ 		spawn_handle_audio_packets(
+ 			packet_rx,
+@@ -920,7 +923,6 @@ impl AudioPort {
+ 			frame_rx,
+ 			frame_recycle_tx,
+ 			keys_rx,
+-			context.encrypt_audio,
+ 			Arc::new(AtomicBool::new(false)),
+ 			packet_tx,
+ 			stop,
+@@ -962,7 +964,7 @@ fn spawn_audio_port(socket: Arc<UdpSocket>, routes: PingRoutes, stop: ShutdownMa
+ }
+ 
+ fn spawn_handle_audio_packets(
+-	mut packet_rx: mpsc::Receiver<Vec<u8>>,
++	mut packet_rx: mpsc::Receiver<AudioPacket>,
+ 	socket: Arc<UdpSocket>,
+ 	mut address: ClientAddress,
+ 	mut start: StartWaiter,
+@@ -986,17 +988,22 @@ fn spawn_handle_audio_packets(
+ 			tokio::select! {
+ 				packet = stop.wrap_cancel(packet_rx.recv()) => {
+ 					match packet {
+-						Ok(Some(packet)) => {
++						Ok(Some((made_for, packet))) => {
+ 							let browser = match &*sink.borrow() {
+ 								AudioSink::Browser(browser) => Some(browser.clone()),
+ 								AudioSink::GameStream => None,
+ 							};
+ 							if let Some(browser) = browser {
+ 								// The browser gets the Opus data: no RTP header, no FEC packets.
+-								if packet.len() > RTP_HEADER_SIZE && packet[1] & 0x7f == OPUS_PAYLOAD_TYPE {
++								if made_for.is_none()
++									&& packet.len() > RTP_HEADER_SIZE
++									&& packet[1] & 0x7f == OPUS_PAYLOAD_TYPE
++								{
+ 									let _ = browser.try_send(packet[RTP_HEADER_SIZE..].to_vec());
+ 								}
+-							} else if let Some(client_address) = client_address {
++							} else if let Some(client_address) = client_address
++								&& address.takes(made_for)
++							{
+ 								if let Err(e) = socket.send_to(packet.as_slice(), client_address).await {
+ 									tracing::warn!("Failed to send packet to client: {e}");
+ 								}
+@@ -1004,7 +1011,9 @@ fn spawn_handle_audio_packets(
+ 								if let Some((repeater, loss)) = repeats.as_mut()
+ 									&& packet.len() > RTP_HEADER_SIZE
+ 									&& packet[1] & 0x7f == OPUS_PAYLOAD_TYPE
+-									&& let Some(repeat) = repeater.sent(packet, loss.load(Ordering::Relaxed))
++									&& let Some((made_for, repeat)) =
++										repeater.sent((made_for, packet), loss.load(Ordering::Relaxed))
++									&& address.takes(made_for)
+ 									&& let Err(e) = socket.send_to(repeat.as_slice(), client_address).await
+ 								{
+ 									tracing::warn!("Failed to send a repeated packet to client: {e}");
+@@ -1127,6 +1136,74 @@ mod tests {
+ 		std::fs::write(path, serde_json::to_vec(&out).unwrap()).unwrap();
+ 	}
+ 
++	/// The next client gets none of the sound that waited for the one before it, nor a repeat of it,
++	/// and a browser none that is encrypted.
++	#[tokio::test]
++	async fn waiting_packets_do_not_reach_the_next_client() {
++		use crate::session::SessionKeyData;
++		use crate::session::stream::client_ids::Binding;
++
++		let [first, next] = [1, 2].map(|key| {
++			let mut keys = SessionKeyData::new(vec![key; 16], 7);
++			keys.ids.binding = Binding::Open;
++			keys
++		});
++		let packet = |made_for: MadeFor, number: u8| {
++			let mut packet = vec![number; 40];
++			packet[1] = OPUS_PAYLOAD_TYPE;
++			(made_for, packet)
++		};
++		let sender = async |sink, address| {
++			let (packet_tx, packet_rx) = mpsc::channel(8);
++			let (start, stop) = (StartSignal::new(), ShutdownManager::new());
++			spawn_handle_audio_packets(
++				packet_rx,
++				Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap()),
++				address,
++				start.waiter(),
++				stop.clone(),
++				watch::channel(sink).1,
++				Some((Repeater::new(1), Arc::new(AtomicBool::new(true)))),
++			);
++			start.trigger();
++			(packet_tx, stop)
++		};
++		let (before, after) = (Some(first.ids.video_ping), Some(next.ids.video_ping));
++
++		let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++		let (keys_tx, keys_rx) = watch::channel(first);
++		let routes = PingRoutes::new(Port::Audio);
++		let address = routes.add(keys_rx, true);
++		// Both are on one device, so the first one's address is the next one's as well.
++		let mut ping = keys_tx.borrow().ids.audio_ping.to_vec();
++		ping.extend(1u32.to_be_bytes());
++		assert_eq!(routes.route(&ping, client.local_addr().unwrap()), Routed::Client);
++		let (packet_tx, _stop) = sender(AudioSink::GameStream, address).await;
++		let mut buffer = [0; 64];
++		let mut received = Vec::new();
++		packet_tx.send(packet(before, 1)).await.unwrap();
++		client.recv(&mut buffer).await.unwrap();
++		received.push(buffer[0]);
++		keys_tx.send_replace(next);
++		for packet in [packet(before, 2), packet(None, 3), packet(after, 4), packet(after, 5)] {
++			packet_tx.send(packet).await.unwrap();
++		}
++		while let Ok(size) = tokio::time::timeout(std::time::Duration::from_secs(1), client.recv(&mut buffer)).await {
++			size.unwrap();
++			received.push(buffer[0]);
++		}
++		// The last one is the repeat of the client's first.
++		assert_eq!(received, [1, 4, 5, 4]);
++
++		let (browser, mut sound) = mpsc::channel(8);
++		let address = PingRoutes::new(Port::Audio).add(keys_tx.subscribe(), true);
++		let (packet_tx, _stop) = sender(AudioSink::Browser(browser), address).await;
++		for packet in [packet(after, 6), packet(None, 7)] {
++			packet_tx.send(packet).await.unwrap();
++		}
++		assert_eq!(sound.recv().await, Some(vec![7; 28]));
++	}
++
+ 	#[tokio::test]
+ 	async fn shutdown_before_start_releases_packet_handler() {
+ 		let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+diff --git a/src/session/stream/audio/redundancy.rs b/src/session/stream/audio/redundancy.rs
+index b624560..dd3fe55 100644
+--- a/src/session/stream/audio/redundancy.rs
++++ b/src/session/stream/audio/redundancy.rs
+@@ -14,6 +14,8 @@
+ 
+ use std::collections::VecDeque;
+ 
++use super::AudioPacket;
++
+ /// The delay of a repeat after its original, about.
+ const REPEAT_DELAY_US: u32 = 5_000;
+ 
+@@ -45,7 +47,7 @@ pub(crate) fn repeat_distance(packet_us: u32) -> usize {
+ pub(crate) struct Repeater {
+ 	/// Packets between an original and its repeat.
+ 	distance: usize,
+-	recent: VecDeque<Vec<u8>>,
++	recent: VecDeque<AudioPacket>,
+ 	/// Whether the last packet was repeated, for the log.
+ 	repeating: bool,
+ 	/// Repeats sent.
+@@ -64,7 +66,7 @@ impl Repeater {
+ 
+ 	/// A data packet went out. Returns the packet sent `distance` packets before it when `repeat`
+ 	/// (the path loses packets), to send again now.
+-	pub fn sent(&mut self, datagram: Vec<u8>, repeat: bool) -> Option<Vec<u8>> {
++	pub fn sent(&mut self, packet: AudioPacket, repeat: bool) -> Option<AudioPacket> {
+ 		if repeat != self.repeating {
+ 			self.repeating = repeat;
+ 			match repeat {
+@@ -72,7 +74,7 @@ impl Repeater {
+ 				false => tracing::info!("Audio packets go out once again ({} repeats).", self.repeats),
+ 			}
+ 		}
+-		self.recent.push_back(datagram);
++		self.recent.push_back(packet);
+ 		if self.recent.len() <= self.distance {
+ 			return None;
+ 		}
+@@ -93,7 +95,7 @@ mod tests {
+ 	#[test]
+ 	fn repeats_follow_their_originals() {
+ 		let mut repeater = Repeater::new(2);
+-		let packet = |n: u8| vec![n; 4];
++		let packet = |n: u8| (None, vec![n; 4]);
+ 		assert_eq!(repeater.sent(packet(0), true), None);
+ 		assert_eq!(repeater.sent(packet(1), true), None);
+ 		assert_eq!(repeater.sent(packet(2), true), Some(packet(0)));
+diff --git a/src/session/stream/cipher.rs b/src/session/stream/cipher.rs
+index dbe161d..10ccfa2 100644
+--- a/src/session/stream/cipher.rs
++++ b/src/session/stream/cipher.rs
+@@ -81,6 +81,10 @@ pub struct SessionCiphers {
+ 	pub cipher: Cipher,
+ 	/// Whether audio (when encrypted) and microphone packets are AEAD.
+ 	pub audio_aead: bool,
++	/// Whether video packets are encrypted.
++	pub video: bool,
++	/// Whether audio packets are encrypted.
++	pub audio: bool,
+ }
+ 
+ /// Whether an `x-rl-audio.aead` value asks for AEAD audio and microphone packets.
+diff --git a/src/session/stream/client_ids.rs b/src/session/stream/client_ids.rs
+index a707566..07b63a7 100644
+--- a/src/session/stream/client_ids.rs
++++ b/src/session/stream/client_ids.rs
+@@ -33,6 +33,11 @@ const PING_LEN: usize = PING_PAYLOAD_LEN + 4;
+ /// The plain PING of a client without IDs.
+ const LEGACY_PING: &[u8] = b"PING";
+ 
++/// The client that a media packet was made for, by the payload of its video PINGs, `None` for a
++/// browser. Another client can take the stream over while packets wait to be sent: they have the
++/// key and the cipher of the client before it, or are plain, and must not go to the new one.
++pub(crate) type MadeFor = Option<[u8; PING_PAYLOAD_LEN]>;
++
+ /// One client's stream IDs. Each `/launch` and `/resume` makes new ones.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub struct ClientIds {
+diff --git a/src/session/stream/ping_routes.rs b/src/session/stream/ping_routes.rs
+index 0acd853..bb86f35 100644
+--- a/src/session/stream/ping_routes.rs
++++ b/src/session/stream/ping_routes.rs
+@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, Weak};
+ use tokio::sync::watch;
+ 
+ use crate::session::SessionKeysReceiver;
+-use crate::session::stream::client_ids::{ClientIds, Ping};
++use crate::session::stream::client_ids::{ClientIds, MadeFor, Ping};
+ 
+ /// The media port a route is for.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -156,6 +156,11 @@ impl ClientAddress {
+ 		self.receiver.borrow().filter(|address| ids.admits(*address))
+ 	}
+ 
++	/// Whether a packet was made for the client that has the stream now.
++	pub(crate) fn takes(&self, made_for: MadeFor) -> bool {
++		made_for == Some(self.keys_rx.borrow().ids.video_ping)
++	}
++
+ 	/// Wait for the client's next PING, and give its address. `Some(None)`: the client's new keys
+ 	/// do not admit the address of its last PING, and its media have nowhere to go until it pings
+ 	/// from an address they admit. `None`: the route was dropped.
+diff --git a/src/session/stream/video/mod.rs b/src/session/stream/video/mod.rs
+index fd94d76..eaab3e5 100644
+--- a/src/session/stream/video/mod.rs
++++ b/src/session/stream/video/mod.rs
+@@ -595,9 +595,6 @@ pub struct VideoStreamContext {
+ 	/// Whether the client asked for SDR in Rec.601 rather than Rec.709.
+ 	pub rec601: bool,
+ 
+-	/// Whether the client has enabled video encryption.
+-	pub encrypt_video: bool,
+-
+ 	/// The bitrate the client launched with, in kb/s: the unit of its bitrate changes.
+ 	pub launch_bitrate_kbps: u32,
+ 
+@@ -1081,7 +1078,6 @@ impl VideoPort {
+ 			sink_rx.clone(),
+ 			send_log.clone(),
+ 			live.clone(),
+-			context.encrypt_video,
+ 			keep_awake_rx,
+ 			// PyroWave has a pace of its own.
+ 			pacing::Pacer::new(context.pace, context.video_format != VideoFormat::PyroWave),
+@@ -1171,7 +1167,6 @@ fn spawn_handle_video_packets(
+ 	mut sink: watch::Receiver<VideoSink>,
+ 	send_log: Arc<congestion::SendLog>,
+ 	live: Arc<LiveVideo>,
+-	encrypted: bool,
+ 	mut keep_awake: watch::Receiver<Option<std::time::Duration>>,
+ 	mut pacer: pacing::Pacer,
+ ) {
+@@ -1259,7 +1254,7 @@ fn spawn_handle_video_packets(
+ 								continue;
+ 							}
+ 							if let Some(addr) = client_address {
+-								if shards.shard_count() == 0 {
++								if shards.shard_count() == 0 || !address.takes(shards.made_for) {
+ 									continue;
+ 								}
+ 
+@@ -1270,7 +1265,7 @@ fn spawn_handle_video_packets(
+ 								let record = |bytes: &[u8]| {
+ 									let now = std::time::Instant::now();
+ 									for shard in bytes.chunks(shard_size) {
+-										if let Some(id) = congestion::SendLog::packet_id(shard, encrypted) {
++										if let Some(id) = congestion::SendLog::packet_id(shard, shards.encrypted) {
+ 											send_log.record(id, shard.len(), now);
+ 										}
+ 									}
+@@ -1349,6 +1344,8 @@ fn spawn_handle_video_packets(
+ 	});
+ }
+ 
++#[cfg(test)]
++mod takeover;
+ #[cfg(test)]
+ mod tests {
+ 	use super::*;
+@@ -1376,7 +1373,6 @@ mod tests {
+ 			watch::channel(VideoSink::GameStream).1,
+ 			Arc::new(congestion::SendLog::new()),
+ 			Default::default(),
+-			false,
+ 			watch::channel(None).1,
+ 			pacing::Pacer::new(None, true),
+ 		);
+@@ -1407,7 +1403,6 @@ mod tests {
+ 			watch::channel(VideoSink::GameStream).1,
+ 			Arc::new(congestion::SendLog::new()),
+ 			Default::default(),
+-			false,
+ 			watch::channel(None).1,
+ 			pacing::Pacer::new(None, true),
+ 		);
+diff --git a/src/session/stream/video/packetizer.rs b/src/session/stream/video/packetizer.rs
+index 0344638..05c8465 100644
+--- a/src/session/stream/video/packetizer.rs
++++ b/src/session/stream/video/packetizer.rs
+@@ -3,7 +3,8 @@ use std::collections::{HashMap, hash_map::Entry};
+ use std::time::Instant;
+ 
+ use crate::session::SessionKeysReceiver;
+-use crate::session::stream::cipher::{Aead, Cipher};
++use crate::session::stream::cipher::{Aead, AeadCache};
++use crate::session::stream::client_ids::MadeFor;
+ 
+ use crate::session::stream::video::gf16;
+ use crate::session::stream::video::shard_batch::{ShardBatch, ShardBuf};
+@@ -161,66 +162,43 @@ pub(crate) struct Packetizer {
+ 	fec_encoders: HashMap<(usize, usize), ReedSolomon>,
+ 	/// Watch channel for encryption keys — read eagerly per `packetize()` call.
+ 	keys_rx: SessionKeysReceiver,
+-	/// Whether video encryption is enabled by the client.
+-	encrypt: bool,
+-	/// The AEAD of video encryption (AES-128-GCM, or ChaCha20-Poly1305 for a client that picked
+-	/// it), `None` when disabled or uninitialized.
+-	cipher: Option<Aead>,
+-	/// Last seen `remote_input_key_id` — used to detect key rotation.
+-	last_key_id: i64,
+-	/// The cipher `cipher` was made for.
+-	last_cipher: Cipher,
+-	/// Monotonically increasing IV counter (one increment per encrypted shard).
++	/// The AEAD of the client's video packets (AES-128-GCM, or ChaCha20-Poly1305 for a client that
++	/// picked it).
++	aead: AeadCache,
++	/// Monotonically increasing IV counter (one increment per encrypted shard), also over a change
++	/// of keys, so that no key seals with one of its values twice.
+ 	gcm_iv_counter: u64,
+ 	/// The GF(2^16) encoder, reshaped for each block.
+ 	gf16_encoder: Option<reed_solomon_simd::ReedSolomonEncoder>,
+ }
+ 
+ impl Packetizer {
+-	pub fn new(encrypt: bool, keys_rx: SessionKeysReceiver) -> Self {
++	pub fn new(keys_rx: SessionKeysReceiver) -> Self {
+ 		Self {
+ 			fec_encoders: HashMap::new(),
+ 			keys_rx,
+-			encrypt,
+-			cipher: None,
+-			last_key_id: i64::MIN,
+-			last_cipher: Cipher::default(),
++			aead: AeadCache::new(Aead::session),
+ 			gcm_iv_counter: 0,
+ 			gf16_encoder: None,
+ 		}
+ 	}
+ 
+-	/// Update the cipher if the encryption key has rotated.
+-	/// Called eagerly at the start of each `packetize()` call.
+-	fn maybe_update_cipher(&mut self) {
+-		if !self.encrypt {
+-			return;
+-		}
+-		let keys = &*self.keys_rx.borrow();
+-		let cipher = keys.ciphers.cipher;
+-		let new_key = keys.remote_input_key_id != self.last_key_id;
+-		if !new_key && cipher == self.last_cipher {
+-			return;
+-		}
+-		self.last_key_id = keys.remote_input_key_id;
+-		self.last_cipher = cipher;
+-		self.cipher = Aead::session(cipher, keys);
+-		if self.cipher.is_none() {
+-			tracing::error!(
+-				"Video encryption key must be exactly 16 bytes, got {}",
++	/// The client that has the stream now, and whether its packets are encrypted. Fails when they
++	/// must be and its key cannot: no packet goes out plain to a client that asked for the cipher.
++	fn client(&mut self) -> Result<(MadeFor, bool), ()> {
++		let keys = self.keys_rx.borrow();
++		let encrypted = keys.ciphers.video;
++		if encrypted && self.aead.update(&keys) {
++			tracing::debug!(
++				"Video encryption: {:?}, a key of {} bytes.",
++				keys.ciphers.cipher,
+ 				keys.remote_input_key.len()
+ 			);
+-			return;
+ 		}
+-		// Only a new key starts the IV counter again: a change of cipher alone may return to a key
+-		// that sealed with the counter's earlier values.
+-		if new_key {
+-			self.gcm_iv_counter = 0;
++		if encrypted && self.aead.get().is_none() {
++			return Err(());
+ 		}
+-		tracing::debug!(
+-			"Video encryption cipher updated for key_id={}: {cipher:?}",
+-			self.last_key_id
+-		);
++		Ok((Some(keys.ids.video_ping), encrypted))
+ 	}
+ 
+ 	/// Pre-create FEC encoders for all possible block sizes to avoid
+@@ -257,8 +235,7 @@ impl Packetizer {
+ 		frame_processing_latency: u16,
+ 		record_starts: Option<&[bool]>,
+ 	) -> Result<ShardBatch, ()> {
+-		// Eagerly read current encryption key and update cipher if rotated.
+-		self.maybe_update_cipher();
++		let (made_for, encrypted) = self.client()?;
+ 
+ 		tracing::trace!(
+ 			"Packetizing frame {}, size={}, type={:?}",
+@@ -290,7 +267,7 @@ impl Packetizer {
+ 		let requested_shard_size = PAYLOAD_OFFSET + requested_shard_payload_size;
+ 
+ 		// When encryption is enabled, reserve space for the per-shard prefix.
+-		let prefix_size = if self.cipher.is_some() { ENC_PREFIX_SIZE } else { 0 };
++		let prefix_size = if encrypted { ENC_PREFIX_SIZE } else { 0 };
+ 
+ 		let nr_data_shards = packet_data_len.div_ceil(requested_shard_payload_size);
+ 		assert!(nr_data_shards != 0);
+@@ -322,6 +299,7 @@ impl Packetizer {
+ 
+ 		let t_alloc = Instant::now();
+ 		let mut all_shards = ShardBatch::new(nr_data_shards + total_parity, prefix_size + requested_shard_size);
++		(all_shards.made_for, all_shards.encrypted) = (made_for, encrypted);
+ 		let total_alloc_us = t_alloc.elapsed().as_micros();
+ 		let mut total_data_write_us = 0u128;
+ 		let mut total_fec_encoder_us = 0u128;
+@@ -437,7 +415,9 @@ impl Packetizer {
+ 				total_fec_headers_us += t_fec_headers.elapsed().as_micros();
+ 			}
+ 
+-			self.encrypt(&mut shard_buf, total_shards, frame_number)?;
++			if encrypted {
++				self.encrypt(&mut shard_buf, total_shards, frame_number)?;
++			}
+ 		}
+ 
+ 		tracing::trace!("Finished sending frame {frame_number}.");
+@@ -463,7 +443,7 @@ impl Packetizer {
+ 		rtp_timestamp: u32,
+ 		frame_processing_latency: u16,
+ 	) -> Result<ShardBatch, ()> {
+-		self.maybe_update_cipher();
++		let (made_for, encrypted) = self.client()?;
+ 
+ 		let shard_size = gf16::shard_size(requested_packet_size - NV_VIDEO_PACKET_SIZE).ok_or(())?;
+ 		let frame_len = VIDEO_FRAME_HEADER_SIZE + encoded_data.len();
+@@ -483,12 +463,13 @@ impl Packetizer {
+ 
+ 		let shard_offset = PAYLOAD_OFFSET + gf16::BLOCK_HEADER_SIZE;
+ 		let packet_size = shard_offset + shard_size;
+-		let prefix_size = if self.cipher.is_some() { ENC_PREFIX_SIZE } else { 0 };
++		let prefix_size = if encrypted { ENC_PREFIX_SIZE } else { 0 };
+ 		let block_count = blocks.len();
+ 		// Moonlight's 2-bit block fields cannot count 16 blocks; the block header does.
+ 		let last_block_index = ((block_count - 1).min(3) as u8) << 6;
+ 		let total_parity: usize = blocks.iter().map(|&(_, _, parity)| parity).sum();
+ 		let mut all_shards = ShardBatch::new(nr_data_shards + total_parity, prefix_size + packet_size);
++		(all_shards.made_for, all_shards.encrypted) = (made_for, encrypted);
+ 		let mut offset = 0;
+ 		for (block_index, &(start, data_shards, parity_shards)) in blocks.iter().enumerate() {
+ 			let total_shards = data_shards + parity_shards;
+@@ -556,16 +537,16 @@ impl Packetizer {
+ 				shard[PAYLOAD_OFFSET..shard_offset].copy_from_slice(&block.encode());
+ 				*sequence_number += 1;
+ 			}
+-			self.encrypt(&mut shard_buf, total_shards, frame_number)?;
++			if encrypted {
++				self.encrypt(&mut shard_buf, total_shards, frame_number)?;
++			}
+ 		}
+ 		Ok(all_shards)
+ 	}
+ 
+-	/// Encrypts each of the `count` shards of `shard_buf` in place, if video encryption is on.
++	/// Encrypts each of the `count` shards of `shard_buf` in place.
+ 	fn encrypt(&mut self, shard_buf: &mut ShardBuf, count: usize, frame_number: u32) -> Result<(), ()> {
+-		let Some(cipher) = &self.cipher else {
+-			return Ok(());
+-		};
++		let cipher = self.aead.get().ok_or(())?;
+ 		for shard_index in 0..count {
+ 			// Build the 12-byte IV: bytes 0..8 = counter (LE), byte 11 = 'V'.
+ 			let mut iv = [0u8; 12];
+@@ -614,13 +595,26 @@ mod tests {
+ 	use std::collections::BTreeMap;
+ 
+ 	fn packetizer() -> Packetizer {
+-		let (_, keys) = tokio::sync::watch::channel(crate::session::SessionKeyData {
+-			remote_input_key: vec![0x42; 16],
+-			remote_input_key_id: 1,
+-			ids: crate::session::stream::client_ids::ClientIds::generate(),
+-			ciphers: Default::default(),
+-		});
+-		Packetizer::new(false, keys)
++		ciphered(false, 16)
++	}
++
++	/// A packetizer for a client that asks for the cipher or not, with a key of `key` bytes.
++	fn ciphered(video: bool, key: usize) -> Packetizer {
++		let mut keys = crate::session::SessionKeyData::new(vec![0x42; key], 1);
++		keys.ciphers.video = video;
++		Packetizer::new(tokio::sync::watch::channel(keys).1)
++	}
++
++	/// No key, no picture: it does not go out plain instead.
++	#[test]
++	fn a_client_that_asks_for_the_cipher_gets_no_plain_packets() {
++		let mut packetizer = ciphered(true, 15);
++		for _ in 0..2 {
++			let batch = packetizer.packetize(&frame(3), FrameType::Key, 0, 80, 2, 20, 1, &mut 0, 0, 0, None);
++			assert!(batch.is_err());
++			let batch = packetizer.packetize_gf16(&frame(3), FrameType::Key, 0, 88, 2, 20, 1, &mut 0, 0, 0);
++			assert!(batch.is_err());
++		}
+ 	}
+ 
+ 	/// A frame that exactly fills `data_shards` packets of 80 bytes.
+@@ -676,8 +670,7 @@ mod tests {
+ 		// Uneven blocks with different parity counts and a short final payload.
+ 		let mut data = frame(221);
+ 		data.pop();
+-		let mut encrypted = packetizer();
+-		encrypted.encrypt = true;
++		let mut encrypted = ciphered(true, 16);
+ 		let plain = packetizer()
+ 			.packetize(&data, FrameType::Key, 0, 80, 2, 20, 7, &mut 0, 0, 0, None)
+ 			.unwrap();
+@@ -688,7 +681,7 @@ mod tests {
+ 		assert_eq!(plain.shard_count(), (111 + 23) + (110 + 22));
+ 		assert_eq!(batch.shard_count(), plain.shard_count());
+ 		assert_eq!(batch.shard_size(), ENC_PREFIX_SIZE + plain.shard_size());
+-		let cipher = Aead::session(Cipher::default(), &encrypted.keys_rx.borrow()).unwrap();
++		let cipher = Aead::session(Default::default(), &encrypted.keys_rx.borrow()).unwrap();
+ 		let expected = plain.as_bytes().chunks_exact(plain.shard_size());
+ 		let packets = batch.as_bytes().chunks_exact(batch.shard_size());
+ 		for (index, (packet, expected)) in packets.zip(expected).enumerate() {
+diff --git a/src/session/stream/video/pipeline/mod.rs b/src/session/stream/video/pipeline/mod.rs
+index 52476c8..702b70f 100644
+--- a/src/session/stream/video/pipeline/mod.rs
++++ b/src/session/stream/video/pipeline/mod.rs
+@@ -393,10 +393,16 @@ impl PacketBatch {
+ 	/// the consumer would produce it.
+ 	#[cfg(test)]
+ 	pub(super) fn holding_slot(in_flight: &Arc<AtomicUsize>) -> Self {
++		Self::of(ShardBatch::empty(), in_flight)
++	}
++
++	/// A batch of `shards`, as [`Self::holding_slot`].
++	#[cfg(test)]
++	pub(super) fn of(shards: ShardBatch, in_flight: &Arc<AtomicUsize>) -> Self {
+ 		in_flight.fetch_add(1, Ordering::Relaxed);
+ 		Self {
+ 			epoch: 0,
+-			payload: BatchPayload::Shards(ShardBatch::empty()),
++			payload: BatchPayload::Shards(shards),
+ 			timing: None,
+ 			in_flight: InFlightGuard(in_flight.clone()),
+ 		}
+@@ -903,7 +909,7 @@ impl VideoPipelineInner {
+ 		sink: watch::Receiver<VideoSink>,
+ 	) -> (tokio::task::JoinHandle<()>, EncodedFrames) {
+ 		let ctx = &self.context;
+-		let mut packetizer = Packetizer::new(ctx.encrypt_video, self.keys_rx.clone());
++		let mut packetizer = Packetizer::new(self.keys_rx.clone());
+ 		packetizer.warm_up(self.live.fec_percentage(), ctx.minimum_fec_packets);
+ 		let in_flight = Arc::new(AtomicUsize::new(0));
+ 		// Sized just above the gate on `in_flight`, so it never blocks the producer: that gate
+@@ -1174,7 +1180,7 @@ mod tests {
+ 			};
+ 			let limit = |packet_size| pyrowave_frame_limit(&ctx, packet_size, 20).unwrap();
+ 			assert!(limit(992) < limit(1360));
+-			let mut packetizer = Packetizer::new(false, watch::channel(SessionKeyData::new(vec![0; 16], 1)).1);
++			let mut packetizer = Packetizer::new(watch::channel(SessionKeyData::new(vec![0; 16], 1)).1);
+ 			let mut packetize = |bytes: usize, size: usize| {
+ 				let data = vec![0u8; bytes];
+ 				let mut sequence = 0;
+@@ -1228,7 +1234,7 @@ mod tests {
+ 			StatsSender::new(1),
+ 			in_flight.clone(),
+ 			broadcast::channel(1).0,
+-			Packetizer::new(false, keys),
++			Packetizer::new(keys),
+ 			ctx,
+ 			Arc::new(LiveVideo::new(20)),
+ 			VideoStreamConfig::default(),
+diff --git a/src/session/stream/video/shard_batch.rs b/src/session/stream/video/shard_batch.rs
+index 4deacd6..e438a11 100644
+--- a/src/session/stream/video/shard_batch.rs
++++ b/src/session/stream/video/shard_batch.rs
+@@ -1,3 +1,5 @@
++use crate::session::stream::client_ids::MadeFor;
++
+ /// A batch of equal-sized network shards stored in a single contiguous buffer.
+ ///
+ /// Replaces `Vec<Vec<u8>>` to avoid one heap allocation per shard
+@@ -8,6 +10,10 @@ pub(crate) struct ShardBatch {
+ 	data: Vec<u8>,
+ 	/// Size of each shard in bytes.
+ 	shard_size: usize,
++	/// Whom the shards were made for.
++	pub made_for: MadeFor,
++	/// Whether the shards are encrypted.
++	pub encrypted: bool,
+ }
+ 
+ impl ShardBatch {
+@@ -16,6 +22,8 @@ impl ShardBatch {
+ 		Self {
+ 			data: vec![0; shard_count * shard_size],
+ 			shard_size,
++			made_for: None,
++			encrypted: false,
+ 		}
+ 	}
+ 
+diff --git a/src/session/stream/video/takeover.rs b/src/session/stream/video/takeover.rs
+new file mode 100644
+index 0000000..38402f3
+--- /dev/null
++++ b/src/session/stream/video/takeover.rs
+@@ -0,0 +1,109 @@
++//! Another client takes the stream over, and asks for the picture's cipher or not.
++
++use tokio::net::UdpSocket;
++
++use super::packetizer::{FrameType, Packetizer};
++use super::pipeline::PacketBatch;
++use super::*;
++use crate::session::SessionKeyData;
++use crate::session::stream::cipher::{Aead, Cipher};
++use crate::session::stream::client_ids::Binding;
++
++/// A client's keys. Every client has the same key ID, as it is free to.
++fn keys(key: u8, cipher: Option<Cipher>) -> SessionKeyData {
++	let mut keys = SessionKeyData::new(vec![key; 16], 7);
++	keys.ids.binding = Binding::Open;
++	keys.ciphers.video = cipher.is_some();
++	keys.ciphers.cipher = cipher.unwrap_or_default();
++	keys
++}
++
++/// The frame number in a packet, as the client with `keys` reads it.
++fn frame_number(packet: &mut [u8], keys: &SessionKeyData) -> Option<u32> {
++	let shard = if keys.ciphers.video {
++		let (prefix, shard) = packet.split_at_mut_checked(32)?;
++		let (nonce, tag) = (prefix[..12].try_into().ok()?, prefix[16..].try_into().ok()?);
++		Aead::session(keys.ciphers.cipher, keys)?
++			.open(nonce, b"", shard, tag)
++			.then_some(shard)?
++	} else {
++		packet
++	};
++	(shard.len() == 96 && shard[0] == 0x90).then(|| u32::from_le_bytes([shard[20], shard[21], shard[22], shard[23]]))
++}
++
++/// The next client gets its packets as it asked for them, and none that waited for the client
++/// before it.
++#[tokio::test]
++async fn the_next_client_gets_only_packets_made_for_it() {
++	let (aes, chacha) = (Some(Cipher::Aes128Gcm), Some(Cipher::ChaCha20Poly1305));
++	let changes = [
++		(aes, None),
++		(None, aes),
++		(None, None),
++		(aes, aes),
++		(aes, chacha),
++		(chacha, None),
++	];
++	let mut failed = Vec::new();
++	for (before, after) in changes {
++		let next = keys(2, after);
++		let (keys_tx, keys_rx) = watch::channel(keys(1, before));
++		let mut packetizer = Packetizer::new(keys_rx.clone());
++		let mut frame = |number| {
++			packetizer
++				.packetize(&[5; 300], FrameType::Key, 0, 80, 2, 20, number, &mut 0, 0, 0, None)
++				.unwrap()
++		};
++		let waiting = frame(1);
++		keys_tx.send_replace(next.clone());
++		let fresh = frame(2);
++		let packets = fresh.shard_count();
++
++		let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++		let routes = PingRoutes::new(Port::Video);
++		let address = routes.add(keys_rx, true);
++		let mut ping = next.ids.video_ping.to_vec();
++		ping.extend(1u32.to_be_bytes());
++		assert_eq!(routes.route(&ping, client.local_addr().unwrap()), Routed::Client);
++
++		let in_flight = Arc::new(AtomicUsize::new(0));
++		let (packet_tx, packet_rx) = mpsc::channel(2);
++		for shards in [waiting, fresh] {
++			packet_tx.try_send(PacketBatch::of(shards, &in_flight)).unwrap();
++		}
++		let (start, stop) = (StartSignal::new(), ShutdownManager::new());
++		spawn_handle_video_packets(
++			packet_rx,
++			Arc::new(UdpGsoSocket::new("127.0.0.1", 0).await.unwrap()),
++			address,
++			start.waiter(),
++			broadcast::channel(1).0,
++			Arc::new(AtomicBool::new(false)),
++			Arc::new(AtomicUsize::new(80)),
++			stop.clone(),
++			watch::channel(VideoSink::GameStream).1,
++			Arc::new(congestion::SendLog::new()),
++			Default::default(),
++			watch::channel(None).1,
++			pacing::Pacer::new(None, true),
++		);
++		start.trigger();
++
++		let mut buffer = [0; 2048];
++		let mut frames = Vec::new();
++		for _ in 0..packets {
++			let received = client.recv(&mut buffer);
++			let size = tokio::time::timeout(std::time::Duration::from_secs(5), received)
++				.await
++				.expect("a packet")
++				.unwrap();
++			frames.push(frame_number(&mut buffer[..size], &next));
++		}
++		if frames != vec![Some(2); packets] {
++			failed.push(format!("{before:?} to {after:?}: {frames:?}"));
++		}
++		let _ = stop.trigger_shutdown(SessionShutdownReason::ManagerShutdown);
++	}
++	assert!(failed.is_empty(), "{failed:#?}");
++}

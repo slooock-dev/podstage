@@ -55,6 +55,7 @@ use crate::locks::{self, SandboxGuard};
 use crate::paths;
 use crate::podman::calls::Running;
 use crate::run::{Ctx, Progress};
+use crate::steam::acf::MANIFEST_BYTES_MAX;
 use crate::steam::libraries::{self, InstalledApp, Libraries, Library};
 
 use super::upper::{self, Purge, equal::Sweep};
@@ -62,24 +63,21 @@ use super::{compat, find, require_stopped, require_stopped_in, retract, steam_cl
 
 pub use super::retract::{Kept, Retracted};
 use tools::link_custom_tools;
+pub(crate) use tools::{link_tools, mirror_tools};
+pub(crate) use update::for_update;
 use version::{host_ahead, same_version};
 
+mod own;
 mod tools;
+mod update;
 mod version;
-
-/// `StateFlags`: the app is installed and up to date.
-pub(super) const FULLY_INSTALLED: u32 = 4;
-/// `StateFlags`: an update is required, running, paused or started.
-pub(super) const UPDATE_PENDING: u32 = 2 | 256 | 512 | 1024;
-/// The most an app manifest is read to.
-pub(super) const MANIFEST_BYTES_MAX: u64 = 16 << 20;
 
 /// What [`run`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
-    /// A library of the desktop Steam was read. False when no desktop Steam
-    /// was found or none of its libraries could be read: nothing was
-    /// shared, the sandbox's shares were kept.
+    /// A library of the desktop Steam or this host's own was read. False
+    /// when neither was found or none could be read: nothing was shared,
+    /// the sandbox's shares were kept.
     pub desktop_read: bool,
     /// The games shared, by install folder, sorted.
     pub games: Vec<String>,
@@ -154,8 +152,9 @@ pub fn run_with(
 /// while a session may use the HOME (`require_stopped`) or a Steam of the
 /// HOME runs, may run, or a host login lease waits for one
 /// (`Code::SandboxSteamOpen`). `Code::NotSetUp` before the sandbox's Steam
-/// ran once (no `steamapps`). Without a desktop Steam root nothing is
-/// shared, retracted (every candidate is skipped) or purged. An overlay
+/// ran once (no `steamapps`). Without a desktop Steam root and a library
+/// of this host's own (`steam::shared`) nothing is shared, retracted
+/// (every candidate is skipped) or purged. An overlay
 /// upper reached through a link skips that app's purge and manifest copy
 /// (or retraction) and is named in [`Report::overlay_links`] and a line;
 /// every other step runs.
@@ -177,22 +176,28 @@ fn run_steps_with(
         desktop_read: !libs.folders.is_empty(),
         ..Report::default()
     };
-    if libs.steam_root.is_none() {
+    let hosts_steam = libs.steam_root.is_some() || libs.shared.is_some();
+    if !hosts_steam {
         progress.step("no desktop Steam found: nothing is shared, retracted or purged");
+    } else if libs.steam_root.is_none() && libs.folders.is_empty() {
+        progress.step("the host's Steam library could not be read: nothing is shared or retracted");
     } else if libs.folders.is_empty() {
         progress
             .step("no library of the desktop Steam could be read: nothing is shared or retracted");
     }
 
-    let mut games: Vec<(&Library, &InstalledApp)> = host_apps(&libs)
-        .filter(|(_, a)| !a.is_tool && (apps.is_empty() || apps.contains(&a.appid)))
-        .collect();
+    let own = own::installs(&target, &libs)?;
+    let wanted = |a: &InstalledApp| apps.is_empty() || apps.contains(&a.appid);
+    let (all_tools, mut games): (Vec<_>, Vec<_>) = host_apps(&libs)
+        .filter(|(_, a)| !own.contains(a) && (a.is_tool || wanted(a)))
+        .partition(|(_, a)| a.is_tool);
     games.sort_by(|a, b| a.1.installdir.cmp(&b.1.installdir));
     let mut equal = Sweep::new(ctx, progress);
-    let mut sweep = (!sandbox.library_rw).then_some(&mut equal);
+    let overlaid = |lib: &Library| !sandbox.library_rw || libs.is_shared(&lib.path);
     let links = &mut report.overlay_links;
     for (lib, app) in &games {
-        let purged = share(ctx, &target, lib, app, links, sweep.as_deref_mut())?;
+        let sweep = overlaid(lib).then_some(&mut equal);
+        let purged = share(ctx, &target, lib, app, links, sweep)?;
         report.stale_uppers_purged += usize::from(purged);
         target.compatdata(app.appid)?;
         report.games.push(app.installdir.clone());
@@ -200,13 +205,21 @@ fn run_steps_with(
     progress.step(&format!("games shared: {}", list(&report.games)));
 
     let mut tools = Vec::new();
-    for (lib, app) in host_apps(&libs).filter(|(_, a)| a.is_tool) {
-        let purged = share(ctx, &target, lib, app, links, sweep.as_deref_mut())?;
+    for (lib, app) in all_tools {
+        let sweep = overlaid(lib).then_some(&mut equal);
+        let purged = share(ctx, &target, lib, app, links, sweep)?;
         report.stale_uppers_purged += usize::from(purged);
         tools.push(app.installdir.clone());
     }
     report.steam_tools = tools.len();
     progress.step(&format!("Steam tools shared: {}", list(&tools)));
+    if !own.is_empty() {
+        let names: Vec<String> = own.iter().map(|a| a.installdir.clone()).collect();
+        progress.step(&format!(
+            "installed by the sandbox itself: {}",
+            list(&names)
+        ));
+    }
     progress.step(&format!(
         "stale overlay uppers purged: {}",
         report.stale_uppers_purged
@@ -234,10 +247,12 @@ fn run_steps_with(
     (report.retracted, report.retract_skipped) = (out.retracted, out.skipped);
 
     // Without a desktop Steam the run changes nothing it could not undo:
-    // that is the state of a root on a drive that is not mounted.
-    report.orphan_downloads_purged = match libs.steam_root {
-        Some(_) => retract::orphan_downloads(&target)?,
-        None => 0,
+    // that is the state of a root on a drive that is not mounted. A host
+    // with a library of its own needs none.
+    report.orphan_downloads_purged = if hosts_steam {
+        retract::orphan_downloads(&target)?
+    } else {
+        0
     };
     progress.step(&format!(
         "orphan downloads purged: {}",
@@ -276,43 +291,27 @@ fn run_steps_with(
     Ok(report)
 }
 
-/// The tool step of [`run`] alone, for a start without Steam: the games
-/// list names a custom Proton by its path in `home`. Under the caller's
-/// session lock. Nothing without a desktop Steam.
-pub(crate) fn link_tools(ctx: &Ctx, home: &Path, progress: &dyn Progress) -> Result<()> {
-    let root = libraries::host(ctx)?.steam_root;
-    let target = Target {
-        home: home.to_path_buf(),
-        steamapps: home.join(paths::steam_home::STEAMAPPS),
-    };
-    let linked = link_custom_tools(&target, root.as_deref())?;
-    if !linked.is_empty() {
-        progress.step(&format!("custom compat tools linked: {}", list(&linked)));
-    }
-    Ok(())
-}
-
 /// Shares app `appid` of the desktop Steam into sandbox `sid` with
 /// Steam's own tools, as [`run`] does, under the same guards and with its
 /// refusal of an overlay upper reached through a link. Retracts nothing.
-/// `Code::NotFound` when no library of the desktop Steam holds it.
+/// `Code::NotFound` when no library of the host holds it, `Code::Invalid`
+/// for one the sandbox installed itself (`own::installs`).
 pub fn app(ctx: &Ctx, sid: &Sid, appid: u32) -> Result<Shared> {
     let (_lock, home, sandbox) = guarded(ctx, sid, None)?;
     let target = Target::new(&home)?;
     let libs = libraries::host(ctx)?;
-    let Some((lib, app)) = host_apps(&libs).find(|(_, a)| a.appid == appid) else {
-        return Err(Error::new(
-            Code::NotFound,
-            format!("app {appid} is not installed in a library of the desktop Steam"),
-        ));
-    };
+    let own = own::installs(&target, &libs)?;
+    let (lib, app) = own::to_share(sid, &libs, &own, appid)?;
     let mut links = Vec::new();
     let mut equal = Sweep::new(ctx, &Logged);
-    let mut sweep = (!sandbox.library_rw).then_some(&mut equal);
-    let stale_upper_purged = share(ctx, &target, lib, app, &mut links, sweep.as_deref_mut())?;
+    let overlaid = |lib: &Library| !sandbox.library_rw || libs.is_shared(&lib.path);
+    let sweep = overlaid(lib).then_some(&mut equal);
+    let stale_upper_purged = share(ctx, &target, lib, app, &mut links, sweep)?;
     let mut steam_tools = Vec::new();
-    for (lib, tool) in host_apps(&libs).filter(|(_, a)| a.is_tool && a.appid != appid) {
-        share(ctx, &target, lib, tool, &mut links, sweep.as_deref_mut())?;
+    let tools = host_apps(&libs).filter(|(_, a)| a.is_tool && a.appid != appid);
+    for (lib, tool) in tools.filter(|(_, a)| !own.contains(a)) {
+        let sweep = overlaid(lib).then_some(&mut equal);
+        share(ctx, &target, lib, tool, &mut links, sweep)?;
         steam_tools.push(tool.installdir.clone());
     }
     equal.report();

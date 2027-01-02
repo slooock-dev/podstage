@@ -15,9 +15,9 @@
 use std::time::Duration;
 
 use podstage_proto::api::{
-    CallerKind, DeviceRight, HostInfo, JobSummary, LogLine, LogPage, LogQuery, PlaySandbox,
-    PlayStatus, PreviewQuery, SessionEntry, SessionLimits, StartCheck, StartRequest, Started,
-    State, StopRequest, Stopped, limits,
+    CallerKind, DeviceRight, GameLibrary, HostInfo, JobSummary, LogLine, LogPage, LogQuery,
+    PlaySandbox, PlayStatus, PreviewQuery, SessionEntry, SessionLimits, StartCheck, StartRequest,
+    Started, State, StopRequest, Stopped, limits,
 };
 use podstage_proto::host::StreamPhase;
 use podstage_proto::{Blocker, Code, DeviceId, Sid};
@@ -26,6 +26,7 @@ use crate::auth::rights;
 use crate::config::{self, Config, SandboxConfig};
 use crate::error::{Error, Result};
 use crate::games::model::{self, Roots};
+use crate::library;
 use crate::locks;
 use crate::logs as journal;
 use crate::monitor::{self, Monitor};
@@ -37,9 +38,13 @@ use crate::prefix::desktop;
 use crate::run::{Caller, Ctx, Progress};
 use crate::sandbox::surface_out;
 use crate::session::state;
-use crate::session::{Facts, Kind, Listing, SessionInfo, admission, gates, headlink, lifecycle};
+use crate::session::{
+    Facts, Kind, Listing, SessionInfo, admission, gates, headlink, lifecycle, way,
+};
+use crate::steam::{Fact, login as steam_login};
 
 mod device;
+mod into;
 mod login;
 mod queued;
 pub mod reader;
@@ -56,8 +61,9 @@ pub use login::{
     finish_gate, finish_login, finish_login_on, login, login_gate, login_on, login_request,
 };
 pub use refusal::{failure, still_starting_text};
-pub use stream::{connect, global_ipv4, stream_ticket};
+pub use stream::{ASK_WAIT, TICKET_WAIT, connect, global_ipv4, stream_ticket};
 pub use streams::streams;
+pub use view::guest;
 use view::{entry, foreign_entry, session_stream};
 
 /// What the preview waits for podman.
@@ -89,15 +95,23 @@ pub fn at_host(state: &State) -> State {
     state
 }
 
+/// Every installed game of the host as `caller` may see it
+/// ([`library::list`]).
+pub fn library(ctx: &Ctx, caller: Caller) -> Result<GameLibrary> {
+    library::list(ctx, caller)
+}
+
 /// The blockers a start with `req` meets now (F-SES-06), with what the
 /// game model says filled in: the games a desktop process holds and every
 /// seat's game mounts; for a device that only plays as
 /// [`reader::blockers`] leaves them. `Code::Forbidden` for a sandbox the
 /// caller may not open, `Code::NotFound` for an unknown sandbox,
-/// `Code::ManageOnly` as [`reader::require`].
+/// `Code::ManageOnly` as [`reader::require`], `Code::Invalid` for a `game`
+/// the sandbox does not contain.
 pub fn start_check(ctx: &Ctx, caller: Caller, req: StartRequest) -> Result<StartCheck> {
     let closes = [req.confirm_desktop_steam, req.always_close_desktop_steam];
     reader::require(ctx, &caller, &req.sandbox, closes)?;
+    library::require(ctx, &config::load(ctx)?, &req.sandbox, req.game.as_deref())?;
     let mut blockers = blockers(ctx, caller.clone(), &req)?;
     if rights::access(ctx, &caller)?.plays_only() {
         reader::blockers(&mut blockers);
@@ -123,7 +137,8 @@ fn filled(ctx: &Ctx, cfg: &Config, sid: &Sid, facts: &mut Facts) -> Result<()> {
 /// the caller may not open (`Code::Forbidden`, first: a later refusal
 /// would tell a device whether the sandbox exists), an answer only a
 /// managing one gives (`Code::ManageOnly`), an unknown sandbox
-/// (`Code::NotFound`), a resolution that names none (`Code::Invalid`).
+/// (`Code::NotFound`), a resolution that names none or a `game` the sandbox
+/// does not contain (`Code::Invalid`).
 pub fn start_request(ctx: &Ctx, caller: &Caller, req: &StartRequest) -> Result<()> {
     reader::require(
         ctx,
@@ -131,7 +146,9 @@ pub fn start_request(ctx: &Ctx, caller: &Caller, req: &StartRequest) -> Result<(
         &req.sandbox,
         [req.confirm_desktop_steam, req.always_close_desktop_steam],
     )?;
-    lifecycle::resolution(&config::load(ctx)?, req).map(drop)
+    let cfg = config::load(ctx)?;
+    lifecycle::resolution(&cfg, req)?;
+    library::require(ctx, &cfg, &req.sandbox, req.game.as_deref())
 }
 
 /// What refuses a start before it is a job: `Code::Forbidden` for a
@@ -172,7 +189,8 @@ pub fn stop_gate(ctx: &Ctx, caller: &Caller, req: &StopRequest) -> Result<()> {
 }
 
 fn unlocked(ctx: &Ctx, sid: &Sid) -> Result<()> {
-    if locks::sandbox_busy(ctx, sid) {
+    // The work on Steam's orders ends for what is asked.
+    if locks::sandbox_busy(ctx, sid) && !way::working(ctx) {
         return Err(Error::new(
             Code::Busy,
             format!("another podstage process is starting or stopping {sid}"),
@@ -232,7 +250,11 @@ pub fn attach(
 /// `Code::Forbidden` as for [`stop_gate`].
 pub fn stop(ctx: &Ctx, caller: Caller, req: StopRequest) -> Result<Stopped> {
     rights::require(ctx, &caller, &req.sandbox)?;
-    let stopped = lifecycle::stop(ctx, &req.sandbox, req.since)?;
+    // Steam at work on the orders is no session of anybody: it ends for a
+    // start, and with its orders.
+    let run =
+        state::load(ctx, &req.sandbox).is_ok_and(|r| r.is_some_and(|r| r.kind == Kind::Orders));
+    let stopped = !run && lifecycle::stop(ctx, &req.sandbox, req.since)?;
     Ok(Stopped {
         sandbox: req.sandbox,
         stopped,
@@ -419,6 +441,13 @@ fn state_of(
         },
         host: HostInfo {
             fps_millihz: true,
+            library: true,
+            own_guide: true,
+            sealed: true,
+            beside: true,
+            steam_orders: true,
+            stream_game: true,
+            hdr: cfg.experimental.contains("hdr"),
             name: cfg.host.name_in_use(ctx),
             load: seen.load,
             up: headlink::probe(ctx, Duration::ZERO),
@@ -435,7 +464,18 @@ fn state_of(
             Caller::Device(_) => CallerKind::Device,
         },
         right: DeviceRight::Manage,
+        // One answer serves every reader: the route adds the reader's own.
+        offers: None,
+        wake: None,
+        steam: super::steam::state(ctx, running > 0),
     })
+}
+
+/// The Steam of `entry` has a login; one that cannot be read has none to
+/// show.
+fn signed_in(ctx: &Ctx, cfg: &Config, entry: &SandboxConfig) -> bool {
+    cfg.home_dir(&ctx.paths, entry)
+        .is_ok_and(|home| steam_login::logged_in(&home) == Fact::Yes)
 }
 
 /// The start gates of every free sandbox of one state. What all sandboxes
@@ -483,6 +523,7 @@ impl Gates<'_> {
             status,
             blockers,
             allowed: true,
+            steam_login: entry.steam && signed_in(self.ctx, self.cfg, entry),
         }
     }
 
@@ -503,6 +544,7 @@ impl Gates<'_> {
             confirm_desktop_steam: false,
             always_close_desktop_steam: false,
             leave_out_taken_over: false,
+            game: None,
         };
         let mut facts = gates::facts_from(ctx, cfg, entry, &req, self.caller.clone(), machine);
         facts.listing = self.listing.clone();

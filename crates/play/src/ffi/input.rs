@@ -1,7 +1,7 @@
 //! The input senders: plain values, queued by the library for its input
 //! thread; dropped while no stream runs. Their results say only that.
 
-use std::ffi::{c_char, c_int};
+use std::ffi::{c_char, c_int, c_uint};
 
 use super::sys;
 use crate::pads::PadState;
@@ -16,6 +16,16 @@ pub fn send_key(vk: u16, down: bool, modifiers: u8) {
     unsafe {
         sys::LiSendKeyboardEvent((0x8000 | vk) as i16, action as c_char, modifiers as c_char)
     };
+}
+
+/// Types `text`; the library sends it in parts that split no character.
+pub fn send_text(text: &str) {
+    let Ok(length) = c_uint::try_from(text.len()) else {
+        return;
+    };
+    // SAFETY: `length` bytes of `text`, which the library copies before it
+    // returns.
+    unsafe { sys::LiSendUtf8TextEvent(text.as_ptr().cast(), length) };
 }
 
 pub fn send_mouse_move(dx: i16, dy: i16) {

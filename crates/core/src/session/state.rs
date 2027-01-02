@@ -12,16 +12,17 @@
 
 use std::ffi::OsStr;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use podstage_proto::api::Origin;
+use podstage_proto::session_files::{StreamFile, limits, paths as share};
 use podstage_proto::{Code, Sid};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Surface;
 use crate::error::{Error, Result};
-use crate::fsx::{Folder, Kind as FileKind};
+use crate::fsx::{Folder, Kind as FileKind, beneath};
 use crate::paths::Paths;
 use crate::podman::calls::{self, Inspect};
 use crate::run::Ctx;
@@ -65,11 +66,17 @@ pub struct Record {
     /// vaults.
     pub kept: Vec<String>,
     /// The Steam app (a 64-bit id for a shortcut) the session's first
-    /// launch starts once Steam is up (`session start --app`). Left out
-    /// when None: a build without the field refuses unknown keys, and
-    /// still reads a state without a queued app.
+    /// launch starts once Steam is up: `session start --app`, the game a
+    /// start named, or the one the sandbox starts with. Left out when None:
+    /// a build without the field refuses unknown keys, and still reads a
+    /// state without a queued app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<u64>,
+    /// A device started the session for `app` alone: the session ends with
+    /// that game. Left out when false: a build without the field refuses
+    /// unknown keys.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ends_with_app: bool,
     /// `host.mouse_keyboard` as the start read it: the streamer got it as
     /// `PS_MOUSE_KEYBOARD` and keeps it for the session, whatever the
     /// setting says later. Left out when on: a build without the field
@@ -189,6 +196,12 @@ pub fn load(ctx: &Ctx, sid: &Sid) -> Result<Option<Record>> {
     })
 }
 
+/// [`load`] for a caller that joins or shows the session: none while Steam
+/// works alone on the orders for its games ([`Kind::Orders`]).
+pub fn load_session(ctx: &Ctx, sid: &Sid) -> Result<Option<Record>> {
+    Ok(load(ctx, sid)?.filter(|r| r.kind != Kind::Orders))
+}
+
 /// A state as this build or one before it wrote it, without the keys no
 /// build writes any more ([`RETIRED`]).
 fn record(bytes: &[u8]) -> serde_json::Result<Record> {
@@ -305,4 +318,18 @@ pub fn sids(ctx: &Ctx) -> Result<Vec<Sid>> {
         .collect();
     sids.sort();
     Ok(sids)
+}
+
+/// `stream.json` of `sid`'s session; None when it is missing, too long or
+/// does not read.
+pub fn stream(ctx: &Ctx, sid: &Sid) -> Option<StreamFile> {
+    // The session writes the share dir: a link planted at the name would
+    // read another session's stream, a fifo would block the state for good.
+    let bytes = beneath::read(
+        &ctx.paths.share_dir(sid),
+        Path::new(share::STREAM),
+        limits::STREAM_FILE_BYTES,
+    )
+    .ok()??;
+    serde_json::from_slice(&bytes).ok()
 }

@@ -4,12 +4,16 @@
 //! is a line on stderr and exit 0; only an id that is no id is exit
 //! [`NOT_STARTABLE`].
 //!
-//! Ready: the second `BrowserReady:` line of `steamui_html.txt` past the
-//! end the log had at the role's start, plus 3 s. Verified: a `GameAction
-//! [AppID ...] ... LaunchApp` line of `console_log.txt` after the launch,
-//! looked for 30 s. At most two launches and none once a `LaunchApp` line
-//! was seen: a second launch of a game that did start runs it twice. 180 s
-//! overall.
+//! Ready: the `System startup time` line of `console_log.txt` past the end
+//! the log had at the role's start, plus 5 s. Steam queues a launch it gets
+//! before and runs it in the moment of that line, while its UI does not
+//! listen yet: it waits for the UI's answer to `ShowInterstitials` and the
+//! game never starts, silently. Without the line, 30 s after the second
+//! `BrowserReady:` line of `steamui_html.txt`, and a line on stderr says so.
+//! Verified: a `GameAction [AppID ...] ... LaunchApp` line of
+//! `console_log.txt` after the launch, looked for 30 s. At most two launches
+//! and none once a `LaunchApp` line was seen: a second launch of a game that
+//! did start runs it twice. 300 s overall.
 //!
 //! Held: Steam may log `LaunchApp waiting for user response to
 //! ShowInterstitials` and show no dialog on the stream: the game never
@@ -26,13 +30,15 @@
 //! keeps `*.previous.txt` next to its logs, and an offset into the old file
 //! would hide every new line, silently.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use podstage_proto::session_files::LaunchState;
 use podstage_proto::session_files::limits::LAUNCH_FILE_BYTES;
 use podstage_proto::session_files::paths::LAUNCH;
 
@@ -41,6 +47,8 @@ use crate::run::{Cmd, Ctx};
 use crate::sys::ProcRead;
 
 use super::NOT_STARTABLE;
+
+mod end;
 
 /// Where the role looks and writes; `main` builds it from the environment.
 #[derive(Debug, Clone)]
@@ -56,25 +64,41 @@ pub struct Queued {
 
 /// Steam's UI log and the line of one of its browsers coming up.
 const UI_LOG: &str = "steamui_html.txt";
-const READY: &str = "BrowserReady:";
-/// The browsers up before Steam takes a launch: the desktop's and Big
+const BROWSER: &str = "BrowserReady:";
+/// The browsers of a Steam that is coming up: the desktop's and Big
 /// Picture's.
-const READY_LINES: usize = 2;
+const BROWSERS: usize = 2;
 
-/// Steam's console log and its lines about a launch.
-const CONSOLE_LOG: &str = "console_log.txt";
+/// Steam's console log, its line at the end of its start and its lines
+/// about a launch.
+pub(crate) const CONSOLE_LOG: &str = "console_log.txt";
+pub(crate) const STARTED: &str = "System startup time";
 const ACTION: &str = "GameAction [AppID ";
 const LAUNCH_APP: &str = "LaunchApp";
 const CREATING: &str = "CreatingProcess";
+/// The steps of a launch after `CreatingProcess`.
+const LAST_STEPS: [&str; 2] = ["WaitingGameWindow", "Completed"];
+/// A step of a launch, and the two that end one: through, or given up.
+const STEP: &str = "LaunchApp changed task to ";
+const ENDS: [&str; 2] = ["Completed", "Failed"];
+/// The first process of a launch, and the last one of the app gone.
+const ADDED: &str = "Game process added : AppID ";
+const REMOVED: &str = "Game process removed: AppID ";
 const HELD: &str = "waiting for user response to ShowInterstitials";
 
-/// The wait after the ready line: Steam drops a launch it gets while its
-/// UI still loads, silently.
-const SETTLE: Duration = Duration::from_secs(3);
+/// The wait after [`STARTED`]: a launch at once meets the UI before it
+/// listens.
+const SETTLE: Duration = Duration::from_secs(5);
+/// How long after its browsers Steam may take to write [`STARTED`], three
+/// times what a busy machine needed (8 to 11 s). A Steam that words the line
+/// differently gets the launch then, and one where nobody is signed in,
+/// which writes none.
+const OVERDUE: Duration = Duration::from_secs(30);
 /// How long one launch is looked for in the console log.
 const VERIFY: Duration = Duration::from_secs(30);
-/// The whole wait, Steam's start included.
-const OVERALL: Duration = Duration::from_secs(180);
+/// The whole wait, Steam's start included: a Steam that fetches itself
+/// again first (about 520 MB) is up within it from some 20 Mbit/s on.
+const OVERALL: Duration = Duration::from_secs(300);
 const POLL: Duration = Duration::from_secs(1);
 const MAX_LAUNCHES: u32 = 2;
 
@@ -86,27 +110,17 @@ const READ_MAX: u64 = 1 << 20;
 const LINE_MAX: usize = 64 * 1024;
 
 /// `podstage launch-when-ready <id>`: launches `steam://rungameid/<id>`
-/// once Steam's UI is up, reports a hold and watches it. Returns the exit
-/// status.
-pub fn run(ctx: &Ctx, at: &Queued, id: &str) -> i32 {
+/// once Steam's UI is up, reports a hold and watches it, and with
+/// `report_end` the end of the game ([`end`]). Returns the exit status.
+pub fn run(ctx: &Ctx, at: &Queued, id: &str, report_end: bool) -> i32 {
     let Some(apps) = apps(id) else {
         say("launch-when-ready: bad game id");
         return NOT_STARTABLE;
     };
     let deadline = ctx.clock.monotonic() + OVERALL;
-    let mut ui = Tail::at_end(&at.logs, UI_LOG);
-    let mut ready = 0;
-    loop {
-        ready += ui.lines().iter().filter(|l| l.contains(READY)).count();
-        if ready >= READY_LINES {
-            break;
-        }
-        if ctx.clock.monotonic() >= deadline {
-            return fail(id, "Steam UI not ready");
-        }
-        ctx.clock.sleep(POLL);
+    if !ready(ctx, at, id, deadline) {
+        return fail(id, "Steam UI not ready");
     }
-    ctx.clock.sleep(SETTLE);
     // A hold of an earlier run names a launch that is not this one. A
     // removal that fails changes nothing seen: the host removed any hold at
     // this app run's launch, and the state reads a file of an earlier start
@@ -114,9 +128,32 @@ pub fn run(ctx: &Ctx, at: &Queued, id: &str) -> i32 {
     if let Ok(share) = Folder::open_beneath(&at.share, &[], false) {
         let _ = share.remove(OsStr::new(LAUNCH));
     }
+    let (mut console, mut seen) = match launch(ctx, at, id, &apps, deadline) {
+        Ok(taken) => taken,
+        Err(why) => return fail(id, why),
+    };
+    if seen.held && !seen.created_any {
+        hold(ctx, at, id, &apps, &mut console, &mut seen);
+    }
+    if report_end && end::over(ctx, at, &apps, console, seen) {
+        match tell(ctx, at, id, LaunchState::Ended) {
+            Ok(_) => say(&format!("queued game {id} is over")),
+            Err(e) => say(&format!("queued game {id}: its end is not reported: {e}")),
+        }
+    }
+    0
+}
 
+/// Launches `id` until Steam took it: what the console log said since. Why
+/// not, when it did not.
+fn launch(
+    ctx: &Ctx,
+    at: &Queued,
+    id: &str,
+    apps: &[String],
+    deadline: Instant,
+) -> Result<(Tail, Seen), &'static str> {
     let launch = Cmd::new("steam").arg(format!("steam://rungameid/{id}"));
-    let mut launched = false;
     for _ in 0..MAX_LAUNCHES {
         let mut console = Tail::at_end(&at.logs, CONSOLE_LOG);
         if let Err(e) = ctx.run.spawn_detached(&launch) {
@@ -125,34 +162,59 @@ pub fn run(ctx: &Ctx, at: &Queued, id: &str) -> i32 {
         let end = ctx.clock.monotonic() + VERIFY;
         let mut seen = Seen::default();
         loop {
-            seen.read(&mut console, &apps);
-            if seen.created_any {
-                return 0;
+            seen.read(&mut console, apps);
+            if seen.created_any || seen.held {
+                return Ok((console, seen));
             }
-            if seen.held {
-                return hold(ctx, at, id, &apps, console, seen);
-            }
-            launched |= seen.launched;
             let now = ctx.clock.monotonic();
             if now >= end {
                 break;
             }
             if now >= deadline {
-                return if launched { 0 } else { fail(id, "timeout") };
+                return if seen.launched {
+                    Ok((console, seen))
+                } else {
+                    Err("timeout")
+                };
             }
             ctx.clock.sleep(POLL);
         }
         // Lines written after the last look: a hold is still reported, and
         // any LaunchApp means Steam took the launch.
-        seen.read(&mut console, &apps);
-        if seen.held {
-            return hold(ctx, at, id, &apps, console, seen);
-        }
-        if launched || seen.launched {
-            return 0;
+        seen.read(&mut console, apps);
+        if seen.held || seen.launched {
+            return Ok((console, seen));
         }
     }
-    fail(id, "Steam did not start it")
+    Err("Steam did not start it")
+}
+
+/// Waits until Steam takes a launch; false when `deadline` came first.
+fn ready(ctx: &Ctx, at: &Queued, id: &str, deadline: Instant) -> bool {
+    let mut console = Tail::at_end(&at.logs, CONSOLE_LOG);
+    let mut ui = Tail::at_end(&at.logs, UI_LOG);
+    let mut browsers = 0;
+    let mut up = None;
+    loop {
+        if console.lines().iter().any(|l| l.contains(STARTED)) {
+            ctx.clock.sleep(SETTLE);
+            return true;
+        }
+        browsers += ui.lines().iter().filter(|l| l.contains(BROWSER)).count();
+        let now = ctx.clock.monotonic();
+        if browsers >= BROWSERS && now - *up.get_or_insert(now) >= OVERDUE {
+            say(&format!(
+                "queued game {id}: no \"{STARTED}\" in Steam's {CONSOLE_LOG} {} s after its \
+                 browsers, launching without it",
+                OVERDUE.as_secs()
+            ));
+            return true;
+        }
+        if now >= deadline {
+            return false;
+        }
+        ctx.clock.sleep(POLL);
+    }
 }
 
 /// The ids a console line names for `id`: itself, and the 32-bit appid of
@@ -182,57 +244,89 @@ struct Seen {
     held: bool,
     /// Steam took a launch.
     launched: bool,
+    /// The apps with a process, as the log names them.
+    up: BTreeSet<String>,
+    /// The other apps whose launch is under way: no process yet.
+    coming: BTreeSet<String>,
+    /// The last process of this app is gone and no launch of it is under
+    /// way.
+    gone: bool,
 }
 
 impl Seen {
-    fn read(&mut self, console: &mut Tail, apps: &[String]) {
+    /// Takes the new lines of the log; true when one names this app.
+    fn read(&mut self, console: &mut Tail, apps: &[String]) -> bool {
+        let mut named = false;
         for line in console.lines() {
-            self.line(&line, apps);
+            named |= self.line(&line, apps);
         }
+        named
     }
 
-    fn line(&mut self, line: &str, apps: &[String]) {
+    fn line(&mut self, line: &str, apps: &[String]) -> bool {
         if line.contains(HELD) {
             self.held = true;
         }
-        let Some(at) = line.find(ACTION) else {
-            return;
+        let named = |mark: &str| {
+            let (_, rest) = line.split_once(mark)?;
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            let (app, rest) = rest.split_at(digits);
+            Some((app, rest, apps.iter().any(|a| a == app)))
         };
-        let rest = &line[at + ACTION.len()..];
+        if let Some((app, _, mine)) = named(ADDED) {
+            self.up.insert(app.to_owned());
+            self.coming.remove(app);
+            self.gone &= !mine;
+            return mine;
+        }
+        if let Some((app, _, mine)) = named(REMOVED) {
+            self.up.remove(app);
+            self.gone |= mine;
+            return mine;
+        }
+        let Some((app, rest, mine)) = named(ACTION) else {
+            return false;
+        };
         if rest.contains(LAUNCH_APP) {
             self.launched = true;
+            // The last steps of a launch come after its process.
+            let starts = !LAST_STEPS.iter().any(|step| rest.contains(step));
+            self.gone &= !(mine && starts);
+            if let Some((_, step)) = rest.split_once(STEP) {
+                if ENDS.iter().any(|end| step.starts_with(end)) {
+                    self.coming.remove(app);
+                } else if starts && !mine {
+                    self.coming.insert(app.to_owned());
+                }
+            }
         }
         if rest.contains(CREATING) {
             self.created_any = true;
-            let mine = apps.iter().any(|app| {
-                rest.strip_prefix(app.as_str())
-                    .and_then(|r| r.strip_prefix(','))
-                    .is_some_and(|r| r.contains(CREATING))
-            });
             self.created_mine |= mine;
         }
+        mine
     }
 }
 
-/// Reports the hold, writes `launch.json` and watches it. Without the
-/// share dir or with a failed write, only the line goes out.
-fn hold(ctx: &Ctx, at: &Queued, id: &str, apps: &[String], console: Tail, seen: Seen) -> i32 {
+/// Writes `launch.json`: `id` at `state` now. The line written.
+fn tell(ctx: &Ctx, at: &Queued, id: &str, state: LaunchState) -> io::Result<String> {
+    let share = Folder::open_beneath(&at.share, &[], false)?;
+    let (state, since) = (state.as_str(), ctx.unix_secs());
+    let line = format!("{{\"app\": \"{id}\", \"state\": \"{state}\", \"since\": {since}}}\n");
+    share.write_atomic_sibling(OsStr::new(LAUNCH), 0o644, |f| f.write_all(line.as_bytes()))?;
+    Ok(line)
+}
+
+/// Reports the hold in `launch.json` and watches it. Without the share dir
+/// or with a failed write, only the line goes out.
+fn hold(ctx: &Ctx, at: &Queued, id: &str, apps: &[String], console: &mut Tail, seen: &mut Seen) {
     say(&format!(
         "queued game {id} waits for a confirmation in Steam (ShowInterstitials)"
     ));
-    let Ok(share) = Folder::open_beneath(&at.share, &[], false) else {
-        return 0;
-    };
-    let since = ctx.unix_secs();
-    let line = format!("{{\"app\": \"{id}\", \"state\": \"interstitial\", \"since\": {since}}}\n");
-    let written =
-        share.write_atomic_sibling(OsStr::new(LAUNCH), 0o644, |f| f.write_all(line.as_bytes()));
-    if let Err(e) = written {
-        say(&format!("queued game {id}: the hold is not shown: {e}"));
-        return 0;
+    match tell(ctx, at, id, LaunchState::Interstitial) {
+        Ok(line) => watch(ctx, at, line.as_bytes(), apps, console, seen),
+        Err(e) => say(&format!("queued game {id}: the hold is not shown: {e}")),
     }
-    watch(ctx, at, &share, line.as_bytes(), apps, console, seen);
-    0
 }
 
 /// Removes the hold `line` once this app reaches `CreatingProcess`; ends
@@ -241,24 +335,26 @@ fn hold(ctx: &Ctx, at: &Queued, id: &str, apps: &[String], console: Tail, seen: 
 fn watch(
     ctx: &Ctx,
     at: &Queued,
-    share: &Folder,
     line: &[u8],
     apps: &[String],
-    mut console: Tail,
-    mut seen: Seen,
+    console: &mut Tail,
+    seen: &mut Seen,
 ) {
     let name = OsStr::new(LAUNCH);
-    let ours = |share: &Folder| {
+    let Ok(share) = Folder::open_beneath(&at.share, &[], false) else {
+        return;
+    };
+    let ours = || {
         let read = share.read_regular(name, LAUNCH_FILE_BYTES);
         matches!(read, Ok(Some(b)) if b == line)
     };
     loop {
-        if ctx.procs.stat(at.session_pid) == ProcRead::Gone || !ours(share) {
+        if ctx.procs.stat(at.session_pid) == ProcRead::Gone || !ours() {
             return;
         }
-        seen.read(&mut console, apps);
+        seen.read(console, apps);
         if seen.created_mine {
-            if ours(share) {
+            if ours() {
                 let _ = share.remove(name);
             }
             return;

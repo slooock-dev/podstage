@@ -60,25 +60,39 @@ fn test_lost_packets_give_no_hint() {
     assert_eq!(quality::sentence(Hint::Network), None);
 }
 
-#[test]
-fn test_an_encode_over_the_frame_time_names_the_host() {
-    covers!("F-QLT-01");
-    assert_eq!(
-        quality::hint(&figures(Some(0.0), 16.7), 60.0),
-        Some(Hint::Host)
-    );
-    assert_eq!(quality::hint(&figures(None, 16.6), 60.0), None);
-    // No target, no frame time.
-    assert_eq!(quality::hint(&figures(None, 100.0), 0.0), None);
+/// The figures at `fps` with this encode time.
+fn at_rate(fps: f64, encode_ms: f64) -> Quality {
+    Quality {
+        fps,
+        ..figures(None, encode_ms)
+    }
 }
 
 #[test]
-fn test_a_slow_encode_is_named_beside_lost_packets() {
+fn test_an_encoder_behind_the_frames_names_the_host() {
     covers!("F-QLT-01");
-    assert_eq!(
-        quality::hint(&figures(Some(5.0), 40.0), 60.0),
-        Some(Hint::Host)
-    );
+    // 25 ms a frame: 40 of the 60 asked.
+    assert_eq!(quality::hint(&at_rate(40.0, 25.0), 60.0), Some(Hint::Host));
+    // The same beside lost packets.
+    let mut lossy = at_rate(25.0, 40.0);
+    lossy.loss_percent = Some(5.0);
+    assert_eq!(quality::hint(&lossy, 60.0), Some(Hint::Host));
+    // No target, nothing to be behind.
+    assert_eq!(quality::hint(&at_rate(10.0, 100.0), 0.0), None);
+}
+
+/// A GPU with little to do lowers its clock: encoding takes long and every
+/// frame still comes.
+#[test]
+fn test_a_slow_encode_alone_is_no_hint() {
+    covers!("F-QLT-01");
+    // A still menu: 8 frames a second of 38 ms.
+    assert_eq!(quality::hint(&at_rate(8.0, 38.0), 60.0), None);
+    // Encoding overlaps, all 60 come.
+    assert_eq!(quality::hint(&at_rate(60.0, 17.3), 60.0), None);
+    // A game that draws 40 on purpose.
+    assert_eq!(quality::hint(&at_rate(40.0, 6.0), 60.0), None);
+    assert_eq!(quality::hint(&at_rate(0.0, 40.0), 60.0), None);
 }
 
 #[test]
@@ -363,7 +377,9 @@ fn test_a_link_or_fifo_at_stream_json_reads_as_nothing_at_once() {
     // Bounded: a read that blocks on the fifo fails the test, not hangs it.
     let read = || {
         let (ctx, (send, receive)) = (s.w.ctx(), std::sync::mpsc::channel());
-        std::thread::spawn(move || send.send(host::stream(&ctx, &sid("stream-a"))));
+        std::thread::spawn(move || {
+            let _ = send.send(host::stream(&ctx, &sid("stream-a")));
+        });
         receive
             .recv_timeout(Duration::from_secs(10))
             .expect("the read blocks")

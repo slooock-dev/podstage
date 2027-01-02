@@ -1,0 +1,18 @@
+Why: an HDR stream carries SDR content as 10 bit BT.709, and the Vulkan renderer reads every P010 texture as PQ: washed out colours, without an error. The texture's colour space decides. To check when SDL is updated: that the case of P010 in VULKAN_SetupShaderConstants still asks for it.
+diff --git a/src/render/vulkan/SDL_render_vulkan.c b/src/render/vulkan/SDL_render_vulkan.c
+index 352d9d8..b131629 100644
+--- a/src/render/vulkan/SDL_render_vulkan.c
++++ b/src/render/vulkan/SDL_render_vulkan.c
+@@ -3497,7 +3497,11 @@ static void VULKAN_SetupShaderConstants(SDL_Renderer *renderer, const SDL_Render
+             constants->input_type = INPUTTYPE_SRGB;
+             break;
+         case SDL_PIXELFORMAT_P010:
+-            constants->input_type = INPUTTYPE_HDR10;
++            if (SDL_COLORSPACETRANSFER(texture->colorspace) == SDL_TRANSFER_CHARACTERISTICS_PQ) {
++                constants->input_type = INPUTTYPE_HDR10;
++            } else {
++                constants->input_type = INPUTTYPE_SRGB;
++            }
+             break;
+         default:
+             if (texture->colorspace == SDL_COLORSPACE_SRGB_LINEAR) {

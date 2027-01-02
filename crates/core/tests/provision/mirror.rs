@@ -220,3 +220,36 @@ fn test_tool_uninstalled_on_the_host_is_handled_as_recorded() {
     assert!(sandbox.join("compatdata/1001").is_dir());
     assert_eq!(mapping(&s)[0], pairs(&[("0", "proton_experimental")])[0]);
 }
+
+/// A desktop that names a tool for single games only runs the others for
+/// Windows all the same. The sandbox's Steam without one for all takes
+/// their files for another system's.
+#[test]
+fn test_a_desktop_without_a_tool_for_all_leaves_the_sandbox_its_own() {
+    covers!("F-PRV-10");
+    let s = Scene::new();
+    let host_cfg = s.at(HOST_STEAM).join("config/config.vdf");
+    let home = s.home();
+    put(&host_cfg, config_vdf(&[("1001", "proton_9")]).as_bytes());
+    put(s.at(SANDBOX_CFG), config_vdf(&[]).as_bytes());
+    assert!(compat::mirror(&s.ctx(), &home).unwrap().written);
+    let both = pairs(&[("1001", "proton_9"), ("0", "proton_experimental")]);
+    assert_eq!(mapping(&s), both);
+    assert!(!compat::mirror(&s.ctx(), &home).unwrap().written);
+    assert_eq!(mapping(&s), both);
+
+    // One the desktop names and the sandbox took away stays away.
+    let named = [("0", "proton_9"), ("1001", "proton_9")];
+    put(&host_cfg, config_vdf(&named).as_bytes());
+    fs::remove_file(s.at(SANDBOX_CFG)).unwrap();
+    fs::remove_file(s.at(BASELINE)).unwrap();
+    put(s.at(SANDBOX_CFG), config_vdf(&[]).as_bytes());
+    compat::mirror(&s.ctx(), &home).unwrap();
+    assert_eq!(mapping(&s), pairs(&named));
+    put(
+        s.at(SANDBOX_CFG),
+        config_vdf(&[("1001", "proton_9")]).as_bytes(),
+    );
+    compat::mirror(&s.ctx(), &home).unwrap();
+    assert_eq!(mapping(&s), pairs(&[("1001", "proton_9")]));
+}

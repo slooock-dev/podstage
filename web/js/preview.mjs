@@ -1,6 +1,8 @@
 // The preview of a running session, read with the last ETag and drawn on a
 // canvas: the CSP allows no blob: or data: image source.
 
+import { settled } from "./press.mjs";
+
 // Reads the frame of sandbox `name`. cache.etag is the frame on the canvas;
 // current() says whether the caller still shows that canvas. "drawn": a new
 // frame stands on the canvas; "none": the host has none; "kept": nothing
@@ -14,6 +16,8 @@ export async function drawPreview(cache, name, canvas, current) {
   } catch {
     return "kept";
   }
+  // A first frame opens the box and moves the buttons below it.
+  await settled();
   if (resp.status === 401) {
     location.assign("/login");
     return "kept";

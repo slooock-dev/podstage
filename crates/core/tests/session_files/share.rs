@@ -211,6 +211,55 @@ fn test_settings_map_to_the_session_file() {
     assert_eq!(session["keyboard_variant"], "nodeadkeys");
 }
 
+/// What `localectl status` prints on a host with this X11 keymap.
+fn localectl(layout: &str, variant: &str) -> String {
+    format!(
+        "System Locale: LANG=C.UTF-8\n    VC Keymap: fr\n   X11 Layout: {layout}\n    \
+         X11 Model: pc105\n  X11 Variant: {variant}\n"
+    )
+}
+
+#[test]
+fn test_the_keyboard_is_the_hosts_where_the_sandbox_names_none() {
+    covers!("F-GAM-09");
+    let keyboard = |host: Option<String>, own: (&str, &str)| {
+        let f = fix();
+        f.set(Vec::new(), |cfg| {
+            cfg.sandboxes[0].keyboard_layout = own.0.to_owned();
+            cfg.sandboxes[0].keyboard_variant = own.1.to_owned();
+        });
+        let asked = f.s.w.fake.on("localectl", ["status"]);
+        match host {
+            Some(text) => asked.ok(&text),
+            None => asked.not_found(),
+        }
+        f.write(&f.games(&[]));
+        let session = read_json(&f.share().join("session.json"));
+        let of = |key: &str| session.get(key).and_then(Value::as_str).map(str::to_owned);
+        (of("keyboard_layout"), of("keyboard_variant"))
+    };
+    let is =
+        |layout: &str, variant: Option<&str>| (Some(layout.to_owned()), variant.map(str::to_owned));
+    let german = || Some(localectl("de", "nodeadkeys"));
+    assert_eq!(keyboard(german(), ("", "")), is("de", Some("nodeadkeys")));
+    assert_eq!(
+        keyboard(Some(localectl("fr", "(unset)")), ("", "")),
+        is("fr", None)
+    );
+    // The sandbox's own goes first, and takes no variant of the host.
+    assert_eq!(keyboard(german(), ("gb", "")), is("gb", None));
+    // A host that names none, nothing usable, or has no localectl: the
+    // streamer's default.
+    for nothing in [
+        Some(localectl("(unset)", "(unset)")),
+        Some(localectl("n/a", "n/a")),
+        Some(localectl("de;rm", "")),
+        None,
+    ] {
+        assert_eq!(keyboard(nothing, ("", "")), (None, None));
+    }
+}
+
 #[test]
 fn test_share_dir_is_private_and_emptied() {
     covers!("F-GAM-09");

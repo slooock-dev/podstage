@@ -48,7 +48,8 @@ impl Images {
 
 /// This instance's images: every image podman lists with the image label
 /// of this instance's session image (tagged by tag, untagged by id), and
-/// an image of the session image's name without the label. Images of
+/// an image of the session image's or the previous one's name without the
+/// label. Images of
 /// another instance or of the older version carry another label or none.
 pub(super) fn images(ctx: &Ctx) -> Result<Images> {
     let name = ctx.paths.session_image();
@@ -75,27 +76,24 @@ pub(super) fn images(ctx: &Ctx) -> Result<Images> {
         if !ours {
             continue;
         }
-        let tags: Vec<String> = row
-            .names
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|n| !n.starts_with("<none>"))
-            .collect();
+        let tags: Vec<String> = row.tags().map(str::to_owned).collect();
         if tags.is_empty() {
             images.ids.push(row.id);
         } else {
             images.tags.extend(tags);
         }
     }
-    let exists = Cmd::new("podman")
-        .args(["image", "exists", &name])
-        .timeout(ASK_TIMEOUT);
-    match ctx.run.run(&exists) {
-        Outcome::Ran { status: 0, .. } => {
-            images.tags.insert(name);
+    for name in [name, ctx.paths.previous_image()] {
+        let exists = Cmd::new("podman")
+            .args(["image", "exists", &name])
+            .timeout(ASK_TIMEOUT);
+        match ctx.run.run(&exists) {
+            Outcome::Ran { status: 0, .. } => {
+                images.tags.insert(name);
+            }
+            Outcome::Ran { status: 1, .. } => {}
+            other => return Err(podman_failure(&exists, other)),
         }
-        Outcome::Ran { status: 1, .. } => {}
-        other => return Err(podman_failure(&exists, other)),
     }
     Ok(images)
 }

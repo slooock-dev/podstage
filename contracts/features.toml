@@ -188,6 +188,12 @@ area = "PRV"
 surfaces = ["core"]
 
 [[feature]]
+id = "F-PRV-12"
+title = "The host's own Steam library: one folder podstage installs into on a host without a desktop Steam, read by every sandbox beside the desktop's libraries, written by no other session, and missing while its disk is away"
+area = "PRV"
+surfaces = ["core", "cli"]
+
+[[feature]]
 id = "F-SET-01"
 title = "udev rules"
 area = "SET"
@@ -258,6 +264,24 @@ id = "F-SET-13"
 title = "Uninstall stops and removes the head container, then data_dir/host and the head socket folder"
 area = "SET"
 surfaces = ["core", "cli", "service", "web"]
+
+[[feature]]
+id = "F-SET-14"
+title = "On a host whose NVIDIA driver came without graphics libraries, one fix of its own fetches NVIDIA's installer of the running driver after the owner agreed, proves its checksum, unpacks it in a container without network and keeps the needed files with the licence; every other host sees no row, step, file or request of it"
+area = "SET"
+surfaces = ["core", "cli", "service", "web"]
+
+[[feature]]
+id = "F-SET-15"
+title = "NVIDIA's fetched part reaches the session and the GPU probe as mounts of the CDI spec and as binds, only the side (64 or 32 bit) the host lacks; with libraries of the host's own the spec is nvidia-ctk's byte for byte"
+area = "SET"
+surfaces = ["core"]
+
+[[feature]]
+id = "F-SET-16"
+title = "After a driver update the service fetches the matching NVIDIA part at its start and drops the old one after it; a start without the 64-bit part is refused with the reason"
+area = "SET"
+surfaces = ["core", "service"]
 
 [[feature]]
 id = "F-DOC-01"
@@ -334,6 +358,18 @@ surfaces = ["core", "cli", "service", "web"]
 [[feature]]
 id = "F-DOC-14"
 title = "setfacl check: fails without the program the udev rule runs and names the package per distribution"
+area = "DOC"
+surfaces = ["core", "cli", "service", "web"]
+
+[[feature]]
+id = "F-DOC-15"
+title = "NVIDIA graphics row, only on a host whose driver came without its libraries: a failure without the 64-bit side, a warning without the 32-bit one, fine once fetched"
+area = "DOC"
+surfaces = ["core", "cli", "service", "web"]
+
+[[feature]]
+id = "F-DOC-16"
+title = "Without a desktop session on the host a missing desktop Steam is a note, no failure"
 area = "DOC"
 surfaces = ["core", "cli", "service", "web"]
 
@@ -734,6 +770,12 @@ area = "RUN"
 surfaces = ["core"]
 
 [[feature]]
+id = "F-RUN-07"
+title = "Image build after an update, and the way back"
+area = "RUN"
+surfaces = ["core", "service", "web"]
+
+[[feature]]
 id = "F-SES-01"
 title = "Session start from a sandbox"
 area = "SES"
@@ -792,6 +834,24 @@ id = "F-SES-10"
 title = "host.session_lan, on by default and read at the session's start: with more than one sandbox the sessions join a LAN of their own (broadcast, multicast, IPv4) while the stream stays on pasta; one that could not join runs without it and says so on every surface"
 area = "SES"
 surfaces = ["core", "cli", "service", "web", "image"]
+
+[[feature]]
+id = "F-SES-11"
+title = "Library query: every installed game of the host once with the sandboxes that contain it, cut to its own sandboxes for a device that only plays"
+area = "SES"
+surfaces = ["core", "service"]
+
+[[feature]]
+id = "F-SES-12"
+title = "A start may name a game of the library: the session starts with it once, the sandbox's autostart game stays"
+area = "SES"
+surfaces = ["core", "service"]
+
+[[feature]]
+id = "F-SES-13"
+title = "Big Picture starts with the game of the start or the sandbox's own, a running session gets one with its ticket, and a session a device started for a game ends with it"
+area = "SES"
+surfaces = ["core", "cli", "service"]
 
 [[feature]]
 id = "F-BKD-02"
@@ -1985,6 +2045,12 @@ area = "SAV"
 surfaces = ["core"]
 
 [[feature]]
+id = "F-SAV-13"
+title = "Save sync of every game at once"
+area = "SAV"
+surfaces = ["core", "cli", "service", "web"]
+
+[[feature]]
 id = "F-LCH-01"
 title = "Process"
 area = "LCH"
@@ -2250,6 +2316,12 @@ id = "R-SAV-33"
 title = "Unreadable pair is left out, the others sync"
 area = "SAV"
 surfaces = ["core"]
+
+[[feature]]
+id = "R-SAV-34"
+title = "Interim sync while a process of the game lives on"
+area = "SAV"
+surfaces = ["core", "cli", "service"]
 
 [[feature]]
 id = "R-PLK-01"
@@ -2858,6 +2930,66 @@ area = "DEV"
 surfaces = ["core", "web", "tray", "cli"]
 
 [[feature]]
+id = "F-HND-01"
+title = "Opening the Devices page searches the network once for other podstages and shows each that answers with its address; this one is left out, nothing repeats the search"
+area = "HND"
+surfaces = ["service", "web"]
+
+[[feature]]
+id = "F-HND-02"
+title = "A podstage asks another one for its devices over https only; the question there shows name, address and check number; a local caller alone allows it, a managing device may deny it"
+area = "HND"
+surfaces = ["core", "service", "web", "cli", "tray"]
+
+[[feature]]
+id = "F-HND-03"
+title = "An allowed handover gives the web devices with name, right and a random id, once, and no token"
+area = "HND"
+surfaces = ["core", "service"]
+
+[[feature]]
+id = "F-HND-04"
+title = "Taking a device over makes an invite of 256 bits: single use, 30 days, stored as a hash, a wrong one spends no try; it only plays unless a local caller asks for manage for a device that manages there"
+area = "HND"
+surfaces = ["core", "service", "web"]
+
+[[feature]]
+id = "F-HND-05"
+title = "The old host keeps the invites per device and hands each out in the state of that device alone, over https by its bearer token, until it is done, the device is removed or may do less, or 30 days are over; one allow brings one set of invites"
+area = "HND"
+surfaces = ["core", "service"]
+
+[[feature]]
+id = "F-HND-06"
+title = "No log line, error or Debug output carries a code or a poll secret of a handover"
+area = "HND"
+surfaces = ["core", "service", "cli"]
+
+[[feature]]
+id = "F-HND-07"
+title = "The client signs in at an offered PC pinned to the offered certificate, adds it with one line that names the offering PC and tells that one; a known PC is never changed, and at 16 PCs none is added"
+area = "HND"
+surfaces = ["cli"]
+
+[[feature]]
+id = "F-HND-08"
+title = "With one podstage nothing of a handover shows: no button, line, field or file"
+area = "HND"
+surfaces = ["core", "service", "web", "cli"]
+
+[[feature]]
+id = "F-HND-09"
+title = "podstage web take-over asks, lists the devices, and takes them once the person says that they allowed it; without a terminal only with --yes and an address"
+area = "HND"
+surfaces = ["cli"]
+
+[[feature]]
+id = "F-HND-10"
+title = "The Devices page counts the taken over devices that have yet to sign in and withdraws their invites; their sandbox lists follow renames and removals"
+area = "HND"
+surfaces = ["core", "service", "web", "cli"]
+
+[[feature]]
 id = "F-WEB-01"
 title = "Shell"
 area = "WEB"
@@ -2978,6 +3110,18 @@ area = "SVC"
 surfaces = ["image"]
 
 [[feature]]
+id = "F-SVC-07"
+title = "The web port answers the API and the client package to a TLS client as over http, with every guard, right and limit; a device by its token or nobody: no cookie counts, none is set, loopback grants nothing"
+area = "SVC"
+surfaces = ["service"]
+
+[[feature]]
+id = "F-SVC-08"
+title = "A signed-in device learns over https the MAC address that wakes this host: that of the one network card its connection came in on, only while the kernel says that the card is armed for wake-up; no other answer and no mDNS record has it"
+area = "SVC"
+surfaces = ["core", "service"]
+
+[[feature]]
 id = "F-CLT-01"
 title = "Entry"
 area = "CLT"
@@ -3038,6 +3182,36 @@ area = "CLT"
 surfaces = ["cli"]
 
 [[feature]]
+id = "F-CLT-11"
+title = "Several hosts"
+area = "CLT"
+surfaces = ["cli"]
+
+[[feature]]
+id = "F-CLT-12"
+title = "A host that answers the API over TLS is pinned by its certificate at the first contact; every later request to it goes over TLS, and another certificate gets no request before the person trusts it"
+area = "CLT"
+surfaces = ["cli"]
+
+[[feature]]
+id = "F-CLT-13"
+title = "List of the games of every host, with several of them or a sandbox signed in to Steam: the orders and each installed game once with its PCs, played in the sandbox that contains it, several are asked about; the games the accounts own besides on a page of their own"
+area = "CLT"
+surfaces = ["cli"]
+
+[[feature]]
+id = "F-CLT-14"
+title = "A PC that does not answer and told this device how has a Wake up button: a magic packet to this PC alone, sent three times, then a wait of at most 60 s that its answer or Back ends; nothing is sent without a press"
+area = "CLT"
+surfaces = ["cli"]
+
+[[feature]]
+id = "F-CLT-15"
+title = "A device that manages a PC updates podstage there from the client's menu: it asks only when opened, shows the job and waits until the PC is back; a device that only plays has no such entry"
+area = "CLT"
+surfaces = ["cli"]
+
+[[feature]]
 id = "F-UPD-01"
 title = "Package delivery"
 area = "UPD"
@@ -3054,6 +3228,24 @@ id = "F-UPD-03"
 title = "Rollback"
 area = "UPD"
 surfaces = ["cli"]
+
+[[feature]]
+id = "F-UPD-04"
+title = "A release is taken only from the project's own pages on GitHub, over https and within size limits, and only as the checksum beside it says; no setting, variable or argument names another source"
+area = "UPD"
+surfaces = ["core", "cli"]
+
+[[feature]]
+id = "F-UPD-05"
+title = "A PC replaces its podstage by a newer release on request: the AppImage its own unit starts, in a folder it may write, while no session runs; nothing is looked up or installed without a press"
+area = "UPD"
+surfaces = ["core", "service", "web"]
+
+[[feature]]
+id = "F-UPD-06"
+title = "A version that does not answer within two minutes is replaced by the one before, with its settings and devices; a power cut at any step leaves a PC that starts one of the two, and the one before can be started again while its file is kept"
+area = "UPD"
+surfaces = ["core", "service", "cli", "web"]
 
 [[feature]]
 id = "F-AND-01"
@@ -3782,6 +3974,12 @@ area = "CLI"
 surfaces = ["cli", "core"]
 
 [[feature]]
+id = "F-CLI-26"
+title = "steam subcommands"
+area = "CLI"
+surfaces = ["cli", "core"]
+
+[[feature]]
 id = "F-I18-01"
 title = "Marking and lookup"
 area = "I18"
@@ -4322,8 +4520,68 @@ area = "HST"
 surfaces = ["service"]
 
 [[feature]]
+id = "F-HST-33"
+title = "Moonlight's ports open on the LAN while access from the network is on or a Moonlight is paired, closed otherwise; the head moves while the service runs on, and doctor, pairing page and CLI say what opens them"
+area = "HST"
+surfaces = ["core", "cli", "service", "web"]
+
+[[feature]]
+id = "F-BSD-01"
+title = "A second device beside the one that plays: its player is asked on its own stream and one device at a time joins; a yes or no stands until the player changes, a yes to watching does not cover pads; with one device nothing is asked or told"
+area = "BSD"
+surfaces = ["core"]
+
+[[feature]]
+id = "F-BSD-02"
+title = "The stream of a second device ends at once with its right, with the player's word, before the session ends or another device plays it, and 30 s after the player left; what one player said is forgotten with it"
+area = "BSD"
+surfaces = ["core", "service"]
+
+[[feature]]
+id = "F-BSD-03"
+title = "A second device asks for its ticket only as a device that may open the sandbox, and is offered it only where the player's client takes the question; who is beside the player is in the state, the CLI and the web UI while it is there"
+area = "BSD"
+surfaces = ["core", "service", "cli", "web"]
+
+[[feature]]
+id = "F-BSD-04"
+title = "The player's stream client shows who wants to join and who is there: the question only in the menu, never under the focus, a mark with the name while somebody is beside, and the way to end it"
+area = "BSD"
+surfaces = ["cli"]
+
+[[feature]]
+id = "F-BSD-05"
+title = "Watch and Play along in the client where a sandbox is in use by another device, and why such a stream did not start or ended, with no way to end the session"
+area = "BSD"
+surfaces = ["cli"]
+
+[[feature]]
+id = "F-HDR-01"
+title = "HDR ticket: for a client that names the 10-bit codecs it shows, with experimental.hdr, a session started with it and an encoder for one of them; every other ticket stays as it is"
+area = "HDR"
+surfaces = ["core", "service"]
+
+[[feature]]
+id = "F-HDR-02"
+title = "A running session keeps its dynamic range: a device with HDR takes an SDR one in SDR, also beside the player; SDR of an HDR one and a Moonlight resume with the other setting are refused before anything changes, the session runs on"
+area = "HDR"
+surfaces = ["core", "image"]
+
+[[feature]]
+id = "F-HDR-03"
+title = "An HDR stream in podstage-play: 10-bit codecs alone, through Vulkan to an HDR surface, each picture in its own colours, peak brightness as the host names it; what the device does of it is known before the ticket"
+area = "HDR"
+surfaces = ["cli"]
+
+[[feature]]
+id = "F-HDR-04"
+title = "HDR in the client, Off by default: shown where the window's screen has HDR on and the host allows it, and why a stream is not HDR or a session does not fit"
+area = "HDR"
+surfaces = ["cli"]
+
+[[feature]]
 id = "F-TKT-01"
-title = "Stream ticket: fresh session keys per ticket, the session's RTSP port, app id, mode, stereo, codecs, no HDR, the address the request arrived on"
+title = "Stream ticket: fresh session keys per ticket, the session's RTSP port, app id, mode, stereo, codecs, SDR unless asked, the address the request arrived on"
 area = "TKT"
 surfaces = ["core", "service"]
 
@@ -4383,25 +4641,25 @@ surfaces = ["cli"]
 
 [[feature]]
 id = "F-PLY-02"
-title = "Stream client stdout: one JSON object per line (connecting, connected, stats, menu, ended last); exit 0 user or host, 2 connect, 3 decode, 4 ticket"
+title = "Stream client stdout: one JSON object per line (connecting, connected, stats, menu, ended last); exit 0 user or host, 2 connect, 3 decode, 4 ticket, 5 a promised cipher is missing"
 area = "PLY"
 surfaces = ["cli"]
 
 [[feature]]
 id = "F-PLY-03"
-title = "Stream client connection from the ticket: one address, RTSP port from the ticket, session keys, LAN or internet set explicitly, Moonlight default bitrate, 8-bit codecs"
+title = "Stream client connection from the ticket: one address, RTSP port from the ticket, session keys, LAN or internet set explicitly, automatic bitrate for the mode, 8-bit codecs, for an HDR ticket 10-bit ones alone"
 area = "PLY"
 surfaces = ["cli"]
 
 [[feature]]
 id = "F-PLY-04"
-title = "Stream client decoders: VAAPI, then Vulkan, then software; a decoder that keeps failing gives way to the next"
+title = "Stream client decoders: VAAPI, then Vulkan, then software; a decoder that keeps failing gives way to the next; Vulkan alone for an HDR stream"
 area = "PLY"
 surfaces = ["cli"]
 
 [[feature]]
 id = "F-PLY-05"
-title = "Stream client input: pads with rumble, keyboard, relative mouse and touch through SDL3"
+title = "Stream client input: pads with rumble, keyboard, mouse and touch through SDL3"
 area = "PLY"
 surfaces = ["cli"]
 
@@ -4431,7 +4689,7 @@ surfaces = ["cli"]
 
 [[feature]]
 id = "F-PLY-10"
-title = "Stream client options: bitrate, codec (kept only where the host's ticket names it), audio channels and V-Sync, the ticket's stream without them; --decoders names the codecs its software decoders decode"
+title = "Stream client options: bitrate, whether the host may lower it, codec (kept only where the host's ticket names it), audio channels and V-Sync, the ticket's stream without them; --decoders names the codecs its software decoders decode, --hdr those the device shows in HDR"
 area = "PLY"
 surfaces = ["cli"]
 
@@ -4448,8 +4706,50 @@ area = "PLY"
 surfaces = ["cli"]
 
 [[feature]]
+id = "F-PLY-13"
+title = "Stream client pointer by itself: from the mouse's first movement on it asks for the session's cursor (control message 0x5540) and shows it as its own; a cursor that shows is pointed at with positions, one hidden for 150 ms captures the pointer and sends movement; without an answer, or once something else moves the cursor, it stays in the video"
+area = "PLY"
+surfaces = ["cli"]
+
+[[feature]]
+id = "F-PLY-14"
+title = "Stream client Steam button: with --steam-button up to four pad buttons are Guide, at a press, after a hold or at the second of two presses, for as long as they are held; a press that was not meant reaches the game late with its length; the overlay's combination stays what it is"
+area = "PLY"
+surfaces = ["cli"]
+
+[[feature]]
+id = "F-PLY-15"
+title = "Stream client encryption: picture, sound and control stream are encrypted where the host offers it; a ticket that promises it ends a stream without it, or one whose request the host refuses as weakened (406), before anything streams (exit 5), a ticket without the promise streams as the host offers"
+area = "PLY"
+surfaces = ["cli"]
+
+[[feature]]
+id = "F-PLY-16"
+title = "Stream client slow part: where at least three of the last ten seconds were bad, the open menu names the network, this device or the PC in one line and what helps; no line for a slower game, a still picture, a loading screen or where the figures do not tell"
+area = "PLY"
+surfaces = ["cli"]
+
+[[feature]]
+id = "F-PLY-17"
+title = "Packet arrival reports: with --adaptive-bitrate the client tells the host when each picture packet came, and the host lowers the bitrate on a bad network, never above the one asked; without it nothing is sent and the bitrate holds"
+area = "PLY"
+surfaces = ["cli"]
+
+[[feature]]
+id = "F-PLY-18"
+title = "Stream client paste: Ctrl+Alt+Shift+V types the text of the device's clipboard into the session, without the last line end and not more than 4096 bytes; nothing else of the clipboard goes out and nothing comes back"
+area = "PLY"
+surfaces = ["cli"]
+
+[[feature]]
+id = "F-PLY-19"
+title = "Stream client controller: with --controller every pad is announced as an Xbox or a PlayStation one with no more than that has; a Deck's right trackpad is then the mouse on every surface"
+area = "PLY"
+surfaces = ["cli"]
+
+[[feature]]
 id = "F-QLT-01"
-title = "One quality hint: network at 2 percent loss or more, else host when encoding takes longer than the frame time"
+title = "One quality hint: the host when fewer frames come than asked and encoding takes all the time between them"
 area = "QLT"
 surfaces = ["core"]
 
@@ -4515,7 +4815,7 @@ surfaces = ["cli"]
 
 [[feature]]
 id = "F-RMT-07"
-title = "Desktop pointer mode sends the mouse as a position"
+title = "Pointer mode in the menu, one for the device: Automatic, Games (movement) or Desktop (position)"
 area = "RMT"
 surfaces = ["cli"]
 
@@ -4527,7 +4827,25 @@ surfaces = ["cli"]
 
 [[feature]]
 id = "F-RMT-09"
-title = "Client stream settings per host: resolution, frame rate, bitrate, codec (only those device and host both do), audio channels, V-Sync; Automatic by default, applied from the next connection"
+title = "Client stream settings per host: resolution, frame rate, bitrate, whether the host may lower it on a bad network (on by default), codec (only those device and host both do), audio channels, V-Sync; Automatic by default, applied from the next connection"
+area = "RMT"
+surfaces = ["cli"]
+
+[[feature]]
+id = "F-RMT-10"
+title = "Client Steam button: the Controller page in the menu takes up to four pad buttons and press, hold or press twice, or none, one setting per device kept in client.json, Select held for two seconds without one; the stream asks a host that takes it to leave Select held as Select, and an older host's rule is named on the page beside another setting"
+area = "RMT"
+surfaces = ["cli"]
+
+[[feature]]
+id = "F-RMT-11"
+title = "Client restart of a session whose running stream does not fit this device: asked with the game it ends, stops only the session it asked about and leaves a stream another device took over meanwhile; not offered to a device that may not open the sandbox"
+area = "RMT"
+surfaces = ["cli"]
+
+[[feature]]
+id = "F-RMT-12"
+title = "Client controller: what every session sees this device's pads as, Automatic, Xbox or PlayStation, first on the Controller page of the menu and kept in client.json; a session that runs changes its pad at the next connection"
 area = "RMT"
 surfaces = ["cli"]
 
@@ -4563,7 +4881,7 @@ surfaces = ["core", "service"]
 
 [[feature]]
 id = "F-BRS-06"
-title = "The web port gives a TLS client the stream page: a fixed list of files over GET and HEAD, no API, no cookie, no token, under the time and connection limits of the web UI; plain http gives none of it, which is no secure context"
+title = "The web port gives a TLS client the stream page: a fixed list of files over GET and HEAD, no cookie, no token, no page of the web UI, under the time and connection limits of the web UI; plain http gives none of it, which is no secure context"
 area = "BRS"
 surfaces = ["service"]
 
@@ -4609,3 +4927,27 @@ title = "The stream page at a desk: the display's measured rate, fullscreen with
 area = "BRS"
 surfaces = ["web"]
 
+
+[[feature]]
+id = "F-STM-01"
+title = "The games a sandbox's Steam account owns, and the orders to install, update and remove them"
+area = "STM"
+surfaces = ["core", "web", "cli", "service"]
+
+[[feature]]
+id = "F-STM-02"
+title = "The Steam game a session starts with, in place of the one of the list"
+area = "STM"
+surfaces = ["core", "web", "cli"]
+
+[[feature]]
+id = "F-STM-03"
+title = "Orders for Steam's games worked on with nobody connected: removed with Steam off, loaded by the sandbox's own Steam"
+area = "STM"
+surfaces = ["core", "service", "cli"]
+
+[[feature]]
+id = "F-STM-04"
+title = "Work on orders gives way to a start and to every step that needs the sandbox off, and goes on later"
+area = "STM"
+surfaces = ["core", "service"]

@@ -121,6 +121,27 @@ fn test_launch_hold_hidden_while_a_game_runs() {
     let named = s.one("stream-a").launch.unwrap();
     assert_eq!((named.app, named.name), (id64, Some("Example Game".into())));
 
+    // So is it while it runs, with the game's own id.
+    s.w.run()
+        .on(
+            "podman",
+            ["container", "inspect", "--format", "{{.State.Pid}}"],
+        )
+        .ok("3000\n");
+    s.w.procs().add_complete(3000, "catatonit");
+    for (appid, name, own) in [
+        (shown[0].appid(), "Example Game", Some("example-game")),
+        (0x8000_0001, "2147483649", None),
+    ] {
+        let appid_arg = format!("AppId={appid}");
+        let args = ["/x/reaper", "SteamLaunch", &appid_arg, "--"];
+        s.w.procs().add_child(3400, 3000, "reaper").cmdline(args);
+        let game = s.one("stream-a").game.unwrap();
+        assert_eq!((game.name.as_str(), game.appid), (name, Some(appid)));
+        assert_eq!(game.game.as_ref().map(|id| id.as_str()), own);
+        s.w.procs().remove(3400);
+    }
+
     // What does not read as a hold of this start is none.
     for text in [
         hold("1234", STARTED - 1),

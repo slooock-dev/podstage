@@ -1,11 +1,12 @@
 //! Who may use the API over TCP: signed-in devices with their tokens, the
 //! one-time invite, and the access requests a device sends without a code;
-//! the Moonlight devices the head pairs; and which sandboxes each device
-//! may open (`rights`).
+//! the Moonlight devices the head pairs; which sandboxes each device may
+//! open (`rights`); and the devices one podstage takes over from another
+//! (`handover`).
 //!
 //! The store is `state/web/` (mode 0700) with `devices.json`,
-//! `invite.json` and `requests.json` (mode 0600 each) and one lock,
-//! `auth.lock`. Every change is read-modify-write under that lock through
+//! `invite.json` and `requests.json`, after a handover also one file of it
+//! (mode 0600 each), and one lock, `auth.lock`. Every change is read-modify-write under that lock through
 //! `fsx::write_private`; the CLI and the service are two processes that
 //! both edit the store, and a write that skipped the lock would drop what
 //! the other wrote in between, silently. The lock file is never unlinked.
@@ -19,7 +20,8 @@
 //! lock); no path takes the two the other way round.
 //!
 //! Tokens, poll secrets and invite codes are secrets. The store holds
-//! their SHA-256 only, every comparison runs in constant time over the
+//! their SHA-256 only, but for the codes a handover left for the devices of
+//! this host to pick up (`handover::offers`); every comparison runs in constant time over the
 //! hash, and none of them, nor a check number, ever goes into an error, an
 //! extra or a log line. A token leaves the core exactly once: in the
 //! answer of the redeem or of the poll that mints it.
@@ -42,6 +44,7 @@
 mod cert;
 pub use cert::{canonical_pem, key_matches};
 pub mod devices;
+pub mod handover;
 pub mod invite;
 pub mod requests;
 pub mod rights;
@@ -62,6 +65,7 @@ use subtle::ConstantTimeEq;
 use crate::error::{Error, Result};
 use crate::fsx::{self, hex};
 use crate::locks::{self, FileGuard, Rank};
+use crate::paths::Paths;
 use crate::run::Ctx;
 
 /// The `schema` every store file carries. A file of another schema is
@@ -246,8 +250,23 @@ fn live(expires: u64, now: u64, lifetime: u64) -> bool {
     now < expires && expires - now <= lifetime
 }
 
+/// The files of the store, without its lock: what `setup::selfupdate`
+/// copies before another version may change them. A file missing here would
+/// stay as the other version left it when it is taken back, silently.
+pub(crate) const STORE_FILES: [&str; 5] = [
+    devices::FILE,
+    invite::FILE,
+    requests::FILE,
+    handover::offers::FILE,
+    handover::invites::FILE,
+];
+
+pub(crate) fn store_dir(paths: &Paths) -> PathBuf {
+    paths.state_dir().join("web")
+}
+
 fn web_dir(ctx: &Ctx) -> PathBuf {
-    ctx.paths.state_dir().join("web")
+    store_dir(&ctx.paths)
 }
 
 fn file(ctx: &Ctx, name: &str) -> PathBuf {
@@ -312,6 +331,12 @@ fn remove(ctx: &Ctx, name: &str) -> Result<()> {
         .map_err(|e| Error::io("sync", &dir, &e))
 }
 
+/// Whether this version can read who may use the API. The other files of
+/// the store live for minutes and read as empty when they do not fit.
+pub(crate) fn readable(ctx: &Ctx) -> Result<()> {
+    devices::load(ctx).map(drop)
+}
+
 /// Why a store file could not be read.
 enum Unreadable {
     /// The file could not be opened or read.
@@ -350,4 +375,37 @@ fn read<T: DeserializeOwned>(
 /// `Code::StoreInvalid` for `path`, with `detail` from [`read`].
 fn store_invalid(path: &Path, detail: String) -> Error {
     Error::new(Code::StoreInvalid, detail).with("path", path.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::path::Path;
+
+    use super::STORE_FILES;
+
+    fn names(dir: &Path, found: &mut BTreeSet<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                names(&path, found);
+                continue;
+            }
+            let text = fs::read_to_string(&path).unwrap();
+            let named = text.split("const FILE: &str = \"").skip(1);
+            found.extend(named.filter_map(|t| Some(t.split_once('"')?.0.to_owned())));
+        }
+    }
+
+    #[test]
+    fn test_every_store_file_is_listed() {
+        let mut found = BTreeSet::new();
+        names(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src/auth"),
+            &mut found,
+        );
+        let listed: BTreeSet<String> = STORE_FILES.iter().map(|f| (*f).to_owned()).collect();
+        assert_eq!(found, listed);
+    }
 }

@@ -14,6 +14,10 @@ modules = ["steam::vdf", "steam::binvdf", "steam::acf", "config"]
 [[layer]]
 modules = [
     "steam::libraries",
+    "steam::shared",
+    "steam::owned",
+    "steam::orders",
+    "steam::installed",
     "steam::login",
     "steam::procs",
     "podman::calls",
@@ -21,6 +25,7 @@ modules = [
     "podman::gpu",
     "podman::group",
     "podman::image",
+    "podman::nvidia",
     "podman::prune",
     "podman::seccomp",
     "podman::cdi",
@@ -33,6 +38,7 @@ modules = [
 modules = [
     "sandbox",
     "lease",
+    "library",
     "games::model",
     "games::mounts",
     "games::own",
@@ -51,6 +57,7 @@ modules = [
     "games::manifest",
     "runner",
     "podman::argv",
+    "podman::renew",
     "session",
     "monitor",
     "logs",

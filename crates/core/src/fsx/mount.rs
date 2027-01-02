@@ -1,6 +1,6 @@
-//! Whether a folder is a mount point: its device against its parent's, and
-//! this process's mount table for a bind mount, which keeps its parent's
-//! device.
+//! The file system a folder lies on: its free space, and whether the folder
+//! is a mount point: its device against its parent's, and this process's
+//! mount table for a bind mount, which keeps its parent's device.
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -51,6 +51,12 @@ pub fn mounts_below(dir: &Path) -> io::Result<Vec<PathBuf>> {
     below.sort();
     below.dedup();
     Ok(below)
+}
+
+/// The free bytes of the file system of `dir` for this user.
+pub fn free(dir: &Path) -> io::Result<u64> {
+    let stat = rustix::fs::statvfs(dir)?;
+    Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
 }
 
 /// The device of `path`, links followed; a test sets it with

@@ -8,15 +8,15 @@ use podstage_proto::Code;
 use podstage_proto::api::{
     Applied, AppliedRequest, DoctorReport, FixAll, FixPlan, FixQuery, FixRequest, FixResult,
     FixRun, ImageBuilt, Pruned, RootRun, SetupPlan, UninstallHandoff, UninstallInventory,
-    UninstallRequest, UpdateInfo,
+    UninstallRequest, UpdateHandoff, UpdateInfo, UpdateInstall,
 };
 
 use crate::doctor::{self, Host};
 use crate::error::{Error, Result};
-use crate::podman::{image, prune};
+use crate::podman::prune;
+use crate::podman::renew::{self, Done};
 use crate::run::{Caller, Ctx, Progress};
-use crate::setup::update::{self, Checked};
-use crate::setup::{elevate, fix, uninstall};
+use crate::setup::{elevate, fix, selfupdate, uninstall, update};
 
 /// Every check on this machine.
 pub fn doctor(ctx: &Ctx, _caller: Caller, progress: &dyn Progress) -> DoctorReport {
@@ -79,17 +79,33 @@ pub fn applied(ctx: &Ctx, _caller: Caller, req: AppliedRequest) -> Result<Applie
     fix::applied(ctx, &Host::system(), &req)
 }
 
-/// Builds the session image. `Code::BuildFailed` when the build failed;
-/// a held image lock stays `Code::Busy`.
+/// Makes the image of this version the session image: builds it, or takes
+/// the previous one again when that is of this version. `Code::BuildFailed`
+/// when the build or its check failed; a held image lock stays
+/// `Code::Busy`.
 pub fn build_image(ctx: &Ctx, _caller: Caller, progress: &dyn Progress) -> Result<ImageBuilt> {
-    match image::build(ctx, progress) {
-        Ok(()) => Ok(ImageBuilt {
-            image: ctx.paths.session_image(),
-            message: crate::tr_key!("Image built.").to_owned(),
-        }),
-        Err(e) if e.code == Code::Busy => Err(e),
-        Err(e) => Err(Error::new(Code::BuildFailed, e.detail)),
-    }
+    built(ctx, renew::image(ctx, progress))
+}
+
+/// [`build_image`] for the build the service starts by itself, at a low
+/// weight (`renew::image_low`).
+pub fn build_image_low(ctx: &Ctx, steps: bool, progress: &dyn Progress) -> Result<ImageBuilt> {
+    built(ctx, renew::image_low(ctx, steps, progress))
+}
+
+fn built(ctx: &Ctx, done: Result<Done>) -> Result<ImageBuilt> {
+    let message = match done {
+        Ok(Done::Built) => crate::tr_key!("Image built."),
+        Ok(Done::Swapped) => crate::tr_key!(
+            "The image before fits this version and is in use again. Nothing was built."
+        ),
+        Err(e) if e.code == Code::Busy => return Err(e),
+        Err(e) => return Err(Error::new(Code::BuildFailed, e.detail)),
+    };
+    Ok(ImageBuilt {
+        image: ctx.paths.session_image(),
+        message: message.to_owned(),
+    })
 }
 
 /// What the start of `setup.image_prune` refuses before a job runs.
@@ -142,14 +158,36 @@ pub fn uninstall_run(
     uninstall::root_run(ctx, &Host::system(), &req, progress)
 }
 
-/// Whether a newer release exists. `Code::UpdateFailed` when no usable
-/// answer came: never "up to date" on a guess.
+/// Whether a newer release exists, and whether this install lets a button
+/// install it. `Code::UpdateFailed` when no usable answer came:
+/// never "up to date" on a guess.
 pub fn update(ctx: &Ctx, _caller: Caller) -> Result<UpdateInfo> {
-    match update::check(ctx) {
-        Checked::Info(info) => Ok(info),
-        Checked::NotChecked(why) => Err(Error::new(
-            Code::UpdateFailed,
-            format!("the update check found no answer: {why}"),
-        )),
-    }
+    update::latest(ctx)
+}
+
+/// What the start of `setup.update_install` refuses before a job runs.
+pub fn update_install_check(ctx: &Ctx, _caller: Caller) -> Result<()> {
+    selfupdate::install_check(ctx)
+}
+
+/// Fetches the release the person saw, verifies it and hands over to the
+/// watcher, which restarts the service as that version.
+pub fn update_install(
+    ctx: &Ctx,
+    _caller: Caller,
+    req: &UpdateInstall,
+    progress: &dyn Progress,
+) -> Result<UpdateHandoff> {
+    selfupdate::install(ctx, &req.version, progress)
+}
+
+/// What the start of `setup.update_back` refuses before a job runs.
+pub fn update_back_check(ctx: &Ctx, _caller: Caller) -> Result<()> {
+    selfupdate::back_check(ctx)
+}
+
+/// Hands over to the watcher, which restarts the service as the version
+/// before, from its kept file.
+pub fn update_back(ctx: &Ctx, _caller: Caller, progress: &dyn Progress) -> Result<UpdateHandoff> {
+    selfupdate::back(ctx, progress)
 }

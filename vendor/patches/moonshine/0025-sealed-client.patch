@@ -1,0 +1,412 @@
+Why: what a client asks to be encrypted travels in the clear in its ANNOUNCE, so somebody in between could have the picture or the sound sent plain without the client noticing. A backend that knows over another way that the client takes encrypted streams alone says so in its keys, for a launch and a resume. An ANNOUNCE that asks for less is then refused, with 406, which nothing else answers. The key stays out of the `Debug` of the keys, which the session's context prints with it.
+diff --git a/src/rtsp/mod.rs b/src/rtsp/mod.rs
+index d7b7153..6b43239 100644
+--- a/src/rtsp/mod.rs
++++ b/src/rtsp/mod.rs
+@@ -18,7 +18,7 @@ use crate::ShutdownReason;
+ use crate::extensions::LaunchExtensions;
+ use crate::gpu::GpuContext;
+ use crate::network_link::NetworkLink;
+-use crate::session::manager::SessionManager;
++use crate::session::manager::{AnnounceRefusal, SessionManager};
+ use crate::session::stream::audio::ALL_AUDIO_CONFIGS;
+ use crate::session::stream::audio::AudioChannels;
+ use crate::session::stream::audio::AudioStreamConfig;
+@@ -488,13 +488,17 @@ impl RtspServer {
+ 			},
+ 		};
+ 
+-		if self
++		let context = self
+ 			.session_manager
+ 			.set_stream_context(streams.video, streams.audio, streams.ciphers)
+-			.await
+-			.is_err()
+-		{
+-			return rtsp_response(cseq, request.version(), rtsp_types::StatusCode::InternalServerError);
++			.await;
++		if let Err(refusal) = context {
++			let status = match refusal {
++				// For this alone, so that the client can tell the player.
++				AnnounceRefusal::Unsealed => rtsp_types::StatusCode::NotAcceptable,
++				AnnounceRefusal::Other => rtsp_types::StatusCode::InternalServerError,
++			};
++			return rtsp_response(cseq, request.version(), status);
+ 		}
+ 
+ 		rtsp_types::Response::builder(request.version(), rtsp_types::StatusCode::Ok)
+diff --git a/src/session/handshake.rs b/src/session/handshake.rs
+index edb37d0..56c9131 100644
+--- a/src/session/handshake.rs
++++ b/src/session/handshake.rs
+@@ -320,6 +320,15 @@ fn bind_handshake(guest: &mut Option<GuestHandshake>, resume: &mut ResumeState,
+ 	resume.set_peer(peer)
+ }
+ 
++/// Whether the client whose handshake into the running session runs can have `ciphers`: a joining
++/// guest, or else a resume that waits for its PLAY.
++fn handshake_admits(guest: &mut Option<GuestHandshake>, resume: &ResumeState, ciphers: &SessionCiphers) -> bool {
++	match live_guest(guest) {
++		Some(guest) => guest.keys_tx.borrow().admits(ciphers),
++		None => resume.pending_keys().is_none_or(|keys| keys.admits(ciphers)),
++	}
++}
++
+ impl ActiveSession {
+ 	/// The joining guest, while its handshake has time left.
+ 	pub(super) fn guest_handshake(&mut self) -> Option<&mut GuestHandshake> {
+@@ -339,6 +348,11 @@ impl ActiveSession {
+ 		self.resume.pending_keys().map(|keys| keys.ids)
+ 	}
+ 
++	/// Whether the client whose handshake runs can have `ciphers`.
++	pub(super) fn handshake_admits(&mut self, ciphers: &SessionCiphers) -> bool {
++		handshake_admits(&mut self.guest_handshake, &self.resume, ciphers)
++	}
++
+ 	/// The address that the client whose handshake runs set its streams up from. False when no
+ 	/// handshake into the running session runs: the address is then the session's own client's.
+ 	pub(super) fn set_handshake_peer(&mut self, peer: std::net::IpAddr) -> bool {
+@@ -521,6 +535,14 @@ mod tests {
+ 		)
+ 	}
+ 
++	fn ciphers(video: bool, audio: bool) -> SessionCiphers {
++		SessionCiphers {
++			video,
++			audio,
++			..Default::default()
++		}
++	}
++
+ 	fn unbound(id: i64) -> SessionKeyData {
+ 		let mut keys = keys(id);
+ 		keys.ids.binding = Binding::Unbound;
+@@ -781,11 +803,7 @@ mod tests {
+ 				encrypt_audio,
+ 				..audio.clone()
+ 			};
+-			let ciphers = SessionCiphers {
+-				video: after,
+-				audio: after,
+-				..Default::default()
+-			};
++			let ciphers = ciphers(after, after);
+ 			let mut resume = ResumeState::new(video.clone(), context(before));
+ 			resume.stage(keys(1));
+ 			assert_eq!(resume.announce(&video, &context(after)), Ok(()), "to {after}");
+@@ -794,6 +812,30 @@ mod tests {
+ 		}
+ 	}
+ 
++	/// A device that takes encrypted streams alone gets no others, whether it resumes the session or
++	/// joins it, and also after an ANNOUNCE that asked for them.
++	#[test]
++	fn a_sealed_client_gets_no_weaker_handshake() {
++		let (video, audio) = stream_contexts(VideoFormat::Hevc);
++		let sealed = |sealed| SessionKeyData { sealed, ..keys(1) };
++		for asks in [true, false] {
++			let mut resume = ResumeState::new(video.clone(), audio.clone());
++			resume.stage(sealed(asks));
++			let mut joining = Some(guest(&sealed(asks)));
++			for announced in [false, true] {
++				if announced {
++					assert_eq!(resume.announce(&video, &audio), Ok(()));
++					resume.set_ciphers(ciphers(true, true));
++				}
++				for (picture, sound) in [(true, true), (true, false), (false, true), (false, false)] {
++					let (admitted, asked) = (!asks || (picture && sound), ciphers(picture, sound));
++					assert_eq!(handshake_admits(&mut None, &resume, &asked), admitted, "a resume");
++					assert_eq!(handshake_admits(&mut joining, &resume, &asked), admitted, "a guest");
++				}
++			}
++		}
++	}
++
+ 	#[test]
+ 	fn a_resume_can_change_the_packet_size() {
+ 		let (video, audio) = stream_contexts(VideoFormat::Hevc);
+diff --git a/src/session/manager.rs b/src/session/manager.rs
+index bb630d8..6ae7036 100644
+--- a/src/session/manager.rs
++++ b/src/session/manager.rs
+@@ -200,6 +200,15 @@ impl From<&Config> for SessionSettings {
+ 	}
+ }
+ 
++/// Why a client's ANNOUNCE is refused. The log has the details.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum AnnounceRefusal {
++	/// It asks for plain picture or sound, for a client that takes encrypted streams alone
++	/// ([`SessionKeyData::sealed`]).
++	Unsealed,
++	Other,
++}
++
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum SessionShutdownReason {
+ 	/// Session manager is shutting down.
+@@ -466,13 +475,23 @@ impl SessionManager {
+ 		mut video: VideoStreamContext,
+ 		mut audio: AudioStreamContext,
+ 		ciphers: SessionCiphers,
+-	) -> Result<(), ()> {
++	) -> Result<(), AnnounceRefusal> {
+ 		let mut guard = self.inner.lock().await;
+ 		let inner = &mut *guard;
+ 		let Some(current) = inner.session.as_mut() else {
+ 			tracing::warn!("SetStreamContext rejected: no active session");
+-			return Err(());
++			return Err(AnnounceRefusal::Other);
++		};
++		let admitted = match &mut current.state {
++			SessionState::Active(active) => active.handshake_admits(&ciphers),
++			_ => current.keys_tx.borrow().admits(&ciphers),
+ 		};
++		if !admitted {
++			tracing::warn!(
++				"Refusing an ANNOUNCE without the encryption of picture or sound that the client relies on: something between the two changed it."
++			);
++			return Err(AnnounceRefusal::Unsealed);
++		}
+ 		match &mut current.state {
+ 			SessionState::Launched { session, announced } => {
+ 				tracing::debug!("Stream contexts received via RTSP ANNOUNCE.");
+@@ -487,10 +506,12 @@ impl SessionManager {
+ 					.send_if_modified(|keys| std::mem::replace(&mut keys.ciphers, ciphers) != ciphers);
+ 				Ok(())
+ 			},
+-			SessionState::Active(active) => active.announce(video, audio, ciphers),
++			SessionState::Active(active) => active
++				.announce(video, audio, ciphers)
++				.map_err(|()| AnnounceRefusal::Other),
+ 			SessionState::Initialized(_) | SessionState::Changing => {
+ 				tracing::warn!("SetStreamContext rejected: session not yet launched");
+-				Err(())
++				Err(AnnounceRefusal::Other)
+ 			},
+ 		}
+ 	}
+@@ -1558,6 +1579,18 @@ pub(crate) struct SuspendHandle {
+ mod tests {
+ 	use super::*;
+ 
++	/// What a log prints of a session's context holds no key, whichever way it carries it.
++	#[test]
++	fn the_debug_output_holds_no_key() {
++		let keys = SessionKeyData::new(vec![0xAB; 16], 7);
++		let (_tx, rx) = watch::channel(keys.clone());
++		for keys in [SessionKeys::Keys(keys), SessionKeys::Rx(rx)] {
++			let text = format!("{keys:?}");
++			assert!(!text.contains("171, 171, 171"), "the key is printed: {text}");
++			assert!(text.contains("remote_input_key_id: 7"), "{text}");
++		}
++	}
++
+ 	/// A resume hands new keys to a launched session as well as to an active one: the launched
+ 	/// session's streams start from the receiver it got at initialization, so they read the keys
+ 	/// the resume sent. Nothing else takes keys.
+@@ -1699,6 +1732,40 @@ mod tests {
+ 		});
+ 	}
+ 
++	/// The ANNOUNCE of a launch whose client takes encrypted streams alone is refused when it asks for
++	/// less, also after one that did not. Any other goes on to the session, which is between two
++	/// states here.
++	#[test]
++	fn a_sealed_client_s_launch_takes_no_weaker_announce() {
++		let announce = async |manager: &SessionManager, video, audio| {
++			let ciphers = SessionCiphers {
++				video,
++				audio,
++				..Default::default()
++			};
++			manager
++				.set_stream_context(Default::default(), Default::default(), ciphers)
++				.await
++				.expect_err("no session takes it")
++		};
++		for sealed in [true, false] {
++			with_manager(true, async |manager| {
++				hold_session(manager).await;
++				if let Some(session) = manager.inner.lock().await.session.as_ref() {
++					session.keys_tx.send_modify(|keys| keys.sealed = sealed);
++				}
++				for (video, audio) in [(true, true), (true, false), (false, true), (false, false)] {
++					let refusal = if sealed && !(video && audio) {
++						AnnounceRefusal::Unsealed
++					} else {
++						AnnounceRefusal::Other
++					};
++					assert_eq!(announce(manager, video, audio).await, refusal, "{video} {audio}");
++				}
++			});
++		}
++	}
++
+ 	/// A backend's launch and resume refuse a manager that no gated RTSP server holds, whose streams
+ 	/// would go to any address that pings. The held session ends a launch or resume that passes the
+ 	/// check before anything starts.
+diff --git a/src/session/mod.rs b/src/session/mod.rs
+index 33174de..3892eeb 100644
+--- a/src/session/mod.rs
++++ b/src/session/mod.rs
+@@ -59,7 +59,7 @@ pub mod stream;
+ pub(crate) const APP_LAUNCH_HTTP_TIMEOUT_SECS: u64 = 60;
+ 
+ /// Raw session encryption key data.
+-#[derive(Clone, Debug)]
++#[derive(Clone)]
+ pub struct SessionKeyData {
+ 	/// AES GCM key used for encoding video / audio / control messages.
+ 	pub remote_input_key: Vec<u8>,
+@@ -72,6 +72,23 @@ pub struct SessionKeyData {
+ 
+ 	/// The IDs that tell this client's streams apart on the shared ports.
+ 	pub ids: ClientIds,
++
++	/// Whether the client takes encrypted streams alone, as it said where nobody can change it. Its
++	/// ANNOUNCE travels in the clear: one that asks for less was changed on the way, and is refused.
++	pub sealed: bool,
++}
++
++/// Without the key, so that no log of a session's context can hold it.
++impl std::fmt::Debug for SessionKeyData {
++	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++		f.debug_struct("SessionKeyData")
++			.field("remote_input_key", &"<redacted>")
++			.field("remote_input_key_id", &self.remote_input_key_id)
++			.field("ciphers", &self.ciphers)
++			.field("ids", &self.ids)
++			.field("sealed", &self.sealed)
++			.finish()
++	}
+ }
+ 
+ impl SessionKeyData {
+@@ -84,8 +101,15 @@ impl SessionKeyData {
+ 			// The client's ANNOUNCE sets them.
+ 			ciphers: SessionCiphers::default(),
+ 			ids: ClientIds::generate(),
++			sealed: false,
+ 		}
+ 	}
++
++	/// Whether the client can have `ciphers`: one that takes encrypted streams alone needs those of
++	/// picture and sound. The control stream is encrypted for everybody.
++	pub(crate) fn admits(&self, ciphers: &SessionCiphers) -> bool {
++		!self.sealed || (ciphers.video && ciphers.audio)
++	}
+ }
+ 
+ pub(crate) type SessionKeysReceiver = watch::Receiver<SessionKeyData>;
+diff --git a/src/session/stream/audio/microphone_stream.rs b/src/session/stream/audio/microphone_stream.rs
+index cbed302..fd9ad58 100644
+--- a/src/session/stream/audio/microphone_stream.rs
++++ b/src/session/stream/audio/microphone_stream.rs
+@@ -422,6 +422,7 @@ mod tests {
+ 		use crate::session::stream::cipher::{Cipher, SessionCiphers};
+ 		for cipher in [Cipher::Aes128Gcm, Cipher::ChaCha20Poly1305] {
+ 			let keys = crate::session::SessionKeyData {
++				sealed: false,
+ 				remote_input_key: KEY.to_vec(),
+ 				remote_input_key_id: 42,
+ 				ids: crate::session::stream::client_ids::ClientIds::generate(),
+diff --git a/src/session/stream/audio/mod.rs b/src/session/stream/audio/mod.rs
+index 19d44b0..fa80e0f 100644
+--- a/src/session/stream/audio/mod.rs
++++ b/src/session/stream/audio/mod.rs
+@@ -1204,6 +1204,73 @@ mod tests {
+ 		assert_eq!(sound.recv().await, Some(vec![7; 28]));
+ 	}
+ 
++	/// The sound of a guest leaves encrypted from its first packet on, under the guest's own key: not
++	/// the client's, whose sound it is.
++	#[tokio::test]
++	async fn a_guest_s_sound_opens_with_its_own_key_alone() {
++		use crate::session::SessionKeyData;
++		use crate::session::stream::cipher::{Aead, stream_nonce};
++		use crate::session::stream::client_ids::Binding;
++
++		let [owner, guest] = [1, 2].map(|key| {
++			let mut keys = SessionKeyData::new(vec![key; 16], 7);
++			keys.ids.binding = Binding::Open;
++			(keys.ciphers.audio, keys.ciphers.audio_aead) = (true, true);
++			keys
++		});
++		let port = AudioPort {
++			socket: Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap()),
++			routes: PingRoutes::new(Port::Audio),
++			tee: AudioTee::default(),
++			owner_context: AudioStreamContext {
++				packet_duration_ms: 5,
++				..Default::default()
++			},
++			owner_address: watch::channel(None).1,
++			microphones: None,
++			_speakers: None,
++			nights: NightSwitches::default(),
++			capture_channels: AudioChannels::Stereo,
++		};
++		let stop = ShutdownManager::new();
++		let start = port
++			.start_guest(watch::channel(guest.clone()).1, 1, stop.clone())
++			.expect("a guest's sound");
++		let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++		let mut ping = guest.ids.audio_ping.to_vec();
++		ping.extend(1u32.to_be_bytes());
++		let routed = port.routes.route(&ping, client.local_addr().unwrap());
++		assert_eq!(routed, Routed::Client);
++		start.trigger();
++
++		let mut buffer = [0; 2048];
++		let size = async {
++			let frame = AudioFrame {
++				buf: vec![0.5; 2 * 240],
++				capture_ts_ms: 0,
++			};
++			loop {
++				port.tee.copy(&frame);
++				let wait = std::time::Duration::from_millis(5);
++				if let Ok(size) = tokio::time::timeout(wait, client.recv(&mut buffer)).await {
++					break size.unwrap();
++				}
++			}
++		};
++		let size = tokio::time::timeout(std::time::Duration::from_secs(5), size)
++			.await
++			.expect("the guest's first packet");
++		let (header, sealed) = buffer[..size].split_first_chunk::<12>().unwrap();
++		let (sound, tag) = sealed.split_last_chunk::<16>().unwrap();
++		let number = u16::from_be_bytes([header[2], header[3]]);
++		let opens = |keys: &SessionKeyData| {
++			let aead = Aead::audio(keys.ciphers.cipher, keys).unwrap();
++			aead.open(&stream_nonce(7, number.into()), header, &mut sound.to_vec(), tag)
++		};
++		assert_eq!([opens(&guest), opens(&owner)], [true, false]);
++		let _ = stop.trigger_shutdown(SessionShutdownReason::GuestLeft);
++	}
++
+ 	#[tokio::test]
+ 	async fn shutdown_before_start_releases_packet_handler() {
+ 		let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+diff --git a/src/session/stream/cipher.rs b/src/session/stream/cipher.rs
+index 10ccfa2..a82d5c0 100644
+--- a/src/session/stream/cipher.rs
++++ b/src/session/stream/cipher.rs
+@@ -298,6 +298,7 @@ mod tests {
+ 	/// The launch key and id that the end-to-end test client uses.
+ 	fn keys() -> SessionKeyData {
+ 		SessionKeyData {
++			sealed: false,
+ 			remote_input_key: (7..23).collect(),
+ 			remote_input_key_id: 77,
+ 			ids: crate::session::stream::client_ids::ClientIds::generate(),
+@@ -440,6 +441,7 @@ mod tests {
+ 	#[test]
+ 	fn a_wrong_key_length_has_no_aead() {
+ 		let keys = SessionKeyData {
++			sealed: false,
+ 			remote_input_key: vec![1; 15],
+ 			remote_input_key_id: 1,
+ 			ids: crate::session::stream::client_ids::ClientIds::generate(),

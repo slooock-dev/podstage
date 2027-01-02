@@ -8,6 +8,7 @@ use podstage_core::paths::Paths;
 use podstage_core::podman::argv::SHARE_TARGET;
 use podstage_core::runner::Inside;
 use podstage_core::runner::launch::Queued;
+use podstage_core::setup::selfupdate::WATCH_ARG;
 use podstage_proto::Sid;
 use podstage_proto::api::WebPage;
 use podstage_proto::i18n::env_lang;
@@ -17,6 +18,7 @@ mod cmd;
 mod insession;
 mod open;
 mod serve;
+mod update_watch;
 
 /// Runs isolated Steam sessions in a rootless container.
 #[derive(Parser)]
@@ -65,7 +67,12 @@ macro_rules! commands {
             PerfProbe,
             /// Launch a Steam app once Steam's UI is up.
             #[command(name = "launch-when-ready")]
-            LaunchWhenReady { id: String },
+            LaunchWhenReady {
+                id: String,
+                /// Write to launch.json when the game is over.
+                #[arg(long)]
+                report_end: bool,
+            },
             /// Open the web UI in the browser as a local session.
             Open {
                 /// The page to open: session, sandboxes, games, setup, logs,
@@ -73,6 +80,10 @@ macro_rules! commands {
                 #[arg(long, value_parser = web_page)]
                 page: Option<WebPage>,
             },
+            /// Put another version in the service's place and come back if it
+            /// does not answer; the service starts this for an update.
+            #[command(name = WATCH_ARG, hide = true)]
+            UpdateWatch(update_watch::Args),
             /// Print every command path, one per line.
             #[command(name = "__commands", hide = true)]
             Commands,
@@ -115,6 +126,8 @@ commands! {
     Sandbox => sandbox,
     /// Start, stop and look at sessions.
     Session => session,
+    /// Steam games of a signed-in sandbox: list, install, update, remove.
+    Steam => steam,
     /// Non-Steam games: one list for every sandbox.
     Game => game,
 }
@@ -173,6 +186,7 @@ fn main() -> ExitCode {
     };
     match command {
         Command::Serve(args) => serve::run(Paths::from_env(), serve_env(), args),
+        Command::UpdateWatch(args) => update_watch::run(Paths::from_env(), args),
         Command::Open { page } => open::run(Paths::from_env(), &launcher(), page),
         // `game-run` is taken before clap above, with its arguments as
         // given; the variant lists it in `--help`.
@@ -184,8 +198,8 @@ fn main() -> ExitCode {
         Command::Saves(cmd) => insession::saves(Paths::from_env(), &inside_env(), cmd),
         Command::Healthcheck => insession::healthcheck(Paths::from_env(), &inside_env()),
         Command::PerfProbe => insession::perf_probe(Paths::from_env(), &inside_env().share),
-        Command::LaunchWhenReady { id } => {
-            insession::launch_when_ready(Paths::from_env(), &queued_env(), &id)
+        Command::LaunchWhenReady { id, report_end } => {
+            insession::launch_when_ready(Paths::from_env(), &queued_env(), &id, report_end)
         }
         Command::Commands => {
             let mut paths = Vec::new();

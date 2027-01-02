@@ -102,6 +102,7 @@ pub fn sandbox(name: &str, status: PlayStatus) -> PlaySandbox {
         status,
         blockers: Vec::new(),
         allowed: true,
+        steam_login: false,
     }
 }
 
@@ -126,14 +127,24 @@ pub fn state(sandboxes: Vec<PlaySandbox>, sessions: Vec<SessionEntry>) -> State 
         jobs: Vec::new(),
         config_rev: 0,
         host: HostInfo {
+            library: true,
             name: "podstage".to_owned(),
             fps_millihz: false,
+            own_guide: false,
+            sealed: false,
             load: None,
             up: false,
             port: 47989,
             mouse_keyboard: true,
+            beside: false,
+            steam_orders: false,
+            stream_game: false,
+            hdr: false,
         },
         old_config_present: false,
+        offers: None,
+        wake: None,
+        steam: None,
         hint: false,
         caller: CallerKind::Local,
         right: DeviceRight::Manage,

@@ -5,7 +5,8 @@
 //! device that may no longer open a sandbox loses its stream there, and a
 //! session whose container ended on its own loses its state. A surface's
 //! session is never stopped here; its share keeps the sandbox's disconnect
-//! grace and a person stops it.
+//! grace and a person stops it, unless a device started it for a single game
+//! of Steam: it ends with that game.
 //!
 //! The stream phase comes from `stream.json` (the streamer writes it on
 //! every change). A file that is missing or does not read stops nothing:
@@ -29,6 +30,7 @@ use podstage_proto::api::{Origin, StopRequest};
 use podstage_proto::host::StreamPhase;
 
 use crate::error::Result;
+use crate::monitor;
 use crate::ops::host;
 use crate::podman::calls;
 use crate::run::{Caller, Ctx};
@@ -61,8 +63,12 @@ pub enum Why {
     Ended,
     /// A device's session had no stream for [`UNUSED_S`]: it stops.
     Unused,
-    /// The device of this `cert_sha256` streams it but may no longer open
-    /// the sandbox: its stream ends, the session runs on.
+    /// A device started the session for one game, which is over: it stops,
+    /// its stream with it.
+    GameEnded,
+    /// This device, named as `stream.json` names it, streams it or streams
+    /// beside that one but may no longer open the sandbox: its stream ends,
+    /// the session runs on.
     Revoked(String),
 }
 
@@ -124,7 +130,7 @@ impl IdleWatch {
         // that does not read included.
         let stated: Vec<Sid> = sids
             .iter()
-            .filter(|sid| !matches!(state::load(ctx, sid), Ok(None)))
+            .filter(|sid| !matches!(state::load_session(ctx, sid), Ok(None)))
             .cloned()
             .collect();
         let reaped = if !stated.is_empty() && due_reap {
@@ -142,7 +148,7 @@ impl IdleWatch {
                 self.seen.remove(&sid);
                 continue;
             }
-            let Ok(Some(record)) = state::load(ctx, &sid) else {
+            let Ok(Some(record)) = state::load_session(ctx, &sid) else {
                 self.seen.remove(&sid);
                 continue;
             };
@@ -168,6 +174,14 @@ impl IdleWatch {
                     }
                     rights_unread = true;
                 }
+            }
+            if record.ends_with_app && monitor::game_ended(ctx, &sid, &record) {
+                due.push(Due {
+                    sid: sid.clone(),
+                    started: record.started,
+                    why: Why::GameEnded,
+                });
+                continue;
             }
             if record.origin != Origin::Device {
                 self.seen.remove(&sid);
@@ -236,11 +250,15 @@ impl IdleWatch {
 
 /// Acts on `due`: a device's session stops through the ordinary stop with
 /// its final save sync, kept off a later start of the sandbox by the
-/// start stamp; a revoked device's stream ends
+/// start stamp, and one whose game is over while it still ends with it
+/// ([`lifecycle::stop_with_game`]); a revoked device's stream ends
 /// ([`super::play::end_revoked`], which reads the rights again first).
 pub fn act(ctx: &Ctx, due: &Due) -> Result<()> {
     if let Why::Revoked(device) = &due.why {
         return super::play::end_revoked(ctx, &due.sid, device).map(|_| ());
+    }
+    if due.why == Why::GameEnded {
+        return lifecycle::stop_with_game(ctx, &due.sid, due.started).map(|_| ());
     }
     let req = StopRequest {
         sandbox: due.sid.clone(),

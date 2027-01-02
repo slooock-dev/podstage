@@ -41,6 +41,8 @@ pub enum App {
     /// Steam's sign-in: Steam's gamepad UI, which asks for the account
     /// while none is signed in.
     Login,
+    /// Steam alone, which works on the orders for its games.
+    Orders,
 }
 
 impl App {
@@ -49,6 +51,7 @@ impl App {
     pub fn of(kind: Kind, surface: Surface) -> App {
         match (kind, surface) {
             (Kind::Login, _) => App::Login,
+            (Kind::Orders, _) => App::Orders,
             (Kind::Play, Surface::Bigpicture) => App::BigPicture,
             (Kind::Play, Surface::Podstage) => App::Launcher,
         }
@@ -60,6 +63,7 @@ impl App {
             App::BigPicture => "Steam Big Picture",
             App::Launcher => "podstage",
             App::Login => "Steam sign-in",
+            App::Orders => "Steam",
         }
     }
 
@@ -67,6 +71,7 @@ impl App {
     fn target(self) -> &'static [&'static str] {
         match self {
             App::BigPicture | App::Login => &["steam", "-gamepadui"],
+            App::Orders => &["steam", "-silent"],
             App::Launcher => &LAUNCHER,
         }
     }
@@ -79,19 +84,33 @@ impl App {
     }
 }
 
+/// The Steam app a launch starts once Steam's UI is up: an app id, or the
+/// 64-bit id of a shortcut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Queued {
+    pub app: u64,
+    /// The helper says when the game is over: the session ends with it.
+    pub reports_end: bool,
+}
+
 /// `$0` of the script, as `ps` lists it.
 const NAME: &str = "podstage-app";
 
 /// The app command of `app`: the target alone, the launcher with
-/// [`LAUNCHER_ARGS`]. `queued` is the Steam app Big Picture launches once
-/// its UI is up: a shell starts `launch-when-ready` for it, then becomes
-/// the target. Another app ignores it: without Steam nothing launches it.
-/// The id goes into the script as digits only (a `u64`): no text of a
-/// caller reaches the shell.
-pub fn command(app: App, queued: Option<u64>) -> AppCommand {
+/// [`LAUNCHER_ARGS`]. `queued` is launched on Big Picture alone: a shell
+/// starts `launch-when-ready` for it, then becomes the target. Another app
+/// ignores it: without Steam nothing launches it. The id goes into the
+/// script as digits only (a `u64`): no text of a caller reaches the shell.
+pub fn command(app: App, queued: Option<Queued>) -> AppCommand {
     let mut c: Vec<String> = Vec::new();
-    if let Some(id) = queued.filter(|_| app == App::BigPicture) {
-        let script = format!("\"{SESSION_BIN}\" launch-when-ready {id} &\nexec \"$@\"");
+    if let Some(queued) = queued.filter(|_| app == App::BigPicture) {
+        let id = queued.app;
+        let report = if queued.reports_end {
+            " --report-end"
+        } else {
+            ""
+        };
+        let script = format!("\"{SESSION_BIN}\" launch-when-ready {id}{report} &\nexec \"$@\"");
         c.extend(["/bin/sh", "-c", &script, NAME].map(str::to_owned));
     }
     c.extend(app.target().iter().map(|s| (*s).to_owned()));

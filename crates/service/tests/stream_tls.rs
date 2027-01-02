@@ -1,16 +1,17 @@
-//! The https side of the web port: the stream page's files and nothing
-//! else, its headers, its guards, its certificate, its limits, and where it
-//! is open.
+//! The stream page on the https side of the web port: its files and, beside
+//! the API (`api_tls.rs`), nothing else, its headers, its guards, its
+//! certificate, its limits, and where it is open.
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
-use podstage_proto::api::{Method, ROUTES};
+use podstage_proto::api::{Method, ROUTES, Route};
 use podstage_service::server::PAGE_FILES;
 use podstage_service::{Limits, Running, ServeOpts};
+use podstage_testkit::net::free_port;
 use podstage_testkit::{World, covers, lan_ip, wait};
 
 use crate::common::local_session::wait_for;
@@ -49,7 +50,7 @@ fn test_a_tls_client_reads_the_pages_files_with_their_headers() {
     // On a file, on a refusal, on a wrong name.
     for req in [
         get("/"),
-        get("/api/v1/hello"),
+        get("/login"),
         get("/").set("Host", "evil.example"),
     ] {
         let answer = tls(addr(&svc), &req);
@@ -88,7 +89,7 @@ fn test_a_tls_client_reads_the_pages_files_with_their_headers() {
 }
 
 #[test]
-fn test_no_other_path_and_no_route_of_the_api_answers_a_tls_client() {
+fn test_no_other_path_and_no_page_of_the_web_ui_answers_a_tls_client() {
     covers!("F-BRS-06");
     let world = World::new();
     let svc = start(&world);
@@ -108,15 +109,25 @@ fn test_no_other_path_and_no_route_of_the_api_answers_a_tls_client() {
         "/static/../play.css",
         "/i/ABC234",
         "/favicon.ico",
+        "/api",
+        "/API/v1/hello",
+        "/x/../api/v1/hello",
+        "//api/v1/hello",
+        "/client/podstage.AppImage/",
         "*",
     ] {
         let answer = tls(addr(&svc), &get(path));
         assert_eq!(answer.status, 404, "{path}");
         assert!(answer.body.is_empty(), "{path}");
     }
-    // Every route of the web UI, "/" aside, which is the page's own.
+    // Every page and file of the web UI, "/" aside, which is the page's own,
+    // and the package, which the client fetches here.
     let mut asked = 0;
-    for route in ROUTES.iter().filter(|r| r.path != "/") {
+    let web = |r: &&Route| !r.path.starts_with("/api/") && r.path != "/";
+    for route in ROUTES.iter().filter(web) {
+        if route.id == "open.client_package" {
+            continue;
+        }
         let method = match route.method {
             Method::Get => "GET",
             Method::Post => "POST",
@@ -132,7 +143,7 @@ fn test_no_other_path_and_no_route_of_the_api_answers_a_tls_client() {
         );
         asked += 1;
     }
-    assert!(asked > 50, "{asked}");
+    assert!(asked > 8, "{asked}");
     for method in ["POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "X"] {
         for path in ["/", "/play.js"] {
             let answer = tls(addr(&svc), &Request::new(method, path));
@@ -163,7 +174,7 @@ fn test_a_cookie_or_a_token_changes_no_answer() {
             .collect();
         (answer.status, headers, answer.body)
     };
-    for path in ["/", "/play.js", "/api/v1/state", "/api/v1/hello", "/login"] {
+    for path in ["/", "/play.js", "/login"] {
         let without = plain(tls(addr(&svc), &get(path)));
         assert_eq!(plain(tls(addr(&svc), &signed(path))), without, "{path}");
         let bearer = get(path).bearer(&token);
@@ -206,15 +217,6 @@ fn test_the_page_answers_to_this_hosts_names_only() {
     }
     assert_eq!(tls(addr(&svc), &many).status, 431);
     svc.stop().unwrap();
-}
-
-/// A port no program holds now.
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 #[test]
@@ -464,7 +466,7 @@ fn test_hello_names_the_page_by_the_name_the_browser_used() {
     }
     assert_eq!(named("localhost"), None);
     let socket = sample(&local(&svc, &get("/api/v1/hello")), "Hello");
-    assert!(socket.get("stream_page").is_none());
+    assert!(socket.get("stream_page").is_none() && socket.get("api_tls").is_none());
     svc.stop().unwrap();
 }
 
@@ -519,7 +521,7 @@ fn test_without_a_certificate_the_web_ui_works_and_names_no_page() {
         &send(&svc, &get("/api/v1/hello").set("Host", &host)),
         "Hello",
     );
-    assert!(hello.get("stream_page").is_none());
+    assert!(hello.get("stream_page").is_none() && hello.get("api_tls").is_none());
     let mut stream = tls::connect(addr(&svc));
     assert!(stream.write_all(b"GET / HTTP/1.1\r\n").is_err());
     svc.stop().unwrap();

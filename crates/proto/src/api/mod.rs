@@ -39,8 +39,12 @@ mod devices;
 mod games;
 mod games_files;
 mod games_sources;
+mod handover;
+mod host;
 mod jobs;
+mod library;
 pub mod limits;
+mod login;
 mod open;
 mod play;
 mod routes;
@@ -48,13 +52,18 @@ mod sandboxes;
 mod saves;
 mod settings;
 mod setup;
+mod steam;
 
 pub use auth::*;
 pub use devices::*;
 pub use games::*;
 pub use games_files::*;
 pub use games_sources::*;
+pub use handover::*;
+pub use host::*;
 pub use jobs::*;
+pub use library::*;
+pub use login::*;
 pub use open::*;
 pub use play::*;
 pub use routes::ROUTES;
@@ -62,6 +71,7 @@ pub use sandboxes::*;
 pub use saves::*;
 pub use settings::*;
 pub use setup::*;
+pub use steam::*;
 
 /// `hello.api`. A client with another level updates before it reads
 /// anything else.

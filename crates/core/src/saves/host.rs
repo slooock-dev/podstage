@@ -338,14 +338,15 @@ pub fn before_command(
     let Some(m) = marker else {
         return Ok(lines);
     };
-    let detail = match (m.failed_at, m.error) {
-        (Some(_), error) => format!(
-            "{}: the sync after the game ended failed ({}); see {}",
+    // Without an error `failed_at` is an unfinished interim sync's, and the
+    // reconcile left the marker because the game runs.
+    let detail = match m.error {
+        Some(error) => format!(
+            "{}: the sync after the game ended failed ({error}); see {}",
             game.name,
-            error.unwrap_or_default(),
             dir.join("log.txt").display()
         ),
-        (None, _) => format!("{} runs in the session; quit it first", game.name),
+        None => format!("{} runs in the session; quit it first", game.name),
     };
     Err(Error::new(Code::SaveRefused, detail))
 }

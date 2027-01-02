@@ -133,6 +133,9 @@ fn scene() -> Scene {
              "art": {"grid": "art/grid.png", "hero": "art/hero.png"}},
             {"id": "example-puzzle", "name": "Example Puzzle", "kind": "proton"},
             {"id": "example-racer", "name": "Example Racer", "kind": "native"},
+            {"id": "gone-quest", "name": "Gone Quest", "kind": "native",
+             "startable": false, "startable_nosteam": false, "reason_code": "",
+             "reason": "not installed on the host; a drive mounted later counts from the next session start"},
         ],
     });
     s.write(".local/share/podstage/games.json", &games.to_string());
@@ -154,8 +157,15 @@ fn every_launcher_screen_draws_at_both_sizes() {
     }
     failed_details(&s, out.as_deref());
     let down = Action::Move(Dir::Down);
-    let scenes: [(&str, Vec<Action>); 6] = [
+    let right = Action::Move(Dir::Right);
+    let gone = vec![down.clone(), right.clone(), right.clone(), right];
+    let scenes: [(&str, Vec<Action>); 8] = [
         ("home", vec![]),
+        ("gone", gone.clone()),
+        (
+            "gone-details",
+            [gone, vec![Action::Hold(Button::Y)]].concat(),
+        ),
         ("menu", vec![Action::Menu]),
         (
             "about",

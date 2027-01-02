@@ -14,6 +14,7 @@ use podstage_proto::contract::check_sample;
 use podstage_service::ServeOpts;
 use podstage_service::routes::{self, Handler, Router};
 use podstage_service::static_files::{self, FileBody};
+use podstage_testkit::net::free_port;
 use podstage_testkit::{World, contract, covers};
 use serde_json::json;
 
@@ -214,15 +215,6 @@ fn loopback_on(port: u16) -> String {
     format!("schema = 1\n\n[web]\nlan = false\nport = {port}\n")
 }
 
-/// A port no program holds now.
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 #[test]
 fn test_a_rebind_to_a_busy_port_keeps_the_bind_served_before() {
     covers!("F-SVC-02");
@@ -421,7 +413,9 @@ fn test_state_answers_the_contract_shape() {
     assert_eq!(
         state["host"],
         json!({"name": "podstage", "load": null, "up": false, "port": 47989,
-            "mouse_keyboard": true, "fps_millihz": true})
+            "mouse_keyboard": true, "fps_millihz": true,
+            "library": true, "own_guide": true, "sealed": true, "beside": true,
+            "steam_orders": true, "hdr": false, "stream_game": true})
     );
     assert_eq!(state["sandboxes"][0]["name"], "stream-a");
     // The gates hold: this sandbox was never set up.

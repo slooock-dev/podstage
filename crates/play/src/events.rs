@@ -6,6 +6,7 @@ use std::io::Write;
 use std::panic::Location;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use podstage_proto::host::Over;
 use serde::Serialize;
 
 pub use podstage_proto::stream::PlayCodec as Codec;
@@ -52,6 +53,11 @@ pub enum Event {
     Menu {
         choice: Choice,
     },
+    /// Why the host ends this stream beside another device's: before `ended`,
+    /// where the host says it.
+    Over {
+        why: Over,
+    },
     /// The last line. `detail` is an English diagnostic; the client shows
     /// exit 2's detail only cleaned (control characters dropped) and bounded
     /// (200 characters), under the catalog sentence.
@@ -62,6 +68,11 @@ pub enum Event {
     /// The one line of `--decoders`: the codecs a software decoder of this
     /// build decodes.
     Decoders {
+        codecs: Vec<Codec>,
+    },
+    /// The one line of `--hdr`: the codecs this device shows in HDR, none
+    /// where the screen or the GPU does not.
+    Hdr {
         codecs: Vec<Codec>,
     },
 }
@@ -77,6 +88,11 @@ pub enum Exit {
     Decode = 3,
     /// No usable ticket.
     Ticket = 4,
+    /// The ciphers the ticket promises are not all on: nothing streamed.
+    Unsealed = 5,
+    /// The session is HDR and this device does not show it: no wrong
+    /// colours in its place.
+    Hdr = 6,
 }
 
 /// How the stream ended: the `ended` line and the exit code.
@@ -114,6 +130,15 @@ impl End {
 
     pub fn ticket(detail: impl Into<String>) -> End {
         End::new(Reason::Error, Exit::Ticket, detail)
+    }
+
+    pub fn unsealed() -> End {
+        let detail = "the host's encryption did not come through the handshake";
+        End::new(Reason::Error, Exit::Unsealed, detail)
+    }
+
+    pub fn hdr(detail: impl Into<String>) -> End {
+        End::new(Reason::Error, Exit::Hdr, detail)
     }
 
     pub fn event(&self) -> Event {

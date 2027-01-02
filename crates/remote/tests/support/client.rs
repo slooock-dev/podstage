@@ -30,6 +30,12 @@ impl Client {
         Client { app, now: 0 }
     }
 
+    /// A client that knows several hosts, the first used last.
+    pub fn of(state: ClientState, home: &Home) -> Client {
+        let app = App::new(home.env(), state, StartMode::Tiles, "", "");
+        Client { app, now: 0 }
+    }
+
     /// Ticks like the window loop until `ready`.
     pub fn until(&mut self, what: &str, ready: impl Fn(&App) -> bool) {
         until(what, || {
@@ -47,6 +53,7 @@ impl Client {
 
     pub fn status(&self) -> Option<Status> {
         self.app
+            .host()
             .local
             .get(&sid("stream-a"))
             .and_then(|l| l.status.clone())

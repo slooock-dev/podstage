@@ -8,6 +8,8 @@
 mod mount_points;
 #[path = "steam_facts/planted.rs"]
 mod planted;
+#[path = "steam_facts/shared.rs"]
+mod shared;
 #[path = "steam_facts/unreadable.rs"]
 mod unreadable;
 

@@ -30,6 +30,7 @@ fn test_tick_stops_an_ended_device_session() {
         prefixes: Vec::new(),
         kept: Vec::new(),
         app: None,
+        ends_with_app: false,
         mouse_keyboard: true,
         lan: None,
     };
@@ -44,6 +45,9 @@ fn test_tick_stops_an_ended_device_session() {
             since: 100,
             mode: None,
             codec: None,
+            lets_in: false,
+            hdr: false,
+            beside: None,
         };
         fs::write(
             share.join("stream.json"),

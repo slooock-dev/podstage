@@ -45,6 +45,17 @@ pub fn tool_usable(tool: &str, usable: &BTreeSet<String>) -> bool {
 /// the folder. A folder that cannot be listed is an error, not "no
 /// tools": read as empty, it would drop every custom mapping.
 pub fn usable_tools(home: &Path) -> Result<BTreeSet<String>> {
+    listed(home, true)
+}
+
+/// [`usable_tools`] without the entries nothing is known of: a link to a
+/// tool the desktop no longer has leads nowhere, and Steam runs nothing by
+/// its name.
+pub(super) fn present_tools(home: &Path) -> Result<BTreeSet<String>> {
+    listed(home, false)
+}
+
+fn listed(home: &Path, by_folder: bool) -> Result<BTreeSet<String>> {
     let dir = home.join(TOOLS);
     let folder = match fsx::beneath::find_dir(home, Path::new(TOOLS)) {
         Ok(Some(folder)) => folder,
@@ -59,9 +70,10 @@ pub fn usable_tools(home: &Path) -> Result<BTreeSet<String>> {
     for (name, kind) in entries {
         match declared(&folder, &dir, &name, kind) {
             Some(names) if !names.is_empty() => tools.extend(names),
-            _ => {
+            _ if by_folder => {
                 tools.insert(name.to_string_lossy().into_owned());
             }
+            _ => {}
         }
     }
     Ok(tools)

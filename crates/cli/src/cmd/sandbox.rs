@@ -12,6 +12,7 @@ use podstage_proto::api::{
 };
 use podstage_proto::{Code, Sid};
 
+use super::device::{MOONLIGHT_CLOSED, moonlight_closed};
 use super::{Env, Print, ask, blocked, run as body, sid, usage};
 
 /// The arguments of `sandbox`.
@@ -228,6 +229,9 @@ fn login(env: &Env, req: LoginRequest) -> Result<ExitCode> {
         "Login session for '{sid}' started (container {}).",
         started.container
     );
+    if moonlight_closed(env) {
+        println!("{MOONLIGHT_CLOSED}");
+    }
     println!(
         "Moonlight: add {host} (port {}) and open {}; Big Picture shows Steam's sign-in (a QR \
          code for the Steam Mobile App, or the on-screen keyboard).",

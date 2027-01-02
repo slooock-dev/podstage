@@ -15,7 +15,7 @@ use crate::run::Ctx;
 
 use super::super::{Bind, LeftOut, Storage};
 use super::{Judge, extra_entry, unaliased};
-use crate::games::places::Guards;
+use crate::games::places::{Guards, HostFolders};
 
 const ROOT: &str = "/nonexistent/podstage-rows";
 
@@ -49,8 +49,12 @@ fn test_rows_below_run_media_are_mounted() {
 
     // A library of the desktop Steam: an overlay, plain with library_rw.
     let lib = drive.join("SteamLibrary/steamapps");
+    let found = HostFolders {
+        paths: vec![lib.clone()],
+        ..HostFolders::default()
+    };
     for rw in [false, true] {
-        let got = judge.libraries(std::slice::from_ref(&lib), rw, &mut left);
+        let got = judge.libraries(&found, rw, &mut left);
         assert_eq!(got.len(), 1, "{left:?}");
         assert_eq!(got[0].path, lib);
         assert_eq!(matches!(got[0].storage, Storage::Plain), rw);

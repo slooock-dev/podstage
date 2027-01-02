@@ -7,6 +7,9 @@
 // check number shows until the host answers, polls run every POLL_MS. The
 // poll sends cookie: true, so an allowed answer sets the HttpOnly cookie and
 // its body carries no token. The poll secret lives in this module only.
+//
+// A browser that is signed in already goes on to where its link led
+// (goOnSignedIn).
 
 import { sleep } from "./api.mjs";
 import { bindKeys } from "./focus.mjs";
@@ -15,6 +18,10 @@ import { loadCatalog, pickLang, t } from "./i18n.mjs";
 const POLL_MS = 2000;
 // The client's wait: past it the request has expired on the host too.
 const REQUEST_WAIT_MS = 300000;
+// When this page last went on by itself, in sessionStorage: sent back here
+// at once, it stays instead of going round for ever.
+const WENT_ON_KEY = "podstage.login_went_on";
+const WENT_ON_MS = 10000;
 
 const MESSAGES = {
   bad_code: () => t("Wrong code."),
@@ -232,8 +239,41 @@ function localTicketFailed(form) {
     t("This link does not open podstage any more. Run podstage open again.");
 }
 
+// Whether `/` opens for this browser. Signed out it answers with its
+// redirect to this page, which `manual` does not follow.
+async function signedIn() {
+  try {
+    const resp = await fetch("/", { redirect: "manual", cache: "no-store", credentials: "same-origin" });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
+function wentOnJustNow() {
+  try {
+    const now = Date.now();
+    if (now - Number(sessionStorage.getItem(WENT_ON_KEY)) < WENT_ON_MS) return true;
+    sessionStorage.setItem(WENT_ON_KEY, String(now));
+    return false;
+  } catch {
+    // Storage disabled: a loop could not be seen, so the page stays.
+    return true;
+  }
+}
+
+// A link another program or site opens comes without the SameSite=Strict
+// cookie, silently: a signed-in browser is redirected here. This page's own
+// request carries it, so it asks once and goes on. `/` is the only page that
+// redirects here, and the browser keeps the link's fragment (`#devices`)
+// across the redirect: the address is always one of this host.
+async function goOnSignedIn() {
+  if (await signedIn() && !wentOnJustNow()) location.replace(`/${location.hash}`);
+}
+
 const loginForm = document.getElementById("login-form");
 if (loginForm) {
+  goOnSignedIn();
   wirePairForm(loginForm).then((hello) => {
     localTicketFailed(loginForm);
     wireRequest(loginForm, hello);

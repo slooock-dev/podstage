@@ -157,7 +157,7 @@ fn plan(ctx: &Ctx, cfg: &Config, old: &SandboxConfig, new: &Sid) -> Result<Plan>
         }
         // The folder that moves passes what a delete of it would, and
         // where it goes is no other HOME and no desktop Steam folder.
-        let steam = adopt::desktop_folders(ctx)?;
+        let steam = adopt::steam_folders(ctx, cfg)?;
         let problem = folder_problem(&ctx.paths, cfg, &old.name, &old_home, &steam)
             .or_else(|| home_clash(&ctx.paths, &after, &new_home, &old.name))
             .or_else(|| adopt::steam_problem(&steam, &new_home).map(str::to_owned));

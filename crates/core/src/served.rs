@@ -192,6 +192,19 @@ fn unit_now(ctx: &Ctx) -> std::result::Result<UnitNow, String> {
     })
 }
 
+/// Whether this process is the unit's main one and the unit, drop-ins
+/// included, starts `launcher`. False when the user manager does not say.
+pub(crate) fn runs_here(ctx: &Ctx, launcher: &Path) -> bool {
+    let same = |exec: PathBuf| fsx::canonicalize_lax(&exec) == fsx::canonicalize_lax(launcher);
+    match unit_now(ctx) {
+        Ok(unit) => unit.main_pid == std::process::id() && unit.exec.is_some_and(same),
+        Err(why) => {
+            log::info!("whether the unit runs this process: {why}");
+            false
+        }
+    }
+}
+
 /// The file of an `ExecStart=` value as `systemctl show` prints it:
 /// `{ path=<file> ; argv[]=... }`. A path holding ` ; ` is cut there.
 fn exec_path(value: &str) -> Option<PathBuf> {

@@ -4,8 +4,10 @@
 //! (`podman::ports::probe_on`), so a test table answers in place of a
 //! real bind.
 
+use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6};
 use std::os::fd::OwnedFd;
+use std::path::Path;
 
 use podstage_proto::Code;
 use rustix::io::Errno;
@@ -62,6 +64,39 @@ pub(super) fn held(port: Port) -> Result<bool> {
     let fd = socket(AddressFamily::INET, port).map_err(no_socket)?;
     let v4 = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port.port);
     Ok(bind(&fd, &v4).is_err())
+}
+
+/// True when there are sockets on `port` and each is one that ends by
+/// itself soon ([`ends`]), by the tables in `net` (`/proc/net`, which list
+/// every user's sockets and those in TIME_WAIT).
+pub(super) fn outgoing(net: &Path, port: Port) -> bool {
+    let proto = port.proto.as_str();
+    let mut ending = Vec::new();
+    for table in [proto.to_owned(), format!("{proto}6")] {
+        // No table of IPv6 on a host without it.
+        let text = fs::read_to_string(net.join(table)).unwrap_or_default();
+        ending.extend(text.lines().filter_map(|row| ends(row, port)));
+    }
+    !ending.is_empty() && !ending.contains(&false)
+}
+
+/// Whether the socket of a table's `row` (`sl local:port peer:port state …`,
+/// in hex) ends soon; None for one on another port than `own`. One that
+/// listens, or takes datagrams from anybody, has the peer port 0. A TCP
+/// connection that is open may last for hours.
+fn ends(row: &str, own: Port) -> Option<bool> {
+    const ESTABLISHED: &str = "01";
+    let mut columns = row.split_whitespace().skip(1);
+    let mut port = || {
+        let (_, port) = columns.next()?.rsplit_once(':')?;
+        u16::from_str_radix(port, 16).ok()
+    };
+    if port()? != own.port {
+        return None;
+    }
+    let peer = port()?;
+    let open = own.proto == Proto::Tcp && columns.next()? == ESTABLISHED;
+    Some(peer != 0 && !open)
 }
 
 /// A socket of `family` for `port`'s protocol; TCP with SO_REUSEADDR.

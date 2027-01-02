@@ -3,12 +3,12 @@
 
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rustix::fs::Access;
 
 use super::old::property;
-use super::{Env, Finding, may};
+use super::{Env, Finding, Host, may};
 use crate::podman::cgroup;
 use crate::podman::gpu::{self, Vendor};
 use crate::run::Outcome;
@@ -354,8 +354,31 @@ pub(super) fn ntsync(env: &Env) -> Finding {
     }
 }
 
+/// Where a login screen finds the desktop sessions of a host.
+const SESSION_DIRS: [&str; 6] = [
+    "/usr/share/wayland-sessions",
+    "/usr/share/xsessions",
+    "/usr/local/share/wayland-sessions",
+    "/usr/local/share/xsessions",
+    "/run/current-system/sw/share/wayland-sessions",
+    "/run/current-system/sw/share/xsessions",
+];
+
+/// The host has a desktop somebody could log in to; a server has none.
+pub fn has_desktop(host: &Host) -> bool {
+    SESSION_DIRS
+        .iter()
+        .filter_map(|dir| fs::read_dir(host.path(dir)).ok())
+        .flat_map(|entries| entries.flatten())
+        .any(|e| e.path().extension().is_some_and(|x| x == "desktop"))
+}
+
 /// The desktop Steam install, which sandboxes share their games with. An
-/// unreadable library is no short list: it is "could not look".
+/// unreadable library is no short list: it is "could not look". A host
+/// without a desktop session cannot have one and misses nothing: its
+/// sandboxes install their games themselves, or share the host's own
+/// library, which has a row of its own (`library`) and is not counted
+/// here.
 pub(super) fn steam(env: &Env) -> Finding {
     let found = match libraries::host(env.ctx) {
         Ok(found) => found,
@@ -372,24 +395,31 @@ pub(super) fn steam(env: &Env) -> Finding {
             .is_ok_and(|c| !c.sandboxes.is_empty() && c.sandboxes.iter().all(|s| !s.steam));
         return if no_steam_used {
             Finding::info("no Steam install; no sandbox uses Steam")
+        } else if found.shared.is_some() {
+            Finding::info("no desktop Steam; the sandboxes share this host's own Steam library")
+        } else if !has_desktop(env.host) {
+            Finding::info("no desktop on this host, so no desktop Steam to share games with")
         } else {
             Finding::fail("no Steam install found")
         };
     };
-    if !found.unreadable.is_empty() {
+    let desktops = |path: &Path| !found.is_shared(path);
+    let unreadable = found.unreadable.iter();
+    let unreadable = unreadable.filter(|u| desktops(&u.path)).count();
+    if unreadable > 0 {
         return Finding::unknown(format!(
-            "{} Steam file(s) or folder(s) cannot be read, the game list may be short",
-            found.unreadable.len()
+            "{unreadable} Steam file(s) or folder(s) cannot be read, the game list may be short"
         ));
     }
-    let n = found.folders.len();
+    let n = found.folders.iter().filter(|l| desktops(&l.path)).count();
     let mut detail = format!(
         "{} ({n} librar{})",
         env.show(root),
         if n == 1 { "y" } else { "ies" }
     );
-    if !found.missing.is_empty() {
-        detail.push_str(&format!(", {} missing", found.missing.len()));
+    let missing = found.missing.iter().filter(|m| desktops(&m.path)).count();
+    if missing > 0 {
+        detail.push_str(&format!(", {missing} missing"));
     }
     Finding::ok(detail)
 }

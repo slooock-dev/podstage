@@ -5,7 +5,7 @@ use podstage_testkit::browser::present;
 use podstage_testkit::covers;
 use serde_json::{Value, json};
 
-use super::manage::{element, page, script};
+use super::manage::{element, page, script, settings};
 use super::{device, devices_site};
 
 /// Ticks a sandbox of the pad: with several the digits wait for it.
@@ -126,6 +126,35 @@ const NOTE_PLACE: &str = "const at = document.activeElement; \
 
 fn one_waits(name: &str, address: &str) -> Value {
     json!({"pending": [{"request": "r1", "name": name, "address": address, "since": 1800000000}]})
+}
+
+/// With access from the network off and no Moonlight paired the host's
+/// Moonlight ports are closed: the pad says what to switch on. A paired
+/// Moonlight keeps them open.
+#[test]
+fn the_pad_says_what_opens_the_moonlight_ports() {
+    if !present() {
+        return;
+    }
+    covers!("F-WEB-06", "F-HST-33");
+    let said = "Moonlight cannot reach podstage: access from the network is off.";
+    let start = "Start pairing in Moonlight on the device first.";
+    for (lan, paired) in [(false, false), (false, true), (true, false)] {
+        let s = devices_site();
+        let mut set = settings();
+        set["web"]["lan"] = json!(lan);
+        s.answer("GET", "/api/v1/settings", 200, set);
+        s.answer("GET", PENDING, 200, json!({"pending": []}));
+        let kind = if paired { "moonlight" } else { "web" };
+        let known =
+            json!({"devices": [device("d1", "tablet", kind, json!(null))], "current": null});
+        s.answer("GET", "/api/v1/auth/devices", 200, known);
+        script(&s, OPEN_PAD);
+        let dom = page(&s, "devices", 4000);
+        let closed = !lan && !paired;
+        assert_eq!(dom.contains(said), closed, "{dom}");
+        assert_eq!(dom.contains(start), !closed, "{dom}");
+    }
 }
 
 /// The only waiting request may be another device's: it gets the focus,

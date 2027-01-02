@@ -110,7 +110,7 @@ fn a_screen_change_ends_a_running_hold() {
     r.frame(1280.0, 0);
     r.input(pad(PadButton::North, true), 0);
     r.input(pad(PadButton::Start, true), 500);
-    assert_eq!(taken(&log), ["home Menu"]);
+    assert_eq!(taken(&log), ["home Press(Y)", "home Menu"]);
     // The hold began on the screen below: it must not act on this one.
     r.tick(2000);
     assert!(taken(&log).is_empty());
@@ -269,6 +269,26 @@ fn pointer_motion_moves_the_focus_without_scrolling() {
     taken(&x.log);
     x.r.tick(2000);
     assert!(taken(&x.log).is_empty());
+}
+
+/// A menu that opens frees the pointer, and the desktop names its place once:
+/// that is no movement, and the focus stays on the first entry.
+#[test]
+fn a_pointer_that_rests_takes_no_focus_after_a_reset() {
+    let (mut r, log) = probe();
+    r.frame(1280.0, 0);
+    r.reset();
+    let to = |x, y| Raw::PointerMove { x, y };
+    r.input(to(10.0, 10.0), 100);
+    r.input(to(10.0, 10.0), 110);
+    r.input(to(12.0, 11.0), 120);
+    assert!(taken(&log).is_empty(), "it rests");
+    r.input(to(30.0, 12.0), 200);
+    assert_eq!(taken(&log), ["home point 7"], "it moves");
+    // A press needs no movement before it.
+    r.reset();
+    tap(&mut r, 10.0, 10.0, 300);
+    assert_eq!(taken(&log), ["home point 7", "home Confirm"]);
 }
 
 #[test]

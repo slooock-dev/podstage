@@ -1,6 +1,6 @@
-//! The session image: its sources, its labels, the stale check and the
-//! build (F-RUN-05). The prune of superseded builds lives in `prune` and
-//! is re-exported here.
+//! The session image: its sources, its labels and the stale check
+//! (F-RUN-05). What builds it is `podman::renew`. The prune of superseded
+//! builds lives in `prune` and is re-exported here.
 //!
 //! The recipe (`containers/session`) and the source bundle its Rust stage
 //! compiles (`bundle`, below [`BUNDLE_DIR`]) are built into the binary and
@@ -24,11 +24,12 @@
 //! what this program built for this instance), and on a development variant
 //! [`DEV_VARIANT_LABEL`].
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use include_dir::{Dir, include_dir};
@@ -44,11 +45,10 @@ mod bundle;
 mod facts;
 mod prebuilt;
 
-use super::calls::failure;
 use crate::error::{Error, Result};
 use crate::fsx;
 use crate::locks;
-use crate::run::{Cmd, Ctx, Outcome, Progress};
+use crate::run::Ctx;
 
 /// sha256 of the sources an image was built from.
 pub const SRC_HASH_LABEL: &str = "io.podstage.src-hash";
@@ -56,7 +56,7 @@ pub const SRC_HASH_LABEL: &str = "io.podstage.src-hash";
 /// How the stream host got into the image: [`PREBUILT`] or [`SOURCE`].
 pub const HOST_BUILD_LABEL: &str = "io.podstage.host-build";
 
-/// Set by the recipe itself, so a build outside [`build`] carries it too.
+/// Set by the recipe itself, so a build outside `podman::renew` carries it too.
 /// Every recipe of this and later versions has it; an image with the
 /// source-hash label and without it is an older version's.
 pub const RECIPE_LABEL: &str = "io.podstage.recipe";
@@ -94,26 +94,6 @@ const DEV_RECIPE: &str = "Containerfile.fake";
 /// in an embedded folder before it reaches a binary.
 const LEFTOVER_ENDINGS: &[&str] = &["~", ".swp", ".swo", ".orig", ".rej"];
 
-/// Lines of the build output an error carries, the last ones.
-const TAIL_LINES: usize = 12;
-
-/// How a line of the recipe's own scripts starts that tells the person what
-/// went wrong (`arch-install.sh`); the error of a failed build starts with
-/// the last one.
-const SAID: &str = "podstage: ";
-
-/// Characters kept of each of those lines. A podman error line fits; a
-/// longer line is a step's command or a tool's log line, whose start says
-/// what it is, and 12 lines this wide stay readable in a dialog.
-const TAIL_WIDTH: usize = 200;
-
-/// What a build's outcome keeps of each stream: the output goes through
-/// the line callback, an error takes its tail from there.
-const BUILD_KEPT: usize = 64 * 1024;
-
-/// A build downloads and installs the whole userspace.
-const BUILD_TIMEOUT: Duration = Duration::from_secs(7200);
-
 /// sha256 (hex) over the embedded image inputs: per file, in byte order
 /// of the paths relative to the stage, the path's length and bytes, then
 /// the content's length and bytes. The recipe's documentation (`.md`) and
@@ -121,7 +101,9 @@ const BUILD_TIMEOUT: Duration = Duration::from_secs(7200);
 /// of the source bundle counts.
 // Every edit of crates/core/src marks the image stale: the host links podstage-core.
 pub fn source_hash() -> String {
-    hash_of(&inputs())
+    // Embedded, so the same for the life of the process.
+    static HASH: OnceLock<String> = OnceLock::new();
+    HASH.get_or_init(|| hash_of(&inputs())).clone()
 }
 
 /// A label of the local image `image`: None when the image is missing,
@@ -145,91 +127,9 @@ pub fn is_current(labels: &HashMap<String, String>) -> bool {
     !labels.contains_key(DEV_VARIANT_LABEL) && !built_from.is_empty() && built_from == source_hash()
 }
 
-/// Stages the embedded sources under `data_dir/setup/image/` (a file is
-/// written only when it differs, a file that is no source is removed),
-/// with the files that came prebuilt if [`HostBuild`] takes them, then
-/// `podman build -t <image> --build-arg SRC_HASH=<hash> --build-arg
-/// HOST_BUILD=<prebuilt|source> --label io.podstage.image=<image> <staged
-/// folder>`. `progress` gets the way taken first, then each progress line of
-/// the build (see [`Steps`]) while it runs; on a failure the error carries
-/// what the recipe said last ([`SAID`]) and the last 12 lines of podman's
-/// output, each cut to 200 characters. Holds the image
-/// lock (`data_dir/setup/image.lock`, no wait): instances share the stage,
-/// and a stage rewritten during a build gives an image whose hash names
-/// other sources, silently. `Code::Busy` while another build or prune
-/// holds it. `data_dir/setup` or its `image` folder as a link or a file is
-/// refused before anything is written there.
-pub fn build(ctx: &Ctx, progress: &dyn Progress) -> Result<()> {
-    let _image = image_lock(ctx)?;
-    let host = HostBuild::of(&ctx.paths, &source_hash());
-    progress.step(&host.line());
-    stage(&stage_dir(ctx), &host)?;
-    let cmd = build_cmd(ctx, &host);
-    let mut steps = Steps::default();
-    let mut said = String::new();
-    let mut tail = VecDeque::with_capacity(TAIL_LINES);
-    let outcome = ctx.run.run_lines(&cmd, &mut |_, line| {
-        let line = String::from_utf8_lossy(line);
-        let line = line.trim_end();
-        if line.trim().is_empty() {
-            return;
-        }
-        let mut kept: String = line.chars().take(TAIL_WIDTH).collect();
-        if kept.len() < line.len() {
-            kept.push_str("...");
-        }
-        if let Some(text) = kept.strip_prefix(SAID) {
-            said = format!("{text}\n");
-        } else {
-            if tail.len() == TAIL_LINES {
-                tail.pop_front();
-            }
-            tail.push_back(kept);
-        }
-        if let Some(step) = steps.feed(line) {
-            progress.step(&step);
-        }
-    });
-    match outcome {
-        Outcome::Ran { status: 0, .. } => Ok(()),
-        Outcome::Ran { status, .. } => {
-            let tail: Vec<String> = tail.into();
-            Err(Error::new(
-                Code::Internal,
-                format!(
-                    "{said}{} failed (exit {status}):\n{}",
-                    cmd.display(),
-                    tail.join("\n")
-                ),
-            ))
-        }
-        other => Err(failure(&cmd, other)),
-    }
-}
-
-/// The `podman build` of [`build`] over the staged folder.
-fn build_cmd(ctx: &Ctx, host: &HostBuild) -> Cmd {
-    let image = ctx.paths.session_image();
-    Cmd::new("podman")
-        .args(["build", "-t", &image, "--build-arg"])
-        .arg(format!("SRC_HASH={}", source_hash()))
-        .arg("--build-arg")
-        .arg(format!("HOST_BUILD={}", host.stage()))
-        .arg("--label")
-        .arg(format!("{IMAGE_LABEL}={image}"))
-        .arg(stage_dir(ctx))
-        .timeout(BUILD_TIMEOUT)
-        .max_output(BUILD_KEPT)
-}
-
-/// The command [`build`] would run now, for a setup plan.
-pub(crate) fn planned(ctx: &Ctx) -> String {
-    build_cmd(ctx, &HostBuild::of(&ctx.paths, &source_hash())).display()
-}
-
-/// Writes what [`build`] stages into `dir`, a new or an empty folder, for a
+/// Writes what a build stages into `dir`, a new or an empty folder, for a
 /// build outside this program (`tools/build_appimage.sh`). Returns the
-/// source hash and the way [`build`] would take.
+/// source hash and the way a build would take.
 pub fn write_recipe(ctx: &Ctx, dir: &Path) -> Result<(String, HostBuild)> {
     let empty = match fs::read_dir(dir) {
         Ok(mut entries) => entries.next().is_none(),
@@ -247,86 +147,6 @@ pub fn write_recipe(ctx: &Ctx, dir: &Path) -> Result<(String, HostBuild)> {
     let host = HostBuild::of(&ctx.paths, &hash);
     stage(dir, &host)?;
     Ok((hash, host))
-}
-
-/// Picks the progress lines out of the output of `podman build`, from
-/// either stream: `STEP n/m: <text>`, and once a step was seen `-->
-/// Using cache ...` (the step came from the cache) and `COMMIT ...` (the
-/// image is written). A multi-stage build puts the stage, `[k/K] `, before
-/// its step and commit lines; the progress line keeps it. After such a
-/// step a `STEP` line without a stage is the output of a `RUN` command. A
-/// line goes on trimmed, its white space runs after the stage collapsed to
-/// one space, otherwise whole: a front end elides it to its width. Every
-/// other line is no progress line.
-#[derive(Default)]
-struct Steps {
-    seen: bool,
-    staged: bool,
-}
-
-impl Steps {
-    fn feed(&mut self, line: &str) -> Option<String> {
-        let text = line.trim();
-        let (stage, rest) = split_stage(text);
-        if let Some(step) = step_line(rest) {
-            if stage.is_empty() && self.staged {
-                return None;
-            }
-            self.seen = true;
-            self.staged = !stage.is_empty();
-            return Some(format!("{stage}{step}"));
-        }
-        let cached = text
-            .strip_prefix("-->")
-            .filter(|rest| rest.starts_with(char::is_whitespace))
-            .is_some_and(|rest| word_at(rest.trim_start(), "Using cache"));
-        (self.seen && (cached || word_at(rest, "COMMIT")))
-            .then(|| format!("{stage}{}", collapse(rest)))
-    }
-}
-
-/// `text` as its stage prefix `[<digits>/<digits>] ` and the rest; the
-/// prefix is empty when `text` starts with none.
-fn split_stage(text: &str) -> (&str, &str) {
-    let staged = text
-        .strip_prefix('[')
-        .and_then(|inner| inner.split_once("] "))
-        .filter(|(count, _)| is_count(count));
-    match staged {
-        Some((_, rest)) => text.split_at(text.len() - rest.len()),
-        None => ("", text),
-    }
-}
-
-/// `<digits>/<digits>`.
-fn is_count(text: &str) -> bool {
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    text.split_once('/')
-        .is_some_and(|(n, m)| digits(n) && digits(m))
-}
-
-/// `STEP <digits>/<digits>:<text>` as `STEP n/m: <text>`.
-fn step_line(text: &str) -> Option<String> {
-    let (count, rest) = text.strip_prefix("STEP ")?.split_once(':')?;
-    if !is_count(count) {
-        return None;
-    }
-    let rest = collapse(rest);
-    Some(if rest.is_empty() {
-        format!("STEP {count}:")
-    } else {
-        format!("STEP {count}: {rest}")
-    })
-}
-
-/// `text` starts with the word(s) `word`, not with a longer word.
-fn word_at(text: &str, word: &str) -> bool {
-    text.strip_prefix(word)
-        .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
-}
-
-fn collapse(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The image lock, `data_dir/setup/image.lock`, once `data_dir/setup` is
@@ -428,7 +248,7 @@ fn hash_of<P: AsRef<Path>, B: AsRef<[u8]>>(inputs: &[(P, B)]) -> String {
 }
 
 /// The build context: `data_dir/setup/image`.
-fn stage_dir(ctx: &Ctx) -> PathBuf {
+pub(super) fn stage_dir(ctx: &Ctx) -> PathBuf {
     ctx.paths.data_dir.join("setup").join("image")
 }
 
@@ -436,7 +256,7 @@ fn stage_dir(ctx: &Ctx) -> PathBuf {
 /// removes every other file there. A file that holds its content already is
 /// not written. Every folder an input lies in is checked first and refused
 /// as a link or a file, before anything is written.
-fn stage(dir: &Path, host: &HostBuild) -> Result<()> {
+pub(super) fn stage(dir: &Path, host: &HostBuild) -> Result<()> {
     real_dir(dir)?;
     let mut inputs: Vec<(PathBuf, &[u8])> = inputs();
     if let HostBuild::Prebuilt(files) = host {

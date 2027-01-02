@@ -57,7 +57,8 @@ use crate::run::{Attached, Cmd, Ctx};
 use crate::saves::liveness::GAME_ENV;
 use crate::sys::ProcRead;
 
-pub use engine::{SavesRun, saves};
+pub use engine::{SavesRun, interim, saves};
+pub(crate) use health::offline;
 pub use health::{Check, PROBE, Status, checks, encoder_row, healthcheck};
 
 /// A refused start: the game list does not read, the game is unknown or

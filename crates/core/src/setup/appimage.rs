@@ -31,7 +31,8 @@ pub fn applications_dir(paths: &Paths) -> Option<PathBuf> {
     Some(paths.home.as_ref()?.join("Applications"))
 }
 
-/// A file as the move saw it.
+/// A file as the move saw it. The time is part of it: many file systems
+/// give a new file the inode of the one just deleted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct Identity {
     dev: u64,
@@ -50,6 +51,14 @@ impl Identity {
             mtime: meta.mtime(),
             mtime_nsec: meta.mtime_nsec(),
         }
+    }
+
+    /// The plain file at `path`; None when there is none.
+    fn at(path: &Path) -> Option<Identity> {
+        fs::symlink_metadata(path)
+            .ok()
+            .filter(fs::Metadata::is_file)
+            .map(|m| Identity::of(&m))
     }
 }
 
@@ -150,7 +159,7 @@ pub fn movable(ctx: &Ctx) -> Result<PathBuf> {
 /// leaves a source that still starts. A rename leaves no source; the
 /// source itself at the target (same device and inode) is kept. Before a
 /// copied source goes, the copy must still be the file the move left
-/// (device, inode, length): a copy deleted or replaced during the unit
+/// ([`Identity`]): a copy deleted or replaced during the unit
 /// write or the repoint would leave no file of the program, silently.
 /// Every error means nothing changed: `Code::NotFound` without an
 /// AppImage, `Code::NothingToFix` when it is placed, `Code::TargetExists`
@@ -179,7 +188,7 @@ pub fn move_appimage(ctx: &Ctx) -> Result<AppImagePlaced> {
     // write the unit and the entries of one path over the other's.
     let _files = super::files_lock(ctx)?;
     let put = put_in_place(&source, &dest)?;
-    let placed = Placed::at(&dest);
+    let placed = Identity::at(&dest);
     record(ctx, &source, &dest, was);
     let mut left = Vec::new();
     // The tray mark of a unit that now names the target.
@@ -201,7 +210,7 @@ pub fn move_appimage(ctx: &Ctx) -> Result<AppImagePlaced> {
         left.push(PlaceLeft::Menu);
     }
     if put == Put::Copied {
-        if placed.is_none() || Placed::at(&dest) != placed {
+        if placed.is_none() || Identity::at(&dest) != placed {
             return Err(copy_changed(ctx, &source, &dest, unit_moved));
         }
         if fs::remove_file(&source).is_err() && source.exists() {
@@ -212,28 +221,6 @@ pub fn move_appimage(ctx: &Ctx) -> Result<AppImagePlaced> {
         path: dest.to_string_lossy().into_owned(),
         left,
     })
-}
-
-/// The file at a path as the move left it, by device, inode and length;
-/// None when no plain file is there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Placed {
-    dev: u64,
-    ino: u64,
-    len: u64,
-}
-
-impl Placed {
-    fn at(path: &Path) -> Option<Placed> {
-        let meta = fs::symlink_metadata(path)
-            .ok()
-            .filter(fs::Metadata::is_file)?;
-        Some(Placed {
-            dev: meta.dev(),
-            ino: meta.ino(),
-            len: meta.len(),
-        })
-    }
 }
 
 /// The copy at `dest` changed or went before `source` was removed: the

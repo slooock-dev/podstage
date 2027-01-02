@@ -7,9 +7,11 @@
 // Key Y and pad Y act page-wide, so a control must not stay bound after it
 // left the page: call the returned dispose() before the control is
 // replaced. A control that is disabled, hidden or under an inert overlay
-// ignores every source.
+// ignores every source. No redraw ends a hold: it counts as a press
+// (press.mjs) until it is let go or done.
 
 import { onHold } from "./gamepad.mjs";
+import { beginPress, endPress } from "./press.mjs";
 
 const FIELD_TAGS = ["INPUT", "TEXTAREA", "SELECT"];
 
@@ -29,7 +31,10 @@ export function holdButton(el, ms = 1000, onDone) {
   el.style.setProperty("--hold-ms", `${ms}ms`);
 
   function reset() {
-    if (timer !== null) clearTimeout(timer);
+    if (timer !== null) {
+      clearTimeout(timer);
+      endPress();
+    }
     timer = null;
     el.classList.remove("holding");
   }
@@ -37,9 +42,11 @@ export function holdButton(el, ms = 1000, onDone) {
   function begin() {
     if (timer !== null || !usable(el)) return;
     el.classList.add("holding");
+    beginPress();
     timer = setTimeout(() => {
       timer = null;
       el.classList.remove("holding");
+      endPress();
       if (usable(el)) onDone();
     }, ms);
   }

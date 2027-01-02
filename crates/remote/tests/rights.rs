@@ -66,7 +66,7 @@ fn test_a_device_of_play_without_a_sandbox_is_told_where_to_get_one() {
     let host = host_of("play", &[]);
     let home = Home::new("");
     let mut c = Client::new(&host, &home);
-    c.until("the first state", |a| a.host_state.is_some());
+    c.until("the first state", |a| a.host().state.is_some());
     let line = c.app.no_sandbox().expect("the line");
     assert!(line.contains("on the host"), "{line}");
     // Menu is all there is to press.
@@ -75,7 +75,7 @@ fn test_a_device_of_play_without_a_sandbox_is_told_where_to_get_one() {
     // A managing device helps itself.
     let host = host_of("manage", &[]);
     let mut c = Client::new(&host, &home);
-    c.until("the first state", |a| a.host_state.is_some());
+    c.until("the first state", |a| a.host().state.is_some());
     assert_eq!(c.app.no_sandbox(), None);
     assert!(offers_new(&mut c));
 }

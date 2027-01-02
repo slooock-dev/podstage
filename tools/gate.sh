@@ -59,13 +59,22 @@ mkdir -p "$root/target"
 # a write or read that another server's eviction or start breaks costs a
 # compile, not the run. Incremental output is never cached.
 #
+# tmp in the target folder is memory. The tests keep there what may not lie in
+# /tmp, and each atomic write of the product syncs: on the disk the builds
+# write to, a sync waits for their output too, and a test with a limit for a
+# call that hangs fails on a busy machine.
+#
 # The vendor cache volume keeps the downloaded sources of vendor/pins.toml
 # (tools/fetch_vendor.sh).
 set -- "$image" tools/shared_target.sh "$@"
 set -- --volume podstage-vendor-cache:/vendor-cache \
     --env PODSTAGE_VENDOR_CACHE=/vendor-cache "$@"
 if [ "${THELAB_RUN:-}" = 1 ]; then
+    # A mount point podman has to make belongs to the container's root, and so
+    # does the target folder above it: cargo could not write there.
+    mkdir -p "$root/target/gate/tmp"
     set -- --env CARGO_TARGET_DIR=/work/target/gate \
+        --tmpfs /work/target/gate/tmp:mode=1777,exec \
         --volume podstage-sccache:/sccache \
         --env RUSTC_WRAPPER=/work/tools/sccache.sh \
         --env CMAKE_C_COMPILER_LAUNCHER=sccache \
@@ -76,6 +85,7 @@ if [ "${THELAB_RUN:-}" = 1 ]; then
         --env CARGO_INCREMENTAL=0 "$@"
 else
     set -- --env CARGO_TARGET_DIR=/cargo-target \
+        --tmpfs /cargo-target/tmp:mode=1777,exec \
         --env "PODSTAGE_WORKTREE=$root" \
         --volume podstage-dev-target:/cargo-target "$@"
 fi

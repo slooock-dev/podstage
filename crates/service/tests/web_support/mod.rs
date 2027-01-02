@@ -42,6 +42,7 @@ struct Shared {
     routes: HashMap<String, (u16, Value)>,
     queued: HashMap<String, Vec<(u16, Value)>>,
     script: String,
+    signed_out: bool,
     log: Vec<(String, String, String)>,
     /// Requests the page sent off the contract; reported when the site
     /// goes, as a panic of its server thread would be lost.
@@ -85,10 +86,12 @@ impl Site {
         site
     }
 
+    /// What `path` answers; one with a query is asked before the one without.
     /// Panics on a success body that is no object of the route's answer: a
     /// page tested over such a body proves nothing about the product.
     pub fn answer(&self, method: &str, path: &str, status: u16, body: Value) {
-        on_contract(method, path, status, &body);
+        let route = path.split('?').next().unwrap_or(path);
+        on_contract(method, route, status, &body);
         self.answer_partial(method, path, status, body);
     }
 
@@ -114,6 +117,11 @@ impl Site {
     /// matches; see [`PRELUDE`].
     pub fn script(&self, script: &str) {
         lock(&self.shared).script = script.to_owned();
+    }
+
+    /// `/` redirects to the sign-in page, as for a browser without a session.
+    pub fn signed_out(&self) {
+        lock(&self.shared).signed_out = true;
     }
 
     /// Requests seen, as `(method, path with query, body)`.
@@ -234,8 +242,13 @@ fn handle(stream: TcpStream, shared: &Mutex<Shared>) {
     let _ = reader.read_exact(&mut body);
     let (status, mime, bytes) = respond(shared, &method, &target, &body);
     let mut out = stream;
+    let location = if status == 302 {
+        "Location: /login\r\n"
+    } else {
+        ""
+    };
     let head = format!(
-        "HTTP/1.1 {status} X\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\
+        "HTTP/1.1 {status} X\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n{location}\
          Content-Security-Policy: {CSP}\r\nConnection: close\r\n\r\n",
         bytes.len()
     );
@@ -273,6 +286,7 @@ fn respond(
             }
         });
         let (status, value) = queued
+            .or_else(|| s.routes.get(&format!("{method} {target}")).cloned())
             .or_else(|| s.routes.get(&key).cloned())
             .unwrap_or((404, json!({"error": {"code": "not_found", "detail": ""}})));
         return (status, "application/json", value.to_string().into_bytes());
@@ -280,6 +294,9 @@ fn respond(
     if path == "/__test.js" {
         let js = format!("{PRELUDE}{{ const setTimeout = step;\n{}\n}}", s.script);
         return (200, "text/javascript", js.into_bytes());
+    }
+    if path == "/" && s.signed_out {
+        return (302, "text/plain", Vec::new());
     }
     let file = match path {
         "/" => "index.html".to_owned(),

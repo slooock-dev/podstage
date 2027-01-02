@@ -30,8 +30,9 @@ use relay::Relay;
 
 pub use relay::{CALL_WAIT, CANCEL_CLEAR_WAIT, NOT_RUNNING};
 
-/// Every address: the head runs on the host network, and Moonlight takes
-/// the RTSP host from the local address of its HTTPS connection.
+/// Every address of its network, which is the host's or, while Moonlight's
+/// ports are closed, none. Moonlight takes the RTSP host from the local
+/// address of its HTTPS connection.
 const BIND_ADDRESS: &str = "0.0.0.0";
 
 /// The HTTPS port lies this far below the HTTP port (GameStream's layout).

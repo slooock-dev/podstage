@@ -1,3 +1,4 @@
+[2027-01-15 08:00:11] System startup time: 11.42 seconds
 [2027-01-15 08:00:12] ExecCommandLine: "'/home/player/.local/share/Steam/ubuntu12_32/steam' 'steam://rungameid/1234'"
 [2027-01-15 08:00:12] ExecuteSteamURL: "steam://rungameid/1234"
 [2027-01-15 08:00:12] GameAction [AppID 1234, ActionID 1] : LaunchApp changed task to ProcessingInstallScript with ""

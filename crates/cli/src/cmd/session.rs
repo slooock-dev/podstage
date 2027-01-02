@@ -20,6 +20,8 @@ use crate::cmd::device::{Gets, pair};
 use crate::cmd::interrupt::Interrupt;
 use crate::cmd::runtime::{state_of, stop_named};
 
+mod beside;
+
 /// The arguments of `session`.
 #[derive(clap::Args)]
 pub struct Args {
@@ -125,6 +127,7 @@ pub fn run(env: &Env, args: Args) -> ExitCode {
                 confirm_desktop_steam: close_desktop_steam,
                 always_close_desktop_steam,
                 leave_out_taken_over,
+                game: None,
             });
             start(env, req, app, attach).unwrap_or_else(|e| blocked(&e))
         }
@@ -280,6 +283,9 @@ fn status(env: &Env, name: &Sid) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     };
     println!("{}", state_of(session));
+    if let Some(guest) = ops::play::guest(&env.ctx, name, session.started) {
+        println!("{}", beside::line(&guest));
+    }
     let cfg = config::load(&env.ctx)?;
     if let Some(seen) = monitor::snapshot(&env.ctx, &cfg)
         .sessions
@@ -502,6 +508,7 @@ mod tests {
                 confirm_desktop_steam: false,
                 always_close_desktop_steam: false,
                 leave_out_taken_over,
+                game: None,
             })
         };
         assert!(request(true, false).leave_out_taken_over);

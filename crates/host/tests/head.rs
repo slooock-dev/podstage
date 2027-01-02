@@ -203,7 +203,7 @@ fn caps_without_encode_queue_lists_no_codec() {
     let caps: Value = serde_json::from_str(stdout.trim()).unwrap();
     assert_eq!(
         caps,
-        json!({"codecs": 0, "hdr": false, "pyrowave": false, "fps_millihz": true})
+        json!({"codecs": 0, "hdr": false, "pyrowave": false, "fps_millihz": true, "own_guide": true, "sealed": true, "beside": false})
     );
     let read: podstage_proto::host::Capabilities = serde_json::from_str(&stdout).unwrap();
     assert_eq!(read.codecs, 0);
@@ -387,7 +387,7 @@ fn head_sock_needs_hello_first_and_keeps_framing() {
     let hello = svc.request("hello", json!({"contract": 3}));
     assert_eq!(
         hello["capabilities"],
-        json!({"codecs": 257, "hdr": false, "pyrowave": false, "fps_millihz": false})
+        json!({"codecs": 257, "hdr": false, "pyrowave": false, "fps_millihz": false, "own_guide": false, "sealed": false, "beside": false})
     );
     svc.send_line("no json");
     let answer = svc.read_line(podstage_testkit::wait::LIVENESS).unwrap();

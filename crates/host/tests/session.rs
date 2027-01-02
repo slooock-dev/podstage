@@ -3,20 +3,31 @@
 //! rules, the browser stream. No GPU and no stream session: the browser
 //! tests run the stream library's WebTransport server on loopback.
 
+#[path = "session/beside.rs"]
+mod beside;
 #[path = "session/browser.rs"]
 mod browser;
+#[path = "session/ended.rs"]
+mod ended;
+#[path = "session/fake.rs"]
+mod fake;
 #[path = "session/gate.rs"]
 mod gate;
+#[path = "session/guide.rs"]
+mod guide;
 #[path = "session/harness.rs"]
 mod harness;
+#[path = "session/hdr.rs"]
+mod hdr;
 #[path = "session/probe.rs"]
 mod probe;
+#[path = "session/sealed.rs"]
+mod sealed;
 #[path = "session/stats.rs"]
 mod stats;
 #[path = "session/writes.rs"]
 mod writes;
 
-use std::os::unix::fs::{MetadataExt, symlink};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -408,29 +419,6 @@ fn subscribe_sends_each_change() {
     assert_eq!(event["event"], "stream", "{event}");
     assert_eq!(event["state"], "starting");
     assert_eq!(event["device"], "steamdeck");
-}
-
-#[test]
-fn state_files_are_replaced_atomically() {
-    covers!("F-HST-10");
-    let dir = tempfile::tempdir().expect("temp dir");
-    let outside = tempfile::tempdir().expect("temp dir");
-    let target = outside.path().join("kept");
-    std::fs::write(&target, "kept").expect("write");
-    symlink(&target, dir.path().join("stream.json")).expect("symlink");
-    let h = Harness::start_in(dir, 60);
-    h.until("stream.json is a file", |h| {
-        std::fs::symlink_metadata(h.dir.path().join("stream.json"))
-            .is_ok_and(|m| m.file_type().is_file())
-    });
-    assert_eq!(std::fs::read_to_string(&target).expect("read"), "kept");
-    let stats = h.dir.path().join("stats.json");
-    h.until("stats.json exists", |_| stats.exists());
-    let first = std::fs::metadata(&stats).expect("stats").ino();
-    h.until("stats.json is replaced", |_| {
-        std::fs::metadata(&stats).is_ok_and(|m| m.ino() != first)
-    });
-    assert!(h.stats().is_some());
 }
 
 #[test]

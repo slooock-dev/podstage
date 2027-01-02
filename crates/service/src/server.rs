@@ -5,8 +5,9 @@
 //! restart ([`Shared::follow_config`], and a look at the config's revision
 //! every `FOLLOW_S`), while the unix socket stays bound and the local
 //! sessions, held in memory, stay live. The mDNS record is published only
-//! while the LAN bind is up. The same listener serves the stream page to a
-//! TLS client (`conn`, `page`): one port, one bind, one set of slots.
+//! while the LAN bind is up. The same listener serves the API and the stream
+//! page to a TLS client (`conn`, `secure`): one port, one bind, one set of
+//! slots.
 //!
 //! The socket's folder is 0700 and the socket 0600: whoever reaches it
 //! has every route without a token. A socket file left by a dead process
@@ -31,6 +32,7 @@ mod opts;
 mod page;
 mod peers;
 mod pipeline;
+mod secure;
 mod side;
 mod socket;
 mod tcp;
@@ -54,6 +56,8 @@ use podstage_core::run::Ctx;
 use podstage_core::sandbox::hostlogin;
 use podstage_core::setup::clientpkg::Packages;
 use podstage_core::setup::desktop;
+use podstage_core::setup::release;
+use podstage_core::setup::selfupdate;
 use podstage_proto::Code;
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::{Notify, Semaphore, watch};
@@ -65,6 +69,7 @@ use self::tcp::{Bind, Bound, Over, bind_tcp, log_bind, tcp_loop};
 use crate::companion::Companion;
 use crate::discovery::Discovery;
 use crate::guards::{Hosts, Peer};
+use crate::handover::Handovers;
 use crate::jobs::Jobs;
 use crate::local::{self, OwnerLookup, Tickets};
 use crate::routes::sandboxes::SizeStore;
@@ -73,6 +78,7 @@ use crate::snapshot::Snapshot;
 use crate::static_files::Files;
 use crate::tray::notices::StopLog;
 use crate::unit;
+use crate::wake::{self, WakeLookup};
 
 pub use call::Called;
 pub use opts::{BODY_TOTAL_S, HANDLER_UNBOUNDED, Limits, ServeOpts, handler_limit};
@@ -87,11 +93,14 @@ pub struct Shared {
     pub snapshot: Snapshot,
     pub files: Files,
     pub hosts: Hosts,
-    /// The https side of the TCP listener: the stream page.
+    /// The certificate of the TCP listener's https side, and the stream page
+    /// it serves.
     pub stream_page: StreamPage,
     /// The mDNS record's handle: whoever opens or closes the LAN listener
     /// tells it ([`Discovery::set`]).
     pub discovery: Discovery,
+    /// The handover from or to another podstage, in memory only.
+    pub handovers: Handovers,
     /// The sandbox measurements `sandboxes.sizes` answers.
     pub sizes: SizeStore,
     /// The local web session's tickets and sessions, in memory only.
@@ -110,6 +119,7 @@ pub struct Shared {
     /// Counts the served requests that change something ([`Shared::touches`]).
     touched: watch::Sender<u64>,
     pub(crate) owner: OwnerLookup,
+    pub(crate) wake: WakeLookup,
     pub(crate) router: Router,
     pub(crate) limits: Limits,
     stop: watch::Sender<bool>,
@@ -197,7 +207,10 @@ impl Shared {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Transport {
     Socket,
+    /// Plain http: the web UI, a local session or a device.
     Tcp(Peer),
+    /// The https side: a device by its token, or nobody ([`secure`]).
+    Tls(Peer),
 }
 
 /// How long the open socket lock is waited for.
@@ -250,6 +263,11 @@ pub fn start(ctx: Ctx, opts: ServeOpts) -> Result<Running> {
     let router = routes::table()?;
     let socket_path = ctx.paths.api_socket();
     let (unix, inode) = bind_socket(&socket_path)?;
+    if let Some(said) = release::trial(release::DOWNLOADS) {
+        log::warn!("{said}");
+    }
+    // Before the config is read: an update cut short may have to put it back.
+    selfupdate::settle(&ctx);
     let over = Over {
         tcp: opts.tcp,
         lan: opts.lan,
@@ -281,6 +299,9 @@ pub fn start(ctx: Ctx, opts: ServeOpts) -> Result<Running> {
     let owner = opts
         .owner
         .unwrap_or_else(|| local::proc_owner(PathBuf::from("/proc")));
+    let wake = opts
+        .wake
+        .unwrap_or_else(|| wake::armed_card(PathBuf::from("/sys/class/net")));
     let shared = Arc::new(Shared {
         jobs: Jobs::new(ctx.clone()),
         snapshot: Snapshot::new(opts.state, Arc::new(image::Cache::new(image_age))),
@@ -288,6 +309,7 @@ pub fn start(ctx: Ctx, opts: ServeOpts) -> Result<Running> {
         hosts: Hosts::new(),
         stream_page: StreamPage::open(&ctx),
         discovery: Discovery::new(),
+        handovers: Handovers::new(opts.search),
         local: Tickets::new(),
         sizes: SizeStore::default(),
         uid: rustix::process::getuid().as_raw(),
@@ -297,6 +319,7 @@ pub fn start(ctx: Ctx, opts: ServeOpts) -> Result<Running> {
         companion: Arc::default(),
         touched: watch::channel(0).0,
         owner,
+        wake,
         router,
         limits: opts.limits,
         stop,
@@ -319,9 +342,13 @@ pub fn start(ctx: Ctx, opts: ServeOpts) -> Result<Running> {
         .set(tcp_addr.filter(|_| bind.lan).map(|a| a.port()));
     let beside = side::Beside {
         discovery: opts.discovery,
+        responder: opts.responder,
         tray: opts.tray,
         companion: opts.companion,
         awake: opts.awake,
+        nvidia_part: opts.nvidia_part,
+        image_build: opts.image_build,
+        steam_work: opts.steam_work,
     };
     let rt = runtime()?;
     let serving = shared.clone();

@@ -54,10 +54,29 @@ fn focus_moves_in_grid_order() {
     assert_eq!(l.focus(), 2);
 }
 
+/// A screen that holds Y for nothing takes its press.
+#[test]
+fn y_is_a_press_once_as_it_goes_down() {
+    let mut m = Mapper::new();
+    let press = [Action::Press(Button::Y)];
+    assert_eq!(m.feed(pad(PadButton::North, true), 0, false), press);
+    assert!(m.feed(pad(PadButton::North, false), 50, false).is_empty());
+    assert_eq!(m.feed(key(Key::Y, true), 100, false), press);
+    let again = Raw::Key {
+        key: Key::Y,
+        down: true,
+        repeat: true,
+    };
+    assert!(m.feed(again, 150, false).is_empty());
+    m.feed(key(Key::Y, false), 200, false);
+    // Where text is typed it is a letter.
+    assert!(m.feed(key(Key::Y, true), 300, true).is_empty());
+}
+
 #[test]
 fn hold_y_fires_after_1_s_only() {
     let mut m = Mapper::new();
-    assert!(m.feed(pad(PadButton::North, true), 0, false).is_empty());
+    m.feed(pad(PadButton::North, true), 0, false);
     assert!(m.tick(999).is_empty());
     assert!((m.hold_progress(500) - 0.5).abs() < 0.01);
     assert_eq!(m.tick(1000), [Action::Hold(Button::Y)]);
@@ -110,6 +129,17 @@ fn pad_and_keyboard_give_the_same_actions() {
             key(Key::Down, true),
             Action::Move(Dir::Down),
         ),
+        (pad(PadButton::West, true), key(Key::X, true), Action::Extra),
+        (
+            pad(PadButton::LeftShoulder, true),
+            key(Key::PageUp, true),
+            Action::Jump(Dir::Up),
+        ),
+        (
+            pad(PadButton::RightShoulder, true),
+            key(Key::PageDown, true),
+            Action::Jump(Dir::Down),
+        ),
     ];
     for (p, k, want) in cases {
         assert_eq!(m.feed(p, 0, false), std::slice::from_ref(&want));
@@ -124,7 +154,7 @@ fn pad_and_keyboard_give_the_same_actions() {
         repeat: true,
     };
     assert_eq!(m.feed(again(Key::Up), 0, false), [Action::Move(Dir::Up)]);
-    for k in [Key::Enter, Key::Escape, Key::Backspace, Key::Menu] {
+    for k in [Key::Enter, Key::Escape, Key::Backspace, Key::Menu, Key::X] {
         assert!(m.feed(again(k), 0, false).is_empty());
     }
     // Text reaches a screen only while it takes text.
@@ -151,8 +181,9 @@ fn text_entry_keys() {
         m.feed(key(Key::Backspace, true), 0, true),
         [Action::Text("\u{8}".into())]
     );
-    // The letter y is text, not the hold.
+    // The letters y and x are text, not the hold and the button.
     m.feed(key(Key::Y, true), 0, true);
+    assert!(m.feed(key(Key::X, true), 0, true).is_empty());
     assert!(m.tick(2000).is_empty());
 
     let mut e = Entry::new(4);

@@ -20,9 +20,11 @@
 //! it, silently.
 
 mod begin;
+mod first;
 mod lan;
 mod link;
 mod listing;
+mod orders;
 mod runtime;
 mod steam;
 mod stop;
@@ -30,13 +32,15 @@ mod stop;
 pub use link::STREAMER_WAIT;
 use listing::listed;
 pub use listing::{listing, listing_rows};
+pub use orders::{Work, orders, orders_on};
 pub use runtime::{ATTACHED_WAIT, HEALTHCHECK_WAIT, RuntimeRun, RuntimeStart, runtime, runtime_on};
-pub use stop::{StopReport, stop, stop_all, stop_login, stop_report, stop_with};
+pub use stop::{StopReport, stop, stop_all, stop_login, stop_report, stop_with, stop_with_game};
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use podstage_proto::api::{Origin, StartRequest, Started, Surface as ApiSurface};
+use podstage_proto::host::{ProbeCause, ProbeProblem};
 use podstage_proto::{Code, Sid};
 
 use crate::auth::rights;
@@ -44,17 +48,20 @@ use crate::config::{self, Config, Surface};
 use crate::error::{Error, Result};
 use crate::games::model::{self, Game, Roots};
 use crate::games::mounts;
+use crate::library;
 use crate::locks;
 use crate::logs;
 use crate::paths;
 use crate::podman::argv::Host;
 use crate::podman::calls::{self, Inspect};
+use crate::podman::nvidia;
 use crate::prefix::desktop::{self, Hit};
 use crate::run::{Caller, Ctx, Progress};
 use crate::sandbox::{self, dimensions};
 
+use super::hostlink::no_codec;
 use super::state::{self, Record};
-use super::{Facts, GameFolders, GameWrites, HostLock, Kind, Seat, gates};
+use super::{Facts, GameFolders, GameWrites, HostLock, Kind, Seat, gates, way};
 
 /// How long a detached start watches its container (R-RUN-07).
 pub const SETTLE: Duration = Duration::from_secs(5);
@@ -217,27 +224,30 @@ pub fn login_on(
 
 /// What a start is for: what it runs, who started it, whether an
 /// explicit surface of its request becomes the sandbox's (never one of a
-/// device that only plays), and the app its first launch starts.
+/// device that only plays), the app its first launch starts, and for the
+/// orders of Steam's games where they go.
 #[derive(Clone, Copy)]
-struct Purpose {
+struct Purpose<'a> {
     kind: Kind,
     origin: Origin,
     remember: bool,
     app: Option<u64>,
+    work: Option<Work<'a>>,
 }
 
-impl Purpose {
+impl Purpose<'_> {
     /// A play start from a surface.
-    const PLAY: Purpose = Purpose {
+    const PLAY: Purpose<'static> = Purpose {
         kind: Kind::Play,
         origin: Origin::Surface,
         remember: true,
         app: None,
+        work: None,
     };
 }
 
-/// The facts of a login session: Big Picture's sign-in, whatever surface
-/// was asked for, and the session writes no game.
+/// The facts of a session that runs Steam alone, a login or the work on
+/// orders: whatever surface was asked for, and it writes no game.
 pub(crate) fn as_login(sid: &Sid, facts: &mut Facts) {
     facts.surface = Surface::Bigpicture;
     if let Some(seat) = facts.seats.get_mut(sid) {
@@ -246,12 +256,14 @@ pub(crate) fn as_login(sid: &Sid, facts: &mut Facts) {
 }
 
 /// The start of [`start_on`], [`start_queued`], [`start_for_device`],
-/// [`start_after_login`] and [`login_on`].
+/// [`start_after_login`], [`login_on`] and [`orders_on`]. Each but the last
+/// goes before the work on orders ([`way::first`]), which ends for it
+/// before the start takes a lock of its own.
 fn open(
     ctx: &Ctx,
     caller: Caller,
     req: &StartRequest,
-    purpose: Purpose,
+    purpose: Purpose<'_>,
     progress: &dyn Progress,
     on: &Host,
 ) -> Result<Started> {
@@ -260,6 +272,7 @@ fn open(
         origin,
         remember,
         app,
+        work,
     } = purpose;
     let sid = &req.sandbox;
     if *sid == Sid::RUNTIME {
@@ -271,6 +284,11 @@ fn open(
     }
     let cfg = config::load(ctx)?;
     resolution(&cfg, req)?;
+    // Held to the end of the start: no new work begins before it counts.
+    let _way = match kind {
+        Kind::Orders => None,
+        Kind::Play | Kind::Login => Some(way::first(ctx, progress)?),
+    };
     let owner = new_owner()?;
     let guard = locks::sandbox(ctx, sid, locks::SESSION_WAIT)?;
     // Read again under the lock: a patch between the check and the lock
@@ -279,20 +297,23 @@ fn open(
     let entry = sandbox::find(&cfg, sid)?.clone();
     sandbox::require_no_unfinished_move(ctx, &cfg, sid)?;
     let res = resolution(&cfg, req)?;
+    library::require(ctx, &cfg, sid, req.game.as_deref())?;
     // A device that only plays changes no setting and closes no Steam of the
     // desktop: its surface runs this session only, and both answers read as
     // not given.
     let manages = rights::access(ctx, &caller)?.right.manages();
+    let for_device = matches!(caller, Caller::Device(_));
     let mut req = req.clone();
     req.confirm_desktop_steam &= manages;
     req.always_close_desktop_steam &= manages;
     let req = &req;
     let home = cfg.home_dir(&ctx.paths, &entry)?;
     let mut facts = gates::facts(ctx, &cfg, sid, req, caller)?;
+    graphics_fit(ctx, sid, on)?;
     let shown = model::shown(&cfg, &Roots::resolve(&ctx.paths), sid)?;
     let hits = desktop::hits(ctx, &shown.iter().collect::<Vec<_>>());
     fill(ctx, &cfg, &shown, &hits, &mut facts);
-    if kind == Kind::Login {
+    if kind != Kind::Play {
         as_login(sid, &mut facts);
     }
     let started = ctx.unix_secs();
@@ -306,10 +327,14 @@ fn open(
         container: None,
         home,
         library_rw: entry.library_rw,
-        writes: own_writes(&facts, sid),
+        writes: own_writes(&facts, sid).map(|mut w| {
+            w.extend(work.and_then(Work::folder));
+            w
+        }),
         prefixes: own_prefixes(&facts, sid),
         kept: Vec::new(),
         app,
+        ends_with_app: false,
         mouse_keyboard: cfg.host.mouse_keyboard,
         lan: None,
     };
@@ -336,7 +361,9 @@ fn open(
         req,
         sid,
         kind,
+        work,
         remember: remember && manages,
+        for_device,
         surface,
         taken_over,
         record,
@@ -366,6 +393,26 @@ fn open(
         container,
         since: started,
     })
+}
+
+/// `Code::GpuUnknown` while the NVIDIA driver that runs has no graphics
+/// libraries, neither the host's nor fetched ones of its version: the
+/// session would show nothing. The reason goes in the probe's extras, which
+/// every surface says ([`no_codec::refusal`]).
+fn graphics_fit(ctx: &Ctx, sid: &Sid, on: &Host) -> Result<()> {
+    let Some((version, updated)) = nvidia::no_picture(ctx, &on.root) else {
+        return Ok(());
+    };
+    let why = match nvidia::failure(&ctx.paths, &version) {
+        _ if !updated => "are missing, Setup offers to fetch them",
+        Some(_) => "could not be fetched, the doctor in Setup says why",
+        None => "are still being fetched, see Setup",
+    };
+    let problem = ProbeProblem {
+        cause: ProbeCause::Failed.into(),
+        detail: format!("NVIDIA's graphics libraries for driver {version} {why}"),
+    };
+    Err(no_codec::refusal(sid, Some(&problem)))
 }
 
 /// `WxH@R` of the start of `req`: its resolution, else the sandbox's.

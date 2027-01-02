@@ -37,7 +37,8 @@ const SEED_RESOLUTION: &str = "1080p60";
 
 /// The config as the file says, defaults where it is silent, settled and
 /// validated. No file: the defaults, plus the seed sandbox
-/// `sandbox-steam` unless an old `config.toml` exists; nothing is written.
+/// `sandbox-steam` and `host.close_desktop_steam` off unless an old
+/// `config.toml` exists; nothing is written.
 /// A file that does not parse, has an unknown key, a value of another
 /// type, another `schema`, or fails [`Config::validate_for`] is
 /// `Code::ConfigInvalid` with the file in `path` and the key in `fields`;
@@ -109,10 +110,14 @@ fn read(ctx: &Ctx) -> Result<(Config, Option<Vec<u8>>)> {
     }
 }
 
-/// The config of an install without `podstage.toml`.
+/// The config of an install without `podstage.toml`. A new install, one
+/// without an old `config.toml` either, leaves the desktop Steam open: the
+/// first write puts `host.close_desktop_steam = false` into the file, since
+/// a file without the key closes it.
 fn fresh(ctx: &Ctx) -> Result<Config> {
     let mut cfg = Config::default();
     if !old_config_present(ctx) {
+        cfg.host.close_desktop_steam = false;
         let name = Sid::parse(SEED_NAME).map_err(|e| Error::new(Code::Internal, e.to_string()))?;
         cfg.sandboxes.push(SandboxConfig {
             resolution: SEED_RESOLUTION.to_owned(),

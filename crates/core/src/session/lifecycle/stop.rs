@@ -98,7 +98,23 @@ pub fn stop_login(ctx: &Ctx, sid: &Sid, started: u64) -> Result<Option<Record>> 
     Ok(stop_if(ctx, sid, STOP_GRACE_S, wanted)?.and_then(|(_, record)| record))
 }
 
-/// The stop of [`stop_report`] and [`stop_login`]: under the session lock,
+/// Stops the session of `sid` that started at `started`, whose game is over,
+/// as [`stop`]: only while its state still says that it ends with its game.
+/// Another game may have gone into it since the end was seen
+/// (`ops::play::into`), and runs on.
+pub fn stop_with_game(ctx: &Ctx, sid: &Sid, started: u64) -> Result<bool> {
+    let wanted = |record: Option<&Record>| {
+        let ends = record.is_some_and(|r| r.ends_with_app && r.started == started);
+        if !ends {
+            log::info!("{sid}: the session started at {started} ends with no game; it runs on");
+        }
+        ends
+    };
+    let stopped = stop_if(ctx, sid, STOP_GRACE_S, wanted)?;
+    Ok(stopped.is_some_and(|(report, _)| report.stopped))
+}
+
+/// The stop of [`stop_report`] and its siblings: under the session lock,
 /// `wanted` judges the state first (false: nothing touched, None). Then
 /// the report and the state the session had.
 fn stop_if(

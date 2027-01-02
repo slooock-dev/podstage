@@ -1,0 +1,159 @@
+Why: a buffer on the way that overflows drops packets in a row, and a frame whose row FEC could repair counted as clean: to the Steam Deck the pace after lost frames came only after many lost ones. A repaired frame that missed 5 or more packets now counts like a lost one. The pace after such frames alone lifts each time the link is clean, not only once per connection. To check when moonshine is updated: the 'missing' field of message 0x5502 and that several_lost_frames_slow_the_packets_down and repaired_frames_alone_lift_it_each_time still hold.
+diff --git a/src/session/stream/video/loss_pace.rs b/src/session/stream/video/loss_pace.rs
+index b60085a..9ddc8d8 100644
+--- a/src/session/stream/video/loss_pace.rs
++++ b/src/session/stream/video/loss_pace.rs
+@@ -5,7 +5,8 @@
+ //! what the link carries. The client cannot tell that its link is slow, but it tells which frames
+ //! it lost: Moonlight sends the state of each frame's FEC block that missed packets (control
+ //! message 0x5502). When it loses several frames in a short time, the packets of each frame are
+-//! spread over most of the frame's time, until the link has been clean for a while.
++//! spread over most of the frame's time, until the link has been clean for a while. A frame that
++//! FEC repaired counts as well when it missed a row of packets: that is the same buffer.
+ //!
+ //! A report, big-endian: frame u32, highest sequence number u16, next sequence number u16,
+ //! missing packets u16, data packets u16, parity packets u16, received data packets u16, received
+@@ -17,12 +18,15 @@ use std::time::{Duration, Instant};
+ /// Control message type of a client's report of a FEC block that missed packets.
+ pub const FEC_STATUS_MESSAGE: u16 = 0x5502;
+ 
++/// A repaired frame counts from this many missing packets on. Fewer are noise of the radio, which
++/// a slower pace does not change.
++const HOLE: u32 = 5;
+ /// This many lost frames...
+ const FRAMES: usize = 3;
+ /// ...within this time slow the packets down.
+ const WITHIN: Duration = Duration::from_secs(2);
+-/// After this time without a lost frame, the packets go as fast as before. Only once: when the
+-/// frames get lost again then, the link needs the pace.
++/// After this time without a lost frame, the packets go as fast as before. Only once after frames
++/// beyond repair: when such frames get lost again then, the link needs the pace.
+ const CLEAN: Duration = Duration::from_secs(30);
+ /// The pace, as a share of the stream's bitrate.
+ const ABOVE_BITRATE: f64 = 1.5;
+@@ -35,6 +39,10 @@ pub(crate) struct LossPace {
+ 	/// The last lost frame. A frame of several FEC blocks can have several reports.
+ 	last_frame: Option<u32>,
+ 	active: bool,
++	/// When the first of the frames that slowed the packets down was lost.
++	since: Option<Instant>,
++	/// The last frame beyond repair.
++	broken: Option<Instant>,
+ 	lifted: bool,
+ }
+ 
+@@ -44,18 +52,24 @@ impl LossPace {
+ 		let body: &[u8; 21] = body.try_into().ok()?;
+ 		let short = |at: usize| u32::from(u16::from_be_bytes([body[at], body[at + 1]]));
+ 		let frame = u32::from_be_bytes([body[0], body[1], body[2], body[3]]);
+-		let (data, received) = (short(10), short(14) + short(16));
+-		// The client also reports a block that it could repair.
+-		if received >= data || self.last_frame == Some(frame) {
++		let (missing, data, received) = (short(8), short(10), short(14) + short(16));
++		// The client also reports a block that it could repair. What it has not got by then may
++		// still be on its way, so only the gaps before the newest packet count.
++		let harmless = received >= data && missing < HOLE;
++		if harmless || self.last_frame == Some(frame) {
+ 			return Some(());
+ 		}
+ 		self.last_frame = Some(frame);
++		if received < data {
++			self.broken = Some(now);
++		}
+ 		self.lost.push_back(now);
+ 		if self.lost.len() > FRAMES {
+ 			self.lost.pop_front();
+ 		}
+ 		if !self.active && self.lost.len() == FRAMES && now - self.lost[0] <= WITHIN {
+ 			self.active = true;
++			self.since = self.lost.front().copied();
+ 			tracing::info!("The client loses frames: sending the video packets more slowly.");
+ 		}
+ 		Some(())
+@@ -66,7 +80,7 @@ impl LossPace {
+ 		if self.active && !self.lifted && self.lost.back().is_some_and(|&last| now - last >= CLEAN) {
+ 			tracing::info!("The client lost no more frames: sending the video packets at full speed again.");
+ 			self.active = false;
+-			self.lifted = true;
++			self.lifted = self.broken >= self.since;
+ 		}
+ 		self.active.then_some((f64::from(kbps) * 1000.0 * ABOVE_BITRATE) as u64)
+ 	}
+@@ -78,8 +92,12 @@ mod tests {
+ 
+ 	/// A report as Moonlight sends it, of a block with 100 data and 20 parity packets.
+ 	fn report(frame: u32, received_data: u16, received_parity: u16) -> Vec<u8> {
++		report_missing(frame, 100 - received_data, received_data, received_parity)
++	}
++
++	fn report_missing(frame: u32, missing: u16, received_data: u16, received_parity: u16) -> Vec<u8> {
+ 		let mut body = frame.to_be_bytes().to_vec();
+-		for value in [900, 850, 30, 100, 20, received_data, received_parity] {
++		for value in [900, 850, missing, 100, 20, received_data, received_parity] {
+ 			body.extend_from_slice(&u16::to_be_bytes(value));
+ 		}
+ 		body.extend_from_slice(&[20, 0, 1]);
+@@ -96,8 +114,8 @@ mod tests {
+ 	fn several_lost_frames_slow_the_packets_down() {
+ 		let now = Instant::now();
+ 		let mut pace = LossPace::default();
+-		// Repaired, and two blocks of one frame.
+-		for body in [report(1, 90, 15), report(2, 90, 10), report(3, 60, 0), report(3, 50, 0)] {
++		// Repaired after single lost packets, and two blocks of one frame.
++		for body in [report(1, 99, 1), report(2, 96, 4), report(3, 60, 0), report(3, 50, 0)] {
+ 			pace.report(&body, now).unwrap();
+ 		}
+ 		pace.report(&report(4, 60, 0), now).unwrap();
+@@ -112,6 +130,21 @@ mod tests {
+ 		assert_eq!(pace.report(&report(8, 0, 0)[..20], now), None);
+ 	}
+ 
++	/// A buffer that overflows drops packets in a row. The first frames can often be repaired, the
++	/// next ones not.
++	#[test]
++	fn repaired_frames_with_a_hole_count_too() {
++		let now = Instant::now();
++		let mut pace = LossPace::default();
++		pace.report(&report(1, 95, 5), now).unwrap();
++		pace.report(&report(2, 60, 0), now).unwrap();
++		// The parity packets still on their way are not missing.
++		pace.report(&report_missing(3, 4, 96, 4), now).unwrap();
++		assert_eq!(pace.pace(40_000, now), None);
++		pace.report(&report(4, 88, 12), now).unwrap();
++		assert_eq!(pace.pace(40_000, now), Some(60_000_000));
++	}
++
+ 	#[test]
+ 	fn the_pace_lifts_once() {
+ 		let start = Instant::now();
+@@ -123,4 +156,30 @@ mod tests {
+ 		lose(&mut pace, 10, again);
+ 		assert!(pace.pace(1000, again + Duration::from_secs(3600)).is_some());
+ 	}
++
++	/// Short gaps hours apart that FEC filled, and a lost frame of its own long before: no reason
++	/// to keep the pace.
++	#[test]
++	fn repaired_frames_alone_lift_it_each_time() {
++		let start = Instant::now();
++		let mut pace = LossPace::default();
++		pace.report(&report(1, 60, 0), start).unwrap();
++		for episode in 1..4 {
++			let at = start + Duration::from_secs(3600 * u64::from(episode));
++			for frame in 0..3 {
++				pace.report(&report(episode * 10 + frame, 90, 15), at).unwrap();
++			}
++			assert!(pace.pace(1000, at + Duration::from_secs(29)).is_some());
++			assert!(pace.pace(1000, at + Duration::from_secs(30)).is_none(), "episode {episode}");
++		}
++		// One that had a frame beyond repair is the one that lifts for the last time.
++		let at = start + Duration::from_secs(20_000);
++		for body in [report(50, 90, 15), report(51, 90, 15), report(52, 90, 15), report(53, 60, 0)] {
++			pace.report(&body, at).unwrap();
++		}
++		assert!(pace.pace(1000, at + Duration::from_secs(30)).is_none());
++		let again = at + Duration::from_secs(40);
++		lose(&mut pace, 60, again);
++		assert!(pace.pace(1000, again + Duration::from_secs(3600)).is_some());
++	}
+ }

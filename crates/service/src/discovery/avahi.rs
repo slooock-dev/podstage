@@ -7,7 +7,7 @@ use podstage_proto::api::API_LEVEL;
 use zbus::{Connection, OwnedObjectPath};
 
 use super::{
-    COLLISION, GROUP, HEAD_SERVICE_TYPE, INET, NAME, NO_REVERSE, SERVER, SERVICE_TYPE, TRIES,
+    COLLISION, DBUS, GROUP, HEAD_SERVICE_TYPE, INET, NAME, NO_REVERSE, SERVER, SERVICE_TYPE, TRIES,
     UNSPEC, head_host, usable,
 };
 
@@ -22,7 +22,7 @@ pub(super) enum Record {
 }
 
 impl Record {
-    fn kind(self) -> &'static str {
+    pub(super) fn kind(self) -> &'static str {
         match self {
             Record::Podstage => SERVICE_TYPE,
             Record::Head => HEAD_SERVICE_TYPE,
@@ -36,7 +36,7 @@ impl Record {
         }
     }
 
-    fn txt(self) -> Vec<Vec<u8>> {
+    pub(super) fn txt(self) -> Vec<Vec<u8>> {
         match self {
             Record::Podstage => vec![
                 format!("version={}", env!("CARGO_PKG_VERSION")).into_bytes(),
@@ -84,6 +84,20 @@ where
 {
     conn.call_method(destination(conn, NAME), path, Some(iface), method, body)
         .await
+}
+
+/// Nobody holds avahi's name on the bus. False without an answer: a bus
+/// that says nothing does not say that avahi is gone.
+pub(super) async fn absent(conn: &Connection) -> bool {
+    let (to, path, body) = (destination(conn, DBUS), "/org/freedesktop/DBus", &(NAME,));
+    let asked = conn.call_method(to, path, Some(DBUS), "NameHasOwner", body);
+    match asked.await {
+        Ok(reply) => matches!(reply.body().deserialize::<bool>(), Ok(false)),
+        Err(e) => {
+            log::debug!("the bus does not say whether avahi runs: {e}");
+            false
+        }
+    }
 }
 
 fn is_collision(e: &zbus::Error) -> bool {
@@ -225,7 +239,7 @@ pub(super) async fn publish(
                 }
             },
             Err(e) => {
-                log::info!("no mDNS record, avahi is not available: {e}");
+                log::info!("avahi takes no mDNS record: {e}");
                 return None;
             }
         }

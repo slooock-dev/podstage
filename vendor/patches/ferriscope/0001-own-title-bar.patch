@@ -1,0 +1,255 @@
+Why: the window that fills the screen is told that it is fullscreen, and a toolkit hides the title bar then. GTK has the buttons of a dialog in it, so a file dialog in a session could be neither confirmed nor cancelled. Silent. A window that draws a title bar of its own is told that it is maximized, until it asks for fullscreen; who draws one is known from org_kde_kwin_server_decoration, which Wine and SDL do not use, so games stay fullscreen. To check when ferriscope is updated: whether enter_role still sets Fullscreen for every toplevel.
+diff --git a/src/shell/focus_pass.rs b/src/shell/focus_pass.rs
+index 8d601d5..ad5ee5e 100644
+--- a/src/shell/focus_pass.rs
++++ b/src/shell/focus_pass.rs
+@@ -151,12 +151,17 @@ impl FerriscopeState {
+ 		}
+ 	}
+ 
+-	pub(in crate::shell) fn configure_fullscreen(&mut self, surface: &ToplevelSurface) {
++	/// Fullscreen, or maximized for a window with a title bar of its own (see
++	/// [`super::title_bar`]).
++	pub(in crate::shell) fn configure_role(&mut self, surface: &ToplevelSurface) {
++		let role = self.role_state_of(surface);
+ 		// The role holder is told the output size whether or not it ever calls
+ 		// `set_fullscreen`, so a Wayland toplevel that maps below the output is
+ 		// sized to fill it.
+ 		surface.with_pending_state(|state| {
+-			state.states.set(xdg_toplevel::State::Fullscreen);
++			state.states.unset(xdg_toplevel::State::Fullscreen);
++			state.states.unset(xdg_toplevel::State::Maximized);
++			state.states.set(role);
+ 			state.states.set(xdg_toplevel::State::Activated);
+ 			state.size = Some(self.toplevel_size());
+ 		});
+@@ -341,7 +346,7 @@ impl FerriscopeState {
+ 		if window.x11_surface().is_none()
+ 			&& let Some(toplevel) = window.toplevel()
+ 		{
+-			self.configure_fullscreen(toplevel);
++			self.configure_role(toplevel);
+ 		}
+ 	}
+ 
+@@ -356,6 +361,7 @@ impl FerriscopeState {
+ 		} else if let Some(toplevel) = window.toplevel() {
+ 			toplevel.with_pending_state(|state| {
+ 				state.states.unset(xdg_toplevel::State::Fullscreen);
++				state.states.unset(xdg_toplevel::State::Maximized);
+ 				state.states.unset(xdg_toplevel::State::Activated);
+ 			});
+ 			toplevel.send_configure();
+diff --git a/src/shell/handlers/xdg.rs b/src/shell/handlers/xdg.rs
+index 13d95e6..44e1d7b 100644
+--- a/src/shell/handlers/xdg.rs
++++ b/src/shell/handlers/xdg.rs
+@@ -71,8 +71,16 @@ impl XdgShellHandler for FerriscopeState {
+ 		}
+ 		// Only the single fullscreen window is fullscreened; a transient asking
+ 		// to be fullscreen stays a dialog.
++		self.set_asked_fullscreen(&surface, true);
+ 		if surface.parent().is_none() {
+-			self.configure_fullscreen(&surface);
++			self.configure_role(&surface);
++		}
++	}
++
++	fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
++		self.set_asked_fullscreen(&surface, false);
++		if self.surface_is_fullscreen_window(surface.wl_surface()) {
++			self.configure_role(&surface);
+ 		}
+ 	}
+ 
+diff --git a/src/shell/mod.rs b/src/shell/mod.rs
+index c39f1ce..1144b41 100644
+--- a/src/shell/mod.rs
++++ b/src/shell/mod.rs
+@@ -36,6 +36,7 @@ use smithay::{
+ 		calloop::{
+ 			self, EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken, generic::Generic,
+ 		},
++		wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration_manager::Mode as KdeDefaultMode,
+ 		wayland_server::{
+ 			Display, DisplayHandle, ListeningSocket,
+ 			backend::{ClientData, ClientId, DisconnectReason, GlobalId},
+@@ -51,7 +52,7 @@ use smithay::{
+ 		pointer_constraints::PointerConstraintsState,
+ 		relative_pointer::RelativePointerManagerState,
+ 		selection::data_device::DataDeviceState,
+-		shell::xdg::XdgShellState,
++		shell::{kde::decoration::KdeDecorationState, xdg::XdgShellState},
+ 		shm::ShmState,
+ 		xdg_activation::XdgActivationState,
+ 		xwayland_keyboard_grab::XWaylandKeyboardGrabState,
+@@ -97,6 +98,7 @@ mod second_output;
+ 
+ pub(crate) use second_output::Request as SecondOutputRequest;
+ mod sync;
++mod title_bar;
+ mod touch;
+ mod windows;
+ 
+@@ -170,6 +172,7 @@ pub struct FerriscopeState {
+ 
+ 	compositor_state: CompositorState,
+ 	xdg_shell_state: XdgShellState,
++	kde_decoration_state: KdeDecorationState,
+ 	shm_state: ShmState,
+ 	dmabuf_state: DmabufState,
+ 	/// `wp_linux_drm_syncobj_manager_v1`, present only when the render node
+@@ -555,6 +558,9 @@ impl FerriscopeState {
+ 		// Nested compositors (kwin) refuse to start without single-pixel buffers.
+ 		let _ = smithay::wayland::single_pixel_buffer::SinglePixelBufferState::new::<Self>(&display_handle);
+ 		let _ = smithay::wayland::shell::xdg::decoration::XdgDecorationState::new::<Self>(&display_handle);
++		// See [`title_bar`]. The server's side as the default: GTK then draws a title bar only for
++		// a window that has one of its own.
++		let kde_decoration_state = KdeDecorationState::new::<Self>(&display_handle, KdeDefaultMode::Server);
+ 		let pointer_constraints_state = PointerConstraintsState::new::<Self>(&display_handle);
+ 		let relative_pointer_state = RelativePointerManagerState::new::<Self>(&display_handle);
+ 		// `wp_presentation` (`wlserver.cpp:1585`). The global lives as long as
+@@ -661,6 +667,7 @@ impl FerriscopeState {
+ 
+ 			compositor_state,
+ 			xdg_shell_state,
++			kde_decoration_state,
+ 			shm_state,
+ 			dmabuf_state,
+ 			syncobj_state,
+diff --git a/src/shell/title_bar.rs b/src/shell/title_bar.rs
+new file mode 100644
+index 0000000..830e1c1
+--- /dev/null
++++ b/src/shell/title_bar.rs
+@@ -0,0 +1,130 @@
++//! Windows that draw a title bar of their own.
++//!
++//! The window that holds the role fills the output, and by default it is told that it is
++//! fullscreen. A toolkit hides the title bar of a fullscreen window, and GTK has the buttons of a
++//! dialog in it: without them a file dialog can be neither confirmed nor cancelled. Such a window
++//! is told that it is maximized, unless it asked for fullscreen itself.
++//!
++//! GTK tells which windows these are over `org_kde_kwin_server_decoration_manager`. It asks for the
++//! server's title bar when a window has none of its own; for the others GTK 3 asks for the
++//! client's and GTK 4 for nothing. So the answer is in who bound the global, and every other
++//! client keeps fullscreen: Wine and SDL do not bind it. Wine above all must not be told "maximized",
++//! it maximizes the window of the program then.
++
++use std::sync::atomic::{AtomicBool, Ordering};
++
++use smithay::{
++	reexports::{
++		wayland_protocols::xdg::shell::server::xdg_toplevel,
++		wayland_protocols_misc::server_decoration::server::{
++			org_kde_kwin_server_decoration::{Mode, OrgKdeKwinServerDecoration},
++			org_kde_kwin_server_decoration_manager::OrgKdeKwinServerDecorationManager,
++		},
++		wayland_server::{Resource, WEnum, protocol::wl_surface::WlSurface},
++	},
++	wayland::{
++		compositor::with_states,
++		shell::{
++			kde::decoration::{KdeDecorationHandler, KdeDecorationState},
++			xdg::ToplevelSurface,
++		},
++	},
++};
++
++use crate::shell::FerriscopeState;
++
++/// What a window said about itself, kept on its surface.
++#[derive(Default)]
++struct Said {
++	/// It wants the server's title bar: it has none.
++	server_side: AtomicBool,
++	/// It asked for fullscreen.
++	fullscreen: AtomicBool,
++}
++
++fn with_said<T>(surface: &WlSurface, read: impl FnOnce(&Said) -> T) -> T {
++	with_states(surface, |states| {
++		states.data_map.insert_if_missing_threadsafe(Said::default);
++		read(states.data_map.get::<Said>().expect("inserted just above"))
++	})
++}
++
++/// The state of the window that holds the role.
++fn role_state(speaks_kde: bool, server_side: bool, asked_fullscreen: bool) -> xdg_toplevel::State {
++	if speaks_kde && !server_side && !asked_fullscreen {
++		xdg_toplevel::State::Maximized
++	} else {
++		xdg_toplevel::State::Fullscreen
++	}
++}
++
++impl FerriscopeState {
++	/// Record whether the window wants to be fullscreen.
++	pub(in crate::shell) fn set_asked_fullscreen(&self, toplevel: &ToplevelSurface, asked: bool) {
++		with_said(toplevel.wl_surface(), |said| {
++			said.fullscreen.store(asked, Ordering::Relaxed)
++		});
++	}
++
++	/// The state `toplevel` gets while it holds the role.
++	pub(in crate::shell) fn role_state_of(&self, toplevel: &ToplevelSurface) -> xdg_toplevel::State {
++		let surface = toplevel.wl_surface();
++		// `xdg-decoration` is always answered with the server's side.
++		let xdg = toplevel.with_pending_state(|state| state.decoration_mode.is_some());
++		let (server_side, fullscreen) = with_said(surface, |said| {
++			(
++				said.server_side.load(Ordering::Relaxed),
++				said.fullscreen.load(Ordering::Relaxed),
++			)
++		});
++		role_state(self.speaks_kde_decoration(surface), xdg || server_side, fullscreen)
++	}
++
++	/// Whether the client of `surface` bound the decoration manager.
++	fn speaks_kde_decoration(&self, surface: &WlSurface) -> bool {
++		let Some(client) = surface.client() else {
++			return false;
++		};
++		let manager = OrgKdeKwinServerDecorationManager::interface().name;
++		let mut bound = false;
++		let _ = self
++			.display_handle
++			.backend_handle()
++			.with_all_objects_for(client.id(), |object| bound |= object.interface().name == manager);
++		bound
++	}
++}
++
++impl KdeDecorationHandler for FerriscopeState {
++	fn kde_decoration_state(&self) -> &KdeDecorationState {
++		&self.kde_decoration_state
++	}
++
++	fn request_mode(&mut self, surface: &WlSurface, decoration: &OrgKdeKwinServerDecoration, mode: WEnum<Mode>) {
++		if let WEnum::Value(mode) = mode {
++			with_said(surface, |said| {
++				said.server_side.store(mode != Mode::Client, Ordering::Relaxed)
++			});
++			decoration.mode(mode);
++		}
++	}
++}
++
++#[cfg(test)]
++mod tests {
++	use super::*;
++
++	#[test]
++	fn a_window_with_its_own_title_bar_is_maximized_until_it_asks_for_fullscreen() {
++		assert_eq!(role_state(true, false, false), xdg_toplevel::State::Maximized);
++		assert_eq!(role_state(true, false, true), xdg_toplevel::State::Fullscreen);
++	}
++
++	#[test]
++	fn a_window_that_says_nothing_of_a_title_bar_of_its_own_is_fullscreen() {
++		// A GTK window without one.
++		assert_eq!(role_state(true, true, false), xdg_toplevel::State::Fullscreen);
++		// A game: Wine and SDL do not bind the global.
++		assert_eq!(role_state(false, false, false), xdg_toplevel::State::Fullscreen);
++	}
++}

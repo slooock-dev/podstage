@@ -1,5 +1,11 @@
-//! HTTP/1.1 over a unix socket or a TCP connection: one request per
-//! connection, `Connection: close`, bodies framed by `Content-Length` only.
+//! HTTP/1.1 over a unix socket, a TCP connection or TLS on one ([`tls`]):
+//! one request per connection, `Connection: close`, bodies framed by
+//! `Content-Length` only.
+//!
+//! A TCP transport speaks http until its host's certificate is known, and
+//! TLS from then on ([`Pin`]). Nothing sends to a pinned host in plain:
+//! [`Transport::exchange`] and [`Transport::download`] are the only ways out
+//! and both look at the pin first.
 //!
 //! An answer this module cannot frame (chunked, no length, a length that is
 //! not plain digits, two different lengths, a malformed head, more headers
@@ -15,22 +21,22 @@
 //! time it takes counts against the rest.
 //! A timeout too long to add to the clock is no deadline: the call waits
 //! without end. A body buffer grows with the bytes that arrive, never to the
-//! announced length first. [`start_download`] differs in both: a stall
+//! announced length first. [`Transport::download`] differs in both: a stall
 //! timeout per read and write instead of the deadline, and the body left
 //! to its caller.
 
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::thread;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use podstage_proto::api::limits::{ART_BYTES_MAX, HEADERS_MAX};
+use rustls::StreamOwned;
 
 use crate::ClientError;
+use crate::socket::{Deadline, Timed, connect_tcp, connect_unix, remaining};
+use crate::tls::{self, Fingerprint};
 
 /// The longest header line or status line read.
 const LINE_MAX: usize = 8 * 1024;
@@ -120,16 +126,26 @@ pub struct Transport(Kind);
 #[derive(Clone, PartialEq, Eq)]
 enum Kind {
     Unix(PathBuf),
-    Tcp { base: String, token: Option<String> },
+    Tcp {
+        base: String,
+        token: Option<String>,
+        pin: Pin,
+    },
 }
+
+/// The certificate of a host, once it is known. The clones of a transport
+/// share it: work that began in plain goes on over TLS as soon as one of
+/// them pins. It is set once; another certificate needs another transport.
+type Pin = Arc<OnceLock<Fingerprint>>;
 
 impl fmt::Debug for Transport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.0 {
             Kind::Unix(path) => f.debug_tuple("Unix").field(path).finish(),
-            Kind::Tcp { base, .. } => f
+            Kind::Tcp { base, pin, .. } => f
                 .debug_struct("Tcp")
                 .field("base", base)
+                .field("pin", &pin.get())
                 .field("token", &"<hidden>")
                 .finish(),
         }
@@ -154,6 +170,7 @@ impl Transport {
         Ok(Transport(Kind::Tcp {
             base: base.to_owned(),
             token: Some(token.to_owned()),
+            pin: Pin::default(),
         }))
     }
 
@@ -163,7 +180,33 @@ impl Transport {
         Transport(Kind::Tcp {
             base: base.to_owned(),
             token: None,
+            pin: Pin::default(),
         })
+    }
+
+    /// This transport, to the host whose certificate is `cert` and over TLS
+    /// only. The unix socket has no certificate and stays as it is.
+    #[must_use]
+    pub fn pinned(mut self, cert: Fingerprint) -> Transport {
+        if let Kind::Tcp { pin, .. } = &mut self.0 {
+            *pin = Arc::new(OnceLock::from(cert));
+        }
+        self
+    }
+
+    /// Pins `cert` for this transport and its clones, unless one is pinned.
+    pub fn pin(&self, cert: Fingerprint) {
+        if let Kind::Tcp { pin, .. } = &self.0 {
+            let _ = pin.set(cert);
+        }
+    }
+
+    /// The pinned certificate.
+    pub fn pin_of(&self) -> Option<Fingerprint> {
+        match &self.0 {
+            Kind::Unix(_) => None,
+            Kind::Tcp { pin, .. } => pin.get().copied(),
+        }
     }
 }
 
@@ -180,97 +223,6 @@ pub(crate) struct Response {
     pub body: Vec<u8>,
 }
 
-/// A socket that takes a timeout per operation.
-trait Timed {
-    fn timeouts(&self, left: Option<Duration>) -> io::Result<()>;
-}
-
-impl Timed for UnixStream {
-    fn timeouts(&self, left: Option<Duration>) -> io::Result<()> {
-        self.set_read_timeout(left)?;
-        self.set_write_timeout(left)
-    }
-}
-
-impl Timed for TcpStream {
-    fn timeouts(&self, left: Option<Duration>) -> io::Result<()> {
-        self.set_read_timeout(left)?;
-        self.set_write_timeout(left)
-    }
-}
-
-/// A stream whose every read and write gets the time left until the
-/// deadline as its timeout, and fails `TimedOut` once it has passed. No end
-/// means no timeout.
-struct Deadline<S> {
-    stream: S,
-    end: Option<Instant>,
-}
-
-impl<S: Timed> Deadline<S> {
-    fn left(&self) -> io::Result<()> {
-        let left = self
-            .end
-            .map(|end| end.saturating_duration_since(Instant::now()));
-        if left.is_some_and(|d| d.is_zero()) {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        self.stream.timeouts(left)
-    }
-}
-
-/// The time left until `end`, none without a deadline.
-fn remaining(end: Option<Instant>) -> Option<Duration> {
-    end.map(|end| end.saturating_duration_since(Instant::now()))
-}
-
-/// Connects to a unix socket within the deadline. `connect` blocks while the
-/// listener's backlog is full, and std has no timeout for it, so it runs on a
-/// helper thread and the caller waits for its result. When the wait ends
-/// first the thread is left to finish: it ends when the service accepts or
-/// refuses, drops the stream it got and holds nothing else. Against a
-/// service that never accepts one such thread waits per call, until the
-/// service accepts or goes away; a caller that polls such a service
-/// accumulates them. No thread to make is `Down`.
-fn connect_unix(path: &Path, end: Option<Instant>) -> Result<UnixStream, ClientError> {
-    let refused = |e: io::Error| ClientError::Down(format!("{}: {e}", path.display()));
-    let Some(left) = remaining(end) else {
-        return UnixStream::connect(path).map_err(refused);
-    };
-    let (tx, rx) = mpsc::channel();
-    let target = path.to_path_buf();
-    thread::Builder::new()
-        .spawn(move || {
-            let _ = tx.send(UnixStream::connect(target));
-        })
-        .map_err(|e| ClientError::Down(format!("no thread to connect with: {e}")))?;
-    match rx.recv_timeout(left) {
-        Ok(result) => result.map_err(refused),
-        Err(_) => Err(ClientError::Down(format!(
-            "{}: no connection in time",
-            path.display()
-        ))),
-    }
-}
-
-impl<S: Timed + Read> Read for Deadline<S> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.left()?;
-        self.stream.read(buf)
-    }
-}
-
-impl<S: Timed + Write> Write for Deadline<S> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.left()?;
-        self.stream.write(buf)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.stream.flush()
-    }
-}
-
 impl Transport {
     pub(crate) fn exchange(
         &self,
@@ -283,44 +235,96 @@ impl Transport {
                 let stream = connect_unix(path, end)?;
                 talk(Deadline { stream, end }, req, "localhost", None)
             }
-            Kind::Tcp { base, token } => {
-                let authority = base.strip_prefix("http://").unwrap_or(base);
-                let authority = authority.trim_end_matches('/');
-                if authority.contains("://") || authority.contains('/') {
-                    return Err(ClientError::Protocol(format!(
-                        "{base:?} is not a host:port over http"
-                    )));
-                }
+            Kind::Tcp { base, token, pin } => {
+                let authority = authority(base)?;
                 // Every address gets a try, all within the one deadline.
                 let stream = connect_tcp(authority, || remaining(end))?;
-                talk(Deadline { stream, end }, req, authority, token.as_deref())
+                let stream = Deadline { stream, end };
+                let Some(cert) = pin.get() else {
+                    return talk(stream, req, authority, token.as_deref());
+                };
+                let (conn, stream, _) = tls::connect(stream, Some(*cert))?;
+                let stream = StreamOwned::new(conn, stream);
+                let answer = talk(stream, req, authority, token.as_deref())?;
+                // A host whose https side has no API answers every path of it
+                // like this; a refusal of the API has a body.
+                if answer.status == 404 && answer.body.is_empty() {
+                    return Err(ClientError::NoTls("404 without a body".to_owned()));
+                }
+                Ok(answer)
             }
         }
     }
+
+    /// The certificate the host shows now, whatever is pinned: a handshake
+    /// within `timeout` and no request.
+    pub(crate) fn certificate(&self, timeout: Duration) -> Result<Fingerprint, ClientError> {
+        let Kind::Tcp { base, .. } = &self.0 else {
+            return Err(ClientError::NoTls("a unix socket".to_owned()));
+        };
+        let end = Instant::now().checked_add(timeout);
+        let stream = connect_tcp(authority(base)?, || remaining(end))?;
+        let (_, _, cert) = tls::connect(Deadline { stream, end }, None)?;
+        Ok(cert)
+    }
+
+    /// GETs `target` without the token, for an open route. Each address gets
+    /// `connect` to answer; the TLS handshake with a pinned host and every
+    /// read and write after it wait at most `stall`, with no deadline over
+    /// the whole exchange. No redirect is followed and no proxy is used. The
+    /// head is framed as an API answer's; the body is the caller's to bound.
+    pub(crate) fn download(
+        &self,
+        target: &str,
+        connect: Duration,
+        stall: Duration,
+    ) -> Result<Download, ClientError> {
+        let Kind::Tcp { base, pin, .. } = &self.0 else {
+            return Err(ClientError::Protocol(
+                "a download comes over TCP".to_owned(),
+            ));
+        };
+        let authority = authority(base)?;
+        let failed = |e: io::Error| ClientError::Down(format!("{authority}: {e}"));
+        let stream = connect_tcp(authority, || Some(connect))?;
+        let mut stream: Box<dyn Stream> = match pin.get() {
+            None => {
+                stream.timeouts(Some(stall)).map_err(failed)?;
+                Box::new(stream)
+            }
+            Some(cert) => {
+                let end = Instant::now().checked_add(stall);
+                let shaking = Deadline { stream, end };
+                let (conn, Deadline { stream, .. }, _) = tls::connect(shaking, Some(*cert))?;
+                stream.timeouts(Some(stall)).map_err(failed)?;
+                Box::new(StreamOwned::new(conn, stream))
+            }
+        };
+        let head = format!(
+            "GET {target} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nAccept: */*\r\n\r\n"
+        );
+        let sent = stream.write_all(head.as_bytes());
+        sent.and_then(|()| stream.flush()).map_err(failed)?;
+        let mut body = BufReader::new(stream);
+        let (status, length) = read_head(&mut body)?;
+        Ok(Download {
+            status,
+            length,
+            body,
+        })
+    }
 }
 
-/// The first address of `authority` that takes a connection. `limit()` is
-/// the time the next try may take: none waits without end, zero stops.
-fn connect_tcp(
-    authority: &str,
-    limit: impl Fn() -> Option<Duration>,
-) -> Result<TcpStream, ClientError> {
-    let addrs = authority
-        .to_socket_addrs()
-        .map_err(|e| ClientError::Down(format!("{authority}: {e}")))?;
-    let mut last = format!("{authority}: no address");
-    for addr in addrs {
-        let connected = match limit() {
-            Some(left) if left.is_zero() => break,
-            Some(left) => TcpStream::connect_timeout(&addr, left),
-            None => TcpStream::connect(addr),
-        };
-        match connected {
-            Ok(stream) => return Ok(stream),
-            Err(e) => last = format!("{addr}: {e}"),
-        }
+/// The `host:port` of a base address.
+fn authority(base: &str) -> Result<&str, ClientError> {
+    let authority = base.strip_prefix("http://").unwrap_or(base);
+    let authority = authority.trim_end_matches('/');
+    if authority.is_empty() || authority.contains(['/', '@']) {
+        return Err(ClientError::Protocol(format!(
+            "{base:?} is not a host:port over http"
+        )));
     }
-    Err(ClientError::Down(last))
+    Ok(authority)
 }
 
 fn down(e: io::Error) -> ClientError {
@@ -329,7 +333,7 @@ fn down(e: io::Error) -> ClientError {
 
 /// An I/O failure while reading an answer: a timeout or a closed connection
 /// is no answer.
-fn gone(e: io::Error) -> ClientError {
+pub(crate) fn gone(e: io::Error) -> ClientError {
     match e.kind() {
         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
             ClientError::Down("no answer in time".to_owned())
@@ -483,52 +487,22 @@ fn read_response<R: BufRead>(mut reader: R) -> Result<Response, ClientError> {
     Ok(Response { status, body })
 }
 
+/// The connection of a download, plain or TLS.
+trait Stream: Read + Write + Send {}
+
+impl<S: Read + Write + Send> Stream for S {}
+
 /// An answer whose body the caller reads as it arrives: a file larger than
 /// any API answer. [`Read`] yields the body; past `length` bytes a read
 /// waits for the peer to close.
 pub struct Download {
     pub status: u16,
     pub length: Option<u64>,
-    body: BufReader<TcpStream>,
+    body: BufReader<Box<dyn Stream>>,
 }
 
 impl Read for Download {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.body.read(buf)
     }
-}
-
-/// GETs `target` from `base` (`host:port`, with or without `http://`)
-/// without a token, for an open route. Each address gets `connect` to
-/// answer; every read and write after that waits at most `stall`, with no
-/// deadline over the whole exchange. No redirect is followed and no proxy
-/// is used. The head is framed as an API answer's; the body is the
-/// caller's to bound.
-pub fn start_download(
-    base: &str,
-    target: &str,
-    connect: Duration,
-    stall: Duration,
-) -> Result<Download, ClientError> {
-    let authority = base.strip_prefix("http://").unwrap_or(base);
-    let authority = authority.trim_end_matches('/');
-    if authority.is_empty() || authority.contains(['/', '@']) {
-        return Err(ClientError::Protocol(format!(
-            "{base:?} is not a host:port over http"
-        )));
-    }
-    let failed = |e: io::Error| ClientError::Down(format!("{authority}: {e}"));
-    let stream = connect_tcp(authority, || Some(connect))?;
-    stream.timeouts(Some(stall)).map_err(failed)?;
-    let head = format!(
-        "GET {target} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nAccept: */*\r\n\r\n"
-    );
-    (&stream).write_all(head.as_bytes()).map_err(failed)?;
-    let mut body = BufReader::new(stream);
-    let (status, length) = read_head(&mut body)?;
-    Ok(Download {
-        status,
-        length,
-        body,
-    })
 }

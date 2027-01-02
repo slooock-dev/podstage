@@ -1,8 +1,8 @@
 //! The stream ticket: the answer of `POST /api/v1/session/stream` for kind
 //! `native`, written by the client to a file and handed over by path. The
 //! JSON shape is pinned by `tests/fixtures/ticket.json`; the server
-//! serialises to exactly that. Unknown keys are ignored, every key below is
-//! required.
+//! serialises to exactly that. Unknown keys are ignored, every key below
+//! without a default is required.
 
 use std::fmt;
 use std::io::Read;
@@ -45,12 +45,17 @@ pub struct NativeTicket {
     /// mask (1 H.264, 256 HEVC, 512 HEVC Main10, 65536 AV1 8-bit, ...); not
     /// 0.
     pub codecs: u32,
-    /// The `prepare` asked for HDR. podstage-play decodes 8-bit SDR only and
-    /// asks the host for SDR formats either way.
+    /// The session's picture is HDR: the stream is 10 bit ([`crate::hdr`])
+    /// or there is none.
     pub hdr: bool,
     /// `host.mouse_keyboard` as the session started. False: the host drops
     /// mouse and keyboard, so the pointer is not captured.
     pub mouse_keyboard: bool,
+    /// The host offers the ciphers of picture, sound and control stream: a
+    /// stream without one of them ends. Absent from an older host, whose
+    /// picture is plain.
+    #[serde(default)]
+    pub sealed: bool,
 }
 
 /// The session keys of this launch. Single use: the streamer consumes them

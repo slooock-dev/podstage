@@ -8,6 +8,8 @@
 mod bundle;
 #[path = "podman_image/prebuilt.rs"]
 mod prebuilt;
+#[path = "podman_image/switch.rs"]
+mod switch;
 
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -17,14 +19,18 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use podstage_core::locks;
-use podstage_core::podman::image;
-use podstage_core::run::{Outcome, Progress};
+use podstage_core::podman::{image, renew};
+use podstage_core::run::{Cmd, Outcome, Progress};
 use podstage_proto::Code;
+use podstage_testkit::fake_podman::SOUND_REPORT;
 use podstage_testkit::fake_run::{FakeRun, failed, ran};
 use podstage_testkit::{Lines, covers};
 use serde_json::{Value, json};
 
 use crate::fixtures::{IMAGE, IMAGE_DEV, code, ino, scene, scene_of};
+
+/// The tag of a build until its check passed.
+const IMAGE_NEXT: &str = "localhost/podstage-session:next";
 
 // ---- image -------------------------------------------------------------------
 
@@ -215,6 +221,24 @@ fn test_a_slow_look_never_stalls_a_peek() {
     s.fake.finish();
 }
 
+/// What a build asks podman beside the `podman build`: there is no image,
+/// the new one is sound, the tags move and nothing is left over. What it
+/// makes of other answers is `switch`'s.
+fn around_build(fake: &FakeRun) {
+    fake.on("podman", ["image", "exists"]).answer(failed(1, ""));
+    fake.on("podman", ["run", "--rm"]).ok(SOUND_REPORT);
+    fake.on("podman", ["tag"]).ok("");
+    fake.on("podman", ["image", "rm"]).ok("");
+    fake.on("podman", ["images"]).ok("[]");
+}
+
+/// The `podman build` among the calls so far.
+fn build_call(fake: &FakeRun) -> Cmd {
+    let calls = fake.calls();
+    let mut builds = calls.into_iter().filter(|c| c.args[0] == "build");
+    builds.next().expect("no podman build")
+}
+
 /// A build of a program without prebuilt files.
 fn build_argv<'a>(image: &'a str, hash_arg: &'a str, label: &'a str, dir: &'a str) -> Vec<&'a str> {
     vec![
@@ -264,10 +288,13 @@ fn test_image_sources_are_embedded_and_staged() {
     let label = format!("io.podstage.image={IMAGE}");
     let lines = Lines(Mutex::new(Vec::new()));
 
-    s.fake
-        .expect(&build_argv(IMAGE, &hash_arg, &label, &stage_s), ran(0, ""));
-    image::build(&s.ctx, &lines).unwrap();
-    assert_eq!(s.fake.calls()[0].timeout, Duration::from_secs(7200));
+    around_build(&s.fake);
+    s.fake.expect(
+        &build_argv(IMAGE_NEXT, &hash_arg, &label, &stage_s),
+        ran(0, ""),
+    );
+    renew::image(&s.ctx, &lines).unwrap();
+    assert_eq!(build_call(&s.fake).timeout, Duration::from_secs(7200));
     s.fake.finish();
 
     // The staged folder is the recipe of this checkout, file for file: a
@@ -288,9 +315,11 @@ fn test_image_sources_are_embedded_and_staged() {
     let (entry_ino, file_ino) = (ino(&entry), ino(&file));
     fs::write(&entry, "#!/bin/sh\nexit 1\n").unwrap();
     fs::write(stage.join("leftover.txt"), "old").unwrap();
-    s.fake
-        .expect(&build_argv(IMAGE, &hash_arg, &label, &stage_s), ran(0, ""));
-    image::build(&s.ctx, &lines).unwrap();
+    s.fake.expect(
+        &build_argv(IMAGE_NEXT, &hash_arg, &label, &stage_s),
+        ran(0, ""),
+    );
+    renew::image(&s.ctx, &lines).unwrap();
     assert_eq!(files_of(&stage), files_of(&recipe));
     assert_eq!(ino(&file), file_ino, "an unchanged file keeps its inode");
     assert_ne!(ino(&entry), entry_ino);
@@ -298,21 +327,21 @@ fn test_image_sources_are_embedded_and_staged() {
 
     // A failed build names podman's last lines; silence is no answer.
     s.fake.expect(
-        &build_argv(IMAGE, &hash_arg, &label, &stage_s),
+        &build_argv(IMAGE_NEXT, &hash_arg, &label, &stage_s),
         failed(
             1,
             "STEP 3/9: RUN pacman -Syu\nerror: failed to synchronize all databases\n",
         ),
     );
-    let e = image::build(&s.ctx, &lines).unwrap_err();
+    let e = renew::image(&s.ctx, &lines).unwrap_err();
     assert_eq!(e.code, Code::Internal);
     assert!(e.detail.contains("failed to synchronize"), "{e}");
     s.fake.expect(
-        &build_argv(IMAGE, &hash_arg, &label, &stage_s),
+        &build_argv(IMAGE_NEXT, &hash_arg, &label, &stage_s),
         Outcome::NoAnswer,
     );
     assert_eq!(
-        code(image::build(&s.ctx, &lines).unwrap_err()),
+        code(renew::image(&s.ctx, &lines).unwrap_err()),
         Code::NoAnswer
     );
     s.fake.finish();
@@ -320,20 +349,21 @@ fn test_image_sources_are_embedded_and_staged() {
     // A second build or prune at the same time is refused before it stages.
     let held = locks::file_lock(&s.data().join("setup/image.lock"), Duration::ZERO).unwrap();
     fs::write(&entry, "changed").unwrap();
-    assert_eq!(code(image::build(&s.ctx, &lines).unwrap_err()), Code::Busy);
+    assert_eq!(code(renew::image(&s.ctx, &lines).unwrap_err()), Code::Busy);
     assert_eq!(fs::read(&entry).unwrap(), b"changed");
     drop(held);
     s.fake.finish();
 
     // An instance builds its own tag.
     let s = scene_of("dev");
+    around_build(&s.fake);
     let stage_s = s.data().join("setup/image").to_string_lossy().into_owned();
     let label = format!("io.podstage.image={IMAGE_DEV}");
     s.fake.expect(
-        &build_argv(IMAGE_DEV, &hash_arg, &label, &stage_s),
+        &build_argv(&s.ctx.paths.next_image(), &hash_arg, &label, &stage_s),
         ran(0, ""),
     );
-    image::build(&s.ctx, &lines).unwrap();
+    renew::image(&s.ctx, &lines).unwrap();
     s.fake.finish();
 }
 
@@ -358,7 +388,8 @@ fn test_build_reports_each_step_while_it_runs() {
     let stage_s = s.data().join("setup/image").to_string_lossy().into_owned();
     let hash_arg = format!("SRC_HASH={}", image::source_hash());
     let label = format!("io.podstage.image={IMAGE}");
-    let argv = build_argv(IMAGE, &hash_arg, &label, &stage_s);
+    let argv = build_argv(IMAGE_NEXT, &hash_arg, &label, &stage_s);
+    around_build(&s.fake);
     let seen = Seen {
         fake: s.fake.clone(),
         lines: Mutex::new(Vec::new()),
@@ -387,7 +418,7 @@ Successfully tagged localhost/podstage-session:latest
         truncated: false,
     };
     s.fake.expect(&argv, answer);
-    image::build(&s.ctx, &seen).unwrap();
+    renew::image(&s.ctx, &seen).unwrap();
     let mut lines = seen.lines.lock().unwrap().clone();
     // How the stream host is built is said before podman starts.
     let (first, during) = lines.remove(0);
@@ -415,7 +446,7 @@ Successfully tagged localhost/podstage-session:latest
     };
     let out = "STEP 1/4: FROM x\nSTEP 2/4: RUN false\nError: building at STEP \"RUN false\": exit status 1\n";
     s.fake.expect(&argv, ran(1, out));
-    let e = image::build(&s.ctx, &seen).unwrap_err();
+    let e = renew::image(&s.ctx, &seen).unwrap_err();
     assert_eq!(e.code, Code::Internal);
     assert!(e.detail.contains("building at STEP"), "{e}");
     let lines: Vec<String> = seen
@@ -440,14 +471,15 @@ fn test_build_error_carries_the_last_lines_of_a_long_output() {
     let mut out: String = (0..20_000).map(|i| format!("noise line {i}\n")).collect();
     out.push_str(&format!("{}\n", "x".repeat(10_000)));
     out.push_str("Error: the last word\n");
+    around_build(&s.fake);
     s.fake.expect(
-        &build_argv(IMAGE, &hash_arg, &label, &stage_s),
+        &build_argv(IMAGE_NEXT, &hash_arg, &label, &stage_s),
         ran(1, &out),
     );
-    let e = image::build(&s.ctx, &Lines(Mutex::new(Vec::new()))).unwrap_err();
+    let e = renew::image(&s.ctx, &Lines(Mutex::new(Vec::new()))).unwrap_err();
     assert_eq!(e.code, Code::Internal);
     // The outcome kept the first bytes only; the tail comes from the lines.
-    assert!(s.fake.calls()[0].max_output < out.len());
+    assert!(build_call(&s.fake).max_output < out.len());
     let lines: Vec<&str> = e.detail.lines().collect();
     assert_eq!(lines.len(), 13, "{}", e.detail);
     assert!(lines[0].ends_with("failed (exit 1):"), "{}", lines[0]);
@@ -474,11 +506,12 @@ fn test_stage_refuses_a_link_in_place_of_its_folder() {
     let lines = Lines(Mutex::new(Vec::new()));
 
     // The stage folder as a link: nothing is written into or removed from
-    // its target, and podman is not asked.
+    // its target, and nothing is built.
+    around_build(&s.fake);
     let setup = s.data().join("setup");
     fs::create_dir_all(&setup).unwrap();
     symlink(elsewhere.path(), setup.join("image")).unwrap();
-    let e = image::build(&s.ctx, &lines).unwrap_err();
+    let e = renew::image(&s.ctx, &lines).unwrap_err();
     assert_eq!(e.code, Code::Internal);
     assert!(e.detail.contains("no folder"), "{e}");
     assert_eq!(names(elsewhere.path()), ["keep.txt"]);
@@ -493,7 +526,7 @@ fn test_stage_refuses_a_link_in_place_of_its_folder() {
         let link = stage.join(inner);
         fs::create_dir_all(link.parent().unwrap()).unwrap();
         symlink(elsewhere.path(), &link).unwrap();
-        let e = image::build(&s.ctx, &lines).unwrap_err();
+        let e = renew::image(&s.ctx, &lines).unwrap_err();
         assert_eq!(e.code, Code::Internal, "{inner}");
         assert!(e.detail.contains("no folder"), "{inner}: {e}");
         assert_eq!(names(elsewhere.path()), ["keep.txt"], "{inner}");
@@ -504,7 +537,7 @@ fn test_stage_refuses_a_link_in_place_of_its_folder() {
     fs::remove_dir_all(&setup).unwrap();
     symlink(elsewhere.path(), &setup).unwrap();
     assert_eq!(
-        code(image::build(&s.ctx, &lines).unwrap_err()),
+        code(renew::image(&s.ctx, &lines).unwrap_err()),
         Code::Internal
     );
     assert_eq!(code(image::prune(&s.ctx).unwrap_err()), Code::Internal);

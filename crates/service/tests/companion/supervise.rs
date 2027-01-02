@@ -33,6 +33,53 @@ fn test_head_restart_backoff() {
     );
 }
 
+/// The network of each head start so far.
+fn networks(rig: &Rig) -> Vec<String> {
+    let runs = rig.podman_calls("run");
+    runs.iter()
+        .filter(|a| a.iter().any(|w| w == "head"))
+        .map(|a| a[a.iter().position(|w| w == "--network").unwrap() + 1].clone())
+        .collect()
+}
+
+/// Moonlight's ports are open on the LAN while access from the network is
+/// on or a Moonlight is paired, and closed otherwise. The head goes from one
+/// to the other while the service runs on, and is announced only while its
+/// ports are open.
+#[test]
+fn test_moonlight_ports_are_open_only_with_a_reason() {
+    covers!("F-HST-33", "F-HST-29");
+    let rig = Rig::new(CONFIG);
+    let svc = rig.serve();
+    rig.serving(&svc);
+    let announced = || svc.shared().discovery.head_wanted().is_some();
+    assert_eq!(networks(&rig), ["none"]);
+    assert!(!announced());
+    rig.world.config(&lan_on());
+    until("the LAN head", || networks(&rig).len() == 2);
+    rig.serving(&svc);
+    until("the record", announced);
+    // A Moonlight pairs: nothing moves, and it keeps the ports open when
+    // access from the network goes.
+    let deck = devices::add_moonlight(&rig.world.ctx(), "steamdeck", CERT_A).unwrap();
+    rig.world.config(CONFIG);
+    until("LAN access off", || !svc.shared().lan_bound());
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(networks(&rig), ["none", "host"]);
+    assert!(announced());
+    // The last Moonlight goes, one comes back.
+    devices::revoke(&rig.world.ctx(), &deck.id).unwrap();
+    until("the closed head", || networks(&rig).len() == 3);
+    rig.serving(&svc);
+    assert!(!announced());
+    devices::add_moonlight(&rig.world.ctx(), "steamdeck", CERT_B).unwrap();
+    until("the open head", || networks(&rig).len() == 4);
+    rig.serving(&svc);
+    until("the record", announced);
+    assert_eq!(networks(&rig), ["none", "host", "none", "host"]);
+    svc.stop().unwrap();
+}
+
 #[test]
 fn test_head_restarts_on_image_change() {
     covers!("F-HST-28", "F-HST-24");
@@ -60,6 +107,27 @@ fn test_head_restarts_on_image_change() {
     });
     rig.serving(&svc);
     assert_eq!(rig.caps_runs.load(Ordering::SeqCst), 2);
+    assert_eq!(rig.head_runs.load(Ordering::SeqCst), 2);
+    svc.stop().unwrap();
+}
+
+/// The graphics libraries podstage fetched arrived: the head runs with
+/// what the GPU encoded without them, so it starts again with a new probe.
+#[test]
+fn test_head_restarts_when_the_gpu_is_to_be_probed_again() {
+    covers!("F-HST-28", "F-SET-15");
+    let rig = Rig::new(CONFIG);
+    let svc = rig.serve();
+    rig.serving(&svc);
+    assert_eq!(rig.caps_runs.load(Ordering::SeqCst), 1);
+    ops::host::forget_probe(&rig.world.ctx());
+    until("a second head", || {
+        rig.head_runs.load(Ordering::SeqCst) == 2
+    });
+    rig.serving(&svc);
+    assert_eq!(rig.caps_runs.load(Ordering::SeqCst), 2);
+    // Probed once: it does not start again for it.
+    std::thread::sleep(Duration::from_millis(300));
     assert_eq!(rig.head_runs.load(Ordering::SeqCst), 2);
     svc.stop().unwrap();
 }

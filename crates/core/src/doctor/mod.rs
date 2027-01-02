@@ -40,13 +40,16 @@ mod head;
 mod host;
 mod image;
 mod input;
+mod library;
+mod nvidia;
 mod old;
 mod table;
 
 pub use fixes::{
     AVAHI_ENABLE, DESKTOP_REFRESH, FIREWALL_OPEN, Fix, IMAGE_BUILD, IMAGE_PRUNE, LINGER_ENABLE,
-    NTSYNC_LOAD, OLD_IMAGES_REMOVE, OLD_UNIT_DISABLE, UDEV_INSTALL, UNIT_INSTALL,
+    NTSYNC_LOAD, NVIDIA_FETCH, OLD_IMAGES_REMOVE, OLD_UNIT_DISABLE, UDEV_INSTALL, UNIT_INSTALL,
 };
+pub use host::has_desktop;
 pub(crate) use image::size_text;
 pub(crate) use old::{OLD_UNIT, older_images};
 pub use table::CHECKS;
@@ -151,6 +154,9 @@ pub struct Check {
     pub group: CheckGroup,
     pub run: fn(&Env) -> Finding,
     pub fix: Option<Fix>,
+    /// The hosts it is for; a run on another one has no row and no
+    /// progress line of it. None: every host.
+    pub only: Option<fn(&Env) -> bool>,
 }
 
 /// One check's result.
@@ -246,6 +252,11 @@ impl Host {
 
     pub fn under(root: &Path) -> Host {
         Host { root: root.into() }
+    }
+
+    /// The folder the system's files lie below.
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     /// `abs` (an absolute path such as `/etc/ufw/ufw.conf`) below the root.
@@ -437,13 +448,17 @@ pub fn run_on(ctx: &Ctx, host: &Host, id: &str) -> Result<Row> {
     Ok(row_of(check, &Env::new(ctx, host)))
 }
 
-/// `checks` in order, one progress line (the check's name) before each. A
+/// `checks` in order but for those of another kind of host
+/// ([`Check::only`]), one progress line (the check's name) before each. A
 /// check that panics is a failed row "check crashed" and the run goes on;
 /// the panic text goes to the log only.
 pub fn run_checks_on(ctx: &Ctx, host: &Host, checks: &[Check], progress: &dyn Progress) -> Report {
     let env = Env::new(ctx, host);
     let mut rows = Vec::with_capacity(checks.len());
     for check in checks {
+        if check.only.is_some_and(|only| !only(&env)) {
+            continue;
+        }
         progress.step(check.name);
         rows.push(row_of(check, &env));
     }

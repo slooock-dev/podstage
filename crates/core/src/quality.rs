@@ -41,15 +41,18 @@ pub fn read(share: &Path, started: u64, now: u64) -> Option<Quality> {
     Some(quality)
 }
 
-/// The host when a frame takes longer to encode than the frame time of
-/// `target_fps`, else nothing. Lost packets give no hint, the figure stands
-/// for itself. The device's own rule is the client's.
+/// The share of the asked rate, and of the encoder's time, that counts as
+/// all of it.
+const FULL: f64 = 0.9;
+
+/// The host when fewer frames than `target_fps` come and encoding takes the
+/// whole time between two of them, else nothing. The encode time alone says
+/// little: a GPU with a still picture lowers its clock. Lost packets give no
+/// hint, the figure stands for itself. The device's own rule is the client's.
 pub fn hint(quality: &Quality, target_fps: f64) -> Option<Hint> {
-    if target_fps > 0.0 && quality.encode_ms > 1000.0 / target_fps {
-        Some(Hint::Host)
-    } else {
-        None
-    }
+    let behind = quality.fps < FULL * target_fps;
+    let busy = quality.encode_ms * quality.fps >= FULL * 1000.0;
+    (behind && busy).then_some(Hint::Host)
 }
 
 /// The sentence of a hint, a catalog key; none for one this version does

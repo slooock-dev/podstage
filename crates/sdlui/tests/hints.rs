@@ -88,7 +88,11 @@ fn the_bar_and_the_bindings_come_from_one_list() {
         ]
     );
     assert!(hints.allows(&Action::Text("a".into())));
-    assert!(!hints.allows(&Action::Back));
+    // A jump is a move; the X button is a bind like the others.
+    assert!(hints.allows(&Action::Jump(Dir::Up)));
+    assert!(!hints.allows(&Action::Extra));
+    assert!(hints.on(Bind::Extra, "Games").allows(&Action::Extra));
+    assert!(!Bound::hints().allows(&Action::Back));
 }
 
 #[test]
@@ -132,6 +136,7 @@ fn the_badges_follow_the_last_input() {
     assert_eq!(r.source(), Source::Pad);
     assert_eq!(Glyph::of(Bind::Menu, Source::Pad), Glyph::PadMenu);
     assert_eq!(Glyph::of(Bind::Back, Source::Keyboard), Glyph::Key("Esc"));
+    assert_eq!(Glyph::of(Bind::Extra, Source::Pad), Glyph::Pad('X'));
 }
 
 /// Delete under the pad's focus, OK for Return: the keyboard's hint names

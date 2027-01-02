@@ -127,12 +127,6 @@ pub(super) fn result_of(vault: &Vault, ran: &Result<()>) -> VaultResult {
 /// The argument list of a reconcile in the session: `saves reconcile
 /// <roots :-joined> [--final] [--skip <vaults ,-joined>]`.
 pub fn argv(roots: &[PathBuf], skip: &[PathBuf], last: bool) -> Vec<String> {
-    let join = |l: &[PathBuf], sep: &str| {
-        l.iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join(sep)
-    };
     let mut out = vec![
         SESSION_BIN.to_owned(),
         "saves".into(),
@@ -147,6 +141,12 @@ pub fn argv(roots: &[PathBuf], skip: &[PathBuf], last: bool) -> Vec<String> {
         out.push(join(skip, ","));
     }
     out
+}
+
+/// `paths` as one argument.
+pub(in super::super) fn join(paths: &[PathBuf], sep: &str) -> String {
+    let paths: Vec<_> = paths.iter().map(|p| p.to_string_lossy()).collect();
+    paths.join(sep)
 }
 
 /// Runs a reconcile of `roots` in the running session `container` through

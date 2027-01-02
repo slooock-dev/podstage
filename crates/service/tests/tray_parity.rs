@@ -22,7 +22,7 @@ use podstage_testkit::covers;
 
 use crate::common::avahi::signal;
 use crate::common::bus::{PEER, WAIT, pair};
-use crate::common::local_session::trade;
+use crate::common::local_session::{forward_of, trade};
 use crate::common::tray::*;
 use crate::common::{Request, local};
 
@@ -44,6 +44,9 @@ fn busy_host() -> State {
         since: 1,
         mode: None,
         codec: None,
+        beside: None,
+        can_join: false,
+        hdr: false,
     });
     a.quality = Some(Quality {
         fps: 58.2,
@@ -191,10 +194,7 @@ fn test_notice_clicks_open_their_page() {
     wait("two browser starts", || scene.opened().len() == 2);
     let page = |url: &str| {
         let t = url.rsplit("t=").next().unwrap();
-        trade(svc, t)
-            .header("Location")
-            .unwrap_or_default()
-            .to_owned()
+        forward_of(&trade(svc, t)).unwrap_or_default()
     };
     assert_eq!(page(&scene.opened()[0]), "/#session");
     assert_eq!(page(&scene.opened()[1]), "/#devices");

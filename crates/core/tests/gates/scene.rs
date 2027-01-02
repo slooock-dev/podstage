@@ -202,6 +202,7 @@ pub fn request(name: &str) -> StartRequest {
         confirm_desktop_steam: false,
         always_close_desktop_steam: false,
         leave_out_taken_over: false,
+        game: None,
     }
 }
 

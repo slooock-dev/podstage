@@ -5,8 +5,8 @@
 //! `refPicInvalidation`.
 //! Its own binary: it starts streams, and the slot is process-wide.
 
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::Write;
+use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::mpsc;
 
@@ -15,12 +15,17 @@ use podstage_play::ffi::{self, Callbacks, OpusConfig, Unit, consts};
 use podstage_play::ticket;
 use podstage_testkit::covers;
 
+mod support;
+
+use support::request;
+
 const FIXTURE: &str = include_str!("fixtures/ticket.json");
 
 /// A receiver that takes nothing.
 struct Nothing;
 
 impl Callbacks for Nothing {
+    fn peak(&self, _: u32) {}
     fn video_setup(&self, _: i32, _: i32, _: i32, _: i32) -> bool {
         false
     }
@@ -33,32 +38,14 @@ impl Callbacks for Nothing {
     }
     fn audio_sample(&self, _: Option<&[u8]>) {}
     fn audio_cleanup(&self) {}
+    fn unsealed(&self) {}
     fn stage_failed(&self, _: &str, _: i32) {}
     fn started(&self) {}
     fn terminated(&self, _: i32) {}
     fn rumble(&self, _: u16, _: u16, _: u16) {}
     fn motion(&self, _: u16, _: u8, _: u16) {}
-}
-
-/// One request, its body as long as its `Content-length` says.
-fn request(conn: &mut TcpStream) -> String {
-    let mut got = Vec::new();
-    let mut buf = [0u8; 4096];
-    loop {
-        let text = String::from_utf8_lossy(&got);
-        if let Some((head, body)) = text.split_once("\r\n\r\n") {
-            let length = head
-                .lines()
-                .find_map(|l| l.strip_prefix("Content-length: "))
-                .map_or(0, |n| n.trim().parse().expect("a length"));
-            if body.len() >= length {
-                return text.into_owned();
-            }
-        }
-        let n = conn.read(&mut buf).expect("read");
-        assert!(n > 0, "a cut request: {text:?}");
-        got.extend_from_slice(&buf[..n]);
-    }
+    fn extension(&self, _: u16, _: &[u8]) {}
+    fn arrived(&self, _: u16, _: u64) {}
 }
 
 /// Answers the handshake of a host that encodes all three codecs and knows

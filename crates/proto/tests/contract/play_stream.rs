@@ -4,6 +4,7 @@
 use std::net::{IpAddr, Ipv4Addr};
 
 use podstage_proto::api::*;
+use podstage_proto::stream::PlayCodec;
 
 use super::common::{Sample, sid};
 
@@ -19,6 +20,12 @@ fn stream_request() -> StreamRequest {
     StreamRequest {
         sandbox: sid("stream-a"),
         fps_millihz: None,
+        own_guide: false,
+        sealed: false,
+        lets_in: false,
+        hdr: Vec::new(),
+        game: None,
+        beside: None,
         kind: StreamKind::Native,
         mode: mode(),
     }
@@ -51,6 +58,7 @@ fn native_ticket() -> NativeTicket {
         codecs: 257,
         hdr: false,
         mouse_keyboard: true,
+        sealed: false,
     }
 }
 
@@ -154,6 +162,12 @@ pub fn samples(out: &mut Vec<Sample>) {
         StreamRequest,
         StreamRequest {
             fps_millihz: Some(59_940),
+            own_guide: true,
+            sealed: true,
+            lets_in: true,
+            beside: Some(podstage_proto::host::Sends::Watch),
+            hdr: vec![PlayCodec::Hevc, PlayCodec::Av1],
+            game: Some("steam:1001".into()),
             ..stream_request()
         },
         stream_request()
@@ -163,6 +177,7 @@ pub fn samples(out: &mut Vec<Sample>) {
         NativeTicket,
         NativeTicket {
             fps_millihz: Some(59_940),
+            sealed: true,
             ..native_ticket()
         },
         native_ticket()
@@ -191,8 +206,20 @@ fn test_a_ticket_without_mouse_keyboard_reads_as_on() {
     assert!(read.mouse_keyboard);
 }
 
-/// A service or streamer from before the exact rate names no `fps_millihz`:
-/// that reads as "does not take it", or it would be sent a key it refuses.
+/// A host from before the picture's cipher names no `sealed`, and one whose
+/// streamer has none writes the ticket of before: the client streams plain.
+#[test]
+fn test_a_ticket_without_sealed_promises_no_cipher() {
+    podstage_testkit::covers!("F-TKT-01");
+    let ticket = serde_json::to_value(native_ticket()).unwrap();
+    assert!(ticket.get("sealed").is_none(), "{ticket}");
+    let read: NativeTicket = serde_json::from_value(ticket).unwrap();
+    assert!(!read.sealed);
+}
+
+/// A service or streamer from before the exact rate names no `fps_millihz`
+/// and no `own_guide`: that reads as "does not take it", or it would be sent
+/// a key it refuses. So does no `sealed`, which is no cipher to promise either.
 #[test]
 fn test_a_host_that_does_not_name_the_exact_rate_does_not_take_it() {
     podstage_testkit::covers!("F-TKT-01");
@@ -200,8 +227,8 @@ fn test_a_host_that_does_not_name_the_exact_rate_does_not_take_it() {
         "name": "podstage", "load": null, "up": true, "port": 47800, "mouse_keyboard": true,
     });
     let host: HostInfo = serde_json::from_value(host).unwrap();
-    assert!(!host.fps_millihz);
+    assert!(!host.fps_millihz && !host.own_guide && !host.sealed);
     let caps = serde_json::json!({"codecs": 1, "hdr": false, "pyrowave": false});
     let caps: podstage_proto::host::Capabilities = serde_json::from_value(caps).unwrap();
-    assert!(!caps.fps_millihz);
+    assert!(!caps.fps_millihz && !caps.own_guide && !caps.sealed);
 }

@@ -17,7 +17,7 @@ fn test_every_game_and_save_route_is_for_a_device_that_manages() {
         .iter()
         .filter(|r| r.id.starts_with("games.") || r.id.starts_with("saves."))
         .collect();
-    assert_eq!(routes.len(), 28);
+    assert_eq!(routes.len(), 29);
     for route in routes {
         assert!(route.caller == RouteCaller::Manage, "{}", route.id);
     }

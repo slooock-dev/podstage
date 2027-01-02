@@ -4,6 +4,10 @@
 
 use podstage_testkit::session_scene as scene;
 
+#[path = "lifecycle/game.rs"]
+mod game;
+#[path = "lifecycle/gone.rs"]
+mod gone;
 #[path = "lifecycle/input.rs"]
 mod input;
 #[path = "lifecycle/lan.rs"]

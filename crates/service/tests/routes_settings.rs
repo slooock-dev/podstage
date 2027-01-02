@@ -125,7 +125,7 @@ fn test_lan_switch_opens_and_closes_the_listener() {
     let world = World::new();
     programs(&world);
     let serve_opts = ServeOpts {
-        tcp: Some(SocketAddr::from(([0, 0, 0, 0], 0))),
+        tcp: Some(SocketAddr::from(([0, 0, 0, 0], free_port()))),
         ..opts()
     };
     let svc = serve_with(

@@ -133,6 +133,7 @@ fn test_unauthenticated_surface_is_exactly_the_listed_routes() {
             ("POST", "/api/v1/auth/request/poll"),
             ("POST", "/api/v1/auth/request/cancel"),
             ("GET", "/local"),
+            ("POST", "/api/v1/auth/handover/codes"),
         ]
     );
     // Each of them passes the token check without a token.

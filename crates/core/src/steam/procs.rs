@@ -4,7 +4,9 @@
 //! What counts. A process is a Steam helper when its process name (`comm`)
 //! is `steamwebhelper` or the last part of its argument 0 is: a helper
 //! that rewrites its command line into one string still has its name. For
-//! [`sandbox_steam_open`] the name `steam` (the client) counts as well.
+//! [`desktop_steam_open`] and [`sandbox_steam_open`] the name `steam` (the
+//! client) counts as well. A process that ended and waits for its parent
+//! counts for none.
 //! Names match whole: a shell with the word in its arguments is none.
 //! Only processes of the own user count; another user's Steam is neither
 //! the desktop's nor a sandbox's, and its unreadable fields never make
@@ -44,7 +46,7 @@ use crate::run::Ctx;
 use crate::steam::Fact;
 use crate::steam::libraries::find_steam_root;
 use crate::steam::login::{self, Account};
-use crate::sys::ProcRead;
+use crate::sys::{ProcRead, Procs};
 
 const HELPER: &[u8] = b"steamwebhelper";
 const CLIENT: &[u8] = b"steam";
@@ -145,6 +147,7 @@ fn see(ctx: &Ctx, pid: u32, names: &[&[u8]], homes: &Homes) -> Seen {
         ProcRead::Unknown => return Seen::Blind,
     }
     let name = match ctx.procs.stat(pid) {
+        ProcRead::Found(stat) if stat.state == b'Z' => return Seen::Skip,
         ProcRead::Found(stat) => Some(stat.name),
         ProcRead::Gone => return Seen::Skip,
         ProcRead::Unknown => None,
@@ -226,7 +229,18 @@ fn scan(ctx: &Ctx, names: &[&[u8]], homes: &Homes) -> Option<Vec<Seen>> {
 /// such process was seen and some process could not be read as above, or
 /// `/proc` cannot be listed.
 pub fn desktop_steam_running(ctx: &Ctx, sandbox_homes: &[PathBuf]) -> Fact {
-    let Some(seen) = scan(ctx, &[HELPER], &Homes::new(sandbox_homes)) else {
+    desktops(ctx, &[HELPER], sandbox_homes)
+}
+
+/// [`desktop_steam_running`] for who writes the desktop's manifests: the
+/// client reads them before its first helper is up and writes them after
+/// the last one is gone.
+pub fn desktop_steam_open(ctx: &Ctx, sandbox_homes: &[PathBuf]) -> Fact {
+    desktops(ctx, &[HELPER, CLIENT], sandbox_homes)
+}
+
+fn desktops(ctx: &Ctx, names: &[&[u8]], sandbox_homes: &[PathBuf]) -> Fact {
+    let Some(seen) = scan(ctx, names, &Homes::new(sandbox_homes)) else {
         return Fact::Unknown;
     };
     let mut undecided = false;
@@ -272,6 +286,29 @@ pub fn sandbox_steam_open(ctx: &Ctx, home: &Path) -> Fact {
             Seen::Of => return Fact::Yes,
             Seen::Unnamed { certain: false } | Seen::Blind => undecided = true,
             Seen::Unnamed { certain: true } | Seen::Skip => {}
+        }
+    }
+    if undecided { Fact::Unknown } else { Fact::No }
+}
+
+/// Whether any Steam (`steamwebhelper` or `steam`) runs, whatever its HOME
+/// and user: what a session container asks about itself. By the process
+/// name alone. `Unknown` when one could not be read, or `/proc` cannot be
+/// listed.
+pub fn any_steam(procs: &dyn Procs) -> Fact {
+    let pids = match procs.pids() {
+        Ok(pids) => pids,
+        Err(e) => {
+            log::warn!("cannot list the processes: {}", e.detail);
+            return Fact::Unknown;
+        }
+    };
+    let mut undecided = false;
+    for pid in pids {
+        match procs.stat(pid) {
+            ProcRead::Found(stat) if [HELPER, CLIENT].contains(&&*stat.name) => return Fact::Yes,
+            ProcRead::Unknown => undecided = true,
+            ProcRead::Found(_) | ProcRead::Gone => {}
         }
     }
     if undecided { Fact::Unknown } else { Fact::No }

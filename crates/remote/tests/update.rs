@@ -12,7 +12,9 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
+use podstage_client::Fingerprint;
 use podstage_core::run::SystemRunner;
 use podstage_proto::api::{ClientPackage, Hello};
 use podstage_remote::args::StartMode;
@@ -20,6 +22,7 @@ use podstage_remote::launchsh;
 use podstage_remote::screens::App;
 use podstage_remote::state::ClientState;
 use podstage_remote::update::{self, Decision, Install, UpdateError};
+use podstage_testkit::tls::Identity;
 use podstage_testkit::{Chmod, covers};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -58,6 +61,7 @@ fn hello(version: &str, api: u32, bytes: Option<&[u8]>) -> Hello {
         lang: None,
         access_requests: false,
         stream_page: None,
+        api_tls: false,
     }
 }
 
@@ -207,7 +211,6 @@ fn test_rolled_back_version_stays_blocked() {
     for version in [NEXT, other] {
         let offered = hello(version, 2, Some(b"x"));
         assert_eq!(update::decide(OWN, 2, &offered, &state), Decision::None);
-        assert_eq!(update::menu_version(OWN, 2, &offered, &state), None);
     }
     assert_eq!(
         ClientState::load(placed.state_path()).declined_versions,
@@ -285,10 +288,6 @@ fn test_declined_version_with_other_api_is_still_required() {
         Decision::Required
     );
     assert_eq!(
-        update::menu_version(OWN, 2, &hello(NEXT, 3, package), &state).as_deref(),
-        Some(NEXT)
-    );
-    assert_eq!(
         update::decide(OWN, 2, &hello(NEXT, 2, package), &state),
         Decision::None
     );
@@ -309,6 +308,49 @@ fn test_declined_version_with_other_api_is_still_required() {
         update::decide(OWN, 2, &hello(NEXT, 3, None), &state),
         Decision::None,
         "no package, nothing to update to"
+    );
+}
+
+#[test]
+fn test_of_several_hosts_only_the_highest_version_above_the_own_is_offered() {
+    covers!("F-UPD-02", "F-CLT-11");
+    let package = Some(&b"x"[..]);
+    let pick = |versions: &[(&str, u32, bool)], state: &ClientState| {
+        let hellos: Vec<Hello> = versions
+            .iter()
+            .map(|(v, api, has)| hello(v, *api, package.filter(|_| *has)))
+            .collect();
+        update::highest("0.13.0", hellos.iter().enumerate(), state)
+    };
+    let none = ClientState::default();
+    assert_eq!(
+        pick(&[("0.13.0", 2, true), ("0.12.0", 2, true)], &none),
+        None
+    );
+    assert_eq!(
+        pick(&[("0.12.0", 1, true)], &none),
+        None,
+        "nothing required"
+    );
+    let versions = [
+        ("0.13.2", 2, true),
+        ("0.13.10", 2, true),
+        ("0.13.9", 2, true),
+    ];
+    assert_eq!(pick(&versions, &none), Some(1), "read as numbers");
+    let mut declined = ClientState::default();
+    declined.decline("0.13.10");
+    assert_eq!(pick(&versions, &declined), Some(2));
+    assert_eq!(
+        pick(&[("0.13.1", 2, true), ("0.14.0", 2, false)], &none),
+        Some(0),
+        "a host without a package"
+    );
+    assert_eq!(pick(&[("nightly", 2, true)], &none), None);
+    // The same version twice: the host used last, which comes first.
+    assert_eq!(
+        pick(&[("0.14.0", 2, true), ("0.14.0", 2, true)], &none),
+        Some(0)
     );
 }
 
@@ -451,7 +493,7 @@ fn test_download_reads_the_package_and_follows_no_redirect() {
     let dir = tempfile::tempdir().expect("tempdir");
     let dest = dir.path().join(update::NEW);
     let mut seen = Vec::new();
-    update::download(&host.base, &dest, 200_000, &mut |done, total| {
+    update::download(&host.client(), &dest, 200_000, &mut |done, total| {
         seen.push((done, total))
     })
     .expect("downloaded");
@@ -461,7 +503,7 @@ fn test_download_reads_the_package_and_follows_no_redirect() {
     // Another length than the host announced writes nothing.
     let big = dir.path().join("big");
     for size in [199_999, 200_001] {
-        let err = update::download(&host.base, &big, size, &mut |_, _| {
+        let err = update::download(&host.client(), &big, size, &mut |_, _| {
             panic!("a byte was taken")
         })
         .expect_err("size");
@@ -475,13 +517,42 @@ fn test_download_reads_the_package_and_follows_no_redirect() {
         body: Vec::new(),
     });
     let dest = dir.path().join("second");
-    let err = update::download(&moved.base, &dest, 0, &mut |_, _| {}).expect_err("302");
+    let err = update::download(&moved.client(), &dest, 0, &mut |_, _| {}).expect_err("302");
     assert!(err.contains("302"), "{err}");
     assert!(!dest.exists());
     let none = FakeHost::start(|_: &Req| refuse(404, "no_client_package", json!({})));
-    let err = update::download(&none.base, &dest, 0, &mut |_, _| {}).expect_err("404");
+    let err = update::download(&none.client(), &dest, 0, &mut |_, _| {}).expect_err("404");
     assert!(err.contains("refused by the test"), "{err}");
     assert!(!dest.exists());
+}
+
+/// The package of a pinned host comes over TLS, without the token; another
+/// certificate gives none.
+#[test]
+fn test_download_comes_over_tls_from_a_pinned_host() {
+    covers!("F-UPD-01", "F-CLT-12");
+    let bytes: Vec<u8> = (0..200_000u32).map(|i| i.to_le_bytes()[1]).collect();
+    let body = bytes.clone();
+    let host = FakeHost::start(move |_: &Req| Answer {
+        status: 200,
+        headers: String::new(),
+        body: body.clone(),
+    });
+    let identity = Arc::new(Identity::new());
+    host.show(Some(&identity));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dest = dir.path().join(update::NEW);
+    let pinned = host.client().with_pin(Fingerprint::of(identity.der()));
+    let get = |dest: &Path| update::download(&pinned, dest, 200_000, &mut |_, _| {});
+    get(&dest).expect("downloaded");
+    assert_eq!(fs::read(&dest).expect("read"), bytes);
+    let asked = host.last(update::PACKAGE_PATH);
+    assert_eq!((asked.auth, asked.tls), (None, true));
+    host.show(Some(&Arc::new(Identity::new())));
+    let other = dir.path().join("other");
+    get(&other).expect_err("another certificate");
+    assert!(!other.exists());
+    assert_eq!(host.requests().len(), 1);
 }
 
 #[test]

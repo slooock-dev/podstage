@@ -21,7 +21,7 @@ to a game on a Steam Deck, step by step.
 
 ### Connect a device
 
-[Add a device with a code](devices.md#add-a-device-with-a-code) · [Install the client on a Steam Deck](devices.md#install-the-client-on-a-steam-deck) · [Finish the first-run assistant](devices.md#finish-the-first-run-assistant) · [Sign in without a code](devices.md#sign-in-without-a-code) · [Use the client on another Linux PC](devices.md#use-the-client-on-another-linux-pc) · [Sign in a browser](devices.md#sign-in-a-browser) · [Pair Moonlight](devices.md#pair-moonlight) · [Use the Android app](devices.md#use-the-android-app) · [Limit a device to sandboxes](devices.md#limit-a-device-to-sandboxes) · [Remove a device](devices.md#remove-a-device) · [See what the client changes](devices.md#see-what-the-client-changes)
+[Add a device with a code](devices.md#add-a-device-with-a-code) · [Install the client on a Steam Deck](devices.md#install-the-client-on-a-steam-deck) · [Finish the first-run assistant](devices.md#finish-the-first-run-assistant) · [Sign in without a code](devices.md#sign-in-without-a-code) · [Use the client on another Linux PC](devices.md#use-the-client-on-another-linux-pc) · [Play from more than one PC](devices.md#play-from-more-than-one-pc) · [Sign in a browser](devices.md#sign-in-a-browser) · [Pair Moonlight](devices.md#pair-moonlight) · [Use the Android app](devices.md#use-the-android-app) · [Limit a device to sandboxes](devices.md#limit-a-device-to-sandboxes) · [Remove a device](devices.md#remove-a-device) · [See what the client changes](devices.md#see-what-the-client-changes)
 
 ### Play
 
@@ -33,7 +33,7 @@ to a game on a Steam Deck, step by step.
 
 ### Games
 
-[Share the Steam library](games.md#share-the-steam-library) · [Add from a source](games.md#add-from-a-source) · [Add a game by hand](games.md#add-a-game-by-hand) · [Limit a game to sandboxes](games.md#limit-a-game-to-sandboxes) · [Choose a prefix](games.md#choose-a-prefix) · [Mount folders and use variables](games.md#mount-folders-and-use-variables) · [Guard a game that also runs on the desktop](games.md#guard-a-game-that-also-runs-on-the-desktop) · [Set artwork](games.md#set-artwork) · [Rename or remove a game](games.md#rename-or-remove-a-game) · [Keep own copies of files](games.md#keep-own-copies-of-files)
+[Share the Steam library](games.md#share-the-steam-library) · [Share games without a desktop Steam](games.md#share-games-without-a-desktop-steam) · [Add from a source](games.md#add-from-a-source) · [Add a game by hand](games.md#add-a-game-by-hand) · [Limit a game to sandboxes](games.md#limit-a-game-to-sandboxes) · [Choose a prefix](games.md#choose-a-prefix) · [Mount folders and use variables](games.md#mount-folders-and-use-variables) · [Guard a game that also runs on the desktop](games.md#guard-a-game-that-also-runs-on-the-desktop) · [Set artwork](games.md#set-artwork) · [Rename or remove a game](games.md#rename-or-remove-a-game) · [Keep own copies of files](games.md#keep-own-copies-of-files)
 
 ### Saves
 
@@ -51,7 +51,7 @@ to a game on a Steam Deck, step by step.
 | [cli.md](cli.md) | command overview |
 | [configuration.md](configuration.md) | `podstage.toml`, ports, data paths, environment variables |
 | [architecture.md](architecture.md) | parts, session lifecycle, network, sandboxes, overlays, input isolation |
-| [security.md](security.md) | who gets in, what a device and a game can do, the certificate warning |
+| [security-guide.md](security-guide.md) | who gets in, what a device and a game can do, the certificate warning |
 | [container.md](container.md) | `podstage serve` in a container |
 | [android.md](android.md) | the experimental Android app: build, install, limits |
 | [migrating-with-an-agent.md](migrating-with-an-agent.md) | carrying a 0.9.5 or 0.10 config over |
@@ -63,6 +63,7 @@ to a game on a Steam Deck, step by step.
 | Sessions: start, stop, preview, quality | ✓ | ✓ (tray: start, stop, a status line) | start, stop, status |
 | Play the stream | no | client; Play in Chrome, Edge, Firefox from 155 on a computer | no |
 | Sandboxes, Steam login | ✓ | Play, client: new sandbox, streamed login | ✓ |
+| Steam games: install, update, remove | ✓ | client | `podstage steam` |
 | Non-Steam games, saves, art | ✓ | no | ✓ |
 | Setup checks and fixes | ✓ | tray: shows problems | ✓ |
 | Devices: invite, pair, allow, rights | ✓ | tray: opens the page | ✓ |

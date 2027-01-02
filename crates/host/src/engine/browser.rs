@@ -279,6 +279,9 @@ mod tests {
         hdr: false,
         pyrowave: false,
         fps_millihz: false,
+        own_guide: false,
+        sealed: false,
+        beside: false,
     };
 
     #[test]

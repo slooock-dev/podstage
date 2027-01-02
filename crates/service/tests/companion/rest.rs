@@ -42,6 +42,7 @@ impl Rig {
             prefixes: Vec::new(),
             kept: Vec::new(),
             app: None,
+            ends_with_app: false,
             mouse_keyboard: true,
             lan: None,
         };

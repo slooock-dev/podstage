@@ -1,0 +1,14 @@
+Why: a test of podstage reads the arrival reports its client writes with the parser the host steers by, and congestion was private to the crate.
+diff --git a/src/session/stream/video/mod.rs b/src/session/stream/video/mod.rs
+index eaab3e5..03785e4 100644
+--- a/src/session/stream/video/mod.rs
++++ b/src/session/stream/video/mod.rs
+@@ -16,7 +16,7 @@ use crate::session::stream::{StartSignal, StartWaiter};
+ use frame_hub::FrameHub;
+ 
+ pub(crate) mod client_fec;
+-pub(crate) mod congestion;
++pub mod congestion;
+ pub(crate) mod frame_hub;
+ mod gf16;
+ mod gso_socket;

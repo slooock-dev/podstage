@@ -1,0 +1,1648 @@
+Why: podstage lets a second device stream beside the one that plays, once the player agreed. The join of upstream is closed to an embedding program: it runs in the web server, asks over the native API and needs an owner, which a browser session has not. SessionManager::join_beside, beside and end_beside let a device in with a fixed permission, list and end it, told why in its last message; a guest whose control stream never connects shows as not connected. A connection becomes the guest's once a message of it opens with the guest's key, and is the only one from then on: the connect data travels in the clear, and a second connection under one key would repeat its nonces. A guest that joins drops a resume that still waits, or its next requests would take the client's own streams. tell_client and SessionSettings::client_says carry the program's own messages to and from the client that plays, under its key, and a gated host lists what it hears in DESCRIBE. A guest's stream is no larger, no faster and has no more bits than the client's, and is never PyroWave; a guest brings three pads at most, and its input that does not read is one line of the log. A guest's pad presses neither Home nor the button beside it (Steam opens its overlay or its quick access menu over the player's game with them), nor Home by Back held, and does not read the own_home of the client that plays.
+diff --git a/src/extensions.rs b/src/extensions.rs
+index f5e31bc..f683d78 100644
+--- a/src/extensions.rs
++++ b/src/extensions.rs
+@@ -315,6 +315,9 @@ pub struct HostOffers {
+ 	pub dynamic_hdr: bool,
+ 	/// The codecs that carry packed 4:4:4, see [`packed444_modes`].
+ 	pub packed444_modes: u8,
++	/// A program streams for others: the client that plays may speak to it
++	/// (`SessionSettings::client_says`). Clients send only what is listed.
++	pub program: bool,
+ }
+ 
+ /// Packed 4:4:4: a 4:2:0 stream whose samples are a 4:4:4 picture, for a client that has no 4:4:4
+@@ -368,6 +371,9 @@ pub fn control_ids(launch: &LaunchExtensions, offers: &HostOffers) -> Vec<u16> {
+ 	if offers.adaptive_bitrate {
+ 		ids.push(LINK_NOTICE_MESSAGE);
+ 	}
++	if offers.program {
++		ids.push(crate::session::stream::control::guests::TO_PROGRAM_MESSAGE);
++	}
+ 	// Listed only for a launch that asked: the client then knows the host answers each request.
+ 	if launch.rate_change {
+ 		ids.push(RATE_CHANGE_MESSAGE);
+@@ -553,6 +559,7 @@ mod tests {
+ 		usb: false,
+ 		dynamic_hdr: false,
+ 		packed444_modes: 0,
++		program: false,
+ 	};
+ 
+ 	#[test]
+@@ -622,6 +629,15 @@ mod tests {
+ 		assert!(!describe_lines(&LaunchExtensions::default(), &super::HostOffers::default()).contains("0x5538"));
+ 	}
+ 
++	#[test]
++	fn a_host_that_streams_for_others_lists_what_it_hears() {
++		let listed = |program| {
++			let offers = super::HostOffers { program, ..ADAPTIVE };
++			describe_lines(&LaunchExtensions::default(), &offers).contains(",0x5571\n")
++		};
++		assert!(listed(true) && !listed(false));
++	}
++
+ 	#[test]
+ 	fn a_rate_change_launch_lists_its_message() {
+ 		let mut params = HashMap::from([("rlRateChange".to_string(), "1".to_string())]);
+diff --git a/src/rtsp/mod.rs b/src/rtsp/mod.rs
+index b57c27f..d7b7153 100644
+--- a/src/rtsp/mod.rs
++++ b/src/rtsp/mod.rs
+@@ -297,6 +297,7 @@ impl RtspServer {
+ 				usb,
+ 				dynamic_hdr: self.video_config.dynamic_hdr,
+ 				packed444_modes: crate::extensions::packed444_modes(self.supported_codecs),
++				program: self.gate.is_some(),
+ 			},
+ 		));
+ 
+@@ -740,6 +741,7 @@ mod tests {
+ 				usb: false,
+ 				dynamic_hdr: false,
+ 				packed444_modes: 0,
++				program: false,
+ 			},
+ 		);
+ 		assert!(
+diff --git a/src/sandbox/suspend.rs b/src/sandbox/suspend.rs
+index af06f38..aa85981 100644
+--- a/src/sandbox/suspend.rs
++++ b/src/sandbox/suspend.rs
+@@ -23,7 +23,7 @@ pub(crate) struct Suspender {
+ }
+ 
+ impl Suspender {
+-	pub(super) fn new(cgroup: Option<PathBuf>, init_pid: i32, skip: Vec<i32>) -> Self {
++	pub(crate) fn new(cgroup: Option<PathBuf>, init_pid: i32, skip: Vec<i32>) -> Self {
+ 		Self { cgroup, init_pid, skip }
+ 	}
+ 
+diff --git a/src/session/handshake.rs b/src/session/handshake.rs
+index 6036c19..d1e3ba8 100644
+--- a/src/session/handshake.rs
++++ b/src/session/handshake.rs
+@@ -9,7 +9,7 @@ use async_shutdown::ShutdownManager;
+ use tokio::sync::watch;
+ 
+ use super::client_input::JoiningInput;
+-use super::manager::{GuestChoices, SessionShutdownReason};
++use super::manager::{GuestChoices, GuestStatus, SessionShutdownReason};
+ use super::{ActiveSession, GuestDevice, SessionKeyData, SessionKeysSender};
+ use crate::clients::Permissions;
+ use crate::extensions::HdrFormat;
+@@ -19,7 +19,7 @@ use crate::session::stream::cipher::SessionCiphers;
+ use crate::session::stream::client_ids::{Binding, ClientIds};
+ use crate::session::stream::control::GuestPermission;
+ use crate::session::stream::control::guests::GuestMedia;
+-use crate::session::stream::video::VideoStreamContext;
++use crate::session::stream::video::{VideoFormat, VideoStreamContext};
+ 
+ /// How long a joining device has for its RTSP handshake.
+ pub(crate) const GUEST_HANDSHAKE: Duration = Duration::from_secs(20);
+@@ -67,6 +67,33 @@ impl GuestHandshake {
+ 		}
+ 	}
+ 
++	/// A device that the program which streams for others lets in, with everything of a stream but
++	/// what its permission keeps back.
++	pub fn beside(
++		id: u32,
++		name: &str,
++		permission: GuestPermission,
++		permissions: JoiningInput,
++		fingerprint: &str,
++		keys: &SessionKeyData,
++	) -> Self {
++		let choices = GuestChoices {
++			media: GuestMedia::Full,
++			gamepad: None,
++			second_screen: false,
++		};
++		Self::new(id, name, Some(permission), permissions, fingerprint, choices, keys)
++	}
++
++	/// What [`super::manager::SessionManager::beside`] tells of it.
++	pub fn status(&self) -> Option<GuestStatus> {
++		Some(GuestStatus {
++			device: self.fingerprint.clone(),
++			permission: self.permission?,
++			connected: false,
++		})
++	}
++
+ 	/// The device whose streams start. Its input goes as far as its guest permission does.
+ 	fn device(&self) -> GuestDevice {
+ 		// A microphone alone sends no input.
+@@ -95,6 +122,7 @@ impl GuestHandshake {
+ 			media: self.choices.media,
+ 			gamepad: self.choices.gamepad,
+ 			fingerprint: self.fingerprint.clone(),
++			permission: self.permission,
+ 			second_screen: self.choices.second_screen,
+ 		}
+ 	}
+@@ -271,6 +299,29 @@ fn live_guest(slot: &mut Option<GuestHandshake>) -> Option<&mut GuestHandshake>
+ 	slot.as_mut()
+ }
+ 
++/// Seat a device that the program lets in beside the client. A resume that waits for its PLAY
++/// goes: once the device's handshake is over, the device's next request would take it, and with it
++/// the client's own streams.
++fn seat(slot: &mut Option<GuestHandshake>, resume: &mut ResumeState, guest: GuestHandshake) {
++	resume.clear();
++	*slot = Some(guest);
++}
++
++/// The stream of a guest that asks for `asked` beside the client's `running` one: no larger, no
++/// faster and with no more bits. Its encoder runs beside the client's, so a guest that asks for
++/// more would slow down the client's picture. A later rate change goes no higher than this.
++fn beside_running(running: &VideoStreamContext, asked: VideoStreamContext) -> VideoStreamContext {
++	VideoStreamContext {
++		width: asked.width.min(running.width),
++		height: asked.height.min(running.height),
++		fps: asked.fps.min(running.fps),
++		fps_millihz: asked.fps_millihz.min(running.fps_millihz),
++		bitrate: asked.bitrate.min(running.bitrate),
++		launch_bitrate_kbps: asked.launch_bitrate_kbps.min(running.launch_bitrate_kbps),
++		..asked
++	}
++}
++
+ /// Bind the keys of the handshake into the running session to `peer`, the address of its RTSP
+ /// SETUP: a joining guest's, or else a resume's that waits for its PLAY. False when neither runs.
+ fn bind_handshake(guest: &mut Option<GuestHandshake>, resume: &mut ResumeState, peer: std::net::IpAddr) -> bool {
+@@ -287,6 +338,11 @@ impl ActiveSession {
+ 		live_guest(&mut self.guest_handshake)
+ 	}
+ 
++	/// Seat a device that the program lets in beside the client.
++	pub(super) fn seat(&mut self, guest: GuestHandshake) {
++		seat(&mut self.guest_handshake, &mut self.resume, guest);
++	}
++
+ 	/// The stream IDs of the client whose handshake runs, if one does.
+ 	pub(super) fn handshake_ids(&mut self) -> Option<ClientIds> {
+ 		if let Some(guest) = self.guest_handshake() {
+@@ -321,12 +377,18 @@ impl ActiveSession {
+ 		audio: AudioStreamContext,
+ 		ciphers: SessionCiphers,
+ 	) -> Result<(), ()> {
+-		if let Some(mismatch) = self.guest_mismatch(&video, &audio) {
++		if let Some(mismatch) = guest_mismatch(&self.resume, &video, &audio) {
+ 			tracing::warn!("A guest cannot join: the running stream differs from what it asks for: {mismatch}.");
+ 			self.guest_handshake = None;
+ 			return Err(());
+ 		}
+ 		let guest = self.guest_handshake.as_mut().ok_or(())?;
++		// A second screen and the client's own second device have no permission.
++		let video = if guest.permission.is_some() {
++			beside_running(&self.resume.video, video)
++		} else {
++			video
++		};
+ 		guest.keys_tx.send_modify(|keys| keys.ciphers = ciphers);
+ 		guest.announced = Some((video, audio));
+ 		tracing::debug!("Stream contexts of guest {} received via RTSP ANNOUNCE.", guest.name);
+@@ -407,33 +469,35 @@ impl ActiveSession {
+ 		tracing::info!("Resuming active session: applying resume keys and resetting video frame counter.");
+ 		Ok(())
+ 	}
++}
+ 
+-	/// Whether a guest can join with these streams, and why not. A guest gets its own encoders on
+-	/// the session's capture and sound, so only what those fix has to match: the dynamic range,
+-	/// the audio layout and the codec of the sound.
+-	fn guest_mismatch(&self, video: &VideoStreamContext, audio: &AudioStreamContext) -> Option<String> {
+-		let (running, running_audio) = (&self.resume.video, &self.resume.audio);
+-		let differences = [
+-			(running.dynamic_range != video.dynamic_range).then(|| {
++/// Whether a guest can join with these streams, and why not. A guest gets its own encoders on
++/// the session's capture and sound, so only what those fix has to match: the dynamic range,
++/// the audio layout and the codec of the sound. No guest gets PyroWave: it takes compute time of
++/// the GPU that the game needs.
++fn guest_mismatch(running: &ResumeState, video: &VideoStreamContext, audio: &AudioStreamContext) -> Option<String> {
++	let (running, running_audio) = (&running.video, &running.audio);
++	let differences = [
++		(video.video_format == VideoFormat::PyroWave).then(|| "no PyroWave for a guest".to_string()),
++		(running.dynamic_range != video.dynamic_range).then(|| {
++			format!(
++				"dynamic range {:?} (asked: {:?})",
++				running.dynamic_range, video.dynamic_range
++			)
++		}),
++		(running_audio.codec != audio.codec)
++			.then(|| format!("audio codec {} (asked: {})", running_audio.codec, audio.codec)),
++		(running_audio.audio_config.channels != audio.audio_config.channels
++			|| running_audio.audio_config.high_quality != audio.audio_config.high_quality)
++			.then(|| {
+ 				format!(
+-					"dynamic range {:?} (asked: {:?})",
+-					running.dynamic_range, video.dynamic_range
++					"audio {:?} (asked: {:?})",
++					running_audio.audio_config.channels, audio.audio_config.channels
+ 				)
+ 			}),
+-			(running_audio.codec != audio.codec)
+-				.then(|| format!("audio codec {} (asked: {})", running_audio.codec, audio.codec)),
+-			(running_audio.audio_config.channels != audio.audio_config.channels
+-				|| running_audio.audio_config.high_quality != audio.audio_config.high_quality)
+-				.then(|| {
+-					format!(
+-						"audio {:?} (asked: {:?})",
+-						running_audio.audio_config.channels, audio.audio_config.channels
+-					)
+-				}),
+-		];
+-		let differences: Vec<String> = differences.into_iter().flatten().collect();
+-		(!differences.is_empty()).then(|| differences.join(", "))
+-	}
++	];
++	let differences: Vec<String> = differences.into_iter().flatten().collect();
++	(!differences.is_empty()).then(|| differences.join(", "))
+ }
+ 
+ #[cfg(test)]
+@@ -442,7 +506,6 @@ mod tests {
+ 	use crate::config::Config;
+ 	use crate::session::client_input::ClientInput;
+ 	use crate::session::manager::SessionSettings;
+-	use crate::session::stream::video::VideoFormat;
+ 
+ 	fn keys(id: i64) -> SessionKeyData {
+ 		SessionKeyData::new(vec![0x42; 16], id)
+@@ -574,6 +637,90 @@ mod tests {
+ 		assert!(!bind_handshake(&mut joining, &mut resume, FIRST));
+ 	}
+ 
++	/// The handshake of a device beside the client is the only one from then on. Were a resume to
++	/// wait under it, the device would get the client's own stream once its handshake is over.
++	#[test]
++	fn a_device_beside_the_client_never_takes_its_resume() {
++		let (video, audio) = stream_contexts(VideoFormat::Av1);
++		let mut resume = ResumeState::new(video, audio);
++		resume.stage(unbound(1));
++		let mut joining = None;
++		seat(&mut joining, &mut resume, guest(&unbound(5)));
++		assert!(bind_handshake(&mut joining, &mut resume, SECOND));
++		joining = None;
++		assert!(!bind_handshake(&mut joining, &mut resume, SECOND));
++		assert!(resume.pending_keys().is_none());
++	}
++
++	/// What a guest asks for costs the host at most what the client's stream does: never a larger
++	/// picture, more of them or more bits, and no codec that its client is not known to play.
++	#[test]
++	fn a_guest_s_stream_is_no_larger_than_the_client_s() {
++		let (running, audio) = stream_contexts(VideoFormat::Hevc);
++		let running = VideoStreamContext {
++			launch_bitrate_kbps: 25_000,
++			..running
++		};
++		let asks = |width, height, fps, kbps: u32| VideoStreamContext {
++			width,
++			height,
++			fps,
++			fps_millihz: fps * 1000,
++			bitrate: kbps as usize,
++			launch_bitrate_kbps: kbps,
++			video_format: VideoFormat::H264,
++			..running.clone()
++		};
++		let got = |asked| {
++			let video = beside_running(&running, asked);
++			assert_eq!(video.video_format, VideoFormat::H264, "its own codec");
++			let rate = (video.fps, video.fps_millihz);
++			(
++				(video.width, video.height),
++				rate,
++				video.bitrate,
++				video.launch_bitrate_kbps,
++			)
++		};
++		let large = got(asks(8192, 8192, 240, 500_000));
++		assert_eq!(large, ((1920, 1080), (60, 60_000), 20_000, 25_000));
++		let small = got(asks(1280, 720, 30, 5_000));
++		assert_eq!(small, ((1280, 720), (30, 30_000), 5_000, 5_000));
++
++		let running = ResumeState::new(running.clone(), audio.clone());
++		for (codec, joins) in [
++			(VideoFormat::H264, true),
++			(VideoFormat::Hevc, true),
++			(VideoFormat::Av1, true),
++			(VideoFormat::PyroWave, false),
++		] {
++			let (video, _) = stream_contexts(codec);
++			assert_eq!(guest_mismatch(&running, &video, &audio).is_none(), joins, "{codec:?}");
++		}
++	}
++
++	/// A device let in to watch may send nothing, one that plays along its pads alone, also in a
++	/// session without a limit of its own and for a device that asks for more.
++	#[test]
++	fn a_device_beside_the_client_gets_its_pads_at_most() {
++		let pads = Permissions::CONTROLLER;
++		let no_keys = Permissions::INPUT & !(Permissions::MOUSE | Permissions::KEYBOARD);
++		for limit in [u32::MAX, no_keys] {
++			let client = ClientInput::new(&SessionSettings {
++				input_limit: limit,
++				..SessionSettings::from(&Config::default())
++			});
++			for (permission, input) in [(GuestPermission::View, 0), (GuestPermission::Controller, pads)] {
++				let joining = client.joining(Permissions(permission.input()));
++				let guest = GuestHandshake::beside(1, "guest", permission, joining, "second", &unbound(1));
++				let device = guest.device();
++				assert_eq!((device.input, device.device_input), (input, input), "{permission:?}");
++				let status = guest.status().expect("a guest with a permission");
++				assert_eq!((status.device.as_str(), status.connected), ("second", false));
++			}
++		}
++	}
++
+ 	#[test]
+ 	fn announce_without_staged_resume_returns_no_staged_resume() -> Result<(), &'static str> {
+ 		let (video, audio) = stream_contexts(VideoFormat::Av1);
+diff --git a/src/session/manager.rs b/src/session/manager.rs
+index 1e52c11..bb630d8 100644
+--- a/src/session/manager.rs
++++ b/src/session/manager.rs
+@@ -23,7 +23,7 @@ use crate::session::stream::cipher::SessionCiphers;
+ use crate::session::stream::client_ids::{Binding, ClientIds};
+ use crate::session::stream::control::guests::GuestMedia;
+ use crate::session::stream::control::input::pointer::OWNER;
+-use crate::session::stream::control::{ControlStreamConfig, GuestJoin};
++use crate::session::stream::control::{ControlStreamConfig, GuestJoin, GuestPermission};
+ use crate::session::stream::video::{
+ 	StatsSender, StreamEvent, StreamInfo, Thumbnails, VideoStreamConfig, VideoStreamContext,
+ };
+@@ -90,6 +90,40 @@ pub(crate) enum Join {
+ 	Refused(&'static str),
+ }
+ 
++/// A device that streams beside the client of the running session, for a program that streams for
++/// others: that program has asked the client already ([`SessionManager::join_beside`]).
++#[derive(Clone, Debug)]
++pub struct GuestRequest {
++	/// The device's certificate fingerprint, or another name that stays its own.
++	pub device: String,
++	/// Its name, for the log.
++	pub name: String,
++	pub keys: SessionKeyData,
++	/// What it may send. It holds for the whole stream: a device that gets another one joins again.
++	pub permission: GuestPermission,
++}
++
++/// Why a device does not stream beside the client.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum GuestRefusal {
++	/// No gated RTSP server holds the manager: the device's streams would go to any address.
++	Ungated,
++	/// No streams run that it could join.
++	NotStreaming,
++	/// Another device's handshake runs.
++	Busy,
++}
++
++/// A device that streams beside the client, or whose handshake runs.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct GuestStatus {
++	pub device: String,
++	pub permission: GuestPermission,
++	/// Whether its control stream is connected. Until then nothing ends its streams but the
++	/// program: a device that goes away between PLAY and its control stream leaves no sign.
++	pub connected: bool,
++}
++
+ /// A snapshot of the current session.
+ #[derive(Clone, Debug)]
+ pub struct SessionStatus {
+@@ -142,6 +176,11 @@ pub struct SessionSettings {
+ 	/// Small copies of the streamed picture, for a program that shows them. Read when the manager
+ 	/// is made, not with a later change of the settings. Not part of [`Config`].
+ 	pub thumbnails: Option<Thumbnails>,
++	/// Where a program that streams for others hears what the client that streams the session says
++	/// in the program's own words
++	/// ([`TO_PROGRAM_MESSAGE`](super::stream::control::guests::TO_PROGRAM_MESSAGE)). Only a message
++	/// under that client's key counts: a device beside it is never heard. Not part of [`Config`].
++	pub client_says: Option<broadcast::Sender<Vec<u8>>>,
+ }
+ 
+ impl From<&Config> for SessionSettings {
+@@ -156,6 +195,7 @@ impl From<&Config> for SessionSettings {
+ 			sandbox: config.sandbox.clone(),
+ 			input_limit: u32::MAX,
+ 			thumbnails: None,
++			client_says: None,
+ 		}
+ 	}
+ }
+@@ -951,6 +991,83 @@ impl SessionManager {
+ 		Join::Joins
+ 	}
+ 
++	/// Let a device stream beside the client of the running session: its RTSP handshake follows,
++	/// within [`super::handshake::GUEST_HANDSHAKE`]. The program that streams for others has asked
++	/// the client and decides who may join; the guest list and `guest_join` take no part. A device
++	/// that streams beside the client already starts anew.
++	///
++	/// Both handshakes run over one RTSP port, and a guest's goes first: the program lets none in
++	/// while the client itself resumes. The client's own resume drops a guest's handshake.
++	pub async fn join_beside(&self, request: GuestRequest) -> Result<(), GuestRefusal> {
++		if !self.gated() {
++			return Err(GuestRefusal::Ungated);
++		}
++		let keys = self.arriving(request.keys);
++		let mut guard = self.inner.lock().await;
++		let inner = &mut *guard;
++		let session = inner.session.as_mut().ok_or(GuestRefusal::NotStreaming)?;
++		if session.stop.is_shutdown_triggered() {
++			return Err(GuestRefusal::NotStreaming);
++		}
++		let input = (session.input_permissions).joining(Permissions(request.permission.input()));
++		let active = session.active_mut().ok_or(GuestRefusal::NotStreaming)?;
++		if (active.guest_handshake()).is_some_and(|guest| guest.fingerprint != request.device) {
++			return Err(GuestRefusal::Busy);
++		}
++		if let Some(link) = active.guest_of(&request.device) {
++			link.end(SessionShutdownReason::GuestLeft);
++		}
++		let id = inner.guest_list.next_id();
++		tracing::info!("Device {} joins beside the client as number {id}.", request.name);
++		active.seat(GuestHandshake::beside(
++			id,
++			&request.name,
++			request.permission,
++			input,
++			&request.device,
++			&keys,
++		));
++		Ok(())
++	}
++
++	/// Tell the client that streams the session something in the program's own words: a control
++	/// message under its key,
++	/// [`TO_CLIENT_MESSAGE`](super::stream::control::guests::TO_CLIENT_MESSAGE). False while it is
++	/// not connected. What it says comes through [`SessionSettings::client_says`].
++	pub async fn tell_client(&self, body: Vec<u8>) -> bool {
++		let guard = self.inner.lock().await;
++		guard.active().is_some_and(|active| active.controls.guests.tell_owner(body))
++	}
++
++	/// The devices that stream beside the client, and the one whose handshake runs.
++	pub async fn beside(&self) -> Vec<GuestStatus> {
++		let mut guard = self.inner.lock().await;
++		let Some(active) = guard.session.as_mut().and_then(CurrentSession::active_mut) else {
++			return Vec::new();
++		};
++		let joining = active.guest_handshake().and_then(|guest| guest.status());
++		let mut devices = active.controls.guests.statuses();
++		devices.extend(joining);
++		devices
++	}
++
++	/// End the stream of `device` beside the client, or its handshake, with `farewell` as the last
++	/// message before the end of its stream: why, in the program's own words. Whether there was one.
++	pub async fn end_beside(&self, device: &str, farewell: Vec<u8>) -> bool {
++		let mut guard = self.inner.lock().await;
++		let Some(active) = guard.session.as_mut().and_then(CurrentSession::active_mut) else {
++			return false;
++		};
++		let joining = (active.guest_handshake).take_if(|guest| guest.fingerprint == device);
++		let streaming = active.guest_of(device);
++		if let Some(link) = &streaming {
++			tracing::info!("The stream of {} beside the client ends.", link.name);
++			link.bid(farewell);
++			link.end(SessionShutdownReason::GuestRemoved);
++		}
++		joining.is_some() || streaming.is_some()
++	}
++
+ 	/// Nobody answered the join of device `id` in time. Whether it still waited.
+ 	pub(crate) async fn give_up_join(&self, id: u32) -> bool {
+ 		let gave_up = self.inner.lock().await.guest_list.give_up(id);
+@@ -1627,4 +1744,26 @@ mod tests {
+ 			});
+ 		}
+ 	}
++
++	/// A device joins only a gated manager's streams that run: without a gate its streams would go
++	/// to any address, and before the client streams there is no capture to share.
++	#[test]
++	fn a_device_joins_only_streams_that_run() {
++		let request = || GuestRequest {
++			device: "second".to_string(),
++			name: "second".to_string(),
++			keys: SessionKeyData::new(vec![1; 16], 1),
++			permission: GuestPermission::View,
++		};
++		for (gated, refusal) in [(false, GuestRefusal::Ungated), (true, GuestRefusal::NotStreaming)] {
++			with_manager(gated, async |manager| {
++				assert_eq!(manager.join_beside(request()).await, Err(refusal), "no session");
++				hold_session(manager).await;
++				assert_eq!(manager.join_beside(request()).await, Err(refusal), "no streams");
++				assert_eq!(manager.beside().await, []);
++				assert!(!manager.end_beside("second", Vec::new()).await);
++				assert!(!manager.tell_client(Vec::new()).await);
++			});
++		}
++	}
+ }
+diff --git a/src/session/mod.rs b/src/session/mod.rs
+index a90dee2..5aa615e 100644
+--- a/src/session/mod.rs
++++ b/src/session/mod.rs
+@@ -410,7 +410,7 @@ impl LaunchedSession {
+ 			keepalive: KeepAlive::new(),
+ 			kick_gamestream: Arc::new(AtomicBool::new(false)),
+ 			link: crate::session::stream::control::LinkStats::following(video_handle.key_frame_wait()),
+-			guests: GuestLinks::default(),
++			guests: GuestLinks::heard_by(settings.client_says.clone()),
+ 			quick_suspend: Arc::new(quick_suspend::QuickSuspend::new(application.suspender())),
+ 		};
+ 
+@@ -544,6 +544,7 @@ impl ActiveSession {
+ 			media,
+ 			gamepad,
+ 			fingerprint,
++			permission,
+ 			second_screen,
+ 		} = device;
+ 		let guest_stop = ShutdownManager::new();
+@@ -654,6 +655,9 @@ impl ActiveSession {
+ 			media,
+ 			microphone,
+ 			fingerprint,
++			permission,
++			connected: Default::default(),
++			farewell: Default::default(),
+ 			second_screen,
+ 		}));
+ 		Ok(())
+@@ -775,6 +779,8 @@ pub(crate) struct GuestDevice {
+ 	pub gamepad: Option<crate::session::stream::control::input::virtual_pad::ProfileKind>,
+ 	/// The certificate fingerprint of its device.
+ 	pub fingerprint: String,
++	/// What it was let in with; `None` for the session's own second device.
++	pub permission: Option<crate::session::stream::control::GuestPermission>,
+ 	/// It is the owner's device's second screen: it streams the compositor's second output.
+ 	pub second_screen: bool,
+ }
+diff --git a/src/session/stream/control/guests.rs b/src/session/stream/control/guests.rs
+index 068a29e..6f348ba 100644
+--- a/src/session/stream/control/guests.rs
++++ b/src/session/stream/control/guests.rs
+@@ -7,20 +7,21 @@
+ //! `controller-keyboard-mouse` the shared keyboard and the one pointer (see
+ //! [`super::input::pointer`]). Everything else a guest asks for is the owner's to ask.
+ 
+-use std::collections::HashMap;
++use std::collections::{HashMap, VecDeque};
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, Mutex};
+ use std::time::{Duration, Instant};
+ 
+ use async_shutdown::ShutdownManager;
+ use serde::{Deserialize, Serialize};
++use tokio::sync::broadcast;
+ 
+ use super::client::Client;
+ use super::input::InputHandler;
+ use crate::clients::Permissions;
+ 
+ use crate::session::SessionKeysReceiver;
+-use crate::session::manager::SessionShutdownReason;
++use crate::session::manager::{GuestStatus, SessionShutdownReason};
+ use crate::session::stream::StartSignal;
+ use crate::session::stream::video::VideoStreamHandle;
+ 
+@@ -117,11 +118,27 @@ pub(crate) struct GuestLink {
+ 	pub microphone: Option<u64>,
+ 	/// The certificate fingerprint of the guest's device.
+ 	pub fingerprint: String,
++	/// What the guest was let in with.
++	pub permission: Option<GuestPermission>,
++	/// Whether its control stream connected.
++	pub connected: AtomicBool,
++	/// The program's last message to it, before the end of its stream.
++	pub farewell: Mutex<Option<Vec<u8>>>,
+ 	/// It is the owner's device's second screen, not a guest's stream.
+ 	pub second_screen: bool,
+ }
+ 
+ impl GuestLink {
++	/// Tell the guest why before its streams end.
++	pub(crate) fn bid(&self, farewell: Vec<u8>) {
++		*self.farewell.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(farewell);
++	}
++
++	/// What the guest is told before its streams end, once.
++	pub(super) fn farewell(&self) -> Option<Vec<u8>> {
++		(self.farewell.lock().unwrap_or_else(|poisoned| poisoned.into_inner())).take()
++	}
++
+ 	/// End the guest's streams, and give the pointer back to the owner.
+ 	pub(crate) fn end(&self, reason: SessionShutdownReason) {
+ 		self.input.leave();
+@@ -138,9 +155,27 @@ pub(crate) struct GuestLinks {
+ 	owner_connected: Arc<AtomicBool>,
+ 	/// The fingerprints of the devices that joined the game as guests.
+ 	joined: Arc<Mutex<std::collections::HashSet<String>>>,
++	/// What the program that streams for others tells the owner's device.
++	to_owner: Arc<Mutex<VecDeque<Vec<u8>>>>,
++	/// Where that program hears the owner's device.
++	program: Option<broadcast::Sender<Vec<u8>>>,
+ }
+ 
++/// What a program that streams for others and its client say to each other, such as whether a
++/// device may join. They own the bodies. The host lists the second in `DESCRIBE`: a client sends
++/// only what is listed.
++pub(crate) const TO_CLIENT_MESSAGE: u16 = 0x5570;
++pub(crate) const TO_PROGRAM_MESSAGE: u16 = 0x5571;
++
+ impl GuestLinks {
++	/// The guests of a new session, whose owner's device `program` hears.
++	pub(crate) fn heard_by(program: Option<broadcast::Sender<Vec<u8>>>) -> Self {
++		Self {
++			program,
++			..Self::default()
++		}
++	}
++
+ 	pub(crate) fn owner_connected(&self) -> bool {
+ 		self.owner_connected.load(Ordering::Relaxed)
+ 	}
+@@ -149,6 +184,27 @@ impl GuestLinks {
+ 		self.owner_connected.store(connected, Ordering::Relaxed);
+ 	}
+ 
++	/// Tell the owner's device something. False while it is not connected, which drops the message.
++	pub(crate) fn tell_owner(&self, body: Vec<u8>) -> bool {
++		let connected = self.owner_connected();
++		if connected {
++			(self.to_owner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())).push_back(body);
++		}
++		connected
++	}
++
++	/// The next message for the owner's device.
++	pub(super) fn for_owner(&self) -> Option<Vec<u8>> {
++		(self.to_owner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())).pop_front()
++	}
++
++	/// The owner's device said something: a message sealed with its key. A guest's never comes here.
++	pub(super) fn owner_said(&self, body: &[u8]) {
++		if let Some(program) = &self.program {
++			let _ = program.send(body.to_vec());
++		}
++	}
++
+ 	pub(crate) fn add(&self, link: Arc<GuestLink>) {
+ 		// The owner's second screen is no guest.
+ 		if !link.second_screen {
+@@ -199,6 +255,20 @@ impl GuestLinks {
+ 			.cloned()
+ 	}
+ 
++	/// The guests with a permission whose streams run.
++	pub(crate) fn statuses(&self) -> Vec<GuestStatus> {
++		(self.lock().iter())
++			.filter(|link| !link.stop.is_shutdown_triggered())
++			.filter_map(|link| {
++				Some(GuestStatus {
++					device: link.fingerprint.clone(),
++					permission: link.permission?,
++					connected: link.connected.load(Ordering::Relaxed),
++				})
++			})
++			.collect()
++	}
++
+ 	/// The guest whose connect carries `data`.
+ 	pub(crate) fn find(&self, data: u32) -> Option<Arc<GuestLink>> {
+ 		self.lock()
+diff --git a/src/session/stream/control/input/gamepad.rs b/src/session/stream/control/input/gamepad.rs
+index 6b82149..2890f1c 100644
+--- a/src/session/stream/control/input/gamepad.rs
++++ b/src/session/stream/control/input/gamepad.rs
+@@ -46,6 +46,11 @@ pub struct HomeButtonConfig {
+ 	/// program that streams for the clients keeps a clone and sets it for each of them.
+ 	#[serde(skip)]
+ 	pub own_home: Arc<AtomicBool>,
++
++	/// The pads never press Home: a guest's. It would open the host's overlay over the game of the
++	/// device that plays.
++	#[serde(skip)]
++	pub no_home: bool,
+ }
+ 
+ impl Default for HomeButtonConfig {
+@@ -56,6 +61,7 @@ impl Default for HomeButtonConfig {
+ 			rumble_intensity: 0.5,
+ 			suppress_home: false,
+ 			own_home: Arc::default(),
++			no_home: false,
+ 		}
+ 	}
+ }
+diff --git a/src/session/stream/control/input/mod.rs b/src/session/stream/control/input/mod.rs
+index 1b4fc6a..edd8089 100644
+--- a/src/session/stream/control/input/mod.rs
++++ b/src/session/stream/control/input/mod.rs
+@@ -115,6 +115,20 @@ impl InputEvent {
+ 		}
+ 	}
+ 
++	/// The client's number of the pad that this is about.
++	fn pad(&self) -> Option<u16> {
++		match self {
++			Self::GamepadInfo(pad) => Some(pad.index.into()),
++			Self::GamepadTouch(touch) => Some(touch.index.into()),
++			Self::GamepadMotion(motion) => Some(motion.index.into()),
++			Self::GamepadBattery(battery) => Some(battery.index.into()),
++			Self::GamepadUpdate(update) => Some(update.index),
++			Self::ControllerIdentity(identity) => Some(identity.index.into()),
++			Self::PadSound(message) => Some(message.pad().into()),
++			_ => None,
++		}
++	}
++
+ 	fn from_bytes(buffer: &[u8]) -> Result<Self, ()> {
+ 		if buffer.len() < 4 {
+ 			tracing::warn!(
+@@ -204,6 +218,8 @@ struct Trouble {
+ 	no_pad: AtomicBool,
+ 	/// When the client last sent input that it may not send.
+ 	refused: std::sync::Mutex<Option<Instant>>,
++	/// A guest sent input that does not read, and the log says so.
++	garbled: AtomicBool,
+ }
+ 
+ /// How long refused input is a problem after the last of it.
+@@ -242,6 +258,10 @@ impl Client {
+ 	}
+ }
+ 
++/// The pads a guest brings at most. Most games have four places for players: a guest with more
++/// pads would leave none for the owner.
++const GUEST_PADS: u16 = 3;
++
+ /// The inputs a guest never sends: its touch and pen would fight the owner's.
+ const GUEST_NEVER: u32 = Permissions::TOUCH | Permissions::PEN;
+ 
+@@ -341,6 +361,10 @@ impl InputHandler {
+ 			stop,
+ 			GamepadConfig {
+ 				profile_override: gamepad,
++				home_button: gamepad::HomeButtonConfig {
++					no_home: true,
++					..self.gamepad_config.home_button.clone()
++				},
+ 				// The microphone in the session is the owner's.
+ 				sound: (self.gamepad_config.sound.clone()).map(|sound| PadSoundConfig {
+ 					microphone: false,
+@@ -612,7 +636,9 @@ impl InputHandler {
+ 						.map_err(|e| tracing::warn!("Failed to send gamepad event: {e}"))?;
+ 				},
+ 				Client::Guest { id, .. } => {
+-					if let Err(e) = self.gamepad_tx.try_send((gamepad_event, feedback)) {
++					if gamepad_event.pad().is_some_and(|pad| pad >= GUEST_PADS) {
++						tracing::trace!("Dropping an event of a further pad of guest {id}.");
++					} else if let Err(e) = self.gamepad_tx.try_send((gamepad_event, feedback)) {
+ 						tracing::debug!("Dropping a gamepad event of guest {id}: {e}");
+ 					}
+ 				},
+@@ -652,9 +678,23 @@ impl InputHandler {
+ 	}
+ 
+ 	pub async fn handle_raw_input(&self, event: &[u8], feedback: mpsc::Sender<FeedbackCommand>) -> Result<(), ()> {
+-		let event = InputEvent::from_bytes(event)?;
++		let event = match self.client {
++			Client::Owner => InputEvent::from_bytes(event)?,
++			Client::Guest { id, .. } => self.guest_event(id, event)?,
++		};
+ 		self.handle_input(event, feedback).await
+ 	}
++
++	/// An input of guest `id`. The first that does not read is a line of the log, the others are
++	/// none: a guest could fill the host's disk with them.
++	fn guest_event(&self, id: u32, event: &[u8]) -> Result<InputEvent, ()> {
++		let quiet = tracing::subscriber::NoSubscriber::default();
++		let event = tracing::subscriber::with_default(quiet, || InputEvent::from_bytes(event));
++		if event.is_err() && !self.trouble.garbled.swap(true, Ordering::Relaxed) {
++			tracing::warn!("Guest {id} sends input that does not read; no more lines about it.");
++		}
++		event
++	}
+ }
+ 
+ /// Per-gamepad slot holding the virtual pad, remap state, and rumble tracking.
+@@ -984,7 +1024,7 @@ async fn run_gamepad_handler(
+ 
+ 				match gamepads[gamepad_touch.index as usize].as_mut() {
+ 					Some(slot) => slot.gamepad.touch(&gamepad_touch),
+-					None => tracing::warn!(
++					None => tracing::debug!(
+ 						"Received touch for gamepad {}, but no gamepad is connected.",
+ 						gamepad_touch.index
+ 					),
+@@ -1004,7 +1044,7 @@ async fn run_gamepad_handler(
+ 
+ 				match gamepads[gamepad_motion.index as usize].as_mut() {
+ 					Some(slot) => slot.gamepad.set_motion(&gamepad_motion),
+-					None => tracing::warn!(
++					None => tracing::debug!(
+ 						"Received motion for gamepad {}, but no gamepad is connected.",
+ 						gamepad_motion.index
+ 					),
+@@ -1024,7 +1064,7 @@ async fn run_gamepad_handler(
+ 
+ 				match gamepads[gamepad_battery.index as usize].as_mut() {
+ 					Some(slot) => slot.gamepad.set_battery(&gamepad_battery),
+-					None => tracing::warn!(
++					None => tracing::debug!(
+ 						"Received battery for gamepad {}, but no gamepad is connected.",
+ 						gamepad_battery.index
+ 					),
+@@ -1198,6 +1238,108 @@ fn second_screen_point(point: (f64, f64), screen: (f64, f64), stream: (u32, u32)
+ mod tests {
+ 	use super::InputEvent;
+ 
++	/// The handler of `client`'s input, and the pad events that pass it.
++	fn handler(client: super::Client) -> (super::InputHandler, super::mpsc::Receiver<(InputEvent, PadFeedback)>) {
++		let (gamepad_tx, pads) = super::mpsc::channel(64);
++		let handler = super::InputHandler {
++			compositor: super::CompositorInput::new(1920, 1080),
++			gamepad_tx,
++			permissions: std::sync::Arc::new(super::Permissions::CONTROLLER.into()),
++			gamepad_config: Default::default(),
++			device_tag: "test".to_string(),
++			pointer: Default::default(),
++			client,
++			keys_down: Default::default(),
++			trouble: Default::default(),
++		};
++		(handler, pads)
++	}
++
++	type PadFeedback = super::mpsc::Sender<super::FeedbackCommand>;
++
++	const GUEST: super::Client = super::Client::Guest {
++		id: 1,
++		stream: (1280, 720),
++		second_screen: false,
++	};
++
++	/// A guest brings three pads at most: every event of a further one goes by. The client that
++	/// plays has all its pads.
++	#[tokio::test]
++	async fn a_guest_brings_three_pads_at_most() {
++		use super::InputEventType::*;
++		let kinds = [
++			GamepadUpdate,
++			GamepadInfo,
++			GamepadTouch,
++			GamepadMotion,
++			GamepadBattery,
++			ControllerIdentity,
++		]
++		.map(|kind| kind as u32);
++		for (client, most) in [(GUEST, 3), (super::Client::Owner, 16)] {
++			let (handler, mut pads) = handler(client);
++			for kind in kinds {
++				let mut passed = Vec::new();
++				for pad in 0..16u8 {
++					let mut event = kind.to_le_bytes().to_vec();
++					// The kind of a motion is 1 or 2.
++					let mut body = [0; 64];
++					body[1] = 1;
++					let at = if kind == kinds[0] { 2 } else { 0 };
++					body[at] = pad;
++					event.extend(body);
++					let (feedback, _) = super::mpsc::channel(1);
++					assert!(handler.handle_raw_input(&event, feedback).await.is_ok(), "{kind:#x}");
++					if pads.try_recv().is_ok() {
++						passed.push(pad);
++					}
++				}
++				assert_eq!(passed, Vec::from_iter(0..most), "{client:?}: {kind:#x}");
++			}
++		}
++	}
++
++	/// What a guest sends that does not read is a line of the log once, however much of it comes:
++	/// else it could fill the host's disk. The client's own stays as it is.
++	#[test]
++	fn a_guest_s_malformed_input_is_one_line() {
++		use std::sync::Arc;
++		use std::sync::atomic::{AtomicUsize, Ordering};
++		struct Lines(Arc<AtomicUsize>);
++		impl tracing::Subscriber for Lines {
++			fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
++				*metadata.level() <= tracing::Level::INFO
++			}
++			fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
++				tracing::span::Id::from_u64(1)
++			}
++			fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
++			fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
++			fn event(&self, _: &tracing::Event<'_>) {
++				self.0.fetch_add(1, Ordering::Relaxed);
++			}
++			fn enter(&self, _: &tracing::span::Id) {}
++			fn exit(&self, _: &tracing::span::Id) {}
++		}
++		let runtime = tokio::runtime::Builder::new_current_thread()
++			.build()
++			.expect("a runtime");
++		for (client, lines) in [(GUEST, 1), (super::Client::Owner, 3 * 20)] {
++			let (handler, _pads) = handler(client);
++			let logged = Arc::new(AtomicUsize::new(0));
++			tracing::subscriber::with_default(Lines(logged.clone()), || {
++				for _ in 0..20 {
++					for event in [&[1][..], &[0xFF; 8], &[0x0C, 0, 0, 0, 1]] {
++						let (feedback, _) = super::mpsc::channel(1);
++						assert!(runtime.block_on(handler.handle_raw_input(event, feedback)).is_err());
++					}
++				}
++			});
++			assert_eq!(logged.load(Ordering::Relaxed), lines, "{client:?}");
++		}
++	}
++
+ 	#[test]
+ 	fn a_second_screen_point_lands_on_the_second_output() {
+ 		assert_eq!(
+diff --git a/src/session/stream/control/input/remap.rs b/src/session/stream/control/input/remap.rs
+index 7265ccb..013efa0 100644
+--- a/src/session/stream/control/input/remap.rs
++++ b/src/session/stream/control/input/remap.rs
+@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::time::{Duration, Instant};
+ 
+ use super::gamepad::GamepadConfig;
++use super::virtual_pad::buttons;
+ 
+ /// Transition that occurred during the last [`HoldToHome::apply`] or
+ /// [`HoldToHome::advance`] call. Used by the caller to react to state changes
+@@ -59,6 +60,8 @@ pub struct HoldToHome {
+ 	suppress_home: bool,
+ 	/// See `HomeButtonConfig::own_home`.
+ 	own_home: Arc<AtomicBool>,
++	/// See `HomeButtonConfig::no_home`.
++	no_home: bool,
+ 	/// The last passthrough flags (all buttons except source and optionally Home).
+ 	/// Stored so `advance()` can reuse them when the timer fires, preserving
+ 	/// other button state that might not be re-sent by the client.
+@@ -77,6 +80,7 @@ impl HoldToHome {
+ 			source_pressed: false,
+ 			suppress_home: config.home_button.suppress_home,
+ 			own_home: config.home_button.own_home.clone(),
++			no_home: config.home_button.no_home,
+ 			last_passthrough: 0,
+ 		}
+ 	}
+@@ -84,7 +88,7 @@ impl HoldToHome {
+ 	/// The source button while the remap applies. Without it nothing stays pending: a deadline that
+ 	/// `advance` never reaches would wake the timer again and again.
+ 	fn source(&mut self) -> Option<u32> {
+-		if self.own_home.load(Ordering::Relaxed) {
++		if self.no_home || self.own_home.load(Ordering::Relaxed) {
+ 			self.state = State::Inactive;
+ 			return None;
+ 		}
+@@ -94,6 +98,12 @@ impl HoldToHome {
+ 	/// Process incoming button flags at time `now`, returning the flags that
+ 	/// should actually be applied to the gamepad and any transition that occurred.
+ 	pub fn apply(&mut self, flags: u32, now: Instant) -> (u32, HoldTransition) {
++		// Steam opens its overlay with Home, and its quick access menu with the button beside it.
++		let flags = if self.no_home {
++			flags & !(SPECIAL_FLAG | buttons::MISC)
++		} else {
++			flags
++		};
+ 		let source_mask = match self.source() {
+ 			Some(mask) => mask,
+ 			// Disabled: pass through untouched.
+@@ -230,4 +240,23 @@ mod tests {
+ 		assert_eq!(remap.advance(at(9000)), (0x1000, HoldTransition::None));
+ 		assert_eq!(remap.next_deadline(), None);
+ 	}
++
++	/// A guest's pad presses Home neither by its own button nor by Back held, whatever the client
++	/// that plays has set for itself.
++	#[test]
++	fn a_guest_s_pad_never_presses_home() {
++		let mut config = GamepadConfig::default();
++		config.home_button.hold_ms = 1000;
++		config.home_button.no_home = true;
++		let start = Instant::now();
++		for own in [false, true] {
++			config.home_button.own_home.store(own, Ordering::Relaxed);
++			let mut remap = HoldToHome::new(&config);
++			assert_eq!(remap.apply(0x1000 | SPECIAL_FLAG, start).0, 0x1000);
++			assert_eq!(remap.apply(0x1000 | buttons::MISC, start).0, 0x1000, "Quick Access");
++			assert_eq!(remap.apply(BACK_FLAG | SPECIAL_FLAG, start).0, BACK_FLAG);
++			assert_eq!(remap.next_deadline(), None);
++			assert_eq!(remap.apply(BACK_FLAG, start + Duration::from_secs(5)).0, BACK_FLAG);
++		}
++	}
+ }
+diff --git a/src/session/stream/control/mod.rs b/src/session/stream/control/mod.rs
+index 3395e31..087c7a4 100644
+--- a/src/session/stream/control/mod.rs
++++ b/src/session/stream/control/mod.rs
+@@ -1,4 +1,4 @@
+-use std::collections::HashSet;
++use std::collections::{HashMap, HashSet};
+ use std::net::SocketAddr;
+ use std::sync::Arc;
+ use std::sync::atomic::{AtomicBool, Ordering};
+@@ -12,7 +12,7 @@ use tokio_enet::{Event, Host, HostConfig, PacketMode, Timeouts};
+ 
+ use crate::session::stream::client_ids::{Binding, ClientIds, Connect};
+ use client::Client;
+-use guests::{ConnectedGuest, ConnectedGuests, GuestLinks};
++use guests::{ConnectedGuest, ConnectedGuests, GuestLink, GuestLinks};
+ pub use guests::{GuestJoin, GuestPermission};
+ pub use link::LinkReport;
+ pub(crate) use link::{KeyFrameWait, LinkStats};
+@@ -616,6 +616,25 @@ fn build_termination_payload(error_code: u32) -> Vec<u8> {
+ 	buf
+ }
+ 
++/// A message of `peer_id` opened with the key of the guest of `link`: it is the guest's device.
++fn guest_connected(
++	link: Arc<GuestLink>,
++	peer_id: tokio_enet::PeerId,
++	context: &ControlStreamContext,
++) -> ConnectedGuest {
++	tracing::info!("Guest {} connected to the control stream.", link.name);
++	link.connected.store(true, Ordering::Relaxed);
++	let client = Client::guest(&link, peer_id, context.hdr);
++	if let Some(body) = context.launch_curtain.for_guest() {
++		client.extension(launch_curtain::LAUNCH_CURTAIN_MESSAGE, body);
++	}
++	ConnectedGuest {
++		link,
++		client,
++		last_seen: Instant::now(),
++	}
++}
++
+ /// Handle a message of a guest: what every client may send, and answers to what only the owner
+ /// may.
+ async fn guest_message(guest: &mut ConnectedGuest, data: &[u8]) {
+@@ -639,6 +658,13 @@ async fn guest_message(guest: &mut ConnectedGuest, data: &[u8]) {
+ 
+ /// End a guest's streams, and tell its device the stream ended without an error.
+ fn end_guest(host: &mut Host, peer_id: tokio_enet::PeerId, mut guest: ConnectedGuest, reason: SessionShutdownReason) {
++	if let Some(body) = guest.link.farewell() {
++		let kind = guests::TO_CLIENT_MESSAGE;
++		let farewell = FeedbackCommand::Extension { kind, body };
++		guest
++			.client
++			.send(host, &farewell.as_packet(), PacketMode::ReliableSequenced);
++	}
+ 	guest.client.send_termination(host, None);
+ 	guest.link.end(reason);
+ 	host.disconnect_later(peer_id, 0);
+@@ -686,7 +712,8 @@ enum Joined {
+ 	Unproven,
+ 	/// The owner's device, at once.
+ 	Owner,
+-	/// The joining guest whose connect data it carries.
++	/// It becomes the joining guest whose connect data it carries once a message of it opens with
++	/// that guest's key. Disconnected when that guest is connected already.
+ 	Guest,
+ }
+ 
+@@ -838,6 +865,10 @@ async fn run_control_loop(
+ 	let mut unproven: HashSet<tokio_enet::PeerId> = HashSet::new();
+ 	// The guests' peers.
+ 	let mut guests = ConnectedGuests::new();
++	// Peers that connected with a guest's connect data, which travels in the clear too. The first
++	// whose message opens with the guest's key is the guest's, and then the only one: each counts
++	// its messages from 0, so two would seal different ones with the same key and nonce.
++	let mut arriving: HashMap<tokio_enet::PeerId, Arc<GuestLink>> = HashMap::new();
+ 
+ 	while !stop_session_manager.is_shutdown_triggered() {
+ 		// Stop when nobody streams any more, or the owner's device stayed away too long.
+@@ -871,6 +902,15 @@ async fn run_control_loop(
+ 			}
+ 		}
+ 
++		// The streams of a guest whose control stream proved nothing stopped.
++		arriving.retain(|peer_id, guest| {
++			let over = guest.stop.is_shutdown_triggered();
++			if over {
++				host.disconnect_later(*peer_id, 0);
++			}
++			!over
++		});
++
+ 		// A browser took over: end the Moonlight client's stream, as a server shutdown would.
+ 		if kick.swap(false, Ordering::Relaxed) && owner.peer.is_some() {
+ 			tracing::info!("A browser took over the session; ending the Moonlight client's stream.");
+@@ -890,6 +930,9 @@ async fn run_control_loop(
+ 		for message in features.cursor() {
+ 			send_cursor(&mut host, &mut owner, message);
+ 		}
++		while let Some(body) = guest_links.for_owner() {
++			owner.extension(guests::TO_CLIENT_MESSAGE, body);
++		}
+ 
+ 		// Send what waits for each client, with its keys.
+ 		for client in guests.values_mut().map(|guest| &mut guest.client).chain([&mut owner]) {
+@@ -963,26 +1006,12 @@ async fn run_control_loop(
+ 					(Joined::Owner, _) => {
+ 						owner_connected(&mut owner, peer_id, &mut features, &guest_links, &link);
+ 					},
+-					(Joined::Guest, Some(link)) => {
+-						tracing::info!("Guest {} connected to the control stream.", link.name);
+-						let client = Client::guest(&link, peer_id, context.hdr);
+-						if let Some(body) = context.launch_curtain.for_guest() {
+-							let _ = client.feedback_tx.try_send(FeedbackCommand::Extension {
+-								kind: launch_curtain::LAUNCH_CURTAIN_MESSAGE,
+-								body,
+-							});
+-						}
+-						guests.insert(
+-							peer_id,
+-							ConnectedGuest {
+-								link,
+-								client,
+-								last_seen: Instant::now(),
+-							},
+-						);
++					(Joined::Guest, Some(guest)) if !guest.connected.load(Ordering::Relaxed) => {
++						arriving.insert(peer_id, guest);
+ 					},
+ 					(Joined::NoSuchClient | Joined::Guest, _) => {
+-						// A client from an earlier connection: the session is another client's now.
++						// A client from an earlier connection: the session is another client's now. Or
++						// a second connection of a guest that has one.
+ 						tracing::info!("Refusing a control connection for another client.");
+ 						host.disconnect_now(peer_id, 0);
+ 					},
+@@ -990,6 +1019,7 @@ async fn run_control_loop(
+ 			},
+ 			Event::Disconnect { peer_id, .. } => {
+ 				unproven.remove(&peer_id);
++				arriving.remove(&peer_id);
+ 				if let Some(guest) = guests.remove(&peer_id) {
+ 					tracing::info!("Guest {} disconnected.", guest.link.name);
+ 					guest.link.end(SessionShutdownReason::GuestLeft);
+@@ -1047,6 +1077,19 @@ async fn run_control_loop(
+ 				}
+ 			},
+ 			Event::Receive { peer_id, packet, .. } => {
++				if let Some(link) = arriving.get(&peer_id).cloned() {
++					if open_message(&link.keys_rx.borrow(), packet.data()).is_none() {
++						continue;
++					}
++					arriving.retain(|other, guest| {
++						let same = Arc::ptr_eq(guest, &link);
++						if same && *other != peer_id {
++							host.disconnect_now(*other, 0);
++						}
++						!same
++					});
++					guests.insert(peer_id, guest_connected(link, peer_id, &context));
++				}
+ 				if let Some(guest) = guests.get_mut(&peer_id) {
+ 					guest_message(guest, packet.data()).await;
+ 					continue;
+@@ -1079,6 +1122,10 @@ async fn run_control_loop(
+ 					ControlMessage::HdrMode => {
+ 						tracing::info!("Received HdrMode toggle from client");
+ 					},
++					ControlMessage::Extension {
++						kind: guests::TO_PROGRAM_MESSAGE,
++						body,
++					} => guest_links.owner_said(body),
+ 					ControlMessage::Extension { kind, body } => {
+ 						features.handle(kind, body, !guests.is_empty());
+ 					},
+@@ -1112,6 +1159,10 @@ async fn run_control_loop(
+ 
+ #[cfg(test)]
+ mod tests {
++	use std::sync::atomic::AtomicU32;
++
++	use tokio_enet::Packet;
++
+ 	use super::*;
+ 
+ 	#[test]
+@@ -1304,4 +1355,392 @@ mod tests {
+ 		// A plain request for a key frame.
+ 		assert_eq!(open_message(&keys, &[0x02, 0x03, 0, 0]), None);
+ 	}
++
++	/// A client of the control stream, as Moonlight is one.
++	struct TestClient {
++		host: Host,
++		peer: tokio_enet::PeerId,
++		keys: SessionKeyData,
++		sequence_number: u32,
++	}
++
++	impl TestClient {
++		async fn connect(server: SocketAddr, keys: &SessionKeyData) -> Self {
++			let Binding::Peer(from) = keys.ids.binding else {
++				panic!("the keys are bound")
++			};
++			let config = HostConfig {
++				channel_limit: 0x30,
++				..Default::default()
++			};
++			let mut host = Host::bind(SocketAddr::new(from, 0), config).expect("a client");
++			let peer = (host.connect(server, 1, keys.ids.connect_data)).expect("a connection");
++			let connected = async { while !matches!(host.recv().await, Ok(Event::Connect { .. })) {} };
++			(tokio::time::timeout(Duration::from_secs(10), connected).await).expect("the host answers");
++			Self {
++				host,
++				peer,
++				keys: keys.clone(),
++				sequence_number: 0,
++			}
++		}
++
++		fn send(&mut self, kind: ControlMessageType, body: &[u8]) {
++			self.send_kind(kind as u16, body);
++		}
++
++		fn send_kind(&mut self, kind: u16, body: &[u8]) {
++			let mut payload = kind.to_le_bytes().to_vec();
++			payload.extend((body.len() as u16).to_le_bytes());
++			payload.extend(body);
++			let tag = Aead::session(self.keys.ciphers.cipher, &self.keys)
++				.unwrap()
++				.seal(&control_nonce(self.sequence_number, b'C'), b"", &mut payload)
++				.unwrap();
++			let message = EncryptedControlMessage {
++				length: (4 + ENCRYPTION_TAG_LENGTH + payload.len()) as u16,
++				sequence_number: self.sequence_number,
++				tag,
++				payload,
++			};
++			self.sequence_number += 1;
++			let peer = self.host.peer_mut(self.peer).expect("connected");
++			(peer.send(0, Packet::new(message.as_bytes(), PacketMode::ReliableSequenced))).expect("sent");
++		}
++
++		fn extension(&mut self, kind: u16, body: &[u8]) {
++			self.send_kind(kind, body);
++		}
++
++		/// The next message of `kind` from the host, opened with the client's key.
++		async fn hears(&mut self, kind: u16) -> Option<Vec<u8>> {
++			self.next_of(&[kind]).await.map(|(_, body)| body)
++		}
++
++		/// The next message of one of `kinds`, and which.
++		async fn next_of(&mut self, kinds: &[u16]) -> Option<(u16, Vec<u8>)> {
++			let heard = async {
++				loop {
++					let Ok(Event::Receive { packet, .. }) = self.host.recv().await else {
++						continue;
++					};
++					let Ok(ControlMessage::Encrypted(message)) = ControlMessage::from_bytes(packet.data()) else {
++						continue;
++					};
++					let (mut payload, nonce) = (message.payload, control_nonce(message.sequence_number, b'H'));
++					let aead = Aead::session(self.keys.ciphers.cipher, &self.keys).unwrap();
++					if !aead.open(&nonce, b"", &mut payload, &message.tag) {
++						continue;
++					}
++					let kind = u16::from_le_bytes([payload[0], payload[1]]);
++					if kinds.contains(&kind) {
++						return (kind, payload[4..].to_vec());
++					}
++				}
++			};
++			tokio::time::timeout(Duration::from_millis(500), heard).await.ok()
++		}
++
++		/// Whether the host ends this connection, without the end of a stream.
++		async fn is_sent_away(&mut self) -> bool {
++			let ended = async {
++				loop {
++					match self.host.recv().await {
++						Ok(Event::Disconnect { .. }) => return true,
++						Ok(Event::Receive { .. }) => return false,
++						_ => {},
++					}
++				}
++			};
++			(tokio::time::timeout(Duration::from_secs(2), ended).await).unwrap_or(false)
++		}
++
++		fn input(&mut self, kind: u32, payload: &[u8]) {
++			let event = [&kind.to_le_bytes(), payload].concat();
++			let body = [&(event.len() as u32).to_be_bytes(), &event[..]].concat();
++			self.send(ControlMessageType::InputData, &body);
++		}
++	}
++
++	/// Run the clients until `done`, which fails the test after 10 seconds.
++	async fn until(clients: &mut [&mut TestClient], what: &str, mut done: impl FnMut() -> bool) {
++		let deadline = Instant::now() + Duration::from_secs(10);
++		while !done() {
++			assert!(Instant::now() < deadline, "{what}");
++			for client in clients.iter_mut() {
++				let _ = tokio::time::timeout(Duration::from_millis(5), client.host.recv()).await;
++			}
++		}
++	}
++
++	/// Two devices on one control stream, over its real port: each one's key frame requests and
++	/// loss reports reach its own encoder alone, the joined one's pads pass and its keys do not,
++	/// and each leaves without ending the other's stream.
++	#[tokio::test]
++	async fn a_device_beside_the_client_drives_its_own_streams_alone() {
++		use crate::session::client_input::ClientInput;
++		use crate::session::manager::SessionSettings;
++		use crate::session::stream::video::{
++			ClientRole, ReferenceRequest, StatsSender, VideoStream, VideoStreamConfig, VideoStreamContext,
++		};
++
++		let stop = ShutdownManager::new();
++		let control = ControlStream::new(
++			ControlStreamConfig {
++				port: 0,
++				..Default::default()
++			},
++			"127.0.0.1".to_string(),
++			CompositorInput::new(1920, 1080),
++			"test".to_string(),
++			&ClientInput::new(&SessionSettings::from(&crate::config::Config::default())),
++			stop.clone(),
++			Vec::new(),
++		)
++		.expect("a control stream");
++		let server = control.host.local_addr().expect("an address");
++		let session_input = control.input_handler();
++
++		let keys = |id: u8| {
++			let mut keys = SessionKeyData::new(vec![id; 16], id.into());
++			keys.ids.binding = Binding::Peer([127, 0, 0, id].into());
++			keys
++		};
++		let stream = |width, height| VideoStreamContext {
++			width,
++			height,
++			fps: 60,
++			fps_millihz: 60_000,
++			packet_size: 1392,
++			bitrate: 20_000_000,
++			max_reference_frames: 1,
++			..Default::default()
++		};
++		let owner_keys = keys(1);
++		let (_owner_keys_tx, owner_keys_rx) = watch::channel(owner_keys.clone());
++		let (hdr_tx, hdr_rx) = watch::channel(HdrModeState::new(false));
++		let config = VideoStreamConfig {
++			port: 0,
++			..Default::default()
++		};
++		let gpu = crate::gpu::GpuContext::new();
++		let stats = StatsSender::new(1);
++		let video = VideoStream::new(
++			config.clone(),
++			"127.0.0.1".to_string(),
++			Default::default(),
++			gpu,
++			hdr_tx,
++			stop.clone(),
++			stats,
++		)
++		.await
++		.expect("a video port");
++		let (owner_video, port) =
++			(video.start(config, stream(1920, 1080), owner_keys_rx.clone(), stop.clone())).expect("the client's video");
++
++		let (program, mut said) = tokio::sync::broadcast::channel(8);
++		let guests = GuestLinks::heard_by(Some(program));
++		let suspender = crate::sandbox::Suspender::new(None, 0, Vec::new());
++		control.start(
++			u64::MAX,
++			0,
++			ControlStreamContext {
++				keys_rx: owner_keys_rx,
++				hdr: false,
++				capture_timing: false,
++				launch_curtain: Arc::new(launch_curtain::LaunchCurtain::new(false, Instant::now())),
++				display_luminance: None,
++				sandbox_root: None,
++				usb: None,
++			},
++			owner_video.clone(),
++			StartSignal::new(),
++			hdr_rx,
++			KeepAlive::new(),
++			Arc::default(),
++			LinkStats::following(owner_video.key_frame_wait()),
++			guests.clone(),
++			Arc::new(crate::session::quick_suspend::QuickSuspend::new(suspender)),
++			None,
++		);
++
++		// What PLAY does for a device that joins (`ActiveSession::start_guest`), but for the sound.
++		let join = |id: u8, permission: GuestPermission| {
++			let (_, keys_rx) = watch::channel(keys(id));
++			let guest_stop = ShutdownManager::new();
++			let role = ClientRole::Guest {
++				capture: (1920, 1080),
++				frames: None,
++			};
++			let video = (port.start_client(stream(1280, 720), keys_rx.clone(), guest_stop.clone(), role))
++				.expect("a guest's video");
++			let allowed = Arc::new(AtomicU32::new(permission.input()));
++			let input = (session_input.guest(id.into(), guest_stop.clone(), allowed, (1280, 720), None, false))
++				.expect("a guest's input");
++			let link = Arc::new(guests::GuestLink {
++				device_input: permission.input(),
++				keys_rx,
++				video,
++				audio_start: StartSignal::new(),
++				stop: guest_stop,
++				id: id.into(),
++				name: id.to_string(),
++				input: Arc::new(input),
++				media: guests::GuestMedia::Full,
++				microphone: None,
++				fingerprint: id.to_string(),
++				permission: Some(permission),
++				connected: AtomicBool::new(false),
++				farewell: Default::default(),
++				second_screen: false,
++			});
++			guests.add(link.clone());
++			link
++		};
++		let keys_of = |link: &guests::GuestLink| link.keys_rx.borrow().clone();
++
++		let mut owner = TestClient::connect(server, &owner_keys).await;
++		owner.send(ControlMessageType::Ping, &[]);
++		until(&mut [&mut owner], "the client is there", || guests.owner_connected()).await;
++		let (mut owner_key_frames, mut owner_references) = owner_video.requests();
++
++		let link = join(2, GuestPermission::Controller);
++		assert!(!guests.statuses()[0].connected, "after PLAY, before its control stream");
++		let (mut key_frames, mut references) = link.video.requests();
++		// The connect data travels in the clear: a connection with it is the guest's once a message
++		// of it opens with the guest's key, and it is the only one.
++		let mut other = TestClient::connect(server, &keys_of(&link)).await;
++		let mut guest = TestClient::connect(server, &keys_of(&link)).await;
++		other.keys.remote_input_key = vec![9; 16];
++		other.send(ControlMessageType::Ping, &[]);
++		for _ in 0..20 {
++			for client in [&mut owner, &mut other, &mut guest] {
++				let _ = tokio::time::timeout(Duration::from_millis(5), client.host.recv()).await;
++			}
++		}
++		assert!(!guests.statuses()[0].connected, "nobody proved the guest's key");
++		guest.send(ControlMessageType::Ping, &[]);
++		until(&mut [&mut owner, &mut other, &mut guest], "the guest is there", || {
++			guests.statuses()[0].connected
++		})
++		.await;
++		assert!(other.is_sent_away().await, "the connection beside the guest's");
++		let mut late = TestClient::connect(server, &keys_of(&link)).await;
++		late.send(ControlMessageType::Ping, &[]);
++		assert!(late.is_sent_away().await, "a second connection with the guest's key");
++		assert!(!link.stop.is_shutdown_triggered(), "the guest streams on");
++
++		// A pad, a key, a loss and a key frame, in this order.
++		guest.input(0x0C, &[0; 32]);
++		guest.send(ControlMessageType::RequestIdrFrame, &[0, 0]);
++		until(&mut [&mut owner, &mut guest], "the guest's key frame", || {
++			key_frames.try_recv().is_ok()
++		})
++		.await;
++		assert!(!link.input.input_refused(), "a pad passes");
++		guest.input(0x03, &[0, 0x41, 0, 0, 0, 0]);
++		let mut lost = [0; 24];
++		lost[0] = 5;
++		lost[8] = 9;
++		guest.send(ControlMessageType::InvalidateReferenceFrames, &lost);
++		until(&mut [&mut owner, &mut guest], "the guest's loss", || {
++			matches!(
++				references.try_recv(),
++				Ok(ReferenceRequest::Invalidate { first: 5, last: 9 })
++			)
++		})
++		.await;
++		assert!(link.input.input_refused(), "a key does not");
++		assert!(!session_input.input_refused(), "the client's own input is another's");
++		assert!(owner_key_frames.try_recv().is_err() && owner_references.try_recv().is_err());
++
++		owner.send(ControlMessageType::RequestIdrFrame, &[0, 0]);
++		until(&mut [&mut owner, &mut guest], "the client's key frame", || {
++			owner_key_frames.try_recv().is_ok()
++		})
++		.await;
++		assert!(key_frames.try_recv().is_err() && references.try_recv().is_err());
++
++		// One that only watches: its pad does not pass either.
++		let watching = join(3, GuestPermission::View);
++		let (mut key_frames, _) = watching.video.requests();
++		let mut watcher = TestClient::connect(server, &keys_of(&watching)).await;
++		watcher.input(0x0C, &[0; 32]);
++		watcher.send(ControlMessageType::RequestIdrFrame, &[0, 0]);
++		until(
++			&mut [&mut owner, &mut guest, &mut watcher],
++			"the watcher's key frame",
++			|| key_frames.try_recv().is_ok(),
++		)
++		.await;
++		assert!(watching.input.input_refused());
++
++		// A question goes to the client alone, and it alone answers.
++		assert!(guests.tell_owner(b"may 4 join?".to_vec()));
++		assert_eq!(watcher.hears(guests::TO_CLIENT_MESSAGE).await, None);
++		let asked = owner.hears(guests::TO_CLIENT_MESSAGE).await;
++		assert_eq!(asked.as_deref(), Some(&b"may 4 join?"[..]));
++		watcher.extension(guests::TO_PROGRAM_MESSAGE, b"yes, says the watcher");
++		watcher.send(ControlMessageType::RequestIdrFrame, &[0, 0]);
++		until(&mut [&mut owner, &mut watcher], "the watcher's answer went by", || {
++			key_frames.try_recv().is_ok()
++		})
++		.await;
++		assert!(said.try_recv().is_err());
++		owner.extension(guests::TO_PROGRAM_MESSAGE, b"yes");
++		until(&mut [&mut owner, &mut watcher], "the client's answer", || {
++			said.try_recv().is_ok_and(|body| body == b"yes")
++		})
++		.await;
++
++		// A guest leaves, then the client: the others' streams run on.
++		guest.host.disconnect(guest.peer, 0);
++		until(
++			&mut [&mut owner, &mut guest, &mut watcher],
++			"the guest's streams end",
++			|| link.stop.is_shutdown_triggered(),
++		)
++		.await;
++		assert!(guests.owner_connected() && !watching.stop.is_shutdown_triggered());
++		owner.host.disconnect(owner.peer, 0);
++		until(&mut [&mut owner, &mut watcher], "the client is away", || {
++			!guests.owner_connected()
++		})
++		.await;
++		watcher.send(ControlMessageType::RequestIdrFrame, &[0, 0]);
++		until(&mut [&mut watcher], "the watcher streams on", || {
++			key_frames.try_recv().is_ok()
++		})
++		.await;
++		assert!(!watching.stop.is_shutdown_triggered() && !stop.is_shutdown_triggered());
++		assert!(!guests.tell_owner(Vec::new()), "nobody is there to answer");
++
++		// The program ends a guest's stream: the guest hears why, then its stream's end.
++		let sent_away = join(4, GuestPermission::View);
++		let mut leaving = TestClient::connect(server, &keys_of(&sent_away)).await;
++		leaving.send(ControlMessageType::Ping, &[]);
++		until(&mut [&mut watcher, &mut leaving], "the third guest is there", || {
++			sent_away.connected.load(Ordering::Relaxed)
++		})
++		.await;
++		sent_away.bid(b"the client said so".to_vec());
++		sent_away.end(SessionShutdownReason::GuestRemoved);
++		let last = [
++			guests::TO_CLIENT_MESSAGE,
++			ControlMessageType::TerminationExtended as u16,
++		];
++		assert_eq!(
++			[leaving.next_of(&last).await, leaving.next_of(&last).await].map(|heard| heard.map(|(kind, _)| kind)),
++			last.map(Some)
++		);
++		assert!(!watching.stop.is_shutdown_triggered());
++
++		// The session ends, and its guests' streams with it.
++		let _ = stop.trigger_shutdown(SessionShutdownReason::UserStopped);
++		until(&mut [&mut watcher], "the guests end with the session", || {
++			watching.stop.is_shutdown_triggered()
++		})
++		.await;
++	}
+ }
+diff --git a/src/session/stream/video/mod.rs b/src/session/stream/video/mod.rs
+index fd94d76..967edb5 100644
+--- a/src/session/stream/video/mod.rs
++++ b/src/session/stream/video/mod.rs
+@@ -705,6 +705,12 @@ impl VideoStreamHandle {
+ 		let _ = self.idr_tx.send(());
+ 	}
+ 
++	/// The key frames and the reference changes asked of the encoder from now on.
++	#[cfg(test)]
++	pub(crate) fn requests(&self) -> (broadcast::Receiver<()>, broadcast::Receiver<ReferenceRequest>) {
++		(self.idr_tx.subscribe(), self.reference_tx.subscribe())
++	}
++
+ 	/// Where the send path counts the frames sent while a client waits for a key frame.
+ 	pub(crate) fn key_frame_wait(&self) -> KeyFrameWait {
+ 		self.live.key_frame_wait.clone()

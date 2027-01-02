@@ -7,13 +7,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use podstage_client::ClientError;
-use podstage_proto::api::{AccessAsk, AccessCancel, AccessPoll, AccessState, Hello, limits};
+use podstage_proto::api::{AccessAsk, AccessCancel, AccessPoll, AccessState, limits};
 use podstage_sdlui::theme::{RADIUS, S16, S24};
 use podstage_sdlui::widgets::{Button, Text, color};
 use podstage_sdlui::{Action, Frame, Rect, tr};
 
-use super::host::{SignInError, SignedIn, hello_of, open_client, sign_in_sentence};
-use super::{App, Page, actions, column, heading_at, left, page, paragraph};
+use super::host::{Contact, SignInError, SignedIn, contact, sign_in_sentence};
+use super::{App, HostRow, Page, actions, column, heading_at, left, page, paragraph};
+use crate::contact::Way;
 
 /// The card that shows the check number.
 const CHECK_H: f32 = 112.0;
@@ -48,19 +49,21 @@ impl Drop for Access {
 /// is tried again within the request's lifetime.
 fn wait(
     address: &str,
+    way: Way,
     device: &str,
     cancel: &AtomicBool,
     pause: Duration,
     say: &dyn Fn(Event),
 ) -> Result<Option<SignedIn>, SignInError> {
-    let (base, client) = open_client(address)?;
-    let hello: Hello = hello_of(&client, &base)?;
+    let host = contact(address, way)?;
+    let Contact { client, hello, .. } = &host;
     if !hello.access_requests {
         say(Event::Dropped);
         return Ok(None);
     }
     let ticket = client
         .auth_request(&AccessAsk {
+            handover: false,
             device: device.to_owned(),
         })
         .map_err(SignInError::Host)?;
@@ -87,12 +90,7 @@ fn wait(
         match answer {
             Ok(a) => match (a.state, a.token) {
                 (AccessState::Allowed, Some(token)) => {
-                    return Ok(Some(SignedIn {
-                        base,
-                        token,
-                        device: device.to_owned(),
-                        hello,
-                    }));
+                    return Ok(Some(host.signed_in(token, device)));
                 }
                 (AccessState::Pending, _) => {}
                 (AccessState::Denied, _) => {
@@ -117,6 +115,7 @@ fn wait(
 
 impl App {
     pub(super) fn request_access(&mut self, address: String, device: String) {
+        let way = self.way_to(&address);
         let page = Access {
             address: address.clone(),
             check: None,
@@ -125,11 +124,11 @@ impl App {
         let cancel = page.cancel.clone();
         self.go(Page::Access(page));
         let pause = POLL.min(self.env.pause * 4);
-        self.spawn(move |tx, epoch| {
+        self.spawn(self.epoch, move |tx, epoch| {
             let say = |e| {
                 let _ = tx.send((epoch, super::Msg::Access(e)));
             };
-            match wait(&address, &device, &cancel, pause, &say) {
+            match wait(&address, way, &device, &cancel, pause, &say) {
                 Ok(Some(done)) => App::sign_in_sender(&tx, epoch, Ok(done)),
                 Ok(None) => {}
                 Err(e) => App::sign_in_sender(&tx, epoch, Err(e)),
@@ -175,6 +174,7 @@ impl App {
     pub(super) fn access_refused(&mut self, error: &SignInError) {
         let note = sign_in_sentence(self.lang(), error);
         self.leave_access(note);
+        self.unlike(error, HostRow::Request);
     }
 
     pub(super) fn view_access(&self, access: &Access, f: &mut Frame) {

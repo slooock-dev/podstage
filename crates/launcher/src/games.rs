@@ -45,7 +45,8 @@ pub struct Game {
     /// Slot to art copy, relative to the data folder.
     pub art: BTreeMap<String, PathBuf>,
     pub startable: bool,
-    /// The host's English line, shown for a code this program does not know.
+    /// The host's English line, shown for a code this program does not know
+    /// and for a game the start left out.
     pub reason: String,
     pub reason_code: String,
     pub reason_args: BTreeMap<String, String>,
@@ -230,7 +231,8 @@ pub fn played_text(lang: &str, stamp: &str, now: SystemTime) -> String {
     }
 }
 
-/// Why `g` cannot start: a known code translated, else the host's line.
+/// Why `g` cannot start: a known code translated, else the host's line, in
+/// `lang` when the catalog has it.
 pub fn reason_text(lang: &str, g: &Game) -> String {
     match (g.reason_code.as_str(), g.reason_args.get("tool")) {
         (NEEDS_BIG_PICTURE, _) => tr(lang, "needs Big Picture", &[]),
@@ -240,7 +242,7 @@ pub fn reason_text(lang: &str, g: &Game) -> String {
             &[("tool", tool)],
         ),
         ("bad_args", _) => tr(lang, "arguments do not parse", &[]),
-        _ => g.reason.clone(),
+        _ => tr(lang, &g.reason, &[]),
     }
 }
 

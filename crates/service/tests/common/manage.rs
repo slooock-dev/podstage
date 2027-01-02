@@ -50,9 +50,6 @@ pub fn programs(w: &World) {
         .on("podman", ["--version"])
         .ok("podman version 5.0.0\n");
     w.run().podman();
-    w.run()
-        .on("podman", ["build"])
-        .ok("STEP 1/2: FROM scratch\n");
     for program in ["pasta", "nvidia-ctk", "nvidia-smi", "modinfo"] {
         w.run().on(program, [""; 0]).not_found();
     }

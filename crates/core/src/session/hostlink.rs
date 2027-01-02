@@ -39,6 +39,7 @@ use podstage_proto::host::{
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use serde_json::Value;
 
+use crate::config;
 use crate::error::{Error, Result};
 use crate::podman::calls;
 use crate::run::Ctx;
@@ -493,13 +494,18 @@ pub(super) fn mismatch(why: &str) -> Error {
 }
 
 /// The streamer refused `message`: `in_use` is `Code::Busy`,
-/// `launch_failed` `Code::SessionDied`, any other code (this side's
-/// request it did not read, a code this build does not know) is
+/// `launch_failed` `Code::SessionDied`, what the player said about a device
+/// beside it `Code::Declined` or `Code::Unanswered`, `other_range`
+/// `Code::Invalid` with the field `hdr`, any other code (this
+/// side's request it did not read, a code this build does not know) is
 /// `Code::Internal`. The streamer's text goes along as it is.
 fn refused(message: MessageType, e: &ErrorAnswer) -> Error {
     let code = match e.error.code.known() {
         Some(HostCode::InUse) => Code::Busy,
         Some(HostCode::LaunchFailed) => Code::SessionDied,
+        Some(HostCode::Declined) => Code::Declined,
+        Some(HostCode::Unanswered) => Code::Unanswered,
+        Some(HostCode::OtherRange) => return config::field("hdr", e.error.text.as_str()),
         _ => Code::Internal,
     };
     Error::new(

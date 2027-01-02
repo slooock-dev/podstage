@@ -7,7 +7,7 @@
 use crate::input::{Action, Button};
 use crate::tr;
 
-/// An action a hint names; moves and typed text are never bound.
+/// An action a hint names; moves, jumps and typed text are never bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bind {
     Confirm,
@@ -15,17 +15,22 @@ pub enum Bind {
     Menu,
     /// Y held for [`HOLD_MS`](crate::input::HOLD_MS).
     Hold,
+    /// Y pressed, on a screen without a hold.
+    Press,
+    Extra,
 }
 
 impl Bind {
-    /// The bind of `action`; none for moves and text.
+    /// The bind of `action`; none for moves, jumps and text.
     pub fn of(action: &Action) -> Option<Bind> {
         match action {
             Action::Confirm => Some(Bind::Confirm),
             Action::Back => Some(Bind::Back),
             Action::Menu => Some(Bind::Menu),
             Action::Hold(Button::Y) => Some(Bind::Hold),
-            Action::Move(_) | Action::Text(_) => None,
+            Action::Press(Button::Y) => Some(Bind::Press),
+            Action::Extra => Some(Bind::Extra),
+            Action::Move(_) | Action::Jump(_) | Action::Text(_) => None,
         }
     }
 }
@@ -51,16 +56,19 @@ pub enum Glyph {
 
 impl Glyph {
     /// The button of `bind` on `source`, as [`input`](crate::input) maps
-    /// them: South is A, East is B, North is Y; Return, Escape, F10 and y.
+    /// them: South is A, East is B, North is Y, West is X; Return, Escape, F10,
+    /// y and x.
     pub fn of(bind: Bind, source: Source) -> Glyph {
         match (source, bind) {
             (Source::Pad, Bind::Confirm) => Glyph::Pad('A'),
             (Source::Pad, Bind::Back) => Glyph::Pad('B'),
-            (Source::Pad, Bind::Hold) => Glyph::Pad('Y'),
+            (Source::Pad, Bind::Hold | Bind::Press) => Glyph::Pad('Y'),
+            (Source::Pad, Bind::Extra) => Glyph::Pad('X'),
             (Source::Pad, Bind::Menu) => Glyph::PadMenu,
             (Source::Keyboard, Bind::Confirm) => Glyph::Key("Enter"),
             (Source::Keyboard, Bind::Back) => Glyph::Key("Esc"),
-            (Source::Keyboard, Bind::Hold) => Glyph::Key("Y"),
+            (Source::Keyboard, Bind::Hold | Bind::Press) => Glyph::Key("Y"),
+            (Source::Keyboard, Bind::Extra) => Glyph::Key("X"),
             (Source::Keyboard, Bind::Menu) => Glyph::Key("F10"),
         }
     }
@@ -154,7 +162,7 @@ impl Hints {
         self.items.iter().any(|h| h.bind == bind)
     }
 
-    /// The screen takes `action`: a move, text, or a listed bind.
+    /// The screen takes `action`: a move, a jump, text, or a listed bind.
     pub fn allows(&self, action: &Action) -> bool {
         Bind::of(action).is_none_or(|b| self.has(b))
     }

@@ -12,17 +12,23 @@
 //! buttons and sticks an unknown one is.
 
 use podstage_sdlui::sdl3::gamepad::Button;
-use podstage_sdlui::steam::{Focus, Origin, Traits};
+use podstage_sdlui::steam::{Focus, Origin};
+use podstage_sdlui::steam_button::Choice;
 
 use crate::ffi::consts;
-use crate::trackpad::{Click, LEFT, RIGHT, RightTrackpad, Stroke};
+use crate::trackpad::{Click, LEFT, RIGHT, Stroke};
 
+mod info;
 mod state;
+mod steam;
 mod touch;
 mod wire;
 
-use state::{BUTTONS, TAKEN_OUT, TOUCHPAD_CLICK};
+use info::flag;
+pub use info::{PadInfo, Rules, Seen};
+use state::TAKEN_OUT;
 pub use state::{Combo, LEFT_TRACKPAD_CLICK, PadState, button_flag};
+pub use steam::SteamButton;
 pub use wire::{Phase, Stream, Touch, Wire};
 
 /// The protocol knows this many pads.
@@ -30,113 +36,6 @@ pub const MAX_PADS: usize = 16;
 /// The protocol's touchpads per pad, and the fingers followed on each.
 const TOUCHPADS: usize = 2;
 const FINGERS: usize = 2;
-
-/// What holds for every pad of the stream.
-#[derive(Debug, Clone, Copy)]
-pub struct Rules {
-    /// Gaming Mode. Elsewhere Steam's desktop layout moves the mouse with a
-    /// Steam pad's trackpads already, so they are not sent.
-    pub gaming: bool,
-    /// Steam Input is off for the client. On a Deck Steam shows its own pad
-    /// all the same, which then says nothing about who reads the trackpads.
-    pub raw: bool,
-    pub right: RightTrackpad,
-    /// The session takes mouse and keyboard.
-    pub mouse: bool,
-}
-
-/// A pad as SDL shows it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Seen {
-    /// What SDL's type makes of it, a `LI_CTYPE_*`.
-    pub kind: u8,
-    pub traits: Traits,
-    /// Which of [`BUTTONS`] it has, a bit each.
-    has: u32,
-}
-
-impl Seen {
-    pub fn new(kind: u8, traits: Traits, has: impl Fn(Button) -> bool) -> Seen {
-        let has = (0..BUTTONS.len())
-            .filter(|at| has(BUTTONS[*at]))
-            .fold(0, |m, at| m | 1 << at);
-        Seen { kind, traits, has }
-    }
-
-    fn raw_steam(&self) -> bool {
-        self.traits.origin() == Origin::RawSteam
-    }
-
-    /// A flag for each button it has.
-    fn flags(&self, flag: impl Fn(Button) -> u32) -> u32 {
-        (0..BUTTONS.len())
-            .filter(|at| self.has & 1 << at != 0)
-            .fold(0, |m, at| m | flag(BUTTONS[at]))
-    }
-}
-
-/// What the arrival tells the host about a pad.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PadInfo {
-    pub kind: u8,
-    /// Flags of the buttons it has.
-    pub buttons: u32,
-    pub caps: u16,
-    /// The trackpads of a Steam pad are sent.
-    pub trackpads: bool,
-}
-
-impl PadInfo {
-    /// `sure`: a Steam pad may be sent whole.
-    pub fn of(seen: &Seen, rules: &Rules, sure: bool) -> PadInfo {
-        let (traits, raw) = (&seen.traits, seen.raw_steam());
-        let trackpads = raw && sure && rules.gaming;
-        let mut caps = consts::CAP_TRIGGERS_RUMBLE;
-        // Steam's own pad stays the plain one it is, whatever ids it bears.
-        if traits.origin() != Origin::Virtual && (sure || !raw) {
-            let touchpad = trackpads || (!raw && traits.touchpads > 0);
-            for (has, cap) in [
-                (traits.accel, consts::CAP_ACCEL),
-                (traits.gyro, consts::CAP_GYRO),
-                (touchpad, consts::CAP_TOUCHPAD),
-                (trackpads, consts::CAP_DUAL_TOUCHPAD),
-            ] {
-                if has {
-                    caps |= cap;
-                }
-            }
-        }
-        PadInfo {
-            kind: if raw && sure {
-                consts::PAD_STEAM
-            } else {
-                seen.kind
-            },
-            buttons: seen.flags(|b| flag(seen, rules, trackpads, b)),
-            caps,
-            trackpads,
-        }
-    }
-}
-
-/// The flag of a pad's button, 0 for one the host never sees. `trackpads`:
-/// those of a Steam pad are sent.
-fn flag(seen: &Seen, rules: &Rules, trackpads: bool, b: Button) -> u32 {
-    if !seen.raw_steam() {
-        return button_flag(b).unwrap_or(0);
-    }
-    match b {
-        // SDL's name for the left trackpad's click; the right one's is
-        // Misc2.
-        Button::Touchpad if trackpads => LEFT_TRACKPAD_CLICK,
-        Button::Misc2 if trackpads && rules.right == RightTrackpad::Steam => TOUCHPAD_CLICK,
-        Button::Touchpad | Button::Misc2 => 0,
-        // Steam and Quick Access open the device's own menus. Select held
-        // is the session's Guide.
-        Button::Guide | Button::Misc1 if rules.gaming || seen.traits.deck() => 0,
-        _ => button_flag(b).unwrap_or(0),
-    }
-}
 
 /// How a motion sensor is sent.
 #[derive(Debug, Default, Clone, Copy)]
@@ -169,10 +68,12 @@ struct Slot {
     stroke: Stroke,
     /// The left mouse button is held by its click.
     clicked: bool,
+    /// The Steam button of this device's own, where it has one.
+    steam: Option<SteamButton>,
 }
 
 impl Slot {
-    fn new(which: u32, seen: Seen, info: PadInfo) -> Slot {
+    fn new(which: u32, seen: Seen, info: PadInfo, steam: Option<Choice>) -> Slot {
         Slot {
             which,
             seen,
@@ -185,14 +86,32 @@ impl Slot {
             clicks: Default::default(),
             stroke: Stroke::default(),
             clicked: false,
+            steam: steam.map(SteamButton::new),
         }
     }
 
     /// The state as the host sees it.
     fn sent(&self) -> PadState {
+        let held = self.held();
         PadState {
-            buttons: self.state.buttons & !self.swallow,
+            buttons: self.steam.as_ref().map_or(held, |s| s.sent(held)),
             ..self.state
+        }
+    }
+
+    fn due(&self) -> Option<u64> {
+        self.steam.as_ref()?.due()
+    }
+
+    fn held(&self) -> u32 {
+        self.state.buttons & !self.swallow
+    }
+
+    /// Something else has the pad, or the overlay just gave it back: what is
+    /// held is not the Steam button's, and no press of it waits.
+    fn no_steam(&mut self) {
+        if let Some(steam) = &mut self.steam {
+            steam.reset(self.state.buttons);
         }
     }
 
@@ -214,6 +133,7 @@ impl Slot {
 
     /// Lets go of all the host holds of the pad.
     fn release(&mut self, at: u8, mask: u16, wire: &mut impl Wire) {
+        self.no_steam();
         wire.state(at, mask, &PadState::default());
         for (touchpad, fingers) in self.fingers.iter_mut().enumerate() {
             for (finger, down) in fingers.iter_mut().enumerate() {
@@ -251,6 +171,7 @@ pub struct Pads<W: Wire> {
     /// when it goes.
     doubles: Vec<(u32, Seen)>,
     live: bool,
+    steam: Option<Choice>,
 }
 
 impl<W: Wire> Pads<W> {
@@ -266,7 +187,13 @@ impl<W: Wire> Pads<W> {
             slots: Default::default(),
             doubles: Vec::new(),
             live: false,
+            steam: None,
         }
+    }
+
+    /// The Steam button every pad added from now on has.
+    pub fn with_steam(self, steam: Option<Choice>) -> Pads<W> {
+        Pads { steam, ..self }
     }
 
     pub fn wire(&self) -> &W {
@@ -338,6 +265,9 @@ impl<W: Wire> Pads<W> {
             Origin::RawSteam if self.focus == Focus::Unknown => {
                 "a Steam controller, plain: nothing says yet who has the input"
             }
+            Origin::RawSteam if !self.rules.controller.is_automatic() => {
+                "a Steam controller without Steam Input, as the one set"
+            }
             Origin::RawSteam => "a Steam controller without Steam Input, whole",
         }
     }
@@ -366,7 +296,7 @@ impl<W: Wire> Pads<W> {
         self.doubles.extend(doubles);
         let at = self.slots.iter().position(Option::is_none)?;
         let info = PadInfo::of(&seen, &self.rules, self.sure(&seen));
-        self.slots[at] = Some(Slot::new(which, seen, info));
+        self.slots[at] = Some(Slot::new(which, seen, info, self.steam));
         self.arrive(at);
         Some(at)
     }
@@ -430,7 +360,7 @@ impl<W: Wire> Pads<W> {
                 state: s.state,
                 combo: std::mem::take(&mut s.combo),
                 swallow: s.state.buttons,
-                ..Slot::new(s.which, seen, info)
+                ..Slot::new(s.which, seen, info, self.steam)
             };
             self.gone(at, clicked);
             self.arrive(at);
@@ -440,6 +370,7 @@ impl<W: Wire> Pads<W> {
     /// Changes the pad's state; sent when it changed, the stream runs and
     /// `send` (the overlay is closed).
     pub fn change(&mut self, which: u32, now_ms: u64, send: bool, f: impl FnOnce(&mut PadState)) {
+        self.turn(now_ms, send);
         let Some(at) = self.index(which) else { return };
         let mask = self.mask();
         let live = self.live;
@@ -449,13 +380,46 @@ impl<W: Wire> Pads<W> {
             f(&mut s.state);
             s.swallow &= s.state.buttons;
             // In the Steam menu the combo is not ours.
-            s.combo
-                .update(if taken { 0 } else { s.state.buttons }, now_ms);
+            let combo = if taken { 0 } else { s.state.buttons };
+            s.combo.update(combo, now_ms);
+            let held = s.held();
+            if !send || taken {
+                s.no_steam();
+            } else if let Some(steam) = &mut s.steam {
+                steam.held(held, Combo::held(combo), now_ms);
+            }
             let after = s.sent();
             if live && send && !taken && after != before {
                 self.wire.state(at as u8, mask, &after);
             }
         }
+    }
+
+    /// What the Steam button decides with time, sent at once; `send` as with
+    /// [`change`](Pads::change).
+    pub fn turn(&mut self, now_ms: u64, send: bool) {
+        let mask = self.mask();
+        for (at, s) in self.slots.iter_mut().enumerate() {
+            let Some(s) = s else { continue };
+            let goes = self.live && send && !s.taken(self.focus);
+            // One after the other: a press that began and ended since the
+            // last look still reaches the host.
+            while let Some(due) = s.due().filter(|due| *due <= now_ms) {
+                let before = s.sent();
+                if let Some(steam) = &mut s.steam {
+                    steam.turn(due);
+                }
+                let after = s.sent();
+                if goes && after != before {
+                    self.wire.state(at as u8, mask, &after);
+                }
+            }
+        }
+    }
+
+    /// When [`turn`](Pads::turn) has something to do next.
+    pub fn due(&self) -> Option<u64> {
+        self.slots.iter().flatten().filter_map(Slot::due).min()
     }
 
     /// A button by SDL's name.
@@ -501,6 +465,7 @@ impl<W: Wire> Pads<W> {
             }
             if s.taken(focus) {
                 s.combo = Combo::default();
+                s.no_steam();
                 continue;
             }
             if s.taken(before) {
@@ -529,6 +494,7 @@ impl<W: Wire> Pads<W> {
     pub fn swallow(&mut self) {
         for s in self.slots.iter_mut().flatten() {
             s.swallow = s.state.buttons;
+            s.no_steam();
         }
     }
 

@@ -3,6 +3,7 @@
 
 use podstage_core::ops;
 use podstage_core::run::{Caller, Outcome};
+use podstage_core::setup::release;
 use podstage_core::setup::update::{self, Checked};
 use podstage_proto::Code;
 use podstage_testkit::{World, covers};
@@ -92,7 +93,7 @@ fn test_update_check_sends_no_identifying_header() {
     assert!(args.iter().any(|a| a == "--max-filesize"));
     assert!(call.max_output <= 1 << 20);
     let url = args.last().unwrap();
-    assert_eq!(url, update::RELEASES_API);
+    assert_eq!(url, release::RELEASES_API);
     assert!(!url.contains('?') && !url.contains('#'));
     assert!(url.starts_with("https://"));
 
@@ -196,7 +197,7 @@ fn test_the_release_page_is_passed_on_only_below_the_projects_releases() {
     let w = World::new();
     w.run().on("curl", [""; 0]).ok(r#"{"tag_name":"v99.0.0"}"#);
     assert!(matches!(update::check(&w.ctx()), Checked::NotChecked(_)));
-    assert!(update::RELEASE_PAGES.starts_with("https://"));
+    assert!(release::RELEASE_PAGES.starts_with("https://"));
 }
 
 /// An answer whose `body` is `body` (no key for None).

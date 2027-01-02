@@ -1,4 +1,4 @@
-//! The save routes: status, commands and the save folder candidates.
+//! The save routes: the list, status, commands and the save folder candidates.
 
 use podstage_core::ops::saves;
 use podstage_proto::api::{SaveCandidatesRequest, SaveCommand};
@@ -8,10 +8,16 @@ use crate::jobs::Spec;
 use crate::server::Shared;
 
 pub static HANDLERS: &[(&str, Handler)] = &[
+    ("saves.list", list),
     ("saves.status", status),
     ("saves.command", command),
     ("saves.candidates", candidates),
 ];
+
+fn list(shared: &Shared, req: Req) -> Answer {
+    let libs = shared.libraries();
+    Reply::ok(&saves::list_with(&shared.ctx, req.caller()?, libs)?)
+}
 
 fn status(shared: &Shared, req: Req) -> Answer {
     let (sid, game) = (req.sid("sid")?, req.game("game")?);

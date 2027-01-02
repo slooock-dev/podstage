@@ -89,6 +89,7 @@ pub(super) fn of_new(new: &SandboxNew) -> SandboxPatch {
         keyboard_layout: new.keyboard_layout.clone(),
         keyboard_variant: new.keyboard_variant.clone(),
         disconnect_grace_min: new.disconnect_grace_min,
+        autostart_app: None,
     }
 }
 
@@ -164,6 +165,19 @@ pub(super) fn check_against(
             "a sandbox without Steam has only the podstage surface",
         );
     }
+    if let Some(Some(app)) = p.autostart_app {
+        let apps = p.apps.as_ref().unwrap_or(&sc.apps);
+        if app == 0 {
+            bad.add("autostart_app", "must be a Steam app id above 0");
+        } else if !p.steam.unwrap_or(sc.steam) {
+            bad.add(
+                "autostart_app",
+                "a sandbox without Steam starts no Steam game",
+            );
+        } else if !apps.is_empty() && !apps.contains(&app) {
+            bad.add("autostart_app", "the sandbox does not show this game");
+        }
+    }
     if let Some(base) = p.port_base
         && PORT_BASES.contains(&base)
         && let Some(problem) = port_problem(cfg, base, &sc.name)
@@ -194,6 +208,16 @@ pub(super) fn apply(sc: &mut SandboxConfig, p: &SandboxPatch) {
     if let Some(surface) = p.surface {
         sc.surface = surface_in(surface);
     }
+    if let Some(app) = p.autostart_app {
+        sc.autostart_app = app;
+        if app.is_some() {
+            sc.autostart_game = None;
+        }
+    }
+    // A game the sandbox no longer shows does not start with it.
+    sc.autostart_app = sc
+        .autostart_app
+        .filter(|app| sc.apps.is_empty() || sc.apps.contains(app));
     // As the config settles it: a sandbox that asks is never dynamic.
     if sc.resolution == ASK {
         sc.dynamic_resolution = false;
@@ -312,7 +336,7 @@ fn held(ctx: &Ctx, port: Port) -> bool {
 }
 
 /// An XKB layout or variant name: `[A-Za-z0-9_,:()+-]{0,64}`.
-fn xkb_name(value: &str) -> bool {
+pub(crate) fn xkb_name(value: &str) -> bool {
     value.len() <= XKB_MAX
         && value
             .bytes()

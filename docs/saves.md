@@ -16,12 +16,32 @@ Give the game pairs of a host folder and the folder it uses in the session
 - **Missed ends are caught.** A watcher in the container catches a game end the
   launcher does not see (Steam's *Exit game*, a launcher that forks), and
   stopping the session ends an open game and syncs it.
+- **A helper left running does not hold the saves back.** When the game's start
+  program has ended but a launcher or crash reporter stays open, the saves reach
+  the host once nothing in the save folders changed for a minute and no program
+  has a save open for writing. The sync at the real end still runs; anything
+  podstage cannot check waits for it.
 - **The session side lies in the session**: below `${SANDBOX_HOME}` or in a
   folder the session mounts. Any other folder is refused.
 
-Sync runs at game start and end; there is no live sharing. A pair inside a
-`:rw` mount is rejected: two sides writing one folder at once get no snapshot
-and no conflict check.
+Apart from that, sync runs at game start and end; there is no live sharing. A
+pair inside a `:rw` mount is rejected: two sides writing one folder at once get
+no snapshot and no conflict check.
+
+## See the saves of all games
+
+*Saves* on the Games page lists every game that syncs saves, conflicts first:
+its state, the last sync and the number of snapshots. A row opens the game at
+its saves, where you resolve, restore or sync. The view is there once a game
+has save folders; `podstage game saves` prints the same list.
+
+| State | Meaning |
+|-------|---------|
+| Conflict | both sides changed: [pick one](#resolve-a-conflict) |
+| Cannot sync | a folder is missing or the sync's records do not read; the game's saves say what |
+| Locked | the game runs on the desktop, nothing syncs |
+| Waiting | never synced, the game runs, or its saves are still in the sandbox |
+| Synced | both sides were the same at the last sync |
 
 ## Find the save folder
 
@@ -51,7 +71,8 @@ conflicts* in its menu.
 ## Restore a snapshot
 
 A snapshot precedes every overwrite. The newest 10 per game are kept, plus both
-sides of an open conflict. *Restore* in the editor, or
+sides of an open conflict; of the states between two syncs while a helper runs
+only the last. *Restore* in the editor, or
 `podstage game saves <sandbox> <game> restore`, puts one back; the state it
 replaces goes into a snapshot first. *Sync now* (`sync`) runs a sync outside a
 game start.

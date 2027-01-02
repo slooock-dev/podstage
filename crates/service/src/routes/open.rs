@@ -74,6 +74,7 @@ pub fn hello(shared: &Shared, req: Req) -> Answer {
         lang,
         access_requests,
         stream_page,
+        api_tls: req.peer.is_some() && shared.stream_page.serves(),
     })
 }
 

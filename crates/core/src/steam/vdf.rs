@@ -142,6 +142,11 @@ impl Doc {
         })
     }
 
+    /// The bytes it was parsed from.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     /// The value at `path` (keys from the top level), unescaped. None when
     /// a key is missing or the path ends at a block. Bytes that are no
     /// UTF-8 read as U+FFFD, so one stray byte does not hide a value.

@@ -60,7 +60,7 @@ fn main() -> ExitCode {
             PathBuf::from,
         )
         .join(podstage_proto::session_files::paths::APP_SHARE);
-    // "auto" follows the session's locale.
+    // For a list that names no language: the session's locale.
     let lang = env_lang(var);
     let driver = compositor::video_driver();
     sdl3::hint::set("SDL_VIDEO_DRIVER", driver);

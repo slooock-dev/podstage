@@ -26,7 +26,7 @@ mod upper;
 
 use std::cell::Cell;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use podstage_proto::api::{LoginState, SandboxNew, SandboxPatch};
 use podstage_proto::{Code, Sid};
@@ -46,6 +46,7 @@ pub use remove::{
 };
 pub use rename::rename;
 pub use root::{check_move_root, move_root};
+pub(crate) use settings::xkb_name;
 pub use settings::{
     ASK, PORT_BASE_STEP, PRESETS, dimensions, extra_mount, free_port_base_beside, surface_in,
     surface_out,
@@ -263,7 +264,7 @@ pub(crate) fn folder_problem(
     cfg: &Config,
     sid: &Sid,
     home: &Path,
-    steam: &[PathBuf],
+    steam: &adopt::SteamFolders,
 ) -> Option<String> {
     home_clash(paths, cfg, home, sid)
         .or_else(|| adopt::steam_problem(steam, home).map(str::to_owned))
@@ -334,7 +335,7 @@ fn link_problem(sid: &Sid, folder: &Path) -> Option<String> {
 /// under its lock. A folder `<sandbox root>/<name>` that exists already is
 /// taken over as an adoption of it would be: [`adopt::check`]'s rules
 /// apply to it (field `name`). The HOME never is, lies in or holds the
-/// desktop Steam's folder or one of its library folders
+/// desktop Steam's folder, one of its library folders or the host's own
 /// ([`adopt::steam_problem`]); a library list that cannot be read
 /// refuses with the read's code. Before the config write the name leaves
 /// every device list that holds it while no sandbox has it
@@ -374,11 +375,12 @@ pub fn add(ctx: &Ctx, new: &NewSandbox) -> Result<SandboxConfig> {
     // Before the config names it: no device list may open the new sandbox
     // through a name a crash left behind.
     crate::auth::devices::forget_unknown(ctx, &name)?;
-    let steam = adopt::desktop_folders(ctx)?;
+    let now = config::load(ctx)?;
+    let steam = adopt::steam_folders(ctx, &now)?;
     // Asked before the update: podman must not run under the config lock.
     let own_head = match wanted.port_base {
         Some(_) => Vec::new(),
-        None => settings::own_head_ports(ctx, &config::load(ctx)?),
+        None => settings::own_head_ports(ctx, &now),
     };
     config::update(ctx, |cfg| {
         let mut bad = Problems::default();

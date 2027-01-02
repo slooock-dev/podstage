@@ -386,6 +386,25 @@ impl Frame {
         self.height
     }
 
+    /// The texts on the frame in the order drawn: what a test reads off a
+    /// page.
+    pub fn texts(&self) -> Vec<&str> {
+        let mut all = Vec::new();
+        for item in &self.items {
+            match item {
+                Item::Label(_, text) => all.push(&*text.text),
+                Item::Inline(_, _, parts) => all.extend(parts.iter().filter_map(|p| match p {
+                    Part::Text(text) | Part::Flex(text) | Part::Pill { text, .. } => {
+                        Some(&*text.text)
+                    }
+                    _ => None,
+                })),
+                _ => {}
+            }
+        }
+        all
+    }
+
     /// Milliseconds of the router's clock.
     pub fn now(&self) -> u64 {
         self.now

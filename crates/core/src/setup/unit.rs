@@ -356,6 +356,29 @@ pub(crate) fn write(ctx: &Ctx, launcher: &Path, tray: bool) -> Result<bool> {
     }
 }
 
+/// Has the unit start `launcher` from its next start on, and nothing else:
+/// one atomic rename, which is the whole of an update (`selfupdate`). The
+/// unit stays enabled or disabled as it is, since the config that says so
+/// may be another version's by now. A reload that fails is a log line: the
+/// file counts at the next start of the user manager anyway. The caller
+/// holds `setup::files_lock`.
+pub(crate) fn point_at(ctx: &Ctx, launcher: &Path) -> Result<()> {
+    let tray = read(&ctx.paths)?.is_some_and(|u| u.tray);
+    let text = text(&ctx.paths, launcher, tray)?;
+    fsx::write_if_changed(&path(&ctx.paths)?, text.as_bytes())?;
+    if let Err(e) = systemctl(ctx, &["daemon-reload"]) {
+        log::warn!("{e}");
+    }
+    Ok(())
+}
+
+/// Brings the unit's folder to the disk.
+pub(crate) fn sync_folder(paths: &Paths) -> Result<()> {
+    let path = path(paths)?;
+    let folder = path.parent().unwrap_or(Path::new("/"));
+    fsx::sync_folder(folder).map_err(|e| Error::io("sync", folder, &e))
+}
+
 fn switch(ctx: &Ctx, want: bool) -> std::result::Result<(), String> {
     let unit = ctx.paths.unit_name();
     if want {

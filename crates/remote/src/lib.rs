@@ -5,10 +5,9 @@
 //! them is plain Rust, so tests drive it without a window.
 
 pub mod args;
-pub mod discover;
+pub mod contact;
 pub mod flow;
 pub mod launchsh;
-pub mod mdns;
 pub mod paths;
 pub mod play;
 pub mod screens;
@@ -18,3 +17,6 @@ pub mod state;
 pub mod steaminput;
 pub mod stream;
 pub mod update;
+pub mod wake;
+
+pub use podstage_client::{discover, mdns};

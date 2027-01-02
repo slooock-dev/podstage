@@ -3,6 +3,7 @@
 use podstage_play::ffi::consts;
 use podstage_play::pads::{PadState, Pads, Rules, Seen, Touch, Wire};
 use podstage_play::trackpad::RightTrackpad;
+use podstage_sdlui::controller::Controller;
 use podstage_sdlui::sdl3::gamepad::{Axis, Button};
 use podstage_sdlui::steam::Traits;
 use podstage_testkit::covers;
@@ -47,6 +48,7 @@ const DESKTOP: Rules = Rules {
     raw: false,
     right: RightTrackpad::Mouse,
     mouse: true,
+    controller: Controller::Automatic,
 };
 
 fn pad(kind: u8) -> Seen {

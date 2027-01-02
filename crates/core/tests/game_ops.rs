@@ -17,8 +17,6 @@ mod add;
 mod batch;
 #[path = "game_ops/copied.rs"]
 mod copied;
-#[path = "game_ops/dead_links.rs"]
-mod dead_links;
 #[path = "game_ops/delete.rs"]
 mod delete;
 #[path = "game_ops/desk_rows.rs"]
@@ -31,12 +29,16 @@ mod detach;
 mod detach_carry;
 #[path = "game_ops/kept.rs"]
 mod kept;
+#[path = "game_ops/linked.rs"]
+mod linked;
 #[path = "game_ops/membership.rs"]
 mod membership;
 #[path = "game_ops/race.rs"]
 mod race;
 #[path = "game_ops/save.rs"]
 mod save;
+#[path = "game_ops/start_choice.rs"]
+mod start_choice;
 #[path = "game_ops/switch.rs"]
 mod switch;
 #[path = "game_ops/takeover.rs"]

@@ -49,6 +49,7 @@ fn resume(s: &Scene, device: &Device) -> PrepareAnswer {
         app_id: apps::app_id(&sid("stream-a")),
         keys: launch_of("stream-a").keys,
         audio: launch_of("stream-a").audio,
+        hdr: false,
         peer: MOONLIGHT,
     };
     play::device_resume(&s.ctx, device, call).unwrap()
@@ -72,6 +73,9 @@ fn stream_at(s: &Scene, phase: StreamPhase) {
         since: s.record("stream-a").unwrap().started,
         mode: None,
         codec: None,
+        lets_in: false,
+        hdr: false,
+        beside: None,
     };
     fs::write(
         share(s).join("stream.json"),

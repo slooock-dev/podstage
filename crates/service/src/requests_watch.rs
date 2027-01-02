@@ -9,6 +9,9 @@
 //! One sandbox has one look at a time: two concurrent calls could act on
 //! one request. A slow one (a stop with its final save reconcile) holds up
 //! its own sandbox only.
+//!
+//! The same listing feeds the interim save sync ([`Interims`]): every
+//! [`INTERIM`] looks each session is asked for it, beside its requests.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -16,7 +19,7 @@ use std::time::Duration;
 
 use podstage_core::error::Result;
 use podstage_core::run::Ctx;
-use podstage_core::session::{requests, state};
+use podstage_core::session::{interim, requests, state};
 use podstage_proto::Sid;
 use podstage_proto::session_files::RequestOp;
 use tokio::task::JoinHandle;
@@ -28,6 +31,12 @@ use crate::server::Shared;
 /// The time between two looks.
 const EVERY: Duration = Duration::from_secs(1);
 
+/// The looks between two interim save syncs of a session
+/// (`session::interim`): a save reaches the host this long after its quiet
+/// minute at the latest. Without a game that left a process behind one reads
+/// the vault states of the kept games and runs nothing.
+const INTERIM: u32 = 30;
+
 /// What failed per sandbox, so a lasting failure is one log line.
 type Failures = BTreeMap<Sid, String>;
 
@@ -38,6 +47,7 @@ pub(crate) async fn run(shared: Arc<Shared>) {
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut running: BTreeMap<Sid, JoinHandle<Result<()>>> = BTreeMap::new();
     let mut failed = Failures::new();
+    let mut interims = Interims::default();
     // Why the states did not list at the last look, so a lasting failure
     // is one line: a request of a session then waits unanswered.
     let mut unlisted: Option<String> = None;
@@ -46,7 +56,7 @@ pub(crate) async fn run(shared: Arc<Shared>) {
             _ = stopped(&mut stop) => break,
             _ = tick.tick() => {}
         }
-        reap(&mut running, &mut failed).await;
+        reap(&mut running, REQUEST, &mut failed).await;
         let ctx = shared.ctx.clone();
         let Ok(listed) = tokio::task::spawn_blocking(move || sessions(&ctx)).await else {
             continue;
@@ -66,6 +76,7 @@ pub(crate) async fn run(shared: Arc<Shared>) {
                 Vec::new()
             }
         };
+        interims.look(&shared, &sessions).await;
         for sid in sessions {
             running.entry(sid.clone()).or_insert_with(|| {
                 let shared = shared.clone();
@@ -74,12 +85,64 @@ pub(crate) async fn run(shared: Arc<Shared>) {
         }
     }
     for (sid, task) in running {
-        report(&sid, task.await, &mut failed);
+        report(&sid, REQUEST, task.await, &mut failed);
+    }
+    interims.end().await;
+}
+
+/// What a failed look or sync could not do.
+const REQUEST: &str = "the request of the session cannot be handled";
+const SYNC: &str = "the saves of a game that left a process behind wait for its end";
+
+/// The interim syncs under way, one per sandbox at most: a slow one holds
+/// up neither another sandbox nor the requests.
+#[derive(Default)]
+struct Interims {
+    looks: u32,
+    running: BTreeMap<Sid, JoinHandle<Result<()>>>,
+    failed: Failures,
+}
+
+impl Interims {
+    async fn look(&mut self, shared: &Arc<Shared>, sessions: &[Sid]) {
+        let due = self.looks.is_multiple_of(INTERIM);
+        self.looks = self.looks.wrapping_add(1);
+        if !due {
+            return;
+        }
+        reap(&mut self.running, SYNC, &mut self.failed).await;
+        for sid in sessions {
+            self.running.entry(sid.clone()).or_insert_with(|| {
+                let (shared, sid) = (shared.clone(), sid.clone());
+                tokio::task::spawn_blocking(move || interim_sync(&shared, &sid))
+            });
+        }
+    }
+
+    async fn end(mut self) {
+        for (sid, task) in self.running {
+            report(&sid, SYNC, task.await, &mut self.failed);
+        }
     }
 }
 
+fn interim_sync(shared: &Shared, sid: &Sid) -> Result<()> {
+    let lines = interim::sync(&shared.ctx, sid)?;
+    for line in &lines {
+        log::info!("{sid}: {line}");
+    }
+    if !lines.is_empty() {
+        shared.touch();
+    }
+    Ok(())
+}
+
 /// Takes the finished looks out of `running`.
-async fn reap(running: &mut BTreeMap<Sid, JoinHandle<Result<()>>>, failed: &mut Failures) {
+async fn reap(
+    running: &mut BTreeMap<Sid, JoinHandle<Result<()>>>,
+    what: &str,
+    failed: &mut Failures,
+) {
     let done: Vec<Sid> = running
         .iter()
         .filter(|(_, task)| task.is_finished())
@@ -87,13 +150,14 @@ async fn reap(running: &mut BTreeMap<Sid, JoinHandle<Result<()>>>, failed: &mut 
         .collect();
     for sid in done {
         if let Some(task) = running.remove(&sid) {
-            report(&sid, task.await, failed);
+            report(&sid, what, task.await, failed);
         }
     }
 }
 
 fn report(
     sid: &Sid,
+    what: &str,
     ended: std::result::Result<Result<()>, tokio::task::JoinError>,
     failed: &mut Failures,
 ) {
@@ -106,7 +170,7 @@ fn report(
         Err(e) => e.to_string(),
     };
     if failed.get(sid) != Some(&why) {
-        log::warn!("{sid}: the request of the session cannot be handled: {why}");
+        log::warn!("{sid}: {what}: {why}");
         failed.insert(sid.clone(), why);
     }
 }
@@ -118,7 +182,7 @@ fn sessions(ctx: &Ctx) -> std::result::Result<Vec<Sid>, String> {
     Ok(sids
         .into_iter()
         .filter(|sid| *sid != Sid::RUNTIME)
-        .filter(|sid| !matches!(state::load(ctx, sid), Ok(None)))
+        .filter(|sid| !matches!(state::load_session(ctx, sid), Ok(None)))
         .collect())
 }
 

@@ -1,0 +1,25 @@
+== start
+> GET /api/v1/hello
+> GET /api/v1/state
+podstage
+Menu
+HOST
+Host unreachable
+http://HOST, next try in 4 s
+Try now
+Other host
+Select
+== other host
+> GET /api/v1/hello open
+Sign in
+No host found on the network. Type its address.
+Host address
+HOST
+Code
+Enter the code
+Device name
+tablet
+Sign in
+Cancel
+Select
+Back

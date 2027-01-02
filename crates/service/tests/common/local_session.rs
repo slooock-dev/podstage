@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use podstage_service::local::OwnerLookup;
 use podstage_service::{Running, ServeOpts};
+use podstage_testkit::net::free_port;
 use podstage_testkit::{World, wait};
 
 use super::{Answer, Request, echo, local, start_with, tcp};
@@ -57,12 +58,15 @@ pub fn fake_owner(owner: &Arc<AtomicU32>) -> OwnerLookup {
 
 /// A service with LAN access off, stand-ins on the local routes, and
 /// `owner` as the owner lookup (the real one over `/proc` when None).
+///
+/// The port is one the kernel hands out to nobody: the LAN bind at it fails
+/// while another test has it on any address, and is not tried again.
 pub fn start_local(world: &World, owner: Option<OwnerLookup>) -> Running {
     world.config(LAN_OFF);
     start_with(
         world,
         ServeOpts {
-            tcp: Some(SocketAddr::from(([0, 0, 0, 0], 0))),
+            tcp: Some(SocketAddr::from(([0, 0, 0, 0], free_port()))),
             stand_ins: LOCAL_ROUTES
                 .iter()
                 .map(|(id, _)| (*id, echo as _))
@@ -105,12 +109,27 @@ pub fn trade(svc: &Running, t: &str) -> Answer {
     )
 }
 
+/// Where the page of a successful trade sends the browser; None for any
+/// other answer, a redirect included: a running Firefox that gets the
+/// address from another program leaves a SameSite=Strict cookie out of a
+/// redirect's request, so `/` would answer the sign-in page.
+pub fn forward_of(answer: &Answer) -> Option<String> {
+    if answer.status != 200 || answer.header("Location").is_some() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&answer.body);
+    let to = text
+        .split(r#"http-equiv="refresh" content="0;url="#)
+        .nth(1)?;
+    Some(to.split('"').next()?.to_owned())
+}
+
 /// The `name=value` of the session cookie a successful trade set.
 pub fn cookie_of(answer: &Answer) -> String {
-    assert_eq!(
+    assert!(
+        forward_of(answer).is_some(),
+        "{}: {}",
         answer.status,
-        303,
-        "{}",
         String::from_utf8_lossy(&answer.body)
     );
     let set = answer.header("Set-Cookie").expect("a session cookie");

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use super::is_false;
 use super::play::Surface;
 use crate::ids::{GameId, Sid};
+use crate::session_files::present;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -14,6 +15,8 @@ pub struct SandboxList {
 }
 
 /// A sandbox with its folder (`home_dir`), its Steam login and whether its session runs.
+/// `autostart_app`: the Steam app that starts with the session, in place of `autostart_game`;
+/// absent without one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sandbox {
     pub name: Sid,
@@ -34,6 +37,8 @@ pub struct Sandbox {
     pub keyboard_variant: String,
     pub disconnect_grace_min: u32,
     pub autostart_game: Option<GameId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autostart_app: Option<u32>,
     pub hidden_games: Vec<GameId>,
     #[serde(deserialize_with = "crate::unknown::read")]
     pub login: LoginState,
@@ -77,7 +82,9 @@ pub struct SandboxNew {
     pub disconnect_grace_min: Option<u32>,
 }
 
-/// Settings to change; absent ones keep their value.
+/// Settings to change; absent ones keep their value. `autostart_app`: a Steam app the sandbox
+/// shows, which takes the place of its `autostart_game`; null starts none. A list `apps` without
+/// the one that is set clears it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxPatch {
@@ -107,6 +114,12 @@ pub struct SandboxPatch {
     pub keyboard_variant: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disconnect_grace_min: Option<u32>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub autostart_app: Option<Option<u32>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

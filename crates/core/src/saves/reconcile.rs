@@ -32,6 +32,7 @@ use super::text::{log_stamp, py_repr, unix_f64, unix_secs_i64};
 use super::tree;
 use super::vault::Vault;
 
+pub(super) use report::join;
 pub use report::{
     EXEC_TIMEOUT, RESULTS_PREFIX, SESSION_BIN, VaultResult, argv, exec, in_session, results,
     results_line,
@@ -205,11 +206,7 @@ pub fn final_pass(ctx: &Ctx, roots: &[PathBuf], skip: &[PathBuf], grace: Duratio
 }
 
 /// `podstage saves reconcile` in the session: [`final_pass`] (`last`) or
-/// [`explicit`] over `roots`, each anchored on `bound`, the vaults the
-/// host set at the container's start (`PS_SAVES_VAULT`). A root is a bound
-/// vault or a vault right below one, absolute, plain names only; any other
-/// refuses (`Code::Invalid`) and nothing runs. Dropping the check lets a
-/// caller in the session point the engine at any folder it can name.
+/// [`explicit`] over `roots`, each a vault of `bound` ([`anchored`]).
 /// `last`: the first line is [`results_line`], the only place the host
 /// learns which vaults synced.
 pub fn inside(
@@ -219,6 +216,21 @@ pub fn inside(
     skip: &[PathBuf],
     last: bool,
 ) -> Result<Vec<String>> {
+    anchored(bound, roots)?;
+    if !last {
+        return Ok(explicit(ctx, roots, skip).lines);
+    }
+    let report = final_pass(ctx, roots, skip, GRACE);
+    let mut lines = vec![results_line(&report.results)];
+    lines.extend(report.lines);
+    Ok(lines)
+}
+
+/// Refuses (`Code::Invalid`) a root that is not one of `bound`, the vaults
+/// the host set at the container's start (`PS_SAVES_VAULT`), or right below
+/// one: absolute, plain names only. Dropping the check lets a caller in the
+/// session point the engine at any folder it can name.
+pub(super) fn anchored(bound: &[PathBuf], roots: &[PathBuf]) -> Result<()> {
     let plain = |p: &Path| {
         p.is_absolute()
             && p.components()
@@ -237,13 +249,7 @@ pub fn inside(
             ));
         }
     }
-    if !last {
-        return Ok(explicit(ctx, roots, skip).lines);
-    }
-    let report = final_pass(ctx, roots, skip, GRACE);
-    let mut lines = vec![results_line(&report.results)];
-    lines.extend(report.lines);
-    Ok(lines)
+    Ok(())
 }
 
 fn one(ctx: &Ctx, vault: &Vault, how: Pass, said: &mut Said, out: &mut Vec<String>) -> Result<()> {

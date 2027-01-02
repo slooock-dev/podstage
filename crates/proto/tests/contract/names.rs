@@ -28,6 +28,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("api/saves.rs", include_str!("../../src/api/saves.rs")),
     ("api/setup.rs", include_str!("../../src/api/setup.rs")),
     ("api/settings.rs", include_str!("../../src/api/settings.rs")),
+    ("api/steam.rs", include_str!("../../src/api/steam.rs")),
 ];
 
 #[test]

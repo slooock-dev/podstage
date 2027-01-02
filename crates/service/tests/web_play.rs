@@ -100,6 +100,26 @@ fn play_says_the_stream_host_is_down_and_offers_no_moonlight() {
     assert!(!dom.contains("Open in Moonlight"), "{dom}");
 }
 
+/// No address leads to the head while its ports are closed: the screen says
+/// what to switch on instead of what to add.
+#[test]
+fn play_says_what_opens_the_moonlight_ports() {
+    if !present() {
+        return;
+    }
+    covers!("F-WEB-05", "F-HST-33");
+    let site = site_with(state());
+    let mut closed = connect();
+    closed["addresses"] = json!([]);
+    site.answer("POST", "/api/v1/session/connect", 200, closed);
+    let dom = open(&site, "stream-a", "", 4000);
+    assert!(
+        dom.contains("Moonlight cannot reach podstage: access from the network is off."),
+        "{dom}"
+    );
+    assert!(!dom.contains("47989"), "{dom}");
+}
+
 #[test]
 fn play_shows_the_refused_and_saves_lines() {
     if !present() {

@@ -13,6 +13,7 @@
 //! session silently.
 
 mod answers;
+pub mod beside;
 mod browser;
 pub mod config;
 mod files;
@@ -32,7 +33,7 @@ use std::time::{Duration, SystemTime};
 
 use moonshine_ui::stream::WebTransport;
 use podstage_proto::host::{
-    Capabilities, DoneAnswer, HelloAnswer, HostCode, Peer, PrepareAnswer, PrepareRequest,
+    Capabilities, DoneAnswer, HelloAnswer, HostCode, Over, Peer, PrepareAnswer, PrepareRequest,
     StreamState,
 };
 use podstage_proto::session_files::SessionFile;
@@ -157,10 +158,11 @@ pub async fn serve<E: Engine>(
 ) -> Result<(), String> {
     let path = opts.share.join(podstage_proto::host::SOCKET);
     let listener = socket::Listener::bind(&path)?;
-    let events = engine.events();
+    let (events, heard) = (engine.events(), engine.heard());
     let streamer = Arc::new(Streamer::new(engine, gate, opts));
     streamer.write_files(None);
     let recorder = tokio::spawn(record(streamer.clone(), events));
+    let hearer = tokio::spawn(beside::hear(streamer.clone(), heard));
     let pages = browser::start(&streamer).await;
     let mut tick = tokio::time::interval(streamer.tick);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -187,8 +189,10 @@ pub async fn serve<E: Engine>(
         }
     }
     recorder.abort();
+    hearer.abort();
     pages.stop();
     streamer.gate.close();
+    streamer.empty(Over::Ended).await;
     streamer.engine.close().await;
     streamer.change(Tracker::clear);
     streamer.write_files(None);
@@ -256,6 +260,10 @@ pub struct Streamer<E> {
     stop: Notify,
     probe: Option<Probe>,
     clock: Clock,
+    /// [`state::HOLD`] in seconds, or the test's.
+    hold_s: u64,
+    /// The device beside the one that plays ([`beside`]).
+    guests: Mutex<beside::Guests>,
 }
 
 impl<E: Engine> Streamer<E> {
@@ -284,6 +292,8 @@ impl<E: Engine> Streamer<E> {
             stop: Notify::new(),
             probe: opts.probe,
             clock: opts.clock,
+            hold_s: opts.hold.as_secs(),
+            guests: Mutex::default(),
         }
     }
 
@@ -356,6 +366,9 @@ impl<E: Engine> Streamer<E> {
         if self.under_way.load(Ordering::Acquire) {
             return refuse(id, HostCode::InUse, "a launch of this session is under way");
         }
+        if let Some(beside) = req.beside.clone() {
+            return self.join(req, keys, beside).await;
+        }
         let _busy = match self.busy.try_lock() {
             Ok(busy) => busy,
             Err(_) => {
@@ -377,8 +390,11 @@ impl<E: Engine> Streamer<E> {
                     device: req.device.clone(),
                     app_id: req.app_id,
                     mode: req.mode.clone(),
+                    lets_in: req.lets_in,
+                    hdr: req.hdr,
                 };
                 self.gate.close();
+                self.empty(Over::Ended).await;
                 self.change(|t, now| t.take(prepared, now));
                 let launch = Launch {
                     app: req.app.unwrap_or_else(|| self.file.app.clone()),
@@ -388,6 +404,8 @@ impl<E: Engine> Streamer<E> {
                     audio: req.audio,
                     hdr: req.hdr,
                     device: req.device,
+                    own_guide: req.own_guide,
+                    sealed: req.sealed,
                 };
                 match self.engine.launch(launch).await {
                     Ok(()) if self.cancelled(device.as_deref()) => cancelled(id),
@@ -404,11 +422,17 @@ impl<E: Engine> Streamer<E> {
                 }
             }
             Admission::Resume => {
+                if let Some(text) = self.tracker().other_range(req.hdr) {
+                    return refuse(id, HostCode::OtherRange, text);
+                }
+                self.resumes(device.as_deref(), req.lets_in).await;
                 let resume = Resume {
                     keys,
                     audio: req.audio,
                     hdr: req.hdr,
                     device: req.device.clone(),
+                    own_guide: req.own_guide,
+                    sealed: req.sealed,
                 };
                 if let Err(failed) = self.engine.resume(resume).await {
                     return launch_failed(id, failed);
@@ -421,6 +445,8 @@ impl<E: Engine> Streamer<E> {
                     device: req.device,
                     app_id: running.as_ref().map_or(req.app_id, |p| p.app_id),
                     mode: running.map_or(req.mode, |p| p.mode),
+                    lets_in: req.lets_in,
+                    hdr: req.hdr,
                 };
                 self.change(|t, now| t.take(prepared, now));
                 if self.cancelled(device.as_deref()) {
@@ -428,6 +454,7 @@ impl<E: Engine> Streamer<E> {
                 }
                 self.tracker().hold(self.now());
                 self.gate.arm(self.sources(peer));
+                self.comes_back();
                 tracing::info!("resumed");
                 answer(&PrepareAnswer::new(id, self.file.ports.rtsp, true))
             }
@@ -454,7 +481,8 @@ impl<E: Engine> Streamer<E> {
     /// session runs. With `device`, all of that for that device's launch,
     /// resume or stream session only: another device's runs on and its
     /// RTSP gate stays armed, so a cancel for a device whose prepare failed
-    /// never ends a stream someone else holds.
+    /// never ends a stream someone else holds. A device beside the one that
+    /// plays loses its own stream alone.
     pub(crate) async fn cancel(
         &self,
         id: u64,
@@ -472,11 +500,15 @@ impl<E: Engine> Streamer<E> {
         let under_way = UnderWay::set(&self.under_way);
         let result = if self.covers(device) {
             self.gate.close();
+            self.empty(Over::Left).await;
             let result = self.engine.cancel().await;
             self.change(Tracker::clear);
             result
         } else {
             self.change(|t, now| t.forget_browser(device, now));
+            if let Some(device) = device {
+                self.part(device).await;
+            }
             Ok(())
         };
         // Uncounted before `busy` is free: the next launch is not ended by
@@ -508,6 +540,7 @@ impl<E: Engine> Streamer<E> {
                 // Over before `stream.json` says idle: a client that reacts
                 // to it launches.
                 let under_way = UnderWay::set(&self.under_way);
+                self.empty(Over::Left).await;
                 if let Err(e) = self.engine.cancel().await {
                     tracing::warn!("ending the stream session after the grace: {e}");
                 }
@@ -526,6 +559,7 @@ impl<E: Engine> Streamer<E> {
                 if ended {
                     self.gate.close();
                 }
+                self.tend_guest().await;
             }
         }
         self.write_files(status.and_then(|s| s.link));

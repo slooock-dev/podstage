@@ -93,10 +93,12 @@ fn test_open_prints_the_url_without_a_desktop() {
         answer
     };
     let first = get(target);
-    assert!(first.starts_with("HTTP/1.1 303"), "{first}");
-    assert!(first.contains("\r\nlocation: /#setup\r\n"), "{first}");
+    assert!(first.starts_with("HTTP/1.1 200"), "{first}");
+    assert!(first.contains("content=\"0;url=/#setup\""), "{first}");
     assert!(first.contains("\r\nset-cookie: podstage_local="), "{first}");
-    assert!(get(target).starts_with("HTTP/1.1 200"));
+    let second = get(target);
+    assert!(second.starts_with("HTTP/1.1 200"), "{second}");
+    assert!(!second.contains("set-cookie"), "{second}");
 
     // An unknown page is refused before anything runs.
     let bad = podstage(root, &["open", "--page", "nowhere"])

@@ -1,5 +1,6 @@
 //! The desktop user's Steam: where it is, which library folders it lists
-//! and what is installed in them. Read only.
+//! and what is installed in them; beside them this host's own library
+//! ([`shared`]). Read only.
 //!
 //! What cannot be read is reported in [`Libraries::unreadable`] and does not
 //! end the scan: an unparsable `libraryfolders.vdf` or manifest left out
@@ -13,29 +14,30 @@
 //! followed, a fifo never opened: a fifo planted there would hold every
 //! read of the libraries, a link would make the host parse a file outside.
 
-use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use podstage_proto::Code;
 
+use crate::config;
 use crate::error::{Error, Result};
 use crate::fsx::{self, Folder, absent};
 use crate::run::Ctx;
-use crate::steam::acf::Manifest;
+use crate::steam::acf::FULLY_INSTALLED;
+use crate::steam::shared;
 use crate::steam::vdf::Doc;
+
+mod apps;
+
+pub(crate) use apps::{REDISTRIBUTABLES, is_tool};
 
 /// Where the primary Steam install may be, below the home, in priority order.
 const ROOT_CANDIDATES: [&str; 3] = [".steam/steam", ".local/share/Steam", ".steam/root"];
 
 /// The most a manifest or the library list is read to.
 const FILE_BYTES_MAX: u64 = 16 << 20;
-
-/// Install folders of tools (Proton, the Linux runtimes): apps in the
-/// manifest sense, but no games.
-const TOOL_PREFIXES: [&str; 2] = ["Proton", "SteamLinuxRuntime"];
 
 /// A file that could not be read or parsed, and the reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,8 +90,19 @@ pub struct InstalledApp {
     pub manifest: PathBuf,
     pub state_flags: u32,
     pub buildid: u64,
+    /// As [`Manifest::public_branch`](crate::steam::acf::Manifest).
+    pub public_branch: bool,
+    pub size_on_disk: Option<u64>,
     /// A Proton or runtime folder, not a game.
     pub is_tool: bool,
+}
+
+impl InstalledApp {
+    /// Its game folder.
+    pub fn folder(&self) -> PathBuf {
+        let steamapps = self.manifest.parent().unwrap_or(Path::new(""));
+        steamapps.join("common").join(&self.installdir)
+    }
 }
 
 /// One library folder (its path holds `steamapps`) and its apps, by
@@ -118,18 +131,25 @@ pub struct Game {
     pub name: String,
 }
 
-/// The desktop Steam as read.
+/// The desktop Steam and this host's own Steam library as read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Libraries {
     /// None when no candidate exists.
     pub steam_root: Option<PathBuf>,
-    /// The root first, then the listed folders in file order.
+    /// This host's own library ([`shared::folder`]), the last of
+    /// `folders`, also while it is missing or cannot be read; None on a
+    /// host without one, and for a folder the desktop Steam lists (the
+    /// desktop's then). Told from the desktop's with
+    /// [`Libraries::is_shared`].
+    pub shared: Option<PathBuf>,
+    /// The root first, then the listed folders in file order, then the
+    /// shared one.
     pub folders: Vec<Library>,
-    /// The root or a listed library that is not there for now; its apps
-    /// are gone for now, not uninstalled. The reasons: the path names
-    /// nothing ([`NOT_THERE`]); and, unless Steam's marker
-    /// `libraryfolder.vdf` (a regular file, not followed through a link)
-    /// lies at the library's root, what an unmounted disk leaves at its
+    /// The root, a listed library or the shared one that is not there for
+    /// now; its apps are gone for now, not uninstalled. The reasons: the
+    /// path names nothing ([`NOT_THERE`]); and, unless Steam's marker
+    /// `libraryfolder.vdf`, for the shared one podstage's, (a regular file,
+    /// not followed through a link) lies at the library's root, what an unmounted disk leaves at its
     /// mount point: no `steamapps` ([`NO_STEAMAPPS`]), an empty one
     /// ([`EMPTY_STEAMAPPS`]), app manifests over an empty or absent
     /// `steamapps/common` ([`EMPTY_COMMON`], [`NO_COMMON`]). Read as a
@@ -156,6 +176,14 @@ pub struct Libraries {
 }
 
 impl Libraries {
+    /// `path`, a library or an entry of `missing` or `unreadable`, is the
+    /// shared library or lies in it.
+    pub fn is_shared(&self, path: &Path) -> bool {
+        self.shared
+            .as_deref()
+            .is_some_and(|s| path.starts_with(s) || path.starts_with(fsx::canonicalize_lax(s)))
+    }
+
     /// The installed games, tools left out, sorted case-insensitively by
     /// name (then by appid). An app in two libraries counts once, in the
     /// first.
@@ -191,35 +219,48 @@ pub fn find_steam_root(home: &Path) -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
-/// Reads the desktop Steam of `ctx.paths.home`. `Code::Invalid` when there
+/// Reads the desktop Steam of `ctx.paths.home` and this host's own library
+/// ([`shared::folder`]). `Code::Invalid` when there
 /// is no home directory: the places cannot be named, and an empty list
 /// would read as "no games". An error when a root candidate cannot be
 /// looked at.
 pub fn host(ctx: &Ctx) -> Result<Libraries> {
-    let home = ctx.paths.home.as_deref().ok_or_else(|| {
-        Error::new(
-            Code::Invalid,
-            "no home directory to find the desktop Steam in",
-        )
-    })?;
+    let home = user_home(ctx)?;
     let mut out = Libraries {
         steam_root: find_steam_root(home)?,
+        shared: None,
         folders: Vec::new(),
         missing: Vec::new(),
         unreadable: Vec::new(),
     };
-    let Some(root) = out.steam_root.clone() else {
-        return Ok(out);
-    };
-    // The root is a library without being listed.
-    let mut paths = vec![root.clone()];
-    paths.extend(listed(&root, &mut out.unreadable));
+    let mut paths = Vec::new();
+    if let Some(root) = out.steam_root.clone() {
+        // The root is a library without being listed.
+        paths.push(root.clone());
+        paths.extend(listed(&root, &mut out.unreadable));
+    }
+    // A config that does not load names no folder: every caller that acts
+    // on the libraries refuses by itself then, and a share into a folder
+    // not in the list is kept.
+    let cfg = config::load(ctx).unwrap_or_default();
+    out.shared = shared::folder(ctx, &cfg).filter(|f| !shared::meets(f, &paths));
+    paths.extend(out.shared.clone());
     let mut seen = Vec::new();
     for path in paths {
-        match classify(&path, &mut seen) {
+        let marker = if Some(&path) == out.shared.as_ref() {
+            shared::MARKER
+        } else {
+            MARKER
+        };
+        match classify(&path, marker, &mut seen) {
             Reading::Again => {}
             Reading::Scan => {
-                if let Some(apps) = apps_of(&path, &mut out.unreadable) {
+                if let Some(mut apps) = apps::of(&path, &mut out.unreadable) {
+                    // A first install that was cut short goes on in the next
+                    // run. A session with it would load the rest for itself.
+                    if Some(&path) == out.shared.as_ref() {
+                        apps.retain(|app| app.state_flags & FULLY_INSTALLED != 0);
+                    }
                     out.folders.push(Library { path, apps });
                 }
             }
@@ -232,6 +273,30 @@ pub fn host(ctx: &Ctx) -> Result<Libraries> {
         }
     }
     Ok(out)
+}
+
+/// The home the desktop Steam lies below; `Code::Invalid` without one.
+pub(super) fn user_home(ctx: &Ctx) -> Result<&Path> {
+    ctx.paths.home.as_deref().ok_or_else(|| {
+        Error::new(
+            Code::Invalid,
+            "no home directory to find the desktop Steam in",
+        )
+    })
+}
+
+/// Why the library at `path`, whose disk holds the file `marker` at its
+/// root, counts as missing; None for one that reads as a library. An error
+/// when that cannot be told.
+pub(super) fn why_missing(path: &Path, marker: &str) -> Result<Option<&'static str>> {
+    match classify(path, marker, &mut Vec::new()) {
+        Reading::Missing(why) => Ok(Some(why)),
+        Reading::Unknown(entry) => Err(Error::new(
+            Code::Internal,
+            format!("{} cannot be read: {}", entry.path.display(), entry.detail),
+        )),
+        Reading::Again | Reading::Scan | Reading::NoApps => Ok(None),
+    }
 }
 
 /// Steam's marker of a library it added, at the library's root: it lies on
@@ -265,15 +330,16 @@ enum Reading {
 /// | `steamapps` has entries, `common` holds a folder | a library, marker not looked at |
 /// | the marker cannot be looked at                   | a library-level entry        |
 ///
-/// The marker is `libraryfolder.vdf`, a regular file judged without
-/// following a link; its content is never read. A `steamapps` that is a
+/// The marker is the file `marker` ([`MARKER`] for the desktop's
+/// libraries, [`shared::MARKER`] for podstage's own), a regular file judged
+/// without following a link; its content is never read. A `steamapps` that is a
 /// link leading nowhere, or no folder, stays missing with the marker: its
 /// apps lie on another disk. A marker left in the folder below a mount
 /// point reads as the library while the disk is away: its shares are
 /// retracted in that run and shared again once the disk is back. A path
 /// whose resolved form is in `seen` reads [`Reading::Again`]; every other
 /// resolved path is added.
-fn classify(path: &Path, seen: &mut Vec<PathBuf>) -> Reading {
+fn classify(path: &Path, marker: &str, seen: &mut Vec<PathBuf>) -> Reading {
     let library = match fs::canonicalize(path) {
         Ok(resolved) => resolved,
         Err(e) if absent(&e) => return Reading::Missing(NOT_THERE),
@@ -298,7 +364,7 @@ fn classify(path: &Path, seen: &mut Vec<PathBuf>) -> Reading {
         }
         Err(e) => return Reading::Unknown(unreadable(&steamapps, &e)),
     };
-    let marker = library.join(MARKER);
+    let marker = library.join(marker);
     fsx::failpoint::reached("library marker", &marker);
     match fs::symlink_metadata(&marker) {
         Ok(meta) if meta.is_file() => marked,
@@ -445,142 +511,4 @@ pub fn library_paths(home: &Path) -> Result<Vec<PathBuf>> {
         out.push(entry.map_err(|why| unreadable(Code::Invalid, why))?);
     }
     Ok(out)
-}
-
-/// The apps of one library, in order of their manifest names. None when its
-/// `steamapps` cannot be listed (reported): an empty list would read as
-/// "nothing installed".
-fn apps_of(library: &Path, unreadable_out: &mut Vec<Unreadable>) -> Option<Vec<InstalledApp>> {
-    let steamapps = library.join("steamapps");
-    let listed = Folder::open_beneath(&steamapps, &[], false)
-        .and_then(|folder| folder.names().map(|names| (folder, names)));
-    let (folder, names) = match listed {
-        Ok(listed) => listed,
-        Err(e) => {
-            unreadable_out.push(unreadable(&steamapps, &e));
-            return None;
-        }
-    };
-    let mut files: Vec<PathBuf> = Vec::new();
-    for name in names {
-        if is_manifest(name.as_bytes()) {
-            if name.to_str().is_none() {
-                unreadable_out.push(Unreadable {
-                    path: steamapps.join(&name),
-                    detail: "the file name is no UTF-8".into(),
-                    library: false,
-                    appid: None,
-                });
-            } else {
-                files.push(steamapps.join(&name));
-            }
-        }
-    }
-    files.sort();
-    Some(
-        files
-            .into_iter()
-            .filter_map(|file| app_of(library, &folder, file, unreadable_out))
-            .collect(),
-    )
-}
-
-/// The app of manifest `file`, read by name from `steamapps` (the open
-/// folder holding it) as a regular file.
-fn app_of(
-    library: &Path,
-    steamapps: &Folder,
-    file: PathBuf,
-    unreadable: &mut Vec<Unreadable>,
-) -> Option<InstalledApp> {
-    let named: Option<u32> = file.file_name().and_then(|n| n.to_str()).and_then(|n| {
-        n.strip_prefix("appmanifest_")?
-            .strip_suffix(".acf")?
-            .parse()
-            .ok()
-    });
-    let mut fail = |detail: String| {
-        unreadable.push(Unreadable {
-            path: file.clone(),
-            detail,
-            library: false,
-            appid: named,
-        });
-        None
-    };
-    let Some(appid) = named else {
-        return fail("the file name holds no app id".into());
-    };
-    let name = file.file_name().unwrap_or(OsStr::new(""));
-    let bytes = match steamapps.read_regular(name, FILE_BYTES_MAX) {
-        Ok(Some(bytes)) => bytes,
-        Ok(None) => return fail(io::Error::from(io::ErrorKind::NotFound).to_string()),
-        Err(e) => return fail(e.to_string()),
-    };
-    let manifest = match Manifest::parse(&bytes) {
-        Ok(manifest) => manifest,
-        Err(e) => return fail(e.detail),
-    };
-    if manifest.installdir.is_empty() {
-        return fail("the manifest has no installdir".into());
-    }
-    let mut parts = Path::new(&manifest.installdir).components();
-    if !matches!(
-        (parts.next(), parts.next()),
-        (Some(Component::Normal(_)), None)
-    ) {
-        return fail("installdir is not a folder name".into());
-    }
-    // Only "not there" is "not installed"; a folder that cannot be looked
-    // at is reported under its own path, below `steamapps/common`.
-    let common = library.join("steamapps/common");
-    match game_folder(&common, &manifest.installdir) {
-        Ok(true) => {}
-        Ok(false) => return None,
-        Err(detail) => {
-            unreadable.push(Unreadable {
-                path: common.join(&manifest.installdir),
-                detail,
-                library: false,
-                appid: Some(appid),
-            });
-            return None;
-        }
-    }
-    Some(InstalledApp {
-        appid,
-        is_tool: TOOL_PREFIXES
-            .iter()
-            .any(|p| manifest.installdir.starts_with(p)),
-        name: manifest.name,
-        installdir: manifest.installdir,
-        manifest: file,
-        state_flags: manifest.state_flags,
-        buildid: manifest.buildid,
-    })
-}
-
-/// Whether the game folder `installdir` below `common` is there; `Err`
-/// with the reason when that is not known. Only a name that is not in its
-/// folder (or no `common` at all) is "not there". A link on the way that
-/// leads nowhere (the game folder or `common` itself, into a drive that is
-/// not mounted) is not known: read as "not there", the app would count as
-/// uninstalled and its share be retracted from every sandbox, silently.
-fn game_folder(common: &Path, installdir: &str) -> std::result::Result<bool, String> {
-    let folder = common.join(installdir);
-    let missing = match fs::metadata(&folder) {
-        Ok(_) => return Ok(true),
-        Err(e) if absent(&e) => e,
-        Err(e) => return Err(e.to_string()),
-    };
-    for path in [&folder, common] {
-        let is_link = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
-        if is_link && fs::metadata(path).is_err() {
-            return Err(format!(
-                "{} is a link that leads nowhere ({missing})",
-                path.display()
-            ));
-        }
-    }
-    Ok(false)
 }

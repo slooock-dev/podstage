@@ -204,6 +204,7 @@ fn test_head_port_held_by_another_program_fails() {
     w.config(|c| {
         c.host.port_base = base;
         c.web.port = 20000;
+        c.web.lan = Some(true);
     });
     w.sim.on(HEAD_PS, ran(0, "[]"));
     w.sim.on(
@@ -288,4 +289,30 @@ fn test_head_port_held_by_another_program_fails() {
     w.config(|c| c.host.port_base = 30000);
     let row = w.row("head-ports");
     assert!(!row.detail.contains("host.port_base"), "{}", row.detail);
+}
+
+/// Without a reason to open them the head's ports are closed: another
+/// program there is in nobody's way, and the row says what opens them.
+#[test]
+fn test_closed_head_ports_name_what_opens_them() {
+    covers!("F-DOC-12", "F-HST-33");
+    let w = World::new();
+    w.hold(47989);
+    for lan in [None, Some(false)] {
+        w.config(|c| c.web.lan = lan);
+        let row = w.row("head-ports");
+        assert_eq!(row.status, Info, "{}", row.detail);
+        assert!(
+            row.detail.contains("switch on 'Access from the network'"),
+            "{}",
+            row.detail
+        );
+        assert!(row.fix.is_none());
+    }
+    // A paired Moonlight needs them, whatever the setting says.
+    let cert = cert(&modulus(0xc5), E);
+    podstage_core::auth::devices::add_moonlight(&w.ctx, "steamdeck", &cert).unwrap();
+    w.sim.on(HEAD_PS, ran(0, "[]"));
+    w.sim.on("ss -Hltnp sport = :47989", ran(0, ""));
+    assert_eq!(w.row("head-ports").status, Fail);
 }

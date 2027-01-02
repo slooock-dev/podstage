@@ -196,7 +196,7 @@ fn test_the_end_offers_the_sandboxes_or_says_where_to_get_one() {
             at(a, SetupStep::Shortcut)
         });
         press(&mut app, SetupButton::Skip);
-        s.until(&mut app, "the host's state", |a| a.host_state.is_some());
+        s.until(&mut app, "the host's state", |a| a.host().state.is_some());
         assert!(at(&app, SetupStep::Done));
         assert_eq!(app.no_sandbox().is_some(), told, "{right} {own}");
         press(&mut app, SetupButton::Continue);

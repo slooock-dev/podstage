@@ -206,14 +206,7 @@ fn a_link_or_fifo_at_the_log_or_the_lock_is_not_followed() {
         "example-game",
         "seq 1 20000 | sed 's/^/noise /'\necho 'podstage: not here'\nexit 2\n",
     );
-    let mut l = s.launcher();
-    l.on(Action::Confirm);
-    let mut now = 0;
-    wait_for("the end", || {
-        now += 500;
-        l.tick(now);
-        l.top().is_none()
-    });
+    let l = s.play_to_end();
     // The line of this start, out of a log larger than what is read of it.
     assert_eq!(l.note(), "not here");
     assert_eq!(fs::read_to_string(&outside).expect("outside"), "keep");

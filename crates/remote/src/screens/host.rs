@@ -4,11 +4,8 @@
 
 use std::cell::Cell;
 use std::net::SocketAddrV4;
-use std::sync::mpsc::Sender;
 
-use podstage_client::{Client, ClientError, Transport, normalize_host};
-use podstage_proto::Code;
-use podstage_proto::api::{Hello, PairRequest};
+use podstage_client::normalize_host;
 use podstage_sdlui::chrome::wrapped_height;
 use podstage_sdlui::theme::{CAPTION, DISPLAY, ROW, S12, S16, S24, TOP};
 use podstage_sdlui::widgets::{Align, Button, Part, Text, TextField, color};
@@ -19,11 +16,16 @@ use super::{
     App, Msg, Page, actions, bottom, column, heading_at, left, page, paragraph, scroll, step,
 };
 use crate::args::Missing;
+use crate::contact::{self, Way};
 use crate::discover::{self, Found};
 
 mod row;
+mod sign_in;
 
 pub use row::Row;
+pub(super) use row::{at, found_id};
+pub(super) use sign_in::{Contact, contact, sign_in_sentence};
+pub use sign_in::{SignInError, SignedIn};
 
 const ADDRESS_ROWS: [&str; 3] = ["1234567890.:-", "abcdefghijklm", "nopqrstuvwxyz"];
 const NAME_ROWS: [&str; 3] = ["abcdefghijklm", "nopqrstuvwxyz", "0123456789-_"];
@@ -31,23 +33,9 @@ const CODE_LEN: usize = 6;
 const ADDRESS_MAX: usize = 64;
 const DEVICE_MAX: usize = 40;
 /// Found hosts offered as cards.
-const HOSTS_SHOWN: usize = 3;
+pub(super) const HOSTS_SHOWN: usize = 3;
 /// Height of a found host's card: its name over its address.
-const CARD_H: f32 = 80.0;
-
-/// What a sign-in saved.
-pub struct SignedIn {
-    pub base: String,
-    pub token: String,
-    pub device: String,
-    pub hello: Hello,
-}
-
-pub enum SignInError {
-    Address(String),
-    NotPodstage(String),
-    Host(ClientError),
-}
+pub(super) const CARD_H: f32 = 80.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Editing {
@@ -78,82 +66,28 @@ pub struct Host {
     pub can_leave: bool,
 }
 
-/// The client of `address` for the routes without a token.
-pub(super) fn open_client(address: &str) -> Result<(String, Client), SignInError> {
-    let base = normalize_host(address).map_err(|_| SignInError::Address(address.to_owned()))?;
-    Ok((base.clone(), Client::new(Transport::tcp_open(&base))))
-}
-
-/// The hello of `client`, refused unless a podstage host answered it.
-pub(super) fn hello_of(client: &Client, base: &str) -> Result<Hello, SignInError> {
-    let hello = client.open_hello().map_err(SignInError::Host)?;
-    if hello.product != "podstage" {
-        return Err(SignInError::NotPodstage(base.to_owned()));
-    }
-    Ok(hello)
-}
-
-fn sign_in(address: &str, code: &str, device: &str) -> Result<SignedIn, SignInError> {
-    let (base, client) = open_client(address)?;
-    let hello = hello_of(&client, &base)?;
-    let token = client
-        .auth_pair(&PairRequest {
-            code: code.to_owned(),
-            device: device.to_owned(),
-        })
-        .map_err(SignInError::Host)?
-        .token;
-    Ok(SignedIn {
-        base,
-        token,
-        device: device.to_owned(),
-        hello,
-    })
-}
-
-/// The sentence for a sign-in or access request the host refused.
-pub(super) fn sign_in_sentence(lang: &str, error: &SignInError) -> String {
-    match error {
-        SignInError::Address(address) => tr(
-            lang,
-            "Not a host address: {address}",
-            &[("address", address)],
-        ),
-        SignInError::NotPodstage(address) => tr(
-            lang,
-            "{address} is not a podstage host.",
-            &[("address", address)],
-        ),
-        SignInError::Host(ClientError::Down(_)) => tr(lang, "The host does not answer.", &[]),
-        SignInError::Host(ClientError::Api(e)) => match e.code {
-            Code::BadCode => tr(lang, "Wrong code.", &[]),
-            Code::NoInvite => tr(
-                lang,
-                "Code expired or used. Create a new invite on the host.",
-                &[],
-            ),
-            Code::BadDevice => tr(lang, "Device name: 1 to 40 characters.", &[]),
-            Code::RequestsOff => tr(
-                lang,
-                "The host takes no access requests. Sign in with a code.",
-                &[],
-            ),
-            Code::TooMany => tr(lang, "Wait a few minutes, then ask again.", &[]),
-            Code::RequestPending => tr(
-                lang,
-                "Another device is waiting for an answer. Try again in a few minutes.",
-                &[],
-            ),
-            _ => tr(lang, "The host refused: {detail}", &[("detail", &e.detail)]),
-        },
-        SignInError::Host(e) => e.to_string(),
-    }
+/// What a host's card shows: its dot and name over `line`.
+pub(super) fn card_text(f: &mut Frame, card: Rect, dot: color::Color, name: &str, line: &str) {
+    let row = Rect::new(card.x + S24, card.y + S12, card.w - 2.0 * S24, 30.0);
+    let parts = vec![
+        Part::Dot(dot.into(), 10.0),
+        Part::Gap(S12),
+        Part::Flex(Text::new(name).semibold()),
+    ];
+    f.inline(row, Align::Left, parts);
+    let caption = Rect::new(row.x + 22.0, row.y + 34.0, row.w - 22.0, 24.0);
+    f.text(caption, &Text::caption(line));
 }
 
 impl App {
     /// The sign-in page, prefilled with `address` and `code`.
     pub(crate) fn open_host(&mut self, address: &str, code: &str) {
-        let saved = self.state.host.trim_start_matches("http://");
+        // With several hosts this is the page of one more.
+        let saved = if self.several() {
+            ""
+        } else {
+            self.pcs[0].address()
+        };
         let mut page = Host {
             address: if address.is_empty() { saved } else { address }.to_owned(),
             code: code.to_ascii_uppercase(),
@@ -162,7 +96,7 @@ impl App {
             } else {
                 self.state.device.clone()
             },
-            can_leave: self.client.is_some(),
+            can_leave: self.pcs.iter().any(|pc| pc.client.is_some()),
             ..Host::default()
         };
         page.focus = page
@@ -178,36 +112,47 @@ impl App {
             .unwrap_or(0);
         let address = page.address.clone();
         self.go(Page::Host(page));
-        let runner = self.env.runner.clone();
-        let mdns = self.env.mdns;
-        self.call(move || Msg::Hosts(discover::find(runner.as_ref(), mdns)));
+        self.search();
         self.probe(address);
     }
 
-    fn probe(&self, address: String) {
-        if address.is_empty() {
-            return;
-        }
+    /// Looks for hosts on the network once; the page gets what it found.
+    pub(super) fn search(&self) {
+        let runner = self.env.runner.clone();
+        let mdns = self.env.mdns;
         self.call(move || {
-            let hello = open_client(&address)
-                .map_err(|_| ClientError::Down(String::new()))
-                .and_then(|(_, client)| client.open_hello());
-            Msg::Probe(address, hello)
+            let mut found = discover::find(runner.as_ref(), mdns);
+            found.truncate(discover::HOSTS_MAX);
+            Msg::Hosts(found)
         });
     }
 
-    pub(super) fn sign_in_answered(&mut self, result: Result<SignedIn, SignInError>) {
-        match result {
-            Ok(done) => self.signed_in(&done.base, &done.token, &done.device, done.hello),
-            Err(e) if matches!(self.page, Page::Access(_)) => self.access_refused(&e),
-            Err(e) => {
-                let note = sign_in_sentence(self.lang(), &e);
-                if let Page::Host(page) = &mut self.page {
-                    page.busy = false;
-                    page.note = note;
-                }
-            }
+    /// Leaves the sign-in page for where it was opened from.
+    fn leave_sign_in(&mut self) {
+        if self.several() {
+            self.open_pcs();
+        } else {
+            self.show_tiles();
         }
+    }
+
+    /// Asks the host at `address` whether it takes access requests. One that
+    /// no longer answers over TLS is asked nothing before the person signs
+    /// in: the page offers the request then.
+    fn probe(&mut self, address: String) {
+        if address.is_empty() {
+            return;
+        }
+        let way = self.way_to(&address);
+        if let (Way::Again(_), Page::Host(page)) = (way, &mut self.page) {
+            page.takes_requests = true;
+            return;
+        }
+        self.call(move || {
+            let hello =
+                normalize_host(&address).and_then(|base| contact::open(&base, way).open_hello());
+            Msg::Probe(address, hello)
+        });
     }
 
     pub(super) fn on_host(&mut self, a: &Action) {
@@ -241,7 +186,7 @@ impl App {
             }
             Action::Back => {
                 if page.can_leave {
-                    self.show_tiles();
+                    self.leave_sign_in();
                 }
             }
             Action::Menu => {
@@ -251,7 +196,7 @@ impl App {
         }
     }
 
-    fn press_row(&mut self, row: Row) {
+    pub(super) fn press_row(&mut self, row: Row) {
         let lang = self.lang().to_owned();
         let Page::Host(page) = &mut self.page else {
             return;
@@ -300,7 +245,8 @@ impl App {
                     (page.address.clone(), page.code.clone(), page.device.clone());
                 page.busy = true;
                 page.note.clear();
-                self.call(move || Msg::SignedIn(sign_in(&address, &code, &device)));
+                let way = self.way_to(&address);
+                self.call(move || Msg::SignedIn(sign_in::sign_in(&address, way, &code, &device)));
             }
             Row::Request => {
                 let (address, device) = (page.address.clone(), page.device.clone());
@@ -308,7 +254,7 @@ impl App {
             }
             Row::Leave => {
                 if page.can_leave {
-                    self.show_tiles();
+                    self.leave_sign_in();
                 } else {
                     self.quit = true;
                 }
@@ -508,28 +454,6 @@ impl App {
             return;
         };
         f.card(rect, Some(Row::Found(at).id()), focused);
-        let name = Rect::new(rect.x + S24, rect.y + S12, rect.w - 2.0 * S24, 30.0);
-        let parts = vec![
-            Part::Dot(color::SUCCESS.into(), 10.0),
-            Part::Gap(S12),
-            Part::Flex(Text::new(host.name.clone()).semibold()),
-        ];
-        f.inline(name, Align::Left, parts);
-        let address = format!("{}:{}", host.address, host.port);
-        let caption = Rect::new(
-            rect.x + S24 + 22.0,
-            rect.y + S12 + 34.0,
-            rect.w - 2.0 * S24 - 22.0,
-            24.0,
-        );
-        f.text(caption, &Text::caption(address));
-    }
-
-    pub(super) fn sign_in_sender(
-        tx: &Sender<(u64, Msg)>,
-        epoch: u64,
-        result: Result<SignedIn, SignInError>,
-    ) {
-        let _ = tx.send((epoch, Msg::SignedIn(result)));
+        card_text(f, rect, color::SUCCESS, &host.name, &at.to_string());
     }
 }

@@ -1,5 +1,5 @@
-//! The two removals of provisioning: shared apps the desktop Steam
-//! uninstalled (R-PRV-04), and download staging no download owns
+//! The two removals of provisioning: shared apps uninstalled from the
+//! host's libraries (R-PRV-04), and download staging no download owns
 //! (R-PRV-05). Both run under the guards of `provision`.
 //!
 //! The sandbox's `steamapps` is a session place: listed, read and emptied
@@ -7,6 +7,7 @@
 //! session planted for `downloading` or a manifest is never followed:
 //! through it a purge would remove host folders outside the HOME.
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -14,10 +15,11 @@ use std::path::{Component, Path, PathBuf};
 use crate::error::{Error, Result};
 use crate::fsx::{self, Folder, Kind};
 use crate::run::Ctx;
-use crate::steam::acf::Manifest;
+use crate::steam::acf::{FULLY_INSTALLED, MANIFEST_BYTES_MAX, Manifest, UPDATE_PENDING};
+use crate::steam::installed::folder_key;
 use crate::steam::libraries::{Libraries, Library};
 
-use super::provision::{FULLY_INSTALLED, MANIFEST_BYTES_MAX, Target, UPDATE_PENDING, host_apps};
+use super::provision::{Target, host_apps};
 use super::upper::{self, Purge};
 
 /// What a retraction did, by install folder.
@@ -61,7 +63,8 @@ impl Retracted {
 /// proves the app gone (R-PRV-04): the library the link points into was
 /// read in this run, no library is missing or unreadable as a whole (the
 /// app may have moved there), and no manifest that could be the app's
-/// failed to read. The link, the manifest and the app's upper go; the
+/// failed to read. The link, the manifest and the app's upper go, the
+/// manifest alone while another app of the desktop uses the folder; the
 /// prefix stays. Every other candidate is kept, with its cause in
 /// [`Retracted::kept`].
 pub(super) fn uninstalled(
@@ -97,6 +100,19 @@ pub(super) fn uninstalled(
                 continue;
             }
         };
+        let path = target.steamapps.join(&manifest);
+        let drop_manifest = || {
+            steamapps
+                .remove(&manifest)
+                .map_err(|e| Error::io("remove", &path, &e))
+        };
+        // Another game in the same folder: link and overlay are its own.
+        let key = folder_key(&installdir);
+        if host_apps(libs).any(|(_, a)| folder_key(&a.installdir) == key) {
+            drop_manifest()?;
+            out.retracted.push(installdir);
+            continue;
+        }
         if upper::purge(ctx, &target.home, &lib.path, &installdir)? == Purge::ThroughLink {
             upper::note(&mut out.overlay_links, &lib.path);
             let why = format!(
@@ -109,10 +125,7 @@ pub(super) fn uninstalled(
         common
             .remove(OsStr::new(&installdir))
             .map_err(|e| Error::io("remove", &link, &e))?;
-        let path = target.steamapps.join(&manifest);
-        steamapps
-            .remove(&manifest)
-            .map_err(|e| Error::io("remove", &path, &e))?;
+        drop_manifest()?;
         out.retracted.push(installdir);
     }
     Ok(out)
@@ -123,21 +136,30 @@ pub(super) fn uninstalled(
 const MISSING_REMEDY: &str =
     crate::tr_key!("connect the drive or remove the library in Steam's storage settings");
 
+/// [`MISSING_REMEDY`] for this host's own library, which no Steam lists.
+const SHARED_REMEDY: &str =
+    crate::tr_key!("connect its drive or choose another folder for the library on the host");
+
 /// Why no candidate may be retracted in this run, naming what is missing
-/// (with [`MISSING_REMEDY`]) or unreadable; None when every library the
-/// desktop lists was read.
+/// (with its remedy) or unreadable; None when every library the desktop
+/// lists and this host's own were read. Without a desktop Steam the own
+/// library alone answers for its games: a share into any other library is
+/// kept by [`gone_from`].
 fn blind(libs: &Libraries) -> Option<String> {
-    if libs.steam_root.is_none() {
+    if libs.steam_root.is_none() && libs.shared.is_none() {
         return Some("no desktop Steam is found".to_owned());
     }
     let mut groups = Vec::new();
-    let missing: Vec<String> = libs
-        .missing
-        .iter()
-        .map(|m| format!("library {} is missing ({})", m.path.display(), m.why))
-        .collect();
-    if !missing.is_empty() {
-        groups.push(format!("{}; {MISSING_REMEDY}", missing.join(", ")));
+    for (shared, remedy) in [(false, MISSING_REMEDY), (true, SHARED_REMEDY)] {
+        let missing: Vec<String> = libs
+            .missing
+            .iter()
+            .filter(|m| libs.is_shared(&m.path) == shared)
+            .map(|m| format!("library {} is missing ({})", m.path.display(), m.why))
+            .collect();
+        if !missing.is_empty() {
+            groups.push(format!("{}; {remedy}", missing.join(", ")));
+        }
     }
     let unreadable: Vec<String> = libs
         .unreadable
@@ -243,11 +265,14 @@ fn read_library<'a>(libs: &'a Libraries, library: &Path) -> Option<&'a Library> 
         .find(|f| fsx::canonicalize_lax(&f.path) == wanted)
 }
 
-/// Removes the folders below `steamapps/downloading` that no download
-/// owns: the app's manifest is gone, or it is fully installed with no
+/// Removes from `steamapps/downloading` what no download owns, and counts
+/// the apps: the app's manifest is gone, or it is fully installed with no
 /// update pending. A manifest that cannot be read or parsed counts as a
-/// live download: thrown away, its staging is downloaded again. Loose
-/// files (`depot_*.delta`) and links stay.
+/// live download: thrown away, its staging is downloaded again. Of an app
+/// go its folder and Steam's record of the pieces in it
+/// (`state_<app>_<depot>.patch`), the record first: with the record alone
+/// Steam takes the pieces for loaded and refuses the game for the files it
+/// misses. Other loose files (`depot_*.delta`) and links stay.
 pub(super) fn orphan_downloads(target: &Target) -> Result<usize> {
     let dir = target.steamapps.join("downloading");
     let steamapps = target.dir("", false)?;
@@ -256,20 +281,25 @@ pub(super) fn orphan_downloads(target: &Target) -> Result<usize> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(Error::io("list", &dir, &e)),
     };
-    let mut staged: Vec<OsString> = Vec::new();
+    let mut staged: BTreeMap<OsString, Staged> = BTreeMap::new();
     for entry in downloading
         .entries()
         .map_err(|e| Error::io("list", &dir, &e))?
     {
         let (name, kind) = entry.map_err(|e| Error::io("list", &dir, &e))?;
-        if kind == Kind::Dir {
-            staged.push(name);
+        match kind {
+            Kind::Dir => staged.entry(name).or_default().folder = true,
+            Kind::Regular => {
+                if let Some(app) = recorded(&name) {
+                    staged.entry(app).or_default().records.push(name);
+                }
+            }
+            _ => {}
         }
     }
-    staged.sort();
     let mut purged = 0;
-    for name in staged {
-        let manifest = target.manifest(name.to_string_lossy());
+    for (app, parts) in staged {
+        let manifest = target.manifest(app.to_string_lossy());
         let live = match steamapps.read_regular(OsStr::new(&manifest), MANIFEST_BYTES_MAX) {
             Err(_) => true,
             Ok(None) => false,
@@ -277,13 +307,34 @@ pub(super) fn orphan_downloads(target: &Target) -> Result<usize> {
                 m.state_flags & UPDATE_PENDING != 0 || m.state_flags & FULLY_INSTALLED == 0
             }),
         };
-        if !live {
-            let path = dir.join(&name);
-            downloading
-                .remove_all(&name)
-                .map_err(|e| Error::io("remove", &path, &e))?;
-            purged += 1;
+        if live {
+            continue;
         }
+        for record in &parts.records {
+            downloading
+                .remove(record)
+                .map_err(|e| Error::io("remove", &dir.join(record), &e))?;
+        }
+        if parts.folder {
+            downloading
+                .remove_all(&app)
+                .map_err(|e| Error::io("remove", &dir.join(&app), &e))?;
+        }
+        purged += 1;
     }
     Ok(purged)
+}
+
+/// What `steamapps/downloading` holds of one app.
+#[derive(Default)]
+struct Staged {
+    folder: bool,
+    records: Vec<OsString>,
+}
+
+/// The app of a `state_<app>_<depot>` file.
+fn recorded(name: &OsStr) -> Option<OsString> {
+    let (app, _) = name.to_str()?.strip_prefix("state_")?.split_once('_')?;
+    let digits = !app.is_empty() && app.bytes().all(|b| b.is_ascii_digit());
+    digits.then(|| app.into())
 }

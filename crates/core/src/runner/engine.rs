@@ -1,6 +1,6 @@
 //! The save engine in a session: the `saves` roles of the staged binary
-//! (`podstage saves pre|post|resolve|restore`), and the runner's calls of
-//! them around its game.
+//! (`podstage saves pre|post|resolve|restore|interim`), and the runner's
+//! calls of them around its game.
 //!
 //! The runner starts every engine run as its own process of the staged
 //! binary, `podstage saves ...`: liveness checks tell an engine run by that
@@ -14,15 +14,17 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use podstage_proto::Code;
+use podstage_proto::session_files::paths::{LOCKS_DIR, SHARE_LOCKS};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::run::{Cmd, Ctx, Outcome, Stream};
 use crate::saves::engine::{self, Ending};
+use crate::saves::interim;
 use crate::saves::liveness::GAME_ENV;
 use crate::saves::text::{log_stamp, unix_secs_i64};
 use crate::saves::vault::Vault;
 
-use super::{FAILED, LOCK_BUSY, STAGED};
+use super::{FAILED, Inside, LOCK_BUSY, STAGED};
 
 /// What the runner keeps of an engine run's output; every line is passed
 /// on as it comes.
@@ -112,6 +114,20 @@ fn engine_run(ctx: &Ctx, vault: &Vault, run: &SavesRun) -> Result<Vec<String>> {
         SavesRun::Restore { snapshot, .. } => engine::restore(ctx, vault, snapshot)?,
     };
     Ok(outcome.lines)
+}
+
+/// `podstage saves interim <roots>`, which the host runs through `podman
+/// exec`: [`interim::inside`] with the locks the host bound.
+pub fn interim(ctx: &Ctx, inside: &Inside, roots: &[PathBuf]) -> Result<Vec<String>> {
+    let data = inside.data.as_deref().filter(|d| d.is_absolute());
+    let (Some(data), Some(session)) = (data, &inside.session) else {
+        return Err(Error::new(
+            Code::Invalid,
+            "no data folder or no sandbox is set (PS_DATA_DIR, PS_SESSION)",
+        ));
+    };
+    let (locks, records) = (data.join(LOCKS_DIR), inside.share.join(SHARE_LOCKS));
+    interim::inside(ctx, &inside.vaults, roots, (&locks, &records), session)
 }
 
 /// Runs `podstage saves <args>` with the staged binary below `home` to its

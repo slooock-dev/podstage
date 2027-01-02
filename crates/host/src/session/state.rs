@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use podstage_proto::host::{AppCommand, Codec, Mode, StreamPhase, StreamState};
+use podstage_proto::host::{AppCommand, Codec, Guest, Mode, StreamPhase, StreamState};
 
 use crate::engine::Phase;
 
@@ -27,6 +27,11 @@ pub struct Prepared {
     pub device: Option<String>,
     pub app_id: i32,
     pub mode: Mode,
+    /// The client asks its player whether another device may stream beside
+    /// it.
+    pub lets_in: bool,
+    /// The launch is HDR: the picture of the session, whoever streams it.
+    pub hdr: bool,
 }
 
 /// A browser stream prepared and not started yet: its device holds the
@@ -102,6 +107,9 @@ impl Tracker {
                 since: now,
                 mode: None,
                 codec: None,
+                lets_in: false,
+                hdr: false,
+                beside: None,
             },
             prepared: None,
             streamed: false,
@@ -124,6 +132,18 @@ impl Tracker {
 
     pub fn prepared(&self) -> Option<&Prepared> {
         self.prepared.as_ref()
+    }
+
+    /// Why a device that asks for `hdr` cannot have the running session: the
+    /// compositor draws in one dynamic range from the launch on, and a
+    /// stream in the other would show wrong colours.
+    pub fn other_range(&self, hdr: bool) -> Option<&'static str> {
+        let running = self.prepared.as_ref()?.hdr;
+        match (running, hdr) {
+            (true, false) => Some("The running session streams HDR, and this client asks for SDR."),
+            (false, true) => Some("The running session streams SDR, and this client asks for HDR."),
+            _ => None,
+        }
     }
 
     /// The browser stream waiting at `now` to start, if any.
@@ -198,6 +218,9 @@ impl Tracker {
             since: self.state.since,
             mode: Some(prepared.mode.clone()),
             codec: self.state.codec.clone(),
+            lets_in: prepared.lets_in,
+            hdr: prepared.hdr,
+            beside: self.beside_of(prepared.device.as_deref()),
         };
         self.prepared = Some(prepared);
         self.streamed = false;
@@ -265,6 +288,9 @@ impl Tracker {
             since: self.state.since,
             mode: Some(w.prepared.mode.clone()),
             codec: None,
+            lets_in: false,
+            hdr: false,
+            beside: None,
         };
         self.replace(next, now)
     }
@@ -285,6 +311,9 @@ impl Tracker {
             since: self.state.since,
             mode: None,
             codec: None,
+            lets_in: false,
+            hdr: false,
+            beside: None,
         };
         self.replace(next, now)
     }
@@ -323,15 +352,33 @@ impl Tracker {
             }
         };
         let prepared = self.prepared.as_ref();
+        let device = prepared.and_then(|p| p.device.as_deref());
         let next = StreamState {
             state: phase.into(),
-            device: prepared.and_then(|p| p.device.clone()),
+            device: device.map(str::to_owned),
             app_id: prepared.map(|p| p.app_id),
             since: self.state.since,
             mode: prepared.map(|p| p.mode.clone()),
             codec: seen.codec.map(Into::into),
+            lets_in: prepared.is_some_and(|p| p.lets_in),
+            hdr: prepared.is_some_and(|p| p.hdr),
+            beside: self.beside_of(device),
         };
         self.replace(next, now)
+    }
+
+    /// The device beside the one that plays is `guest` now. True when the
+    /// state changed.
+    pub fn beside(&mut self, guest: Option<Guest>) -> bool {
+        let changed = self.state.beside != guest;
+        self.state.beside = guest;
+        changed
+    }
+
+    /// The device beside the one that plays, if that is still `device`.
+    fn beside_of(&self, device: Option<&str>) -> Option<Guest> {
+        let same = self.state.device.as_deref() == device;
+        self.state.beside.clone().filter(|_| same)
     }
 
     /// `since` moves with a change of state or device only.
@@ -368,6 +415,8 @@ mod tests {
                 fps: 60,
                 fps_millihz: None,
             },
+            lets_in: false,
+            hdr: false,
         }
     }
 

@@ -14,7 +14,7 @@
 //! written (R-RUN-02). A list read twice would mount a dropped game,
 //! silently.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -41,11 +41,8 @@ use crate::session::files::{self, SessionGames};
 use crate::session::{Kind, gates};
 
 use super::state::{self, Record};
-use super::{lan, runs_steam, steam};
+use super::{Work, first, lan, runs_steam, steam};
 
-/// How long the stream ports may stay held before the start gives up
-/// (R-RUN-11).
-const PORT_WAIT: Duration = Duration::from_secs(5);
 /// What `podman run -d` may take (R-RUN-09).
 const RUN_TIMEOUT: Duration = Duration::from_secs(300);
 /// The disconnect grace of a device's launch whose sandbox has none.
@@ -71,12 +68,17 @@ pub(super) struct Begin<'a> {
     pub ctx: &'a Ctx,
     pub req: &'a StartRequest,
     pub sid: &'a Sid,
-    /// A login provisions nothing and keeps no game.
+    /// A login provisions nothing and keeps no game; the work on orders
+    /// keeps none and joins no LAN.
     pub kind: Kind,
+    /// Where orders go. Into a folder of the host nothing is provisioned.
+    pub work: Option<Work<'a>>,
     /// An explicit surface of the request becomes the sandbox's
     /// ([`gates::remember`]); false for the start after a login and for one
     /// of a device that only plays.
     pub remember: bool,
+    /// A device asked for it.
+    pub for_device: bool,
     pub surface: Surface,
     pub taken_over: bool,
     /// The reservation as written.
@@ -125,10 +127,18 @@ impl Begin<'_> {
         // its HOME here, before anything is staged into it.
         lease::end(ctx, sid, None)?;
         sandbox::make_home(&ctx.paths, &home, &cfg.home_keys(&entry))?;
-        let same_account =
-            steam && steam::desktop(ctx, &cfg, self.req, &home, self.taken_over, self.progress)?;
-        ports::probe_on(&*ctx.procs, &files::ports(&entry)?, PORT_WAIT)?;
-        if self.kind == Kind::Play {
+        // Never for orders: podstage closes no Steam of the desktop for them.
+        let same_account = steam
+            && self.kind != Kind::Orders
+            && steam::desktop(ctx, &cfg, self.req, &home, self.taken_over, self.progress)?;
+        // Orders try again by themselves, and somebody's start waits for them.
+        let outgoing = match self.kind {
+            Kind::Orders => Duration::ZERO,
+            _ => ports::OUTGOING_WAIT,
+        };
+        let held = files::ports(&entry)?;
+        ports::probe_start(&*ctx.procs, &held, ports::WAIT, outgoing, self.progress)?;
+        if self.kind != Kind::Login && self.work.and_then(Work::folder).is_none() {
             // Without Steam only the custom compat tools are linked: the
             // games list names a custom Proton by its path in the HOME.
             let (step, done) = if steam {
@@ -148,14 +158,19 @@ impl Begin<'_> {
         }
         let games = match self.kind {
             Kind::Play => self.games(&cfg, &entry, &home, steam, same_account)?,
-            Kind::Login => SessionGames {
+            kind @ (Kind::Login | Kind::Orders) => SessionGames {
                 kept: Vec::new(),
                 left_out: Vec::new(),
                 save_plan: SavePlan::default(),
                 autostart: None,
-                app: files::App::Login,
+                app: files::App::of(kind, self.surface),
             },
         };
+        if self.kind == Kind::Play {
+            let asked = (self.req.game.as_deref(), self.for_device);
+            let (kept, record) = (&games.kept, &mut self.record);
+            first::queue(ctx, &cfg, &entry, asked, kept, record, self.progress)?;
+        }
         self.record.kept = games.kept.iter().map(|g| g.id.to_string()).collect();
         for line in files::write(ctx, &cfg, sid, &games, self.record.started)? {
             self.progress.step(&line);
@@ -169,6 +184,9 @@ impl Begin<'_> {
             .env
             .extend(options_env(&cfg, &entry, self.record.mouse_keyboard));
         parts.others_write = others_write(ctx, sid)?;
+        if let Some(work) = self.work {
+            parts = work.on(parts);
+        }
         let scope = Scope::new(ctx, &cfg, sid)?;
         let (binds, lines) = own::binds(ctx, &scope, &games.kept)?;
         for line in lines {
@@ -189,7 +207,8 @@ impl Begin<'_> {
         state::save(ctx, sid, &self.record)?;
         self.clear_dead()?;
         // Last before the run: the switch ends by itself without a session.
-        spec.lan = match lan::plan(ctx, &cfg, sid) {
+        let joins = self.kind != Kind::Orders;
+        spec.lan = match joins.then(|| lan::plan(ctx, &cfg, sid)).flatten() {
             Some(Ok(lan)) => Some(lan),
             Some(Err(e)) => {
                 self.without_lan(&e);
@@ -249,6 +268,7 @@ impl Begin<'_> {
         let (ctx, sid, progress) = (self.ctx, self.sid, self.progress);
         let shown = model::shown(cfg, &Roots::resolve(&ctx.paths), sid)?;
         let scan = places::KeptLibraries::for_call();
+        let mut away: BTreeSet<u32> = shown.iter().map(Game::appid).collect();
         let (kept, mut left_out) = leave_out(
             ctx,
             cfg,
@@ -293,7 +313,10 @@ impl Begin<'_> {
         }
         let refs: Vec<&Game> = kept.iter().collect();
         if steam {
-            let synced = shortcuts::sync(ctx, home, &refs)?;
+            for game in &kept {
+                away.remove(&game.appid());
+            }
+            let synced = shortcuts::sync(ctx, home, &refs, &away)?;
             if !synced.skipped.is_empty() {
                 progress.step(&format!("Steam shortcuts not written: {}", synced.skipped));
             }
@@ -306,10 +329,7 @@ impl Begin<'_> {
         for line in &save_plan.pending {
             progress.step(line);
         }
-        let autostart = entry
-            .autostart_game
-            .clone()
-            .filter(|id| kept.iter().any(|g| &g.id == id));
+        let autostart = first::launcher(entry, self.req.game.as_deref(), &kept);
         Ok(SessionGames {
             kept,
             left_out,
@@ -339,8 +359,8 @@ pub(super) fn clear_dead(ctx: &Ctx, sid: &Sid, podman: Option<&Running>) -> Resu
 type LeftOutGames = Vec<(GameId, Reason)>;
 
 /// `shown` split into the kept games and those left out with their first
-/// reason (`model::left_out`), from what the machine says now: the
-/// resolved desktop prefix, a take-over's `pfx/` (`prefix::has_pfx`, the
+/// reason (`model::left_out`), from what the machine says now: the start
+/// file, the resolved desktop prefix, a take-over's `pfx/` (`prefix::has_pfx`, the
 /// folder as the session spells it through `link`; one that cannot be
 /// looked at counts as missing), a desktop process on the game or its
 /// prefix (a start forced past `host_lock`), an unfinished prefix move,
@@ -391,6 +411,7 @@ fn leave_out(
         let make = || argv::reach(ctx, cfg, &entry.name, game, scan);
         let reach = places::Reach::new(&make);
         let of = GameFacts {
+            gone: game.gone(),
             prefix: host
                 .filter(|h| !h.owned())
                 .map(|h| fsx::canonicalize_lax(h.path())),

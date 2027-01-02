@@ -1,0 +1,69 @@
+Why: the library drops every control message of a type it does not know, and the session's cursor comes in two (0x5541, 0x5542). A new callback extensionMessage gets each such message with its payload.
+diff --git a/src/ControlStream.c b/src/ControlStream.c
+index dad42d4..bd9ec59 100644
+--- a/src/ControlStream.c
++++ b/src/ControlStream.c
+@@ -1257,6 +1257,9 @@ static void controlReceiveThreadFunc(void* context) {
+                 free(ctlHdr);
+                 return;
+             }
++            else {
++                ListenerCallbacks.extensionMessage(ctlHdr->type, ctlHdr + 1, packetLength - (int)sizeof(*ctlHdr));
++            }
+ 
+             free(ctlHdr);
+         }
+diff --git a/src/FakeCallbacks.c b/src/FakeCallbacks.c
+index 6ff9f0f..eaa652b 100644
+--- a/src/FakeCallbacks.c
++++ b/src/FakeCallbacks.c
+@@ -40,6 +40,7 @@ static void fakeClRumbleTriggers(uint16_t controllerNumber, uint16_t leftTrigger
+ static void fakeClSetMotionEventState(uint16_t controllerNumber, uint8_t motionType, uint16_t reportRateHz) {}
+ static void fakeClSetAdaptiveTriggers(uint16_t controllerNumber, uint8_t eventFlags, uint8_t typeLeft, uint8_t typeRight, uint8_t *left, uint8_t *right) {};
+ static void fakeClSetControllerLED(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t b) {}
++static void fakeClExtensionMessage(uint16_t type, const void* payload, int length) {}
+ 
+ static CONNECTION_LISTENER_CALLBACKS fakeClCallbacks = {
+     .stageStarting = fakeClStageStarting,
+@@ -54,6 +55,7 @@ static CONNECTION_LISTENER_CALLBACKS fakeClCallbacks = {
+     .setMotionEventState = fakeClSetMotionEventState,
+     .setControllerLED = fakeClSetControllerLED,
+     .setAdaptiveTriggers = fakeClSetAdaptiveTriggers,
++    .extensionMessage = fakeClExtensionMessage,
+ };
+ 
+ void fixupMissingCallbacks(PDECODER_RENDERER_CALLBACKS* drCallbacks, PAUDIO_RENDERER_CALLBACKS* arCallbacks,
+@@ -141,5 +143,8 @@ void fixupMissingCallbacks(PDECODER_RENDERER_CALLBACKS* drCallbacks, PAUDIO_REND
+         if ((*clCallbacks)->setAdaptiveTriggers == NULL) {
+             (*clCallbacks)->setAdaptiveTriggers = fakeClSetAdaptiveTriggers;
+         }
++        if ((*clCallbacks)->extensionMessage == NULL) {
++            (*clCallbacks)->extensionMessage = fakeClExtensionMessage;
++        }
+     }
+ }
+diff --git a/src/Limelight.h b/src/Limelight.h
+index 197460f..48dd437 100644
+--- a/src/Limelight.h
++++ b/src/Limelight.h
+@@ -523,6 +523,12 @@ typedef void(*ConnListenerSetAdaptiveTriggers)(uint16_t controllerNumber, uint8_
+ // This callback is invoked to set a controller's RGB LED (if present).
+ typedef void(*ConnListenerSetControllerLED)(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t b);
+ 
++// This callback is invoked with every control message of a type this library does not handle, such as
++// one of a protocol extension (see LiSendExtensionMessage()). The payload is what the host sent: any
++// length, not checked, and valid only during the call. It runs on the thread that receives the control
++// stream, which waits for it.
++typedef void(*ConnListenerExtensionMessage)(uint16_t type, const void* payload, int length);
++
+ typedef struct _CONNECTION_LISTENER_CALLBACKS {
+     ConnListenerStageStarting stageStarting;
+     ConnListenerStageComplete stageComplete;
+@@ -536,6 +542,7 @@ typedef struct _CONNECTION_LISTENER_CALLBACKS {
+     ConnListenerSetMotionEventState setMotionEventState;
+     ConnListenerSetControllerLED setControllerLED;
+     ConnListenerSetAdaptiveTriggers setAdaptiveTriggers;
++    ConnListenerExtensionMessage extensionMessage;
+ } CONNECTION_LISTENER_CALLBACKS, *PCONNECTION_LISTENER_CALLBACKS;
+ 
+ // Use this function to zero the connection callbacks when allocated on the stack or heap

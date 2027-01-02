@@ -18,7 +18,7 @@ use crate::error::{Error, Result};
 use crate::fsx::{self, Folder, Kind};
 use crate::paths::{Paths, steam_home};
 use crate::run::Ctx;
-use crate::steam::libraries;
+use crate::steam::{libraries, shared};
 
 use super::{MOUNT_POINT, login_state};
 
@@ -31,8 +31,8 @@ use super::{MOUNT_POINT, login_state};
 /// folder, a file, a system folder, the user's home or a folder above
 /// it, podstage's config or data folder (the sandbox root aside), the
 /// sandbox root or a folder above it, a folder that is, lies in or holds
-/// a configured sandbox's HOME, the desktop Steam's folder or one of its
-/// library folders ([`steam_problem`]), and a mount point
+/// a configured sandbox's HOME, the desktop Steam's folder, one of its
+/// library folders or the host's own ([`steam_problem`]), and a mount point
 /// ([`fsx::mount_point`]); a link counts as what it points to. A desktop
 /// Steam whose library list cannot be read refuses with the read's code,
 /// a device or mount table that cannot be read is `Code::Internal`.
@@ -41,7 +41,7 @@ pub fn check(ctx: &Ctx, dir: &Path) -> Result<Adoptable> {
     if let Some(problem) = refusal(&ctx.paths, &cfg, dir)? {
         return Err(field("path", problem));
     }
-    if let Some(problem) = steam_problem(&desktop_folders(ctx)?, dir) {
+    if let Some(problem) = steam_problem(&steam_folders(ctx, &cfg)?, dir) {
         return Err(field("path", problem));
     }
     let steam = dir.join(steam_home::ROOT);
@@ -77,9 +77,9 @@ pub fn check(ctx: &Ctx, dir: &Path) -> Result<Adoptable> {
 pub fn candidates(ctx: &Ctx) -> Result<AdoptableList> {
     let cfg = config::load(ctx)?;
     let root = cfg.sandbox_root(&ctx.paths)?;
-    let steam = desktop_folders(ctx).unwrap_or_else(|e| {
+    let steam = steam_folders(ctx, &cfg).unwrap_or_else(|e| {
         log::warn!("adoptable folders listed without the desktop Steam rule: {e}");
-        Vec::new()
+        SteamFolders::default()
     });
     let mut folders = Vec::new();
     match Folder::open_beneath(&root, &[], false).and_then(|f| {
@@ -201,25 +201,40 @@ pub(super) fn leftover_names(paths: &Paths, cfg: &Config) -> Vec<Sid> {
     names.into_iter().collect()
 }
 
-/// The desktop Steam's root and library folders
-/// ([`libraries::library_paths`]); empty without a known home or a
-/// desktop Steam. A list that cannot be read is an error with its code.
-pub(crate) fn desktop_folders(ctx: &Ctx) -> Result<Vec<PathBuf>> {
-    match ctx.paths.home.as_deref() {
-        Some(home) => libraries::library_paths(home),
-        None => Ok(Vec::new()),
-    }
+/// The folders games are installed in outside the sandboxes.
+#[derive(Debug, Default)]
+pub(crate) struct SteamFolders {
+    /// The desktop Steam's root and library folders
+    /// ([`libraries::library_paths`]); empty without a known home or a
+    /// desktop Steam.
+    desktop: Vec<PathBuf>,
+    /// This host's own Steam library.
+    shared: Option<PathBuf>,
 }
 
-/// Why `home` cannot be a sandbox HOME beside the desktop Steam's
-/// `folders`: it is, lies in or holds one of them, and the sandbox's
-/// Steam, a delete or a root move would act on the desktop's games.
-pub(crate) fn steam_problem(folders: &[PathBuf], home: &Path) -> Option<&'static str> {
+/// The [`SteamFolders`] of this host as `cfg` has it. A list that cannot
+/// be read is an error with its code.
+pub(crate) fn steam_folders(ctx: &Ctx, cfg: &Config) -> Result<SteamFolders> {
+    Ok(SteamFolders {
+        desktop: match ctx.paths.home.as_deref() {
+            Some(home) => libraries::library_paths(home)?,
+            None => Vec::new(),
+        },
+        shared: shared::folder(ctx, cfg),
+    })
+}
+
+/// Why `home` cannot be a sandbox HOME beside `steam`: it is, lies in or
+/// holds one of the folders, and the sandbox's Steam, a delete or a root
+/// move would act on the games there.
+pub(crate) fn steam_problem(steam: &SteamFolders, home: &Path) -> Option<&'static str> {
     let h = folders::spellings(home);
-    folders
-        .iter()
-        .any(|f| folders::holds(&h, f) || folders::within(&h, f))
-        .then_some(
+    let meets = |f: &PathBuf| folders::holds(&h, f) || folders::within(&h, f);
+    if steam.desktop.iter().any(meets) {
+        return Some(
             "must not be, lie in or hold the desktop Steam's folder or one of its library folders",
-        )
+        );
+    }
+    let shared = steam.shared.as_ref().is_some_and(meets);
+    shared.then_some("must not be, lie in or hold the host's own Steam library")
 }

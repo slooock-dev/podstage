@@ -25,6 +25,10 @@ use crate::saves::candidates::home_relative;
 mod desktop;
 pub use desktop::{appimage_check, appimage_place};
 
+// The folder of this host's own Steam library.
+mod library;
+pub use library::{set_steam_library, steam_library};
+
 // The service: its unit and its quit.
 mod service;
 pub use service::{UnitStatus, quit, unit_status};
@@ -58,6 +62,7 @@ pub struct AppSettings {
     pub game_dirs: Vec<String>,
     pub tray_load: TrayLoad,
     pub notifications: bool,
+    pub build_image: bool,
     pub login_start_offered: bool,
     /// From the unit and the autostart entry, read for every answer.
     pub login_start: LoginStart,
@@ -104,6 +109,7 @@ pub struct AppPatch {
     pub game_dirs: Option<Vec<String>>,
     pub tray_load: Option<TrayLoad>,
     pub notifications: Option<bool>,
+    pub build_image: Option<bool>,
     pub login_start_offered: Option<bool>,
     pub login_start: Option<LoginStart>,
     pub menu_entry: Option<bool>,
@@ -437,6 +443,7 @@ fn of(ctx: &Ctx, cfg: &Config) -> Result<Settings> {
             game_dirs: cfg.app.game_dirs.clone(),
             tray_load: cfg.app.tray_load,
             notifications: cfg.app.notifications,
+            build_image: cfg.app.build_image,
             login_start_offered: cfg.app.login_start_offered,
             // Not in the config: `desktop::fill` reads them before any
             // answer leaves.
@@ -500,6 +507,7 @@ fn apply(paths: &Paths, cfg: &mut Config, patch: SettingsPatch) -> Result<()> {
     set(&mut cfg.app.language, app.language);
     set(&mut cfg.app.tray_load, app.tray_load);
     set(&mut cfg.app.notifications, app.notifications);
+    set(&mut cfg.app.build_image, app.build_image);
     set(&mut cfg.app.login_start_offered, app.login_start_offered);
     // An unknown key goes in whatever its value, so the validation of the
     // update refuses it with every other problem; removed, a `false` for

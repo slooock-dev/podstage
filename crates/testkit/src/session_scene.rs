@@ -134,6 +134,8 @@ pub fn bare(base: u16) -> Scene {
     );
     let manager = Arc::new(Mutex::new("systemd"));
     let named = manager.clone();
+    // A host without a keyboard layout of its own.
+    w.run().on("localectl", ["status"]).not_found();
     w.run()
         .on("podman", ["info", "--format", "json"])
         .answer_with(move |_| {
@@ -200,6 +202,7 @@ pub fn record(home: PathBuf, owner: &str, started: u64, container: Option<String
         prefixes: Vec::new(),
         kept: Vec::new(),
         app: None,
+        ends_with_app: false,
         mouse_keyboard: true,
         lan: None,
     }
@@ -485,5 +488,6 @@ pub fn req(name: &str) -> StartRequest {
         confirm_desktop_steam: false,
         always_close_desktop_steam: false,
         leave_out_taken_over: false,
+        game: None,
     }
 }

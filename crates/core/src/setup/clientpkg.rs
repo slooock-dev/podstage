@@ -3,42 +3,32 @@
 //! it talks to. Candidates in order: the running AppImage when it is named
 //! as this version's release asset, `dist/` of a checkout, the release
 //! `podstage web fetch-client` stored. [`fetch`] is the only code here that
-//! reaches the network.
+//! reaches the network (`release`).
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
-
-use podstage_proto::Code;
 
 use crate::error::{Error, Result};
 use crate::fsx;
 use crate::paths::Paths;
-use crate::run::{Cmd, Ctx, Outcome};
+use crate::run::Ctx;
 use crate::setup::appimage;
+use crate::setup::release::{self, read_sum};
+
+pub use crate::setup::release::asset_name;
 
 /// The browser download's name; AppRun starts the client for a file name
 /// that contains `client`.
 pub const DOWNLOAD_NAME: &str = "podstage-client.AppImage";
 
-const RELEASE_URL: &str = "https://github.com/slooock-dev/podstage/releases/download";
-/// A whole release download over a slow line.
-const FETCH_TIMEOUT: Duration = Duration::from_secs(900);
-/// What is read of a `.sha256` file.
-const SUM_MAX: u64 = 4096;
 /// The characters of an invite code (`auth::invite`): the name of an
 /// invite download carries no other, so the client reads it back.
 const CODE_ALPHABET: &str = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const CODE_LEN: usize = 6;
-
-/// The release asset of `version`.
-pub fn asset_name(version: &str) -> String {
-    format!("podstage-{version}-x86_64.AppImage")
-}
 
 /// Where [`fetch`] stores the release.
 pub fn fetch_dir(paths: &Paths) -> PathBuf {
@@ -187,67 +177,13 @@ fn sum_path(package: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// The first word of a `.sha256` file, lower case; an error when it is no
-/// sha256.
-fn read_sum(path: &Path) -> io::Result<String> {
-    let mut text = String::new();
-    File::open(path)?.take(SUM_MAX).read_to_string(&mut text)?;
-    let word = text
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if word.len() == 64 && word.bytes().all(|b| b.is_ascii_hexdigit()) {
-        Ok(word)
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "no sha256 checksum",
-        ))
-    }
-}
-
-fn download(ctx: &Ctx, url: &str, to: &Path) -> Result<()> {
-    let cmd = Cmd::new("curl")
-        .args([
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--location",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--connect-timeout",
-            "30",
-            "--output",
-        ])
-        .arg(to)
-        .arg(url)
-        .timeout(FETCH_TIMEOUT);
-    let failed = |detail: String| Error::new(Code::Internal, detail);
-    match ctx.run.run(&cmd) {
-        Outcome::Ran { status: 0, .. } => Ok(()),
-        Outcome::Ran { status, err, .. } => Err(failed(format!(
-            "cannot download {url}: curl exit {status}: {}",
-            err.trim()
-        ))),
-        Outcome::NoAnswer => Err(Error::new(
-            Code::NoAnswer,
-            format!("cannot download {url}: curl did not answer in time"),
-        )),
-        Outcome::NotFound => Err(failed("curl is not installed".to_owned())),
-    }
-}
-
 /// Downloads the release asset of `version` and its `.sha256` into
-/// [`fetch_dir`] and verifies it. Both arrive under temporary names and are
-/// renamed only once the checksum matches: on a failure nothing new stays.
+/// [`fetch_dir`] and compares the two. Everything arrives under temporary
+/// names and is renamed only once they match: on a failure nothing new stays.
 /// Releases of other versions are removed after a success, the host serves
 /// its own version only. Returns the stored AppImage.
 pub fn fetch(ctx: &Ctx, version: &str) -> Result<PathBuf> {
     let asset = asset_name(version);
-    let url = format!("{RELEASE_URL}/v{version}/{asset}");
     let dir = fetch_dir(&ctx.paths);
     fs::create_dir_all(&dir).map_err(|e| Error::io("create", &dir, &e))?;
     // Temporary files of a fetch that was killed; nothing else removes them.
@@ -257,27 +193,15 @@ pub fn fetch(ctx: &Ctx, version: &str) -> Result<PathBuf> {
         }
     }
     let part = dir.join(format!(".{asset}.{}.part", std::process::id()));
-    let sum_part = dir.join(format!(".{asset}.sha256.{}.part", std::process::id()));
+    let side_part = dir.join(format!(".{asset}.side.{}.part", std::process::id()));
     let done = dir.join(&asset);
     let result = (|| {
-        download(ctx, &format!("{url}.sha256"), &sum_part)?;
-        let want = read_sum(&sum_part)
-            .map_err(|_| Error::new(Code::Internal, format!("{asset}.sha256 holds no sha256")))?;
-        download(ctx, &url, &part)?;
-        let got = File::open(&part)
-            .and_then(|mut f| hash(&mut f))
-            .map_err(|e| Error::io("read", &part, &e))?;
-        if got != want {
-            return Err(Error::new(
-                Code::Internal,
-                format!("{asset}: sha256 {got} does not match the release's {want}"),
-            ));
-        }
+        let want = release::verified(ctx, version, &part, &side_part)?;
         fs::rename(&part, &done).map_err(|e| Error::io("rename", &part, &e))?;
         fsx::write_atomic(&sum_path(&done), format!("{want}\n").as_bytes())
     })();
     let _ = fs::remove_file(&part);
-    let _ = fs::remove_file(&sum_part);
+    let _ = fs::remove_file(&side_part);
     result?;
     for name in names(&dir) {
         if name.starts_with("podstage-") && name != asset && name != format!("{asset}.sha256") {

@@ -7,7 +7,7 @@ use podstage_core::saves::engine;
 use podstage_core::saves::vault::Vault;
 use podstage_proto::session_files::VaultPair;
 use podstage_testkit::covers;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::common;
 use crate::common::jobs::{held, spec};
@@ -40,6 +40,25 @@ fn test_status_and_commands_answer_the_contract() {
     command(&f, "resolve", Some("elsewhere")).refused(400, "invalid");
     command(&f, "bogus", None).refused(400, "bad_json");
     command(&f, "restore", Some("x")).refused(404, "not_found");
+    f.svc.stop().unwrap();
+}
+
+#[test]
+fn test_list_shows_every_game_that_syncs() {
+    covers!("F-SAV-13");
+    crate::calls!("saves.list");
+    let f = fix(EXAMPLE);
+    let none = f.ok(f.get("/api/v1/saves"), 200, "SaveList");
+    assert_eq!(none, json!({"saves": []}));
+    f.config(SHARED);
+    let list = f.ok(f.get("/api/v1/saves"), 200, "SaveList");
+    let saves = list["saves"].as_array().unwrap();
+    assert_eq!(saves.len(), 1, "{list}");
+    assert_eq!(saves[0]["game"], "example-game");
+    assert_eq!(saves[0]["sandbox"], Value::Null);
+    assert_eq!(saves[0]["last_sync"], Value::Null);
+    assert_eq!(saves[0]["snapshots"], 0);
+    f.get("/api/v1/saves?x=1").refused(400, "invalid");
     f.svc.stop().unwrap();
 }
 

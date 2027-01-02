@@ -10,6 +10,7 @@ use podstage_sdlui::theme::{CAPTION, S8, S12, S16, S24};
 use podstage_sdlui::widgets::{Button as Widget, Text, color};
 use podstage_sdlui::{Action, Bind, Frame, Hints, Id, Rect, line_height, tr};
 
+use super::inbox::asked_state;
 use super::{App, Msg, Page, actions, column, heading_at, left, page, paragraph, step};
 use crate::setup::{self, PlaceError, Shortcut, ShortcutError, ShortcutJob};
 use crate::{launchsh, shortcut};
@@ -161,7 +162,7 @@ impl App {
         let lang = self.lang().to_owned();
         let Some(a) = self.assistant() else { return };
         let (host, code) = a.prefill.clone();
-        if self.client.is_some() && host.is_empty() && code.is_empty() {
+        if self.pcs[0].client.is_some() && host.is_empty() && code.is_empty() {
             let host = self.state.host.trim_start_matches("http://").to_owned();
             return self.step_done(tr(&lang, "Signed in to {host}", &[("host", &host)]));
         }
@@ -261,10 +262,11 @@ impl App {
             ),
         };
         let mut buttons = Vec::new();
-        if let Some(client) = self.client() {
+        let last = &self.pcs[0];
+        if let Some(client) = last.client.clone() {
             buttons.push(Button::Continue);
             // Whether there is a sandbox to play in, see `no_sandbox`.
-            self.call(move || Msg::State(client.play_state()));
+            self.ask(last.key, move || asked_state(&client));
         }
         if steam_closed {
             buttons.push(Button::StartSteam);

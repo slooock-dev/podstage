@@ -118,7 +118,11 @@ fn test_session_view_sees_the_host_end_the_session_after_a_disconnect() {
     open_running(&mut c);
     c.app.act(Action::Confirm);
     c.until("the disconnect", |a| {
-        !a.streaming() && a.local.get(&sid("stream-a")).is_some_and(|l| l.returned)
+        !a.streaming()
+            && a.host()
+                .local
+                .get(&sid("stream-a"))
+                .is_some_and(|l| l.returned)
     });
     c.until("the running session and its picture", |a| {
         shows_running(a) && a.session_preview(session_page(a)).is_some()
@@ -136,7 +140,7 @@ fn test_session_view_sees_the_host_end_the_session_after_its_stream() {
     open_running(&mut c);
     c.app.act(Action::Confirm);
     c.until("the end of the stream", |a| {
-        let local = a.local.get(&sid("stream-a"));
+        let local = a.host().local.get(&sid("stream-a"));
         !a.streaming() && local.is_some_and(|l| l.status == Some(Status::SessionEnded))
     });
     stop_on_host(&mut c, &stopped);
@@ -203,7 +207,7 @@ fn test_a_stream_started_elsewhere_is_not_offered_to_continue() {
     });
     c.app.act(Action::Confirm);
     c.until("the end of the own stream", |a| {
-        !a.streaming() && a.local.get(&sid).is_some_and(|l| l.returned)
+        !a.streaming() && a.host().local.get(&sid).is_some_and(|l| l.returned)
     });
     // Ended on the web UI, then started from another device.
     running.store(false, Ordering::Release);
@@ -214,7 +218,10 @@ fn test_a_stream_started_elsewhere_is_not_offered_to_continue() {
     c.until("the session started elsewhere", |a| {
         a.rows(&sid).first() == Some(&Row::Main(Do::Connect))
     });
-    assert!(!c.app.local[&sid].returned, "no stream of this device");
+    assert!(
+        !c.app.host().local[&sid].returned,
+        "no stream of this device"
+    );
     assert!(
         !c.text().contains("The session keeps running."),
         "{}",
@@ -238,7 +245,8 @@ fn test_an_ended_line_goes_when_the_session_starts_elsewhere() {
     running.store(false, Ordering::Release);
     c.app.act(Action::Confirm);
     c.until("the ended stream", |a| {
-        a.local
+        a.host()
+            .local
             .get(&sid)
             .is_some_and(|l| l.status == Some(Status::SessionEnded))
             && a.rows(&sid).first() == Some(&Row::Main(Do::Start))
@@ -291,7 +299,7 @@ fn test_an_ended_line_goes_when_the_flow_saw_the_session_end() {
     c.app.act(Action::Confirm);
     c.until("the ended session seen while the ticket is held", |a| {
         host.count("/api/v1/session/stream") == 1
-            && a.host_state.as_ref().is_some_and(|s| !runs(s, &sid))
+            && a.host().state.as_ref().is_some_and(|s| !runs(s, &sid))
     });
     // The client asks one state at a time: a held call means every earlier
     // answer was read.
@@ -299,7 +307,8 @@ fn test_an_ended_line_goes_when_the_flow_saw_the_session_end() {
     c.until("a held state call", |_| waiting.load(Ordering::Acquire) > 0);
     ticket_held.store(false, Ordering::Release);
     c.until("the ended stream", |a| {
-        a.local
+        a.host()
+            .local
             .get(&sid)
             .is_some_and(|l| l.status == Some(Status::SessionEnded))
             && a.rows(&sid).first() == Some(&Row::Main(Do::Start))

@@ -39,6 +39,12 @@ pub const GAME_NAME_MAX: u64 = 128;
 pub const SANDBOX_NAME_MAX: u64 = 64;
 /// Characters of a device's name.
 pub const DEVICE_NAME_MAX: u64 = 40;
+/// Life of an invite of a handover and of the offer that carries it.
+pub const HANDOVER_TTL_S: u64 = 2592000;
+/// Devices in one handover, and invites of handovers open at once.
+pub const HANDOVER_DEVICES_MAX: u64 = 64;
+/// Offers one device holds.
+pub const HANDOVER_OFFERS_MAX: u64 = 16;
 
 /// The `limits` of the contract file, by name.
 pub const ALL: &[(&str, u64)] = &[
@@ -77,4 +83,7 @@ pub const ALL: &[(&str, u64)] = &[
     ("game_name_max", GAME_NAME_MAX),
     ("sandbox_name_max", SANDBOX_NAME_MAX),
     ("device_name_max", DEVICE_NAME_MAX),
+    ("handover_ttl_s", HANDOVER_TTL_S),
+    ("handover_devices_max", HANDOVER_DEVICES_MAX),
+    ("handover_offers_max", HANDOVER_OFFERS_MAX),
 ];

@@ -13,15 +13,19 @@
 //! `tests/host_contract.rs`; changed in both but not in the other peer,
 //! every request of that kind is refused at run time.
 
+use std::fmt;
+
 use serde::de::{DeserializeOwned, Deserializer, IntoDeserializer};
 use serde::{Deserialize, Serialize, Serializer};
 
+pub mod beside;
 mod browser;
 mod head;
 mod hello;
 mod peer;
 mod wire;
 
+pub use beside::{Beside, Guest, Over, Sends};
 pub use browser::{
     BROWSER_FPS, BROWSER_HEIGHT, BROWSER_WIDTH, BrowserAnswer, BrowserPrepareRequest,
     PAGE_JOIN_REFUSED, browser_mode_fits,
@@ -159,6 +163,9 @@ wire_enum! {
         NotSubscribed = "not_subscribed",
         NoPending = "no_pending",
         PairFailed = "pair_failed",
+        Declined = "declined",
+        Unanswered = "unanswered",
+        OtherRange = "other_range",
     }
 }
 
@@ -220,7 +227,10 @@ impl HostCode {
             HostCode::InUse
             | HostCode::ContractMismatch
             | HostCode::NoPending
-            | HostCode::PairFailed => 409,
+            | HostCode::PairFailed
+            | HostCode::Declined
+            | HostCode::Unanswered
+            | HostCode::OtherRange => 409,
             HostCode::BadRequest => 400,
             HostCode::LaunchFailed | HostCode::Internal => 500,
             HostCode::UnknownMessage => 501,
@@ -316,9 +326,29 @@ pub struct PrepareRequest {
     /// Replaces `session.json`'s app for this launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<AppCommand>,
+    /// The client sends Guide itself: Select held stays Select until the
+    /// next `prepare`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub own_guide: bool,
+    /// The client takes picture and sound encrypted alone: its ANNOUNCE is
+    /// refused (RTSP 406) when it asks for less.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sealed: bool,
+    /// The client asks its player whether another device may stream beside it
+    /// ([`beside`]). Without it nobody does.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub lets_in: bool,
+    /// The device streams beside the one that plays, once its player agreed:
+    /// the streamer asks, so the answer comes after up to [`beside::ASK_S`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beside: Option<Beside>,
     /// Where the RTSP handshake this prepare admits comes from ([`Peer`]).
     /// Required: a prepare without it does not read and arms nothing.
     pub peer: Peer,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// `cancel`: with `device`, only the stream session that device holds or
@@ -356,10 +386,20 @@ impl Mode {
 
 /// The input stream's AES key: `key` 32 hex digits (GameStream `rikey`),
 /// `key_id` GameStream `rikeyid`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Keys {
     pub key: String,
     pub key_id: i64,
+}
+
+/// Without the key, so that no log of a request can hold it.
+impl fmt::Debug for Keys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Keys")
+            .field("key", &"<redacted>")
+            .field("key_id", &self.key_id)
+            .finish()
+    }
 }
 
 /// `channels` 2, 6 or 8; `mask` the WAVE channel mask the client sends.
@@ -391,6 +431,18 @@ pub struct Capabilities {
     /// streamer without it refuses a request that carries the key.
     #[serde(default)]
     pub fps_millihz: bool,
+    /// `prepare` takes [`PrepareRequest::own_guide`]; absent is false.
+    #[serde(default)]
+    pub own_guide: bool,
+    /// The streamer offers each client the ciphers of picture, sound and
+    /// control stream, and `prepare` takes [`PrepareRequest::sealed`];
+    /// absent is false.
+    #[serde(default)]
+    pub sealed: bool,
+    /// `prepare` takes [`PrepareRequest::lets_in`] and
+    /// [`PrepareRequest::beside`]; absent is false.
+    #[serde(default)]
+    pub beside: bool,
 }
 
 /// `prepare` succeeded: the RTSP port to give the client; `resumed` true
@@ -490,7 +542,8 @@ impl Failure {
 
 /// The stream state: `status` and `subscribe` answers, the `stream` event,
 /// and `stream.json`. `since`: Unix seconds of the last change of `state`
-/// or `device`. The optional fields are null while no stream is prepared.
+/// or `device`. The optional fields are null while no stream is prepared;
+/// the last three are left out where they say nothing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StreamState {
     pub state: Open<StreamPhase>,
@@ -499,6 +552,15 @@ pub struct StreamState {
     pub since: u64,
     pub mode: Option<Mode>,
     pub codec: Option<Open<Codec>>,
+    /// [`PrepareRequest::lets_in`] of the prepared launch.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub lets_in: bool,
+    /// [`PrepareRequest::hdr`] of the launch; a resume keeps it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hdr: bool,
+    /// The device that streams beside `device`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beside: Option<Guest>,
 }
 
 /// An event line: no `id`, the stream state flattened beside `event`.

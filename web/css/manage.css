@@ -97,13 +97,90 @@
 
 /* -- devices -------------------------------------------------------------- */
 .m-code { margin: 0; font-size: 28px; letter-spacing: 4px; }
+/* A device to take over: its tick, and its sandboxes under it. */
+.m-take { display: grid; gap: calc(var(--grid) * 3); }
 
 /* -- sandboxes ------------------------------------------------------------ */
-.m-card h2.m-sb-name { font-size: 16px; color: var(--fg); overflow-wrap: anywhere; }
-.m-sb-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: var(--grid) calc(var(--grid) * 4); }
-.m-sb-facts .m-caption { min-width: 90px; }
-.m-sb-facts span:last-child { overflow-wrap: anywhere; }
-/* The library list scrolls inside the editor; filtered items are [hidden]. */
+/* The list of the sandboxes beside the chosen one; without a list, and on a
+   narrow screen, one column. */
+.m-sb { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: calc(var(--grid) * 5); align-items: start; }
+.m-sb-list[hidden] + .m-sb-main { grid-column: 1 / -1; }
+.m-sb-list { display: grid; gap: var(--grid); }
+.m-sb-item, .m-sb-new { background: none; border-color: transparent; text-align: left; padding: 9px 12px; }
+.m-sb-item { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.m-sb-item[aria-current] { background: var(--surface); border-color: var(--border); }
+.m-sb-new { color: var(--secondary); }
+/* A letter on a colour of its own, or the picture of the running session. */
+.m-sb-tile {
+  flex: none; width: 48px; height: 27px; overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: var(--radius-s); font-size: 12px; font-weight: 600;
+}
+.m-sb-tile canvas { width: 100%; height: 100%; object-fit: cover; }
+.m-sb-tile-0 { background: #22504a; color: #8fd0c5; }
+.m-sb-tile-1 { background: #52222a; color: #e09aa6; }
+.m-sb-tile-2 { background: #2b3a55; color: #9db7e6; }
+.m-sb-tile-3 { background: #4a3a1c; color: #dcc188; }
+.m-sb-text { display: grid; min-width: 0; }
+.m-sb-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-sb-state { font-size: 12px; }
+.m-sb-main { display: grid; gap: calc(var(--grid) * 3); min-width: 0; max-width: 1100px; }
+.m-sb-head { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--grid) * 3); }
+.m-sb-who { flex: 1 1 260px; min-width: 0; }
+.m-sb-who h1 { margin: 0; }
+.m-sb-line { margin: var(--grid) 0 0; color: var(--secondary); overflow-wrap: anywhere; }
+/* Empty it takes no room but stays in the tree, so it still announces. */
+.m-sb-said { margin: 0; overflow-wrap: anywhere; }
+.m-sb-said:empty { position: absolute; }
+.m-tag { padding: 1px 9px; border-radius: 10px; font-size: 12px; white-space: nowrap; background: #1e2a44; color: #7fa9ff; }
+.m-tag-ok { background: #1a3324; color: var(--ok); }
+.m-tag-warn { background: #3a2e17; color: var(--warn); }
+.m-tag-error { background: #3a1c21; color: var(--err); }
+/* One setting: its name, its controls with what became of the save, and a
+   line below them for what holds it. */
+.m-set { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: var(--grid) calc(var(--grid) * 4); align-items: center; }
+.m-set-name { color: var(--secondary); }
+.m-set-value { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--grid) * 2); min-width: 0; min-height: 34px; }
+.m-set-value select { min-width: 200px; max-width: 100%; }
+.m-set-value textarea { flex: 1 1 100%; max-width: 520px; font-family: var(--mono); }
+.m-card .m-set-short { width: 220px; max-width: 100%; }
+.m-card .m-set-layout { width: 110px; }
+.m-set-said:empty { display: none; }
+.m-set-said { overflow-wrap: anywhere; }
+.m-set-hint { grid-column: 2; margin: 0; font-size: 12px; }
+.m-set-list { display: grid; gap: var(--grid); }
+.m-sb-main .m-card h2 { color: var(--fg); }
+.m-card .m-set-head { font-size: inherit; letter-spacing: 0; }
+.m-set-fold { display: flex; flex-wrap: wrap; gap: 0 calc(var(--grid) * 4); width: 100%; padding: 0; text-align: left; background: none; border: none; color: var(--fg); font-weight: 400; }
+.m-set-fold strong { font-weight: 600; }
+.m-set-fold strong::before { content: "\25B8  "; }
+.m-set-fold[aria-expanded="true"] strong::before { content: "\25BE  "; }
+.m-set-end { align-items: center; }
+.m-set-next { margin: 0; }
+/* hold() in sandbox_settings.mjs: still in reach, does nothing now. */
+#manage button[aria-disabled="true"] { color: var(--faint); cursor: default; }
+#manage button[aria-disabled="true"]:hover { border-color: var(--border); }
+/* A checkbox as a switch. */
+.m-switch {
+  appearance: none; flex: none; position: relative;
+  width: 34px; height: 18px; margin: 0; padding: 0;
+  border: none; border-radius: 9px; background: #3a3f47; cursor: pointer;
+}
+.m-switch::after {
+  content: ""; position: absolute; top: 2px; left: 2px;
+  width: 14px; height: 14px; border-radius: 50%; background: #fff;
+}
+.m-switch:checked { background: var(--accent); }
+.m-switch:checked::after { left: 18px; }
+.m-switch:disabled { opacity: 0.45; cursor: default; }
+@media (max-width: 960px) {
+  .m-sb { grid-template-columns: minmax(0, 1fr); gap: calc(var(--grid) * 4); }
+}
+@media (max-width: 480px) {
+  .m-set { grid-template-columns: minmax(0, 1fr); }
+  .m-set-hint { grid-column: 1; }
+}
+/* The list of games scrolls inside its dialog; filtered items are [hidden]. */
 .m-games {
   display: grid;
   gap: var(--grid);
@@ -155,6 +232,9 @@
 .m-badge.warn { top: auto; bottom: var(--grid); }
 .m-tile-name { font-weight: 600; overflow-wrap: anywhere; }
 .m-tile-sub { font-size: 12px; }
+.m-save-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--grid) calc(var(--grid) * 2); text-align: left; }
+.m-save-row > .m-tile-sub { grid-column: 1 / -1; }
+.m-save-row > .m-tile-sub > span { white-space: nowrap; }
 .m-dialog-box.m-dialog-wide { width: min(760px, 94vw); }
 .m-form h3 { margin: calc(var(--grid) * 2) 0 0; font-size: 13px; color: var(--secondary); }
 .m-sub-card { padding: calc(var(--grid) * 3); background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius-s); }
@@ -213,6 +293,45 @@
 .m-appears-row > span { overflow-wrap: anywhere; }
 .m-backup-row { grid-template-columns: minmax(0, 1fr) auto auto; }
 
+/* Steam's games: an order with its bar, a game that is not installed. */
+.m-steam h2 { margin: 0; font-size: 14px; color: var(--secondary); }
+.m-steam p { margin: 0; }
+.m-steam > .m-row + .card { margin-top: var(--ps-space-12); }
+.m-steam input[type="text"] { flex: 0 1 240px; width: auto; }
+.m-free { white-space: nowrap; }
+/* The orders share their columns, so that a bar stands below a bar. */
+.m-orders {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.4fr) auto auto;
+  gap: var(--ps-space-8) calc(var(--grid) * 3);
+}
+.m-order {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.m-order > .m-actions { justify-content: flex-end; }
+.m-order .m-meter { white-space: nowrap; }
+.m-order-name { font-weight: 600; }
+/* The install dialog keeps its size while the filter narrows the list, which
+   alone scrolls. */
+.m-dialog-box.m-dialog-install { display: flex; flex-direction: column; width: min(760px, 94vw); height: min(760px, 94vh); overflow: hidden; }
+.m-install-rows { flex: 1; min-height: 0; padding: 0 var(--grid); overflow-y: auto; overscroll-behavior: contain; }
+/* As high as the button it stands for: an order moves no row under the pointer. */
+.m-install-state { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--grid) calc(var(--grid) * 3); min-height: calc(1lh + 3 * var(--grid) + 2px); }
+.m-steam-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--grid) calc(var(--grid) * 3);
+  overflow-wrap: anywhere;
+  padding: var(--grid) 0;
+  border-bottom: 1px solid var(--border);
+}
+.m-steam-row > .m-full { grid-column: 1 / -1; }
+
 /* Add games: the sources beside one check list. */
 .m-dialog-box.m-dialog-add { width: min(980px, 96vw); }
 .m-add { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: calc(var(--grid) * 3); align-items: start; }
@@ -238,6 +357,8 @@
 .m-add-name { font-weight: 600; overflow-wrap: anywhere; }
 /* The start file and its kind, a second line under the name. */
 .m-add-start { display: block; font-size: 12px; font-weight: 400; }
+/* The choice of another start file: across the row, as wide as its longest name. */
+.m-add-row .m-add-choice { grid-column: 2 / -1; justify-self: start; width: auto; max-width: 100%; font-size: 12px; }
 .m-add-note { font-size: 12px; }
 /* What the start would miss in a session: across the row, below its cells.
    The box's scroll margin brings it into view with the focused row. */
@@ -350,9 +471,20 @@
   .m-add-row > :nth-child(4) { grid-column: 3; }
   .m-appears-row { grid-template-columns: minmax(0, 1fr) auto; }
   .m-appears-row > span { grid-column: 1 / -1; }
+  /* An order: its name, what it does, then the bar with the buttons. */
+  .m-orders { grid-template-columns: minmax(0, 1fr); }
+  .m-order { display: flex; flex-wrap: wrap; gap: var(--grid) calc(var(--grid) * 3); }
+  .m-order > :nth-child(-n+2) { flex-basis: 100%; }
+  .m-order > :empty { display: none; }
+  .m-order > .m-actions { justify-content: flex-start; }
+  .m-dialog-box.m-dialog-install { width: 100vw; height: 100dvh; max-height: none; border: 0; border-radius: 0; }
+  .m-steam-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .m-steam-row > button { grid-column: 2; grid-row: 1 / span 2; }
+  .m-install-state { grid-column: 1 / -1; min-height: 0; }
 }
 
 .m-tabs { display: flex; gap: var(--ps-space-8); flex-wrap: wrap; }
+.m-content > .m-tabs { margin-bottom: var(--ps-space-12); }
 .m-tabbar { display: grid; gap: var(--ps-space-8); }
 .m-tabs-reason { display: grid; margin: 0; }
 .m-tabs-reason > span { grid-area: 1 / 1; }

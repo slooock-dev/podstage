@@ -32,7 +32,8 @@ pub enum Link {
 }
 
 impl Link {
-    fn color(self) -> Color {
+    /// The colour of its dot.
+    pub fn color(self) -> Color {
         match self {
             Link::Up => color::SUCCESS,
             Link::Retrying => color::WARNING,
@@ -47,6 +48,13 @@ pub struct Header<'a> {
     pub host: Option<(&'a str, Link)>,
     /// The Menu button: its id, label and focus.
     pub menu: Option<(Id, &'a str, bool)>,
+    /// A button left of it, or in its place without one: it leads to another
+    /// page.
+    pub to: Option<(Id, &'a str, bool)>,
+    /// A button left of both that acts on the page, as wide as its label.
+    pub act: Option<(Id, &'a str, bool)>,
+    /// A second one of these, left of it.
+    pub also: Option<(Id, &'a str, bool)>,
 }
 
 /// A dialog on a [`panel`](Frame::panel): title, a caption, sentences, a
@@ -68,7 +76,12 @@ pub struct Dialog<'a> {
     pub first: Id,
     pub hold: Option<&'a str>,
     pub hints: Option<&'a Hints>,
+    /// Its buttons get lower, down to [`LOW_ROW`], before a sentence is cut.
+    pub whole: bool,
 }
+
+/// The lowest button of a [`Dialog::whole`] dialog: still a finger high.
+const LOW_ROW: f32 = 40.0;
 
 /// The height of `text` wrapped to `width` at `size`, estimated from the
 /// characters; at least one line.
@@ -140,39 +153,29 @@ impl Frame {
     }
 
     /// The header row: the title at the left; the host with its dot and the
-    /// Menu button at the right. Returns where the content starts.
+    /// buttons at the right. Returns where the content starts.
     pub fn header(&mut self, header: &Header) -> f32 {
         let row = Rect::new(SIDE, TOP, self.width() - 2.0 * SIDE, HEADER_H);
         self.text_mid(row, &Text::title(header.title));
         let mut right = row.x + row.w;
-        if let Some((id, label, focused)) = header.menu {
-            let rect = Rect::new(
-                right - MENU_W,
-                row.y + (HEADER_H - MENU_H) / 2.0,
-                MENU_W,
-                MENU_H,
-            );
-            let fill = if focused {
-                color::RAISED.mix(color::STROKE, 0.8)
-            } else {
-                color::RAISED
+        let menu = Glyph::of(Bind::Menu, self.source);
+        let wide = |button: Option<(Id, &str, bool)>| {
+            let chars = button.map_or(0, |(_, label, _)| label.chars().count());
+            (chars as f32 * CAPTION * ADVANCE_EM + 2.0 * S24).max(MENU_W)
+        };
+        let buttons = [
+            (header.menu, Some(menu), MENU_W),
+            (header.to, None, MENU_W),
+            (header.act, None, wide(header.act)),
+            (header.also, None, wide(header.also)),
+        ];
+        for (button, glyph, width) in buttons {
+            let Some((id, label, focused)) = button else {
+                continue;
             };
-            self.round_rect(rect, MENU_H / 2.0, fill);
-            if focused {
-                let t = self.focus(id);
-                self.focus_ring(rect, MENU_H / 2.0, t);
-            }
-            let parts = vec![
-                Part::Glyph {
-                    glyph: Glyph::of(Bind::Menu, self.source),
-                    size: GLYPH,
-                    hold: None,
-                },
-                Part::Gap(S8),
-                Part::Text(Text::new(label).size(CAPTION).semibold()),
-            ];
-            self.inline(rect, Align::Center, parts);
-            self.targets.push((rect, Target::Focus(id)));
+            let y = row.y + (HEADER_H - MENU_H) / 2.0;
+            let rect = Rect::new(right - width, y, width, MENU_H);
+            self.header_button(rect, id, label, focused, glyph);
             right = rect.x - S24;
         }
         if let Some((host, link)) = header.host {
@@ -190,6 +193,38 @@ impl Frame {
             self.inline(area, Align::Right, parts);
         }
         TOP + HEADER_H + S24
+    }
+
+    fn header_button(
+        &mut self,
+        rect: Rect,
+        id: Id,
+        label: &str,
+        focused: bool,
+        glyph: Option<Glyph>,
+    ) {
+        let fill = if focused {
+            color::RAISED.mix(color::STROKE, 0.8)
+        } else {
+            color::RAISED
+        };
+        self.round_rect(rect, MENU_H / 2.0, fill);
+        if focused {
+            let t = self.focus(id);
+            self.focus_ring(rect, MENU_H / 2.0, t);
+        }
+        let mut parts = Vec::new();
+        if let Some(glyph) = glyph {
+            parts.push(Part::Glyph {
+                glyph,
+                size: GLYPH,
+                hold: None,
+            });
+            parts.push(Part::Gap(S8));
+        }
+        parts.push(Part::Text(Text::new(label).size(CAPTION).semibold()));
+        self.inline(rect, Align::Center, parts);
+        self.targets.push((rect, Target::Focus(id)));
     }
 
     /// `total` dots centred on `mid`, those before `current` done, `current`
@@ -262,15 +297,22 @@ impl Frame {
             line_height(CAPTION) + S4
         };
         let n = d.buttons.len() + usize::from(d.hold.is_some());
-        let buttons_h = n as f32 * ROW + n.saturating_sub(1) as f32 * GAP;
         let hints_h = if d.hints.is_some() { S16 + 40.0 } else { 0.0 };
         let gaps = [block_h > 0.0, n > 0].iter().filter(|g| **g).count() as f32 * S24;
-        let fixed = 2.0 * PANEL_PAD + line_height(TITLE) + caption_h + gaps + buttons_h + hints_h;
         let avail = if d.hints.is_some() {
             self.height()
         } else {
             self.height() - HINT_BAR
         };
+        let around = 2.0 * PANEL_PAD + line_height(TITLE) + caption_h + gaps + hints_h;
+        let row_of = |h: f32| ((h + GAP) / n.max(1) as f32 - GAP).clamp(LOW_ROW, ROW);
+        let button_h = if d.whole {
+            row_of(avail - 2.0 * S16 - around - block_h)
+        } else {
+            ROW
+        };
+        let buttons_h = n as f32 * button_h + n.saturating_sub(1) as f32 * GAP;
+        let fixed = around + buttons_h;
         let room = (avail - 2.0 * S16 - fixed).max(0.0);
         let cut = block_h > room;
         let block = block_h.min(room);
@@ -305,12 +347,12 @@ impl Frame {
             y += S24;
         }
         for (i, button) in d.buttons.iter().enumerate() {
-            self.button(Rect::new(x, y, inner_w, ROW), d.first + i, button);
-            y += ROW + GAP;
+            self.button(Rect::new(x, y, inner_w, button_h), d.first + i, button);
+            y += button_h + GAP;
         }
         if let Some(label) = d.hold {
-            self.hold_button(Rect::new(x, y, inner_w, ROW), label);
-            y += ROW + GAP;
+            self.hold_button(Rect::new(x, y, inner_w, button_h), label);
+            y += button_h + GAP;
         }
         if let Some(hints) = d.hints {
             let row = Rect::new(x, y - GAP + S16, inner_w, 40.0);
@@ -423,5 +465,36 @@ mod tests {
             .iter()
             .any(|i| matches!(i, Item::Shape(Shape::Triangle(_), _)));
         assert!(cue, "a cut block shows that more follows");
+    }
+
+    /// Eight entries below three sentences on a 16:9 screen: the entries get
+    /// lower and no sentence is cut.
+    #[test]
+    fn test_a_whole_dialog_lowers_its_buttons_and_keeps_its_sentences() {
+        use crate::widgets::{Item, Shape};
+        let lines: Vec<(String, Color)> = ["Host", "Device", "Version"]
+            .map(|l| (l.to_owned(), color::SECONDARY))
+            .into();
+        for (n, height, full) in [(6, 800.0, true), (8, 800.0, false), (8, 720.0, false)] {
+            let mut f = Frame::new(1280.0, height, 0.0, 0);
+            let buttons = vec![Button::new("Close"); n];
+            let panel = f.dialog(&Dialog {
+                title: "Menu",
+                lines: &lines,
+                buttons: &buttons,
+                whole: true,
+                ..Dialog::default()
+            });
+            assert!(panel.y >= 0.0 && panel.y + panel.h <= height - HINT_BAR);
+            let rows: Vec<Rect> = f.targets.iter().map(|(r, _)| *r).collect();
+            assert_eq!(rows.len(), n);
+            assert!(
+                rows.windows(2)
+                    .all(|r| r[0].y + r[0].h + GAP <= r[1].y + 0.1)
+            );
+            assert_eq!(rows[0].h == ROW, full, "{n} at {height}: {rows:?}");
+            let cut = |i: &Item| matches!(i, Item::Shape(Shape::Triangle(_), _));
+            assert!(!f.items.iter().any(cut), "{n} at {height}");
+        }
     }
 }

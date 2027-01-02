@@ -10,10 +10,11 @@
 
 use podstage_proto::api::{
     AccessAsk, AccessCancel, AccessPoll, AccessPollState, AccessTicket, Device, Empty, FinishLogin,
-    Hello, Job, JobStarted, LocalTicket, LocalTicketRequest, LoginRequest, NativeTicket,
-    PairRequest, PendingList, PinRequest, PreviewQuery, Sandbox, SandboxList, SandboxNew,
-    SandboxPatch, ServiceStatus, StartCheck, StartRequest, State, StopRequest, StreamRequest,
-    Token,
+    GameLibrary, HandoverDone, Hello, Job, JobStarted, LocalTicket, LocalTicketRequest,
+    LoginRequest, NativeTicket, PairRequest, PendingList, PinRequest, PreviewQuery, Sandbox,
+    SandboxList, SandboxNew, SandboxPatch, ServiceStatus, StartCheck, StartRequest, State,
+    SteamGames, SteamGamesQuery, SteamLibrary, SteamOrderRequest, SteamWork, StopRequest,
+    StreamRequest, Token, UpdateInfo, UpdateInstall,
 };
 
 use crate::{Client, ClientError};
@@ -44,6 +45,11 @@ impl Client {
         self.call_at("auth.request_cancel", &[], req)
     }
 
+    /// Nothing is left to do about an offer of this host.
+    pub fn auth_handover_done(&self, req: &HandoverDone) -> Result<Empty, ClientError> {
+        self.call_at("auth.handover_done", &[], req)
+    }
+
     /// A ticket for a local web session and the address that trades it;
     /// answers on the unix socket only.
     pub fn auth_local_ticket(&self, req: &LocalTicketRequest) -> Result<LocalTicket, ClientError> {
@@ -66,6 +72,12 @@ impl Client {
 
     pub fn play_state(&self) -> Result<State, ClientError> {
         self.call_at("play.state", &[], &Empty {})
+    }
+
+    /// The installed games of the host. Only for a host whose
+    /// `HostInfo.library` is true: another has no such route.
+    pub fn play_library(&self) -> Result<GameLibrary, ClientError> {
+        self.call_at("play.library", &[], &Empty {})
     }
 
     pub fn play_check(&self, req: &StartRequest) -> Result<StartCheck, ClientError> {
@@ -108,6 +120,34 @@ impl Client {
 
     pub fn sandboxes_patch(&self, sid: &str, req: &SandboxPatch) -> Result<Sandbox, ClientError> {
         self.call_at("sandboxes.patch", &[sid], req)
+    }
+
+    pub fn sandboxes_steam_library(&self) -> Result<SteamLibrary, ClientError> {
+        self.call_at("sandboxes.steam_library", &[], &Empty {})
+    }
+
+    /// What the Steam account of a sandbox owns. This and the two below are
+    /// for a host whose `HostInfo.steam_orders` is true.
+    pub fn steam_games(&self, req: &SteamGamesQuery) -> Result<SteamGames, ClientError> {
+        self.call_at("steam.games", &[], req)
+    }
+
+    /// Adds an order; the answer is the list with it.
+    pub fn steam_order(&self, req: &SteamOrderRequest) -> Result<SteamWork, ClientError> {
+        self.call_at("steam.order", &[], req)
+    }
+
+    pub fn steam_cancel(&self, appid: u32) -> Result<SteamWork, ClientError> {
+        self.call_at("steam.cancel", &[&appid.to_string()], &Empty {})
+    }
+
+    /// Has the host ask its release server.
+    pub fn setup_update(&self) -> Result<UpdateInfo, ClientError> {
+        self.call_at("setup.update", &[], &Empty {})
+    }
+
+    pub fn setup_update_install(&self, req: &UpdateInstall) -> Result<JobStarted, ClientError> {
+        self.call_at("setup.update_install", &[], req)
     }
 
     pub fn settings_service(&self) -> Result<ServiceStatus, ClientError> {

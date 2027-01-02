@@ -11,10 +11,10 @@ use std::time::{Duration, Instant};
 /// local registry only (`--offline`), so far less is normal.
 const CARGO_TREE_LIMIT: Duration = Duration::from_secs(120);
 
-/// The features cargo resolves for `podstage-service` when building
-/// `package` along `edges`. Fails when `cargo tree` runs past
-/// [`CARGO_TREE_LIMIT`] (it is killed) or fails.
-fn service_features(package: &str, edges: &str) -> String {
+/// What cargo resolves when building `package` along `edges`: a line
+/// `<package> v<version> ...|<features>` each. Fails when `cargo tree` runs
+/// past [`CARGO_TREE_LIMIT`] (it is killed) or fails.
+fn tree(package: &str, edges: &str) -> String {
     let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml");
     let mut child = Command::new(env!("CARGO"))
         .args([
@@ -65,10 +65,15 @@ fn service_features(package: &str, edges: &str) -> String {
     let text = out.join().unwrap().unwrap();
     let errors = err.join().unwrap().unwrap();
     assert!(status.success(), "cargo tree for {package}: {errors}");
-    let line = text
+    text
+}
+
+/// The features of the crate `of` in a [`tree`].
+fn features(tree: &str, of: &str) -> String {
+    let line = tree
         .lines()
-        .find(|l| l.starts_with("podstage-service "))
-        .unwrap_or_else(|| panic!("no podstage-service in {text}"));
+        .find(|l| l.starts_with(&format!("{of} ")))
+        .unwrap_or_else(|| panic!("no {of} in {tree}"));
     line.split_once('|').unwrap().1.to_owned()
 }
 
@@ -77,8 +82,24 @@ fn service_features(package: &str, edges: &str) -> String {
 /// service's own tests are built (so the check is not vacuous).
 #[test]
 fn test_the_product_build_has_no_stand_ins() {
-    let product = service_features("podstage-cli", "normal,build");
+    let product = features(&tree("podstage-cli", "normal,build"), "podstage-service");
     assert!(!product.contains("stand-ins"), "{product}");
-    let tests = service_features("podstage-service", "normal,build,dev");
+    let tests = tree("podstage-service", "normal,build,dev");
+    let tests = features(&tests, "podstage-service");
     assert!(tests.contains("stand-ins"), "{tests}");
+}
+
+/// No program that is shipped holds the core's test hooks: they make a write
+/// fail, a lookup stop or a wait end early (`failpoints`).
+#[test]
+fn test_the_product_build_has_no_failpoints() {
+    for package in ["podstage-cli", "podstage-remote", "podstage-play"] {
+        let product = tree(package, "normal,build");
+        if product.lines().any(|l| l.starts_with("podstage-core ")) {
+            let core = features(&product, "podstage-core");
+            assert!(!core.contains("failpoints"), "{package}: {core}");
+        }
+    }
+    let tests = tree("podstage-core", "normal,build,dev");
+    assert!(features(&tests, "podstage-core").contains("failpoints"));
 }

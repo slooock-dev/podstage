@@ -57,6 +57,7 @@ impl Scene {
             exe: None,
             appimage: None,
             under_unit: false,
+            lang: "en",
         };
         fs::create_dir_all(root.join("home/player1")).unwrap();
         // The folder of the adopted HOME: a HOME is made only in a folder

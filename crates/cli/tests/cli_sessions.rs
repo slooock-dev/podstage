@@ -44,7 +44,7 @@ fn test_runtime_build_prints_the_image() {
     assert!(first.contains("compiled here"), "{ran:?}");
     cli.program(
         "podman",
-        "case \"$1\" in build) exit 3 ;; *) echo '[]' ;; esac",
+        "case \"$1\" in build) exit 3 ;; image) exit 1 ;; *) echo '[]' ;; esac",
     );
     let failed = cli.run(&["runtime", "build"]);
     assert_eq!(failed.code, 1, "{failed:?}");
@@ -428,7 +428,7 @@ fn test_an_interrupt_ends_the_programs_started() {
         "podman",
         &format!(
             "case \"$1\" in build) echo $$ > {started}.part; mv {started}.part {started}; \
-             sleep {outlives}; : > {marker} ;; *) echo '[]' ;; esac",
+             sleep {outlives}; : > {marker} ;; image) exit 1 ;; *) echo '[]' ;; esac",
             started = started.display(),
             marker = marker.display()
         ),
@@ -491,6 +491,7 @@ fn record(cli: &Cli, sid: &str) {
         prefixes: Vec::new(),
         kept: Vec::new(),
         app: None,
+        ends_with_app: false,
         mouse_keyboard: true,
         lan: None,
     };

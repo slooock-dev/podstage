@@ -3,6 +3,8 @@
 use std::ffi::CStr;
 use std::sync::Arc;
 
+use podstage_proto::api::SCM_AV1_MAIN8;
+
 use crate::events::Codec;
 use crate::ffi::{AvDecoder, Device, Picture};
 use crate::present::{Decoded, Route};
@@ -47,6 +49,33 @@ pub fn invalidation_codecs() -> impl Iterator<Item = Codec> {
     [Codec::H264, Codec::Hevc, Codec::Av1]
         .into_iter()
         .filter(|&codec| Kind::ORDER.iter().all(|kind| kind.invalidates(codec)))
+}
+
+/// A grey AV1 key frame of 256x256, 8 bit, as `libaom-av1` writes it.
+pub const AV1_PICTURE: &[u8] = &[
+    0x12, 0x00, 0x0a, 0x0b, 0x00, 0x00, 0x00, 0x03, 0xbf, 0xff, 0xf9, 0xf5, 0xf3, 0x00, 0x80, 0x32,
+    0x14, 0x10, 0x00, 0x90, 0x00, 0x00, 0x00, 0xa0, 0x00, 0x00, 0x80, 0x01, 0xb5, 0x48, 0x86, 0xd4,
+    0x9e, 0x42, 0x0c, 0x43, 0x80,
+];
+
+/// The codec Automatic takes before its usual ones: AV1, which shows more at
+/// the same bitrate, where the host's mask `host` has it (it names hardware
+/// encoders only) and a hardware decoder here shows [`AV1_PICTURE`]. Whether
+/// a GPU decodes AV1 shows only with a picture, and software is too slow for
+/// it on a small device.
+pub fn automatic<O: Open>(open: &O, host: u32) -> Option<Codec> {
+    let hardware = || {
+        [Kind::Vaapi, Kind::Vulkan]
+            .iter()
+            .any(|&kind| shows(open, Codec::Av1, kind, AV1_PICTURE))
+    };
+    (host & SCM_AV1_MAIN8 != 0 && hardware()).then_some(Codec::Av1)
+}
+
+/// Whether a decoder of `kind` opens and decodes the key frame `picture`.
+pub fn shows<O: Open>(open: &O, codec: Codec, kind: Kind, picture: &[u8]) -> bool {
+    open.open(codec, kind)
+        .is_ok_and(|mut d| matches!(d.decode(&mut picture.to_vec(), true), Ok(Some(_))))
 }
 
 /// Units in a row a decoder may fail before the next kind takes over. A
@@ -228,10 +257,12 @@ where
 /// FFmpeg decoders. `vaapi`, `vulkan`: the devices they decode on, the ones
 /// the presenter probed and draws with; without one a decoder opens its
 /// own. `route`: the presenter's, which says what the decoders read back.
+/// `hdr`: Vulkan alone opens ([`crate::hdr`]).
 #[derive(Default)]
 pub struct Ffmpeg {
     pub vaapi: Option<Device>,
     pub vulkan: Option<Device>,
+    pub hdr: bool,
     pub route: Arc<Route>,
 }
 
@@ -242,6 +273,7 @@ impl Ffmpeg {
         Ffmpeg {
             vaapi: self.vaapi.as_ref().and_then(Device::try_clone),
             vulkan: self.vulkan.as_ref().and_then(Device::try_clone),
+            hdr: self.hdr,
             route: self.route.clone(),
         }
     }
@@ -250,6 +282,9 @@ impl Ffmpeg {
 impl Open for Ffmpeg {
     type Decoder = Reading<AvDecoder>;
     fn open(&self, codec: Codec, kind: Kind) -> Result<Reading<AvDecoder>, String> {
+        if self.hdr && kind != Kind::Vulkan {
+            return Err("not for HDR".to_owned());
+        }
         let device = match kind {
             Kind::Vaapi => self.vaapi.as_ref(),
             Kind::Vulkan => self.vulkan.as_ref(),

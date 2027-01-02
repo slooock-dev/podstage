@@ -34,6 +34,7 @@ fn test_one_pending_slot_and_the_address_limits() {
             address: A.into(),
             created: T0,
             check: t.check,
+            handover: false,
         }]
     );
     // One pending slot: the host never answers a request it cannot tell

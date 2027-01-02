@@ -3,7 +3,7 @@
 mod support;
 
 use podstage_remote::args::StartMode;
-use podstage_remote::screens::{App, HostRow, Overlay, Page};
+use podstage_remote::screens::{App, HostRow, Overlay, Page, Pick};
 use podstage_remote::state::ClientState;
 use podstage_sdlui::Action;
 use podstage_testkit::covers;
@@ -152,12 +152,15 @@ fn test_sign_out_forgets_the_token() {
     let mut c = Client::new(&host, &home);
     assert!(!left.exists());
     c.until("the tiles", |a| !a.shown().is_empty());
+    let file = home.dirs().state_file();
+    c.app.state.save(&file).expect("save");
+    assert!(!ClientState::load(&file).token.is_empty());
     c.app.act(Action::Menu);
-    press(&mut c.app, 3);
+    let Some(Overlay::Menu(menu)) = &c.app.overlay else {
+        panic!("the menu");
+    };
+    let at = menu.picks.iter().position(|p| *p == Pick::SignOut);
+    press(&mut c.app, at.expect("the entry"));
     assert!(matches!(c.app.page, Page::Host(_)));
-    assert!(
-        ClientState::load(&home.dirs().state_file())
-            .token
-            .is_empty()
-    );
+    assert!(ClientState::load(&file).token.is_empty());
 }

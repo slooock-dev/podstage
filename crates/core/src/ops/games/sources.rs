@@ -27,9 +27,8 @@ use crate::sources::{self, Found, Source};
 
 use super::{confirm_codes, global, write};
 
-mod dead_links;
-
-use dead_links::dead_links;
+mod choices;
+pub(super) mod linked;
 
 const CHANGED_AT_SOURCE: &str = crate::tr_key!(
     "the source now names {now} for {name}, the game runs in {was}; not changed here: Detach \
@@ -88,8 +87,9 @@ pub fn check_source_rows(ctx: &Ctx, caller: Caller, name: &str, req: &SourceScan
 /// (`sandboxes_note`, and the row then defaults to a copy), and on a copy
 /// of a desktop prefix the newest save folder in it (`save_hint`); a
 /// Wine-runner row also lists every one ([`save_candidates`]). A scan row
-/// whose start needs a link that is dead in a session says so
-/// ([`dead_links`]).
+/// whose start needs a link that is dead in a session shares its folder
+/// along or says so ([`linked::share`]), and offers its other start files
+/// ([`choices`]).
 /// `NotFound` for an unknown source, `SourceUnreadable` for one that
 /// cannot be read. Walks folders and reads databases: run it as a job.
 pub fn source_rows(ctx: &Ctx, caller: Caller, name: &str, req: SourceScan) -> Result<SourceRows> {
@@ -99,10 +99,13 @@ pub fn source_rows(ctx: &Ctx, caller: Caller, name: &str, req: SourceScan) -> Re
     let mut seen = Seen::of(&cfg, &roots);
     let libs = KeptLibraries::for_call();
     let mut rows = Vec::new();
-    for found in sources::found_in(ctx, name, dirs.as_deref())? {
-        let warnings = dead_links(ctx, &caller, &cfg, &roots, &libs, &found);
-        let mut row = completed(&cfg, &roots, &seen, found);
-        row.warnings = warnings;
+    for mut found in sources::found_in(ctx, name, dirs.as_deref())? {
+        for start in &mut found.starts {
+            linked::share(ctx, &caller, &cfg, &roots, &libs, start);
+        }
+        linked::share(ctx, &caller, &cfg, &roots, &libs, &mut found);
+        let mut row = completed(&cfg, &roots, &seen, &found);
+        row.start_choices = choices::of(&cfg, &roots, &seen, &found);
         seen.add(Ident::of_entry(&row.entry, &roots), &row.name);
         rows.push(row);
     }
@@ -114,15 +117,15 @@ pub fn source_rows(ctx: &Ctx, caller: Caller, name: &str, req: SourceScan) -> Re
 
 /// `found`'s row with its duplicate, its `library_rw` sandboxes, the
 /// default that follows from them and its save hint.
-fn completed(cfg: &Config, roots: &Roots, seen: &Seen, found: Found) -> SourceRow {
-    let need = library_rw_of(cfg, roots, &found);
+fn completed(cfg: &Config, roots: &Roots, seen: &Seen, found: &Found) -> SourceRow {
+    let need = library_rw_of(cfg, roots, found);
     let mut row = found.row.clone();
     if !need.is_empty() && row.prefix == Some(PrefixMode::Desktop) {
         row.entry = entry_for(&row, None, PrefixMode::Shared);
         row.prefix = Some(PrefixMode::Shared);
     }
     row.sandboxes_note = need;
-    row.save_candidates = save_candidates(roots, &found);
+    row.save_candidates = save_candidates(roots, found);
     if row.prefix == Some(PrefixMode::Shared) {
         row.save_hint = if found.wine_runner {
             row.save_candidates.first().map(|c| c.rel.clone())

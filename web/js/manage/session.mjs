@@ -20,7 +20,8 @@ import { drawPreview } from "../preview.mjs";
 import { foreignSessions, sessionJob, sessionOf, surfaceRow } from "../play_state.mjs";
 import { resolutionLabel } from "../play_view.mjs";
 import {
-  desktopLines, inputValues, noticeLines, previewText, qualityHint, qualityValues, streamValues,
+  besideLine, desktopLines, inputValues, noticeLines, previewText, qualityHint, qualityValues,
+  streamValues,
 } from "../session_lines.mjs";
 import { historyChart, record } from "./session_history.mjs";
 import { perfCard } from "./session_perf.mjs";
@@ -111,8 +112,9 @@ function build() {
   f.game = el("span");
   f.resolution = el("span", { class: "mono" });
   f.values = {};
-  const rows = [["device", t("Device")], ["frameRate", t("Frame rate")], ["codec", t("Codec")],
-    ["fps", t("Stream FPS")], ["bitrate", t("Bitrate")], ["encode", t("Encode time")], ["roundTrip", t("Round trip")],
+  const rows = [["device", t("Device")], ["beside", t("Second device")],
+    ["frameRate", t("Frame rate")], ["codec", t("Codec")], ["fps", t("Stream FPS")],
+    ["bitrate", t("Bitrate")], ["encode", t("Encode time")], ["roundTrip", t("Round trip")],
     ["loss", t("Loss")], ["mouseKeyboard", t("Mouse and keyboard")]].map(([key, caption]) => {
     f.values[key] = el("span", { class: "mono m-wrap" });
     const row = info(caption, f.values[key]);
@@ -172,6 +174,15 @@ function storedName() {
     return localStorage.getItem(SELECTED_KEY);
   } catch {
     return null;
+  }
+}
+
+// The page opens on this sandbox the next time it is shown.
+export function openOn(name) {
+  try {
+    sessionStorage.setItem(LINKED_KEY, name);
+  } catch {
+    // Storage disabled: the page shows its standard sandbox.
   }
 }
 
@@ -339,7 +350,8 @@ function line(node, text) {
 function updateNotices(s) {
   const f = ui.f;
   f.hostDown.hidden = !ui.state || ui.state.host.up;
-  const values = { ...streamValues(s), ...qualityValues(s && s.quality), ...inputValues(ui.state, s) };
+  const values = { ...streamValues(s), beside: besideLine(s), ...qualityValues(s && s.quality),
+    ...inputValues(ui.state, s) };
   for (const [key, node] of Object.entries(f.values)) {
     node.parentElement.hidden = !values[key];
     node.textContent = values[key];

@@ -1,7 +1,10 @@
 // Games page: one cover grid of the global game list with the sandboxes each
 // game appears in as chips (from two sandboxes on), the lock and save
 // conflict markers from each game's status; one Add games dialog over every
-// source (addgames.mjs); an editor per game (game_editor.mjs).
+// source (addgames.mjs); an editor per game (game_editor.mjs). While a game
+// syncs saves, a second view lists the saves of all games (games_saves.mjs).
+// With a sandbox that has Steam the page is one of two tabs, beside Steam's
+// games (steam_games.mjs); without one it has no tabs.
 //
 // Every rule is the host's: the editor sends the fields it changed, so a
 // field it does not show keeps its value, and answers each question a
@@ -18,10 +21,13 @@ import { gameKindText, gameStatusText, t, tk } from "../i18n.mjs";
 import { openAddGames } from "./addgames.mjs";
 import { openEditor } from "./game_editor.mjs";
 import {
-  chipKey, chips, hasConflict, lockKey, needsAttention, statusCode,
+  chipKey, chips, hasConflict, isMissing, lockKey, needsAttention, originKey, statusCode,
+  syncsSaves,
 } from "./games_model.mjs";
-import { every, registerPage } from "./shell.mjs";
-import { artUrl, button, refusal } from "./util.mjs";
+import { savesView } from "./games_saves.mjs";
+import { ask, every, registerPage } from "./shell.mjs";
+import { steamTab } from "./steam_games.mjs";
+import { artUrl, button, enc, refusal } from "./util.mjs";
 
 const POLL_MS = 2000;
 const LIST_MS = 10000;
@@ -38,6 +44,10 @@ const ui = {
   error: false,
   pollError: "",
   sig: "",
+  removing: false,
+  saves: false,
+  // The tab shown: "steam" or "other"; "" until the first state says which.
+  tab: "",
   f: null,
 };
 
@@ -60,8 +70,8 @@ const editorHost = {
 // A game drawn before its status answered (`unprobed`) has no lock,
 // backups or Proton change yet: the editor waits for its own probe, or it
 // would open without the lock and the backups card.
-async function edit(g, adopt) {
-  openEditor(g && g.unprobed ? await withStatus(g) : g, editorHost, adopt);
+async function edit(g, adopt, saves) {
+  openEditor(g && g.unprobed ? await withStatus(g) : g, editorHost, adopt, saves);
 }
 
 // -- list ----------------------------------------------------------------------
@@ -94,8 +104,8 @@ function chipRow(g) {
 
 function tile(g) {
   const conflict = hasConflict(g);
-  const attention = needsAttention(g, ui.sandboxes.length) || Boolean(g.status_error);
-  const sub = [gameKindText(g.kind)];
+  const attention = needsAttention(g) || Boolean(g.status_error);
+  const sub = [t(originKey(g)), gameKindText(g.kind)];
   const status = statusCode(g, ui.sandboxes.length);
   if (status) sub.push(gameStatusText(status));
   return el("button", {
@@ -114,7 +124,20 @@ function tile(g) {
 
 function signature() {
   return JSON.stringify([ui.games, ui.sandboxes.map((sb) => [sb.name, sb.login]), ui.state !== null,
-    ui.pollError, ui.f.filter.value]);
+    ui.pollError, ui.f.filter.value, ui.saves]);
+}
+
+// The saves view, or the covers.
+function showSaves(on) {
+  ui.saves = on;
+  renderList();
+  if (on) ui.f.saves.load();
+}
+
+// Chosen in the saves view: the game's editor at the saves of that sandbox.
+async function editSaves(entry) {
+  const g = ui.games.find((game) => game.id === entry.game) || await fresh(entry.game);
+  if (g) edit(g, null, entry.sandbox || "");
 }
 
 function renderList() {
@@ -132,17 +155,26 @@ function renderList() {
   }
   const needle = f.filter.value.trim().toLowerCase();
   const shown = ui.games.filter((g) => !needle || g.name.toLowerCase().includes(needle));
-  const attention = ui.games.filter((g) => needsAttention(g, ui.sandboxes.length)).length;
+  const attention = ui.games.filter(needsAttention).length;
   f.count.textContent = attention
     ? t("{n} games | {k} need attention", { n: ui.games.length, k: attention })
     : ui.games.length === 1 ? t("1 game") : t("{n} games", { n: ui.games.length });
+  f.missing.hidden = !ui.games.some(isMissing);
   const active = document.activeElement;
   const hadFocus = f.grid.contains(active);
   const key = hadFocus ? active.dataset.key : null;
   f.grid.replaceChildren(...shown.map(tile));
   const any = ui.sandboxes.length > 0;
   f.empty.hidden = !any || ui.games.length > 0;
-  f.library.hidden = !any || ui.games.length === 0;
+  const syncing = any && ui.games.some(syncsSaves);
+  if (!syncing) ui.saves = false;
+  f.views.hidden = !syncing;
+  for (const [tab, on] of [[f.covers, !ui.saves], [f.toSaves, ui.saves]]) {
+    tab.className = on ? "primary" : "";
+    tab.setAttribute("aria-selected", String(on));
+  }
+  f.library.hidden = !any || ui.games.length === 0 || ui.saves;
+  f.saves.node.hidden = !ui.saves;
   f.noSandbox.hidden = any || !ui.state;
   f.add.disabled = !any;
   if (!hadFocus) return;
@@ -181,13 +213,15 @@ function statusOf(g) {
 async function loadGames() {
   const [sandboxes, games] = await Promise.all([api.get("sandboxes"), api.get("games")]);
   ui.sandboxes = sandboxes.sandboxes;
-  // The list is drawn first, each game with the status it had; the probes
+  // The list is shown first, each game with the status it had; the probes
   // fill it in after.
   const known = new Map(ui.games.map((g) => [g.id, g]));
   ui.games = games.games.map((g) => ({ ...g, ...statusOf(known.get(g.id)) }));
+  showTabs();
   update();
   ui.games = await Promise.all(games.games.map(withStatus));
   ui.listedAt = Date.now();
+  if (ui.saves) await ui.f.saves.load();
 }
 
 async function refresh(force) {
@@ -196,10 +230,13 @@ async function refresh(force) {
     if (force || ui.state.config_rev !== ui.rev || Date.now() - ui.listedAt >= LIST_MS) {
       await loadGames();
       ui.rev = ui.state.config_rev;
+    } else {
+      showTabs();
     }
     ui.pollError = "";
   } catch (err) {
     ui.pollError = err.status === 503 ? "" : refusal(err);
+    if (!ui.tab) ui.f.other.hidden = false;
   }
   update();
 }
@@ -208,6 +245,37 @@ async function refresh(force) {
 async function fresh(gameId) {
   await refresh(true);
   return ui.games.find((g) => g.id === gameId) || null;
+}
+
+// -- tabs ----------------------------------------------------------------------
+
+function pickTab(tab) {
+  const f = ui.f;
+  ui.tab = tab;
+  const steam = tab === "steam";
+  for (const [b, on] of [[f.steamTab, steam], [f.otherTab, !steam]]) {
+    b.className = on ? "primary" : "";
+    b.setAttribute("aria-selected", String(on));
+  }
+  f.other.hidden = steam;
+  f.steam.show(steam);
+  if (ui.state) f.steam.update(ui.state, ui.sandboxes);
+}
+
+// The tabs are there with the first sandbox that has Steam, the one of Steam
+// in front once an account is signed in.
+function showTabs() {
+  const f = ui.f;
+  const any = ui.sandboxes.some((sb) => sb.steam);
+  f.tabs.hidden = !any;
+  if (!any) {
+    if (ui.tab !== "other") pickTab("other");
+  } else if (!ui.tab || f.single) {
+    pickTab(ui.state.sandboxes.some((sb) => sb.steam_login) ? "steam" : "other");
+  } else {
+    f.steam.update(ui.state, ui.sandboxes);
+  }
+  f.single = !any;
 }
 
 // -- add -----------------------------------------------------------------------
@@ -224,11 +292,59 @@ function addGames() {
   });
 }
 
+// -- missing games -------------------------------------------------------------
+
+// Removes the entries of the games whose start file is not on the host,
+// after a question that names them. Each is looked at again right before its
+// delete: a drive mounted meanwhile keeps its games.
+async function removeMissing() {
+  const games = ui.games.filter(isMissing);
+  if (ui.removing || !games.length) return;
+  const go = await ask(t("Remove missing games"), [
+    t("Not on the host: {names}", { names: games.map((g) => g.name).join(", ") }),
+    t("Removes their entries from every sandbox, and the own copies of their files. Game data and saves stay: Attach in 'Add games …' gives them to a new game."),
+    t("If only a drive is unmounted, mount it instead: its games are back by themselves."),
+  ], [[t("Remove"), true, false, { class: "danger", "data-key": "remove-missing-yes",
+    "data-action": "games.remove_missing" }]]);
+  if (!go || ui.removing) return;
+  ui.removing = true;
+  const removed = [];
+  const back = [];
+  const problems = [];
+  for (const { id, name } of games) {
+    try {
+      const now = (await api.get("games")).games.find((g) => g.id === id);
+      if (!now) continue;
+      if (!isMissing(now)) {
+        back.push(name);
+        continue;
+      }
+      const res = await api.del(`games/${enc(id)}`, { delete_prefix: false });
+      removed.push(name);
+      problems.push(...res.own_errors.map((msg) => `${name}: ${msg}`));
+    } catch (err) {
+      problems.push(t("'{name}' not removed: {msg}", { name, msg: refusal(err) }));
+    }
+  }
+  ui.removing = false;
+  say([
+    removed.length ? t("Removed: {names}.", { names: removed.join(", ") }) : "",
+    back.length ? t("Back on the host and kept: {names}.", { names: back.join(", ") }) : "",
+    ...problems,
+  ].filter(Boolean).join(" "), problems.length > 0);
+  await refresh(true);
+  if (!ui.f.missing.hidden) return;
+  ui.f.missing.blur();
+  refocus();
+}
+
 // -- editor --------------------------------------------------------------------
 function refocus(key) {
+  // The editor may have resolved a conflict.
+  if (ui.f && ui.saves) ui.f.saves.load();
   const active = document.activeElement;
   if (!ui.f || (active && active !== document.body)) return;
-  const items = focusables(ui.f.grid);
+  const items = focusables(ui.saves ? ui.f.saves.rows : ui.f.grid);
   focus(items.find((n) => n.dataset.key === key) || items[0] || ui.f.add);
 }
 
@@ -246,7 +362,9 @@ function mount(content, ctx) {
   ui.error = false;
   ui.pollError = "";
   ui.sig = "";
-  const f = {};
+  ui.saves = false;
+  ui.tab = "";
+  const f = { single: false };
   f.add = button(t("Add games …"), "primary", () => addGames(),
     { "data-key": "add", "data-action": "games.add_batch" });
   f.bannerText = el("p", { class: "warn m-grow" });
@@ -256,16 +374,33 @@ function mount(content, ctx) {
   f.filter = el("input", { type: "text", autocomplete: "off", spellcheck: "false", "data-focus": true,
     "data-action": "games.filter", placeholder: t("Filter"), "aria-label": t("Filter"), oninput: () => renderList() });
   f.count = el("span", { class: "muted" });
+  f.missing = button(t("Remove missing games …"), "", () => removeMissing(),
+    { hidden: true, "data-key": "remove-missing", "data-action": "games.remove_missing" });
   f.grid = el("div", { class: "m-covers" });
   f.library = el("div", { class: "m-panel", hidden: true },
-    el("div", { class: "m-row" }, f.filter, f.count), f.grid);
+    el("div", { class: "m-row" }, f.filter, f.count, f.missing), f.grid);
+  f.covers = button(t("Games"), "", () => showSaves(false),
+    { role: "tab", "data-key": "covers", "data-action": "games.saves_back" });
+  f.toSaves = button(t("Saves"), "", () => showSaves(true),
+    { role: "tab", "data-key": "saves", "data-action": "games.saves_list" });
+  f.views = el("div", { class: "m-tabs", role: "tablist", hidden: true }, f.covers, f.toSaves);
+  f.saves = savesView(editSaves, () => ui.sandboxes.length);
   f.empty = el("div", { class: "card m-panel", hidden: true },
     el("h2", {}, t("No non-Steam games yet")));
   f.noSandbox = el("p", { class: "placeholder", hidden: true }, t("No sandbox yet."));
   ui.f = f;
-  content.append(
+  f.steamTab = button(t("Steam"), "", () => pickTab("steam"),
+    { role: "tab", "data-key": "tab-steam", "data-action": "games.steam_tab" });
+  f.otherTab = button(t("Other games"), "", () => pickTab("other"),
+    { role: "tab", "data-key": "tab-other", "data-action": "games.steam_tab" });
+  f.tabs = el("div", { class: "m-tabs", role: "tablist", hidden: true }, f.steamTab, f.otherTab);
+  f.steam = steamTab({ signIn: () => ctx.show("sandboxes"), games: () => ui.games });
+  // Hidden until the first answer: tabs that come later would move what is
+  // pressed below them.
+  f.other = el("div", { class: "m-content", hidden: true },
     el("div", { class: "m-row" }, el("h1", { class: "m-grow" }, t("Non-Steam games")), f.add),
-    f.banner, f.status, f.noSandbox, f.empty, f.library);
+    f.banner, f.status, f.noSandbox, f.empty, f.views, f.library, f.saves.node);
+  content.append(f.tabs, f.other, f.steam.node);
   every(content, POLL_MS, () => refresh(false));
 }
 

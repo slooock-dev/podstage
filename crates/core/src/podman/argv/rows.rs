@@ -36,21 +36,49 @@ pub(super) struct Judge<'a> {
 }
 
 impl Judge<'_> {
-    /// The libraries of `paths` (from [`library_paths`]): overlays, plain
-    /// binds with `library_rw`.
+    /// The libraries of `found` (from [`library_paths`]): overlays, plain
+    /// binds with `library_rw` but for this host's own library, which only
+    /// the run that installs writes.
     pub fn libraries(
         &self,
-        paths: &[PathBuf],
+        found: &HostFolders,
         library_rw: bool,
         left_out: &mut Vec<LeftOut>,
     ) -> Vec<Folder> {
-        paths
+        found
+            .paths
             .iter()
             .filter_map(|path| {
                 let spelled = unaliased(paths::normalize(path), self.link);
-                self.folder(&spelled, path, library_rw, left_out)
+                let writable = library_rw && found.shared.as_ref() != Some(path);
+                self.folder(&spelled, path, writable, left_out)
             })
             .collect()
+    }
+
+    /// `libs` for a session that writes of them the folders `games` alone
+    /// ([`Parts::updating`](super::Parts::updating)): each one it would
+    /// write is read-only, with those below it mounted over it.
+    pub fn updating(
+        &self,
+        mut libs: Vec<Folder>,
+        games: &[PathBuf],
+        left_out: &mut Vec<LeftOut>,
+    ) -> Vec<Folder> {
+        for lib in &mut libs {
+            if lib.storage == Storage::Plain {
+                lib.storage = Storage::ReadOnly;
+            }
+        }
+        for game in games {
+            let path = unaliased(paths::normalize(game), self.link);
+            let held =
+                |lib: &Folder| lib.storage == Storage::ReadOnly && path.starts_with(&lib.path);
+            if libs.iter().any(held) {
+                libs.extend(self.folder(&path, game, true, left_out));
+            }
+        }
+        libs
     }
 
     /// Game folders and extra mounts: folded, merged, checked. The overlay
@@ -103,7 +131,7 @@ impl Judge<'_> {
             Storage::Overlay(d) => [path.as_path(), &d.upper, &d.work]
                 .iter()
                 .any(|p| !spellable(p, true)),
-            Storage::Plain => false,
+            Storage::Plain | Storage::ReadOnly => false,
         };
         let cause = if unspellable {
             Some(Cause::Unspellable)

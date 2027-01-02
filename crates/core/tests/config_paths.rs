@@ -373,6 +373,72 @@ fn test_the_folder_rules_refuse_at_load_and_name_the_key() {
     }
 }
 
+/// The host's own Steam library: the forms of the other folders, never a
+/// folder of podstage, of a sandbox, of the system or one it empties.
+#[test]
+fn test_the_steam_library_is_a_folder_of_its_own() {
+    covers!("F-PRV-12", "R-CFG-14");
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let ctx = ctx(dir.path());
+    let refused = |library: &str, rest: &str| {
+        write_config(
+            &ctx,
+            &format!("schema = 1\n[host]\nsteam_library = {library:?}\n{rest}"),
+        );
+        match config::load(&ctx) {
+            Ok(_) => false,
+            Err(e) => {
+                assert_eq!(e.code, Code::ConfigInvalid, "{library}: {e}");
+                assert_eq!(fields(&e), ["host.steam_library"], "{library}: {e}");
+                true
+            }
+        }
+    };
+    let data = ctx.paths.data_dir.to_str().unwrap().to_owned();
+    let config = ctx.paths.config_dir.to_str().unwrap().to_owned();
+    for good in [
+        "/srv/steam-library",
+        "~/steam-library",
+        "/mnt/games/steam",
+        "/run/media/player_one/disk/steam",
+        &format!("{data}/steam-library"),
+    ] {
+        assert!(!refused(good, ""), "{good}");
+    }
+    for bad in [
+        "",
+        "steam-library",
+        "~player/steam",
+        "~/../steam",
+        "/",
+        "~",
+        "/mnt",
+        "/run/media/player_one",
+        "/tmp/steam",
+        "/var/tmp/steam",
+        "/usr/share/steam",
+        &data,
+        &format!("{data}/saves"),
+        &format!("{data}/homes/steam"),
+        &config,
+        &format!("{config}/steam"),
+    ] {
+        assert!(refused(bad, ""), "{bad}");
+    }
+    // Beside the sandboxes, in both directions.
+    let sandboxes = "[app]\nsandbox_root = \"/srv/homes\"\n[[sandbox]]\nname = \"stream-a\"\n\
+                     port_base = 47989\nhome = \"/srv/other/stream-a\"\n";
+    for bad in [
+        "/srv/homes",
+        "/srv/homes/steam",
+        "/srv/other",
+        "/srv/other/stream-a/steam",
+    ] {
+        assert!(refused(bad, sandboxes), "{bad}");
+    }
+    assert!(!refused("/srv/steam", sandboxes));
+}
+
 #[test]
 fn test_value_helpers_read_presets_mounts_names_and_ids() {
     covers!("F-CFG-11");

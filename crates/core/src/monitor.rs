@@ -41,6 +41,8 @@ use crate::steam::libraries;
 use crate::steam::login;
 use crate::sys::ProcRead;
 
+pub(crate) use hold::ended as game_ended;
+
 mod hold;
 mod host;
 mod notices;
@@ -61,6 +63,9 @@ const PERF_MAX_AGE: Duration = Duration::from_secs(6);
 
 /// The command line of Steam's reaper of a game.
 const LAUNCH: &str = "SteamLaunch AppId=";
+
+/// The bit every shortcut's appid has and none of Steam's own.
+const SHORTCUT: u32 = 0x8000_0000;
 
 /// The most parents walked from a process to its container's init.
 const DEPTH: usize = 64;
@@ -233,7 +238,7 @@ impl Monitor {
         let sid = out.sandbox.clone();
         out.game = match record.surface {
             Surface::Podstage => self.playing(ctx, record),
-            Surface::Bigpicture => launched(ctx, &sid, record, init),
+            Surface::Bigpicture => launched(ctx, cfg, &sid, record, init).unwrap_or_default(),
         };
         out.quality = quality::read(&ctx.paths.share_dir(&sid), record.started, ctx.unix_secs());
         out.perf = if record.surface == Surface::Podstage {
@@ -332,7 +337,7 @@ fn records(ctx: &Ctx) -> Vec<(Sid, Option<Record>)> {
         Vec::new()
     });
     sids.into_iter()
-        .filter_map(|sid| match state::load(ctx, &sid) {
+        .filter_map(|sid| match state::load_session(ctx, &sid) {
             Ok(Some(record)) => Some((sid, Some(record))),
             Ok(None) => None,
             Err(e) => {
@@ -343,31 +348,57 @@ fn records(ctx: &Ctx) -> Vec<(Sid, Option<Record>)> {
         .collect()
 }
 
+/// The game the Steam of the running session `record` of `sid` runs, or
+/// why that is not known ([`launched`]).
+pub(crate) fn steam_game(
+    ctx: &Ctx,
+    cfg: &Config,
+    sid: &Sid,
+    record: &Record,
+) -> Result<Option<ActiveGame>, &'static str> {
+    launched(ctx, cfg, sid, record, None)
+}
+
 /// The Steam game a Big Picture session runs: the first reaper below its
 /// container's init (`init` as listed, else asked) that names an app id
-/// other than 0. The desktop Steam and other sessions run reapers too.
-fn launched(ctx: &Ctx, sid: &Sid, record: &Record, init: Option<u32>) -> Option<ActiveGame> {
+/// other than 0; an own game by its shortcut's. The desktop Steam and other
+/// sessions run reapers too. Without an answer of /proc or podman it is not
+/// known: the error says whose.
+fn launched(
+    ctx: &Ctx,
+    cfg: &Config,
+    sid: &Sid,
+    record: &Record,
+    init: Option<u32>,
+) -> Result<Option<ActiveGame>, &'static str> {
     let reapers: Vec<(u32, u32)> = ctx
         .procs
         .pids()
-        .ok()?
+        .map_err(|_| "the processes are not listed")?
         .into_iter()
         .filter_map(|pid| Some((pid, app_of(ctx, pid)?)))
         .collect();
     if reapers.is_empty() {
-        return None;
+        return Ok(None);
     }
     let init = match init {
         Some(pid) => pid,
         None => {
             let container = record.container_or_name(&ctx.paths, sid);
-            calls::init_pid(ctx, &container)?
+            calls::init_pid(ctx, &container).ok_or("podman names no process of the session")?
         }
     };
-    let appid = reapers
-        .into_iter()
-        .find(|(pid, _)| below(ctx, *pid, init))?
-        .1;
+    let Some((_, appid)) = reapers.into_iter().find(|(pid, _)| below(ctx, *pid, init)) else {
+        return Ok(None);
+    };
+    if appid & SHORTCUT != 0 {
+        let own = hold::shown(ctx, cfg, sid, |g| g.appid() == appid);
+        return Ok(Some(ActiveGame {
+            name: own.as_ref().map_or(appid.to_string(), |g| g.name.clone()),
+            appid: Some(appid),
+            game: own.map(|g| g.id),
+        }));
+    }
     let name = libraries::host(ctx).ok().and_then(|libs| {
         libs.folders
             .into_iter()
@@ -375,11 +406,11 @@ fn launched(ctx: &Ctx, sid: &Sid, record: &Record, init: Option<u32>) -> Option<
             .find(|a| a.appid == appid)
             .map(|a| a.name)
     });
-    Some(ActiveGame {
+    Ok(Some(ActiveGame {
         name: name.unwrap_or_else(|| appid.to_string()),
         appid: Some(appid),
         game: None,
-    })
+    }))
 }
 
 /// The app id a Steam reaper of the own user names. The launcher has a

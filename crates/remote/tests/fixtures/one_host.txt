@@ -1,0 +1,186 @@
+== start
+> GET /api/v1/hello
+> GET /api/v1/session/preview.png
+> GET /api/v1/state
+podstage
+Menu
+podstage
+S
+stream-a
+running
+New sandbox
+Open
+Menu
+== session
+> GET /api/v1/session/preview.png
+S
+stream-a
+running
+No game running
+Connect
+Surface: Big Picture
+Back
+End session
+Connect
+Back
+hold
+End session
+== back to the tiles
+> GET /api/v1/session/preview.png
+> GET /api/v1/state
+podstage
+Menu
+podstage
+S
+stream-a
+running
+New sandbox
+Open
+Menu
+== menu
+podstage
+Menu
+podstage
+S
+stream-a
+running
+New sandbox
+Menu
+Host: podstage (http://HOST)
+Device: tablet
+Version: VERSION
+Close
+Stream
+Pointer: Automatic
+Controller
+Update this PC
+Other host
+Sign out
+Quit
+Select
+Close
+== stream
+Stream
+Applies from the next connection.
+
+Resolution
+Automatic (from the device)
+
+Frame rate
+Automatic (from the device)
+
+Bitrate
+Automatic (22 Mbit/s)
+
+Lower the picture on a bad network
+On
+
+Codec
+Automatic
+
+Audio
+Stereo
+
+V-Sync
+Off
+Change
+Back
+== back from stream
+> GET /api/v1/session/preview.png
+> GET /api/v1/state
+podstage
+Menu
+podstage
+S
+stream-a
+running
+New sandbox
+Open
+Menu
+== new sandbox
+New sandbox
+|
+Type a name
+a
+b
+c
+d
+e
+f
+g
+h
+i
+j
+k
+l
+m
+n
+o
+p
+q
+r
+s
+t
+u
+v
+w
+x
+y
+z
+0
+1
+2
+3
+4
+5
+6
+7
+8
+9
+-
+_
+Delete
+OK
+Cancel
+Type
+Cancel
+== other host
+> GET /api/v1/hello open
+Sign in
+No host found on the network. Type its address.
+Host address
+HOST
+Code
+Enter the code
+Device name
+tablet
+Sign in
+Cancel
+Select
+Back
+== back from other host
+> GET /api/v1/hello
+> GET /api/v1/session/preview.png
+> GET /api/v1/state
+podstage
+Menu
+podstage
+S
+stream-a
+running
+New sandbox
+Open
+Menu
+== sign out
+> GET /api/v1/hello open
+Sign in
+No host found on the network. Type its address.
+Host address
+HOST
+Code
+Enter the code
+Device name
+tablet
+Sign in
+Quit
+Select

@@ -38,9 +38,7 @@ pub enum Row {
 impl Row {
     pub(super) fn id(self) -> Id {
         match self {
-            Row::Found(at) => {
-                (FOUND_ID | u64::from(at.ip().to_bits()) << 16 | u64::from(at.port())) as Id
-            }
+            Row::Found(at) => found_id(at),
             Row::Address => ADDRESS_ID,
             Row::Code => CODE_ID,
             Row::Device => DEVICE_ID,
@@ -51,8 +49,13 @@ impl Row {
     }
 }
 
+/// The pointer's id of the card of the host announced at `at`.
+pub(in crate::screens) fn found_id(at: SocketAddrV4) -> Id {
+    (FOUND_ID | u64::from(at.ip().to_bits()) << 16 | u64::from(at.port())) as Id
+}
+
 /// What tells one found host from another, as the search does.
-fn at(host: &Found) -> SocketAddrV4 {
+pub(in crate::screens) fn at(host: &Found) -> SocketAddrV4 {
     SocketAddrV4::new(host.address, host.port)
 }
 

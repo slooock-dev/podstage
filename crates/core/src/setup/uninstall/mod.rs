@@ -13,7 +13,8 @@
 //! rest goes, and the companion goes with it), the head container (it
 //! serves Moonlight and holds the session image), the host files (the
 //! identity, the encoder probe and the stream page's certificate in
-//! `data_dir/host`, and the head's socket folder), the sandboxes when asked (every one the person
+//! `data_dir/host`, NVIDIA's fetched graphics part, and the head's socket
+//! folder), the sandboxes when asked (every one the person
 //! confirmed is checked first, a refusal of any removes nothing; then each
 //! goes through `sandbox::delete` with its guards), the session images of
 //! this instance with the switch of the session LAN, which runs on one of
@@ -72,6 +73,7 @@ use crate::fsx::Folder;
 use crate::locks;
 use crate::ops;
 use crate::podman::calls;
+use crate::podman::nvidia;
 use crate::run::{Ctx, Progress};
 use crate::sandbox;
 
@@ -144,12 +146,14 @@ fn kept_folders(ctx: &Ctx) -> [UninstallItem; 2] {
 }
 
 /// The host files: `data_dir/host` (identity, encoder probe, the stream
-/// page's certificate), shared by every instance and removed by the default one's uninstall, and this
+/// page's certificate) and NVIDIA's fetched graphics part, shared by every
+/// instance and removed by the default one's uninstall, and this
 /// instance's head socket folder. The removed row, and the folders it
-/// names that are there.
+/// names that are there; the graphics part with its size.
 fn host_items(ctx: &Ctx) -> (Vec<UninstallItem>, Vec<PathBuf>) {
     let there = |p: &Path| fs::symlink_metadata(p).is_ok();
     let host = ctx.paths.host_dir();
+    let graphics = nvidia::folder(&ctx.paths);
     let socket = ctx.paths.head_socket().parent().map(Path::to_path_buf);
     let mut rows = Vec::new();
     let mut going: Vec<PathBuf> = socket.into_iter().filter(|p| there(p)).collect();
@@ -157,13 +161,28 @@ fn host_items(ctx: &Ctx) -> (Vec<UninstallItem>, Vec<PathBuf>) {
         if there(&host) {
             going.insert(0, host);
         }
+        if there(&graphics) {
+            going.push(graphics.clone());
+        }
     } else {
         let why = UninstallWhy::DefaultInstance;
         rows.push(HOST.kept(there(&host), why, shown(&host)));
+        if there(&graphics) {
+            rows.push(HOST.kept(true, why, sized(&graphics)));
+        }
     }
-    let names: Vec<String> = going.iter().map(|p| shown(p)).collect();
+    let names: Vec<String> = going
+        .iter()
+        .map(|p| if *p == graphics { sized(p) } else { shown(p) })
+        .collect();
     rows.insert(0, HOST.removed(!going.is_empty(), names.join(", ")));
     (rows, going)
+}
+
+/// `path` with the size of what it holds.
+fn sized(path: &Path) -> String {
+    let size = crate::doctor::size_text(nvidia::size(path));
+    format!("{} ({size})", shown(path))
 }
 
 /// The sandboxes the config lists; unread when it cannot be read: they

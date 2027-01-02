@@ -6,6 +6,7 @@ use clap::{Subcommand, ValueEnum};
 use podstage_core::ops;
 use podstage_core::ops::settings::{HostPatch, SettingsPatch};
 use podstage_core::run::Caller;
+use podstage_core::steam::shared::Place;
 
 use super::{Env, run as body};
 
@@ -39,6 +40,18 @@ enum Key {
     SameAccount { value: Option<Switch> },
     /// The name clients list this host by; "" takes the machine's.
     HostName { value: Option<String> },
+    /// The folder games from Steam are installed in for every sandbox, made
+    /// if it is not there; "" goes back to podstage's own folder on a host
+    /// without a desktop Steam, to the sandbox's with one.
+    SteamLibrary { value: Option<String> },
+}
+
+/// Where an install goes, as one line.
+fn place(place: &Place) -> String {
+    match place {
+        Place::Shared(folder) => folder.display().to_string(),
+        Place::Home => "none, games go into the sandbox they are installed from".to_owned(),
+    }
 }
 
 fn word(on: bool) -> &'static str {
@@ -82,6 +95,18 @@ pub fn run(env: &Env, args: Args) -> ExitCode {
             Key::HostName { value } => {
                 host.name = value.clone();
                 ("host-name", value)
+            }
+            Key::SteamLibrary { value: None } => {
+                println!("{}", place(&ops::settings::steam_library(&env.ctx)?));
+                return Ok(ExitCode::SUCCESS);
+            }
+            Key::SteamLibrary { value: Some(dir) } => {
+                let now = ops::settings::set_steam_library(&env.ctx, Caller::Local, &dir)?;
+                println!(
+                    "steam-library {} (applies at the next session start)",
+                    place(&now)
+                );
+                return Ok(ExitCode::SUCCESS);
             }
         };
         let Some(value) = set else {

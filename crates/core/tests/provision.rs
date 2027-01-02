@@ -25,6 +25,8 @@ mod planted;
 mod retraction;
 #[path = "provision/scene.rs"]
 pub(crate) mod scene;
+#[path = "provision/shared.rs"]
+mod shared;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -217,6 +219,17 @@ fn test_stale_upper_purged_once_the_host_manifest_overtakes() {
         b"\"AppState\"\n{\n\t\"StateFlags\"\t\t\"4\"\n",
     );
     scene::put(s.at(STEAMAPPS).join("downloading/1008/chunk.bin"), b"x");
+    // Steam's record of the pieces goes with them, also where they are gone
+    // already: with the record alone Steam refuses the game for good.
+    let record = |name: &str| s.at(STEAMAPPS).join("downloading").join(name);
+    for name in [
+        "state_1006_7.patch",
+        "state_1001_7.patch",
+        "state_77_7.patch",
+        "depot_7.delta",
+    ] {
+        scene::put(record(name), b"x");
+    }
 
     s.idle();
     let report = provision::run(&s.ctx(), &sid(), &Lines::default()).unwrap();
@@ -233,7 +246,11 @@ fn test_stale_upper_purged_once_the_host_manifest_overtakes() {
     assert!(root_upper.join("Example Game/patched.bin").exists());
     assert!(s.at(STEAMAPPS).join("downloading/1006/chunk.bin").exists());
     assert!(s.at(STEAMAPPS).join("downloading/1008/chunk.bin").exists());
-    assert_eq!(report.orphan_downloads_purged, 3);
+    assert!(record("state_1006_7.patch").exists());
+    assert!(record("depot_7.delta").exists());
+    assert!(!record("state_1001_7.patch").exists());
+    assert!(!record("state_77_7.patch").exists());
+    assert_eq!(report.orphan_downloads_purged, 4);
 
     // The host Steam updates the depot and is fully installed, the sandbox
     // has an update pending: now the host is ahead.

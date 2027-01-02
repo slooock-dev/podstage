@@ -129,7 +129,9 @@ impl Scope {
         let writes = places::writable_with(ctx, cfg, &libraries)
             .map_err(|_| Error::new(Code::Internal, WRITES_UNREAD))?;
         if entry.library_rw {
-            rows.extend(libraries.paths.iter().map(|path| MountRow {
+            let paths = libraries.paths.iter();
+            let written = paths.filter(|p| libraries.shared.as_ref() != Some(*p));
+            rows.extend(written.map(|path| MountRow {
                 path: path.clone(),
                 writable: true,
                 origin: Origin::Added,

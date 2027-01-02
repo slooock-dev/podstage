@@ -8,6 +8,7 @@ pub fn f_device_list() -> DeviceList {
     DeviceList {
         devices: vec![f_device()],
         current: Some(did("0a1b2c3d")),
+        handover_open: Some(2),
     }
 }
 
@@ -15,6 +16,7 @@ pub fn m_device_list() -> DeviceList {
     DeviceList {
         devices: vec![],
         current: None,
+        handover_open: None,
     }
 }
 
@@ -58,6 +60,7 @@ pub fn f_allow_request() -> AllowRequest {
     AllowRequest {
         right: Some(DeviceRight::Play),
         sandboxes: Some(Some(vec![sid("stream-a")])),
+        handover: true,
     }
 }
 
@@ -86,6 +89,7 @@ pub fn f_access_request() -> AccessRequest {
         address: "192.168.1.50".into(),
         created: 1797490000,
         check: 42,
+        handover: true,
     }
 }
 
@@ -96,6 +100,7 @@ pub fn m_access_request() -> AccessRequest {
         address: "192.168.1.50".into(),
         created: 1797490000,
         check: 42,
+        handover: false,
     }
 }
 

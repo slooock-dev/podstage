@@ -55,6 +55,8 @@ fn host() -> (World, Running) {
     let world = World::new();
     programs(&world);
     world.run().on("journalctl", [""; 0]).ok(LOG_LINE);
+    // The Devices page looks for other podstages when it opens.
+    world.run().on("avahi-browse", [""; 0]).ok("");
     world.config(&format!("{LAN_ON}{GAME}"));
     let svc = start_with(&world, opts());
     (world, svc)
@@ -74,11 +76,12 @@ fn open_play(page: &Page<'_>, svc: &Running) {
     page.wait_for("[data-key=\"tile:stream-b\"]");
 }
 
-/// True for the one failed load a visit may log: Setup and the first run
-/// read the last doctor report before there is one. The contract answers
-/// that 404 `not_found`, and they run the doctor.
+/// True for the failed loads a visit may log, each a last result there is
+/// none of yet, which the contract answers 404 `not_found`: the doctor report
+/// for Setup and the first run, the size of a sandbox for Sandboxes.
 fn expected(error: &str) -> bool {
-    error.contains("status of 404") && error.ends_with("/api/v1/doctor")
+    error.contains("status of 404")
+        && (error.ends_with("/api/v1/doctor") || error.ends_with("/sizes"))
 }
 
 /// The address of a fresh ticket; `name` is a Manage page or empty.
@@ -129,7 +132,7 @@ fn test_every_page_loads_without_console_errors() {
     // Per page, something that is drawn from the world's data only.
     for (name, drawn) in [
         ("session", "option[value=\"stream-a\"]"),
-        ("sandboxes", "[data-key=\"stream-a:edit\"]"),
+        ("sandboxes", "[data-action=\"session.start\"]"),
         ("games", "[data-key=\"example-game\"]"),
         ("setup", ".m-check-row"),
         ("logs", ".m-log-line"),
@@ -240,6 +243,47 @@ fn test_ticket_link_opens_a_local_session_once() {
     assert!(said.contains("Run podstage open again."), "{said}");
     second.goto(&url(&svc, "/"));
     second.wait_until("location.pathname === '/login'");
+}
+
+/// A link of another program or site comes without the SameSite=Strict
+/// cookie, here from a page of another origin: a signed-in browser is sent to
+/// the sign-in page and has to come from there to where the link led.
+#[test]
+fn test_a_link_from_outside_opens_its_page_for_a_signed_in_browser() {
+    covers!("F-WEB-02", "F-UI-12");
+    let Some(browser) = browser::open() else {
+        return;
+    };
+    let (_world, svc) = host();
+    let outside = format!(
+        "data:text/html,<a href='{}'>podstage</a>",
+        url(&svc, "/%23devices")
+    );
+    let device = browser.page();
+    sign_in(&device, &svc);
+    let desktop = browser.page();
+    open_local(&desktop, &svc, "session");
+    for page in [&device, &desktop] {
+        page.goto(&outside);
+        page.click_on("a");
+        page.wait_for("[data-page=\"devices\"][aria-current=page]");
+        assert_eq!(page.eval("location.pathname"), "/");
+    }
+
+    // Without a session it stays, and asks once.
+    let stranger = browser.page();
+    stranger.goto(&outside);
+    stranger.click_on("a");
+    stranger.wait_for("#request-access:not([hidden])");
+    settle();
+    assert_eq!(stranger.eval("location.pathname"), "/login");
+    assert_eq!(
+        stranger.eval(
+            "performance.getEntriesByType('resource').filter((e) => new URL(e.name).pathname === '/').length"
+        ),
+        1
+    );
+    assert_eq!(stranger.console_errors(), Vec::<String>::new());
 }
 
 #[test]
@@ -434,7 +478,7 @@ fn test_add_a_sandbox_on_an_existing_folder() {
     // the page sends its path.
     page.fill(".m-dialog input[name=name]", "stream-d");
     page.click_on(".m-dialog button[type=submit]");
-    page.wait_for("[data-key=\"stream-d:edit\"]");
+    page.wait_until("document.querySelector('.m-sb-head h1').textContent === 'stream-d'");
     let listed = local(&svc, &Request::get("/api/v1/sandboxes")).json();
     let made = listed["sandboxes"]
         .as_array()
@@ -455,8 +499,35 @@ fn test_add_a_sandbox_on_an_existing_folder() {
 }
 
 #[test]
+fn test_a_setting_of_a_sandbox_saves_by_itself() {
+    covers!("F-UI-04", "F-WEB-08");
+    let Some(browser) = browser::open() else {
+        return;
+    };
+    let (_world, svc) = host();
+    let listed = || local(&svc, &Request::get("/api/v1/sandboxes")).json();
+    let before = listed();
+    let page = browser.page();
+    open_local(&page, &svc, "sandboxes");
+    page.click_on("[data-key=\"advanced\"]");
+    let field = "[data-key=\"port_base\"]";
+    let said = format!("document.querySelector('{field}').closest('.m-set').textContent");
+
+    // The host refuses it: the reason is at the field, which keeps the text.
+    page.fill(field, "80");
+    page.wait_until(&format!("{said}.includes('Not saved')"));
+    settle();
+    let typed = page.eval(&format!("document.querySelector('{field}').value"));
+    assert_eq!((typed, listed()), ("80".into(), before));
+
+    page.fill(field, "53000");
+    page.wait_until(&format!("{said}.includes('Saved.')"));
+    assert_eq!(listed()["sandboxes"][0]["port_base"], 53000);
+}
+
+#[test]
 fn test_resolve_a_save_conflict() {
-    covers!("F-SAV-07", "F-WEB-09", "R-UI-09");
+    covers!("F-SAV-07", "F-SAV-13", "F-WEB-09", "R-UI-09");
     let Some(browser) = browser::open() else {
         return;
     };
@@ -498,7 +569,17 @@ fn test_resolve_a_save_conflict() {
 
     let page = browser.page();
     open_local(&page, &fix.svc, "games");
-    page.click_on("[data-key=\"example-game\"]");
+    // Through the list of all saves.
+    page.wait_until(
+        "document.querySelector('[data-action=\"games.saves_list\"]').checkVisibility()",
+    );
+    page.click("games.saves_list");
+    page.wait_for("[data-key=\"example-game/\"]");
+    assert!(
+        page.text("[data-key=\"example-game/\"]")
+            .contains("Conflict")
+    );
+    page.click_on("[data-key=\"example-game/\"]");
     page.wait_for("[data-action=\"games.saves_keep_sandbox\"]");
     page.click("games.saves_keep_sandbox");
     page.wait_until("document.querySelectorAll('.m-dialog').length === 2");

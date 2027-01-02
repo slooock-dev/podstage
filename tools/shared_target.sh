@@ -45,10 +45,16 @@ fi
 rustc=$(rustc --version)
 if [ -f "$target/.rustc-version" ] && [ "$(cat "$target/.rustc-version")" != "$rustc" ]; then
     echo "shared target: the toolchain changed, emptying it" >&2
+    # tmp is a mount in the gate (tools/gate.sh), which can neither be changed
+    # nor removed.
+    mounted=""
+    ! mountpoint -q "$target/tmp" || mounted=1
+    old() {
+        find "$target" -mindepth 1 -maxdepth 1 ! -name .rustc-version ${mounted:+! -name tmp} "$@"
+    }
     # A killed test run leaves closed folders below tmp.
-    chmod -R u+rwX "$target"
-    find "$target" -mindepth 1 -maxdepth 1 ! -name .rustc-version \
-        -exec rm -rf --one-file-system {} +
+    old -exec chmod -R u+rwX {} +
+    old -exec rm -rf --one-file-system {} +
 fi
 printf '%s\n' "$rustc" >"$target/.rustc-version"
 

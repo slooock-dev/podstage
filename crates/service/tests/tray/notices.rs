@@ -210,6 +210,7 @@ fn test_allow_works_from_the_menu_while_there_is_one_sandbox() {
         name: "tablet".to_owned(),
         address: "192.168.1.50".to_owned(),
         check,
+        handover: false,
     };
     let two = Extras {
         requests: vec![asked("r1", 42), asked("r2", 17)],

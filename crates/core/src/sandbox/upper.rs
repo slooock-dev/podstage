@@ -37,6 +37,13 @@ pub(super) enum Purge {
     ThroughLink,
 }
 
+/// The overlay storage of `home` holds files of the app in `library`.
+pub(super) fn has(ctx: &Ctx, home: &Path, library: &Path, installdir: &str) -> bool {
+    let dirs = overlay::dirs(ctx, home, &library.join("steamapps"));
+    let app = dirs.upper.join("common").join(installdir);
+    !matches!(fs::symlink_metadata(app), Err(e) if fsx::absent(&e))
+}
+
 /// Removes `upper/common/<installdir>` of the overlay storage of `home`
 /// and `library` (a library the desktop lists), through a folder opened
 /// below the overlay storage with no link followed ([`fsx::beneath`]): a

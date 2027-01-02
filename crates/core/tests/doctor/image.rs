@@ -12,7 +12,7 @@ use super::world::{World, failed, ran};
 const IMAGE: &str = "localhost/podstage-session:latest";
 const EXISTS: &str = "podman image exists localhost/podstage-session:latest";
 const INSPECT: &str = "podman image inspect --format json localhost/podstage-session:latest";
-const LIST: &str = "podman images --filter dangling=true --filter label=io.podstage.image=localhost/podstage-session:latest --format json";
+const LIST: &str = "podman images --filter label=io.podstage.image=localhost/podstage-session:latest --format json";
 const PS: &str =
     "podman ps -a --filter name=^podstage-session- --filter name=^podstage-runtime$ --format json";
 
@@ -95,6 +95,35 @@ fn test_image_missing_stale_and_current() {
         );
     }
 
+    // The last build of this version failed: why, until an image is there.
+    let note = |hash: &str| format!("{hash}\nthe packages did not arrive.\n");
+    w.data_file("setup/image.failed", &note(&hash));
+    assert_eq!(w.row("image").status, Ok);
+    for (labels, status) in [
+        (
+            json!({ "io.podstage.src-hash": "0123", CONTRACT_LABEL: contract }),
+            Warn,
+        ),
+        (
+            json!({ "io.podstage.src-hash": "0123", CONTRACT_LABEL: "2" }),
+            Fail,
+        ),
+    ] {
+        w.sim.on(INSPECT, inspect_with(labels));
+        let row = w.row("image");
+        assert_eq!(row.status, status);
+        assert!(
+            row.detail
+                .ends_with("; its last build failed: the packages did not arrive."),
+            "{}",
+            row.detail
+        );
+        assert_eq!(row.fix.unwrap().id, "image.build");
+    }
+    // That of another version says nothing about this one.
+    w.data_file("setup/image.failed", &note("0123"));
+    assert!(!w.row("image").detail.contains("failed"));
+
     // A development variant is never current.
     w.sim.on(
         INSPECT,
@@ -142,6 +171,32 @@ fn test_stale_images_count_and_size_of_superseded_builds() {
     w.sim.on(LIST, ran(0, "[]"));
     let row = w.row("stale-images");
     assert_eq!((row.status, row.detail.as_str()), (Ok, "none"));
+
+    // The previous image is one line, and nothing to clean up. On the
+    // session image's own build the tag is no second image.
+    let previous = "localhost/podstage-session:previous";
+    let before = build("dddddddddddd4444", 2_000_000_000, Some(previous));
+    w.sim.on(LIST, ran(0, &json!([before]).to_string()));
+    let row = w.row("stale-images");
+    let kept = format!("; {previous} stays as the way back, up to 2.0 GB");
+    assert_eq!((row.status, row.detail), (Ok, format!("none{kept}")));
+    let mut both = before.clone();
+    both["Names"] = json!([IMAGE, previous]);
+    w.sim.on(LIST, ran(0, &json!([both]).to_string()));
+    assert_eq!(w.row("stale-images").detail, "none");
+
+    // The build that was broken off counts as superseded.
+    let next = build(
+        "eeeeeeeeeeee5555",
+        1_000_000_000,
+        Some("localhost/podstage-session:next"),
+    );
+    w.sim.on(LIST, ran(0, &json!([before, next]).to_string()));
+    w.sim.on(PS, ran(0, "[]"));
+    let row = w.row("stale-images");
+    assert_eq!(row.status, Warn);
+    assert!(row.detail.starts_with("1 superseded"), "{}", row.detail);
+    assert!(row.detail.ends_with(&kept), "{}", row.detail);
 
     let rows = json!([
         build("aaaaaaaaaaaa1111", 1_500_000_000, None),
